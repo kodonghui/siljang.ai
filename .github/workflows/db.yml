@@ -80,6 +80,9 @@ jobs:
           PGUSER: postgres
         run: python3 -I tools/test/test_staging_db_update.py --integration 2>&1 | tee ci-logs/staging-migrations.log
 
+      - name: Supabase public 객체 권한 회수와 재적용
+        run: psql -X -q -v ON_ERROR_STOP=1 "$PG dbname=migrated" -f tools/test/supabase-public-privileges.sql 2>&1 | tee ci-logs/supabase-public-privileges.log
+
       - name: 05 검사 전부(check_erd.py)
         run: python3 -B research/cake-erd-2026-11/check_erd.py . --db "$PG" 2>&1 | tee ci-logs/check-erd.log
 
