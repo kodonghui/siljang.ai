@@ -236,7 +236,7 @@ const operations = Object.entries(contract.paths).flatMap(([path, ops]) =>
 );
 
 describe("06 계약과 운영자 범위 경로(TASK-021)", () => {
-  it("운영자 세션만 받는 API(가게 ID 없음)는 operatorRoute, 세션이 없어도 되는 것과 누구나는 openRoute로 선언됨", () => {
+  it("운영자 세션과 시연 기능 조건에 맞는 경로 종류로 선언한다", () => {
     const declared: string[] = [];
     for (const decl of APP_ROUTES) {
       const hit = operations.find((o) => o.method === decl.method && o.path === decl.path);
@@ -246,7 +246,10 @@ describe("06 계약과 운영자 범위 경로(TASK-021)", () => {
       const optional = security.some((s) => Object.keys(s).length === 0);
       const where = `${decl.method} ${decl.path}`;
       if (schemes.includes("operatorSession") && !decl.path.includes(":shopId")) {
-        if (hit.op["x-corthex"]?.id === "API-082") {
+        if (hit.op["x-corthex"]?.id === "API-085") {
+          expect(decl.kind, where).toBe("operator-demo");
+          expect(decl.path).toBe("/operator/demo");
+        } else if (hit.op["x-corthex"]?.id === "API-082") {
           expect(decl.kind, where).toBe("shop");
           if (decl.kind === "shop") expect(decl.via).toBe("operator");
           expect(decl.path).toBe("/operator/identity-changes/:changeId/review");
@@ -260,7 +263,16 @@ describe("06 계약과 운영자 범위 경로(TASK-021)", () => {
         declared.push("API-004");
       }
     }
-    expect(declared.sort()).toEqual(["API-004", "API-005", "API-006", "API-012", "API-015", "API-081", "API-082"]);
+    expect(declared.sort()).toEqual([
+      "API-004",
+      "API-005",
+      "API-006",
+      "API-012",
+      "API-015",
+      "API-081",
+      "API-082",
+      "API-085",
+    ]);
     // 운영자 범위 경로는 모두 06에 있음(계약 밖 운영자 경로 없음).
     for (const decl of APP_ROUTES.filter((r) => r.kind === "operator")) {
       expect(operations.some((o) => o.method === decl.method && o.path === decl.path)).toBe(true);

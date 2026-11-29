@@ -181,6 +181,10 @@
     - 1분 Cron이 DB를 부르는지 확인한다.
     - 마이그레이션은 `tools/db-migrate.sh`로 적용한다. Data API를 끄고 서버 전용 역할을 만든다(TASK-174와 같은 절차).
     - 운영 데이터베이스에 0060을 적용하기 전에 읽기 전용 조회 `SELECT 'role' AS kind, rolname::text AS name FROM pg_catalog.pg_roles WHERE NOT rolsuper AND rolname NOT IN ('postgres', current_user, 'pg_database_owner') AND pg_catalog.has_schema_privilege(oid, 'public', 'CREATE') UNION ALL SELECT 'extension', e.extname::text FROM pg_catalog.pg_extension e WHERE e.extname <> 'btree_gist' AND (e.extnamespace = 'public'::regnamespace OR EXISTS (SELECT 1 FROM pg_catalog.pg_depend d CROSS JOIN LATERAL pg_catalog.pg_identify_object(d.classid, d.objid, d.objsubid) m WHERE d.refclassid = 'pg_extension'::regclass AND d.refobjid = e.oid AND d.deptype = 'e' AND m.schema = 'public'))`로 허용 목록 밖 역할·확장을 확인한다. 결과가 있으면 0060은 `42501`로 중단한다.
+  - 장부 쓰기 켜기 전 남은 수정 3건을 확인한다. 실사용자 가게의 장부 쓰기를 켤지는 사용자님이 결정한다. [장부 쓰기 후속 리뷰](https://github.com/kodonghui/siljang.ai/pull/320#issuecomment-7255395000)
+    - **켜기 전 필수.** 구글 요청 동안 주문 행의 `FOR SHARE` 잠금을 유지해 개인정보 삭제가 기다릴 수 있다. 삭제 보호를 유지하면서 잠금 대기를 줄이고 경합 시험으로 확인한다.
+    - 복원 구간의 빈 `catch`가 오류 원인을 삼킨다. 개인정보 없이 실패 종류를 추적할 수 있도록 수정한다.
+    - 체크포인트와 장부 행 검증에 쓰는 키 버전을 구분하도록 주석을 맞춘다.
   - 설정은 스테이징과 같게 한다: Hyperdrive, Queues와 DLQ, Cron, 서울 Placement, IMAGES, ratelimits. 더하기 전에 계정 단위 무료 한도(Cron Trigger 수, Hyperdrive 설정 수, 하루 요청 수 등)를 대시보드와 공식 문서로 확인한다.
   - 비밀 값은 `wrangler secret put --env production`으로 넣는다.
   - 되돌리기: `wrangler rollback`을 한 번 해 보고, DB 마이그레이션 되돌리기 절차를 문서로 남긴다.

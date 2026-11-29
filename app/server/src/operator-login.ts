@@ -31,6 +31,7 @@
 import type { Context } from "hono";
 import type { HonoEnv } from "./app";
 import { readJsonBody, requireJson } from "./body";
+import { DEMO_ENABLED_HEADER } from "./demo-config";
 import { AuthUnavailableError, type OperatorAuth } from "./operator-auth";
 import { createOperatorScope, type OperatorScope } from "./operator-scope";
 import {
@@ -231,7 +232,9 @@ export async function createOperatorSession(c: Context<HonoEnv>): Promise<Respon
 
 /** API-005 로그인한 운영자(operatorRoute). */
 export async function getOperatorMe(r: OperatorRequest): Promise<Response> {
-  return r.json({ operatorId: r.operator.operatorId, displayName: r.operator.displayName });
+  const response = r.json({ operatorId: r.operator.operatorId, displayName: r.operator.displayName });
+  if (r.demoEnabled) response.headers.set(DEMO_ENABLED_HEADER, "true");
+  return response;
 }
 
 /**

@@ -1,5 +1,5 @@
 import { type Bindings, createApp } from "./app";
-import { DEMO_SCREEN, demoEnabled, demoPath } from "./demo-config";
+import { DEMO_SCREEN, demoEnabled, demoNamespace, demoPath } from "./demo-config";
 import { createKakaoCallbackHandler } from "./kakao-callback-queue";
 import { createScheduledHandler } from "./scheduled";
 
@@ -9,8 +9,9 @@ const app = createApp();
 
 export default {
   fetch(request: Request, env: Bindings, ctx?: Parameters<typeof app.fetch>[2]) {
-    if (demoPath(new URL(request.url).pathname, DEMO_SCREEN)) {
-      if (!demoEnabled(env) || !env.ASSETS)
+    const path = new URL(request.url).pathname;
+    if (demoNamespace(path, DEMO_SCREEN)) {
+      if (!demoEnabled(env) || !demoPath(path, DEMO_SCREEN) || !env.ASSETS)
         return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
       return env.ASSETS.fetch(request);
     }

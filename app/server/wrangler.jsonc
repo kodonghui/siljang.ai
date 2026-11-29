@@ -42,7 +42,7 @@
   ],
   "env": {
     "staging": {
-      "vars": { "APP_ENV": "staging" },
+      "vars": { "APP_ENV": "staging", "ENABLE_OPERATOR_DEMO": "true" },
       "services": [
         {
           "binding": "STORAGE_BATCHES",

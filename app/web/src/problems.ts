@@ -1,6 +1,6 @@
 import { type CalendarConflict, parseCalendarConflicts } from "./calendar-conflicts";
 // 06 계약(api/openapi.yaml)의 오류 꼴과 04 G7의 결과를 화면이 한 곳에서 읽는 표.
-// - 오류 코드 38개(components.x-corthex.errors): 상태 코드·화면에 보이는 말(06)·G7 결과·08 화면 상태·다시 보내는 법.
+// - 오류 코드 39개(components.x-corthex.errors): 상태 코드·화면에 보이는 말(06)·G7 결과·08 화면 상태·다시 보내는 법.
 // - 필드 오류 사유 24개(components.x-corthex.fieldErrors): 필드 옆에 보이는 한국어 글(화면이 더 맞는 글을 주면 그것).
 // - 확인할 것 9개(components.x-corthex.confirmations): 확인 창의 글(06 6절 = 08 README 5절).
 // 손으로 적었고, problems.test.ts가 06(코드·상태·말)과 08 화면 정의(화면 상태)와 견준다. 06에 코드가 늘면 시험이 실패한다.
@@ -126,6 +126,13 @@ export const ERROR_CODES = {
     state: "stale",
     retry: "none",
     message: "그 사이 바뀌었어요. 지금 상태를 확인해 주세요",
+  },
+  demo_reset_blocked: {
+    status: 409,
+    outcome: "not_allowed",
+    state: "stale",
+    retry: "none",
+    message: "시연 가게에 지우기 범위 밖 기록(장부·보관 기록 등)이 있어 초기화하지 않았어요",
   },
   invalid_state: {
     status: 409,

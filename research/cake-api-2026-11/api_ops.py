@@ -1,4 +1,4 @@
-"""06단계 API 계약의 API 84개(API-001~084). build_api.py가 OpenAPI paths로 바꾼다.
+"""06단계 API 계약의 API 85개(API-001~085). build_api.py가 OpenAPI paths로 바꾼다.
 
 API마다 적는 것
 - id·method·path·op(operationId)·tag·summary·desc·spec(SPEC ID)
@@ -166,7 +166,7 @@ op(id="API-004", method="post", path="/operator/session", op="createOperatorSess
 op(id="API-005", method="get", path="/operator/me", op="getOperatorMe", tag="로그인",
    summary="로그인한 운영자", spec=["SPEC-001"], auth="operator",
    desc="운영자 화면을 열 때 세션을 확인한다. 운영자 세션이 없으면 401(DEC-11).",
-   ok=[(200, "Operator", {"operator": E.OPERATOR})],
+   ok=[(200, "Operator", {"operator": E.OPERATOR}, ["Siljang-Operator-Demo"])],
    omit={"403": O403_OPERATOR, "404": O404_NOPATH, "409": O409_READ, "422": O422_NOINPUT},
    kinds={"접근": ["security", "401:unauthenticated"], "노출": ["closed"], "화면": ["screen"]})
 
@@ -1541,3 +1541,14 @@ op(id="API-073", method="post", path="/kakao/skills/event", op="showNotice", tag
           "반복": ["note:같은 안내 키로 다시 불려도 같은 글(SPEC-066)"],
           "외부": ["note:안내를 만들지 못하면 500으로 카카오가 보내지 않음(errorType 201), 다음 대화 때 먼저 전함"],
           "노출": ["closed", "note:Event API에는 안내 키만 보내고 글은 이 스킬이 우리 기록에서 읽음(SPEC-066)"], "화면": ["screen"]})
+
+# ═══ 스테이징 운영자 시연 ════════════════════════════════════════════════════
+op(id="API-085", method="get", path="/operator/demo", op="getOperatorDemo", tag="운영자",
+   summary="운영자 시연 준비 상태 조회", spec=["SPEC-071"], auth="operator", staging=True,
+   desc="시연 기능을 켠 스테이징의 합성 가게 준비 상태와 주문·입금을 읽는다. 그 외 환경에서는 404다. "
+        "같은 시연 경로의 생성·삭제·메시지·입금·예약 작업 명령과 초기화 차단 응답은 연결된 내부 계약에 적는다.",
+   ok=[(200, "OperatorDemoState", {"empty": {"seeded": False, "shopId": None, "orders": [], "deposits": []}})],
+   errors={404: ["not_found"]},
+   omit={"403": O403_OPERATOR, "409": O409_READ, "422": O422_NOINPUT},
+   kinds={"접근": ["security", "401:unauthenticated"], "대상": ["404:not_found"],
+          "노출": ["closed"], "빈·끊김": ["example:empty"], "화면": ["screen"]})

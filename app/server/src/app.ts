@@ -2,7 +2,7 @@ import { type Context, Hono } from "hono";
 import { getBookingLink } from "./booking-link";
 import { getCalendarDays, getCalendarSettings, setCalendarSettings, updateCalendarDay } from "./calendar";
 import { type DbConnector, pgConnector, type RequestDb, sqlStateOf } from "./db";
-import { DEMO_API, demoEnabled, demoPath } from "./demo-config";
+import { DEMO_API, demoEnabled, demoNamespace, demoPath } from "./demo-config";
 import { FILE_ROUTE, PUBLIC_FILE_ROUTE, serveFile } from "./file-url";
 import { requestIdentityChange } from "./identity-change-request";
 import { SKILL_WORK_MS } from "./kakao-callback";
@@ -316,8 +316,9 @@ export function createApp(options: AppOptions = {}): Hono<HonoEnv> {
   app.use("*", async (c, next) => {
     c.set("traceId", newTraceId());
     c.set("log", appLog);
-    if (demoPath(c.req.path, DEMO_API) && !demoEnabled(c.env ?? {})) {
-      return problemResponse("not_found", c.get("traceId"), pathOf(c.req.url));
+    const path = pathOf(c.req.url);
+    if (demoNamespace(path, DEMO_API) && (!demoEnabled(c.env ?? {}) || !demoPath(path, DEMO_API))) {
+      return problemResponse("not_found", c.get("traceId"), path);
     }
     const settings = readSettings(c.env ?? {});
     c.set("settings", settings);

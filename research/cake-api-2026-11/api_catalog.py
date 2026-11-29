@@ -22,6 +22,7 @@ ERRORS = {
     "not_set": dict(status=404, meaning="아직 정하지 않은 설정(결제 수단·영업 캘린더·카카오톡 채널·장부)", message="아직 정하지 않았어요", client="빈 입력 화면을 보임", spec="SPEC-006"),
     "method_not_allowed": dict(status=405, meaning="경로는 있지만 그 방법(GET·POST 등)은 계약에 없음. Allow 헤더에 되는 방법을 포함함", message="지원하지 않는 요청이에요", client="화면 코드의 잘못이라 추적 ID와 함께 로그에 남김", spec="G7", scope="계약에 없는 방법으로 호출한 모든 경로(DEC-02)"),
     "version_conflict": dict(status=409, meaning="화면이 본 뒤에 그 기록이 바뀜(baseRevision이 지금과 다름). 아무것도 바꾸지 않음", message="그 사이 바뀌었어요. 지금 상태를 확인해 주세요", client="지금 상태를 다시 읽어(GET) 보이고 다시 고르게 함(G7 이미 바뀜)", spec="G3"),
+    "demo_reset_blocked": dict(status=409, meaning="시연 가게에 삭제 범위 밖 기록이 있어 명령을 중단함", message="시연 가게에 지우기 범위 밖 기록(장부·보관 기록 등)이 있어 초기화하지 않았어요", client="시연 화면에 중단 사유를 표시함", spec="SPEC-071", scope="운영자 시연 자료 초기화(API-085)"),
     "invalid_state": dict(status=409, meaning="지금 상태에서는 할 수 없는 명령(상태 머신 1-1~1-8이 허용하지 않음)", message="지금 상태에서는 할 수 없어요", client="detail을 보이고 지금 상태를 다시 읽음(G7 그 상태에서는 할 수 없음)", spec="G7"),
     "already_decided": dict(status=409, meaning="다른 결정이 이미 남음(이미 처리됨·이미 답함)", message="이미 처리됐어요", client="먼저 남은 결정을 다시 읽어 보임(G7 이미 처리됨)", spec="G3"),
     "order_cancelled": dict(status=409, meaning="그 사이 손님이나 가게가 주문을 취소함", message="그 사이 주문이 취소됐어요", client="주문을 다시 읽어 취소된 상태를 보임", spec="SPEC-031"),

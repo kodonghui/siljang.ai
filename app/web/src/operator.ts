@@ -75,8 +75,25 @@ export function signIn(body: OperatorCredentials, signal: AbortSignal) {
   return verifiedOperator(request(OPERATOR_SESSION_API, { method: "POST", body, cache: "no-store", signal }));
 }
 
-export function fetchOperator(signal: AbortSignal) {
-  return verifiedOperator(request(OPERATOR_ME_API, { cache: "no-store", signal }));
+export interface OperatorSession extends OperatorIdentity {
+  readonly demoEnabled: boolean;
+}
+
+export async function fetchOperator(signal: AbortSignal): Promise<ApiResult<OperatorSession>> {
+  let demoEnabled = false;
+  const result = await verifiedOperator(
+    request(OPERATOR_ME_API, {
+      cache: "no-store",
+      signal,
+      async fetch(url, init) {
+        const response = await globalThis.fetch(url, init);
+        demoEnabled = response.headers.get("Siljang-Operator-Demo") === "true";
+        return response;
+      },
+    }),
+  );
+  if (!result.ok) return result;
+  return { ...result, data: { ...result.data, demoEnabled } };
 }
 
 export function signOut(signal: AbortSignal) {

@@ -1,7 +1,7 @@
 import { type MouseEventHandler, useEffect, useState } from "react";
 import { type ApiResult, request } from "./api";
 import { classify } from "./problems";
-import { Button, LoadFailure, Skeleton } from "./ui";
+import { Button, LoadFailure, Skeleton, StateBox } from "./ui";
 import { useCommand } from "./useCommand";
 import "./operator-demo.css";
 
@@ -50,23 +50,13 @@ function readDemo(signal: AbortSignal) {
 }
 
 export function OperatorDemoLink({ onClick }: { onClick: MouseEventHandler<HTMLAnchorElement> }) {
-  const [available, setAvailable] = useState(false);
-  useEffect(() => {
-    const abort = new AbortController();
-    void readDemo(abort.signal)
-      .then((result) => {
-        if (!abort.signal.aborted) setAvailable(result.ok);
-      })
-      .catch(() => {});
-    return () => abort.abort();
-  }, []);
-  return available ? (
+  return (
     <p>
       <a href={OPERATOR_DEMO_PATH} onClick={onClick}>
         데이터 만들기
       </a>
     </p>
-  ) : null;
+  );
 }
 
 function replyText(card: unknown): string[] {
@@ -171,7 +161,15 @@ export function OperatorDemoScreen({
         </p>
       ) : null}
       {command.busy ? <p role="status">처리하고 있어요</p> : null}
-      {command.state.kind === "failed" ? <LoadFailure failure={command.state.failure} onRetry={command.retry} /> : null}
+      {command.state.kind === "failed" ? (
+        command.state.failure.code === "demo_reset_blocked" ? (
+          <StateBox tone="error" title={command.state.failure.message}>
+            {command.state.failure.detail}
+          </StateBox>
+        ) : (
+          <LoadFailure failure={command.state.failure} onRetry={command.retry} />
+        )
+      ) : null}
       {command.state.kind === "done" ? (
         <p role="status">{data.replayed ? "이미 처리한 요청입니다." : "처리했습니다."}</p>
       ) : null}

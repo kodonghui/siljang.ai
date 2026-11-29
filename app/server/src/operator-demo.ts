@@ -6,9 +6,11 @@ import { parseKakaoSkillPayload } from "./kakao-skill-auth";
 import {
   active,
   changeFixtures,
+  clearFixtures,
   demoSubjects,
   hasDemoAnchor,
   type Job,
+  readActive,
   recordDeposit,
   runJob,
   snapshot,
@@ -59,7 +61,12 @@ function inputFor(action: Action, body: unknown): DemoInput {
 export const operatorDemoRoutes = [
   operatorDemoRoute("GET", API, async (c, { operatorId }) => {
     const scope = createShopScope(DEMO_SHOP_ID, { kind: "operator", operatorId });
-    const data = await shopRequest(c, scope).db.transaction(async (db) => snapshot(db, await active(db, operatorId)));
+    const data = await c.get("db").transaction(async (tx) => {
+      // 읽기 전체에 한 스냅샷을 사용해 생성·삭제 명령과 별도 잠금 없이 일관성을 유지한다.
+      await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+      const db = shopDb(scope, tx);
+      return snapshot(db, await readActive(db, operatorId));
+    });
     return c.json(data, 200, { "cache-control": "no-store" });
   }),
   ...(["seed", "clear", "message", "deposit", "job"] as const).map((action) =>
@@ -88,7 +95,10 @@ export const operatorDemoRoutes = [
                     shopId: DEMO_SHOP_ID,
                   })
                 : null;
-            seeded = await changeFixtures(db, operatorId, account, now, input.kind === "clear");
+            seeded =
+              input.kind === "clear"
+                ? await clearFixtures(db, operatorId, now)
+                : await changeFixtures(db, operatorId, account, now, false);
           } else {
             if (!seeded) throw new ApiError("not_found");
             if (input.kind === "message") {
