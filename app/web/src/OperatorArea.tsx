@@ -10,7 +10,7 @@ import {
   fetchOperator,
   OPERATOR_HOME,
   OPERATOR_LOGIN,
-  type OperatorIdentity,
+  type OperatorSession,
   operatorScreen,
   signOut,
 } from "./operator";
@@ -20,7 +20,7 @@ import { Button, LoadFailure, OperatorLayout, PageSection, Skeleton, StateBox } 
 interface CheckedSession {
   readonly path: string;
   readonly revision: number;
-  readonly result: ApiResult<OperatorIdentity>;
+  readonly result: ApiResult<OperatorSession>;
 }
 
 export function OperatorArea() {
@@ -127,6 +127,14 @@ export function OperatorArea() {
     );
   }
 
+  if (screen.screen === "operator-demo" && !session.data.demoEnabled) {
+    return (
+      <main>
+        <p>찾을 수 없어요</p>
+      </main>
+    );
+  }
+
   const back = screen.screen === "SCR-050" ? location.pathname.split("/").slice(0, 4).join("/") : OPERATOR_HOME;
   return (
     <OperatorLayout
@@ -149,7 +157,9 @@ export function OperatorArea() {
         ) : null}
         {screen.screen === "SCR-047" ? (
           <>
-            <OperatorDemoLink onClick={(event) => follow(OPERATOR_DEMO_PATH, event)} />
+            {session.data.demoEnabled ? (
+              <OperatorDemoLink onClick={(event) => follow(OPERATOR_DEMO_PATH, event)} />
+            ) : null}
             <OperatorShopsList onNavigate={follow} onSessionExpired={sessionExpired} blocked={logout === "pending"} />
           </>
         ) : screen.screen === "operator-demo" ? (

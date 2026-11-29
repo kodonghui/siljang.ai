@@ -797,10 +797,21 @@ def a11_decisions(rep: Report, doc: Doc) -> None:
 
 def a12_api_refs(rep: Report, doc: Doc) -> None:
     ids = {xid(op) for _, _, op in doc.ops}
-    t = text_of(doc.data)
-    refs = set(re.findall(r"API-\d{3}", t))
-    unknown = sorted(refs - ids)
-    rep.add("A12", not unknown, f"계약에 나온 API ID {len(refs)}개가 모두 있는 API", [f"없는 {u}" for u in unknown])
+    staging = doc.data["components"]["x-corthex"].get("stagingPaths", {})
+    bad = []
+    for path, operations in staging.items():
+        for method, op in operations.items():
+            api_id = xid(op)
+            if api_id in ids or not re.fullmatch(r"API-\d{3}", api_id):
+                bad.append(f"스테이징 API ID가 중복되거나 형식이 틀림: {api_id}")
+            if (method not in METHODS or path in doc.data["paths"] or not path.startswith("/operator/")
+                or op.get("security") != [{"operatorSession": []}]
+                or not {"200", "401", "404", "default"} <= set(op["responses"])):
+                bad.append(f"스테이징 운영자 경로 계약이 맞지 않음: {method} {path}")
+            ids.add(api_id)
+    refs = set(re.findall(r"API-\d{3}", text_of(doc.data)))
+    bad.extend(f"없는 {u}" for u in sorted(refs - ids))
+    rep.add("A12", not bad, f"계약에 나온 API ID {len(refs)}개가 모두 있는 API", bad)
 
 
 def breaking_changes(old: dict, new: dict) -> list[str]:

@@ -1,6 +1,7 @@
 """Secret-free workflow and PostgreSQL migration regression tests."""
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -130,6 +131,48 @@ class PostgresTests(unittest.TestCase):
             ["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-d", database, *args],
             env=self.pg, text=True,
         ).strip()
+
+    def test_demo_deployment_requires_existing_grants_only_when_enabled(self):
+        runner = load_runner()
+        self.pg = {name: os.environ[name] for name in ("PATH", "PGHOST", "PGPORT", "PGUSER")}
+        self.assertEqual(self.pg["PGHOST"], "127.0.0.1")
+        role = "siljang_runtime"
+        if self.run_psql("-c", f"SELECT 1 FROM pg_roles WHERE rolname = '{role}'") != "1":
+            self.run_psql("-c", f"CREATE ROLE {role} NOLOGIN")
+            self.addCleanup(self.run_psql, "-c", f"DROP ROLE {role}")
+        database = "staging_demo_grants_fixture"
+        self.run_psql("-c", f"CREATE DATABASE {database} TEMPLATE template0")
+        self.addCleanup(self.run_psql, "-c", f"DROP DATABASE {database}")
+        files = sorted((ROOT / "db/migrations").glob("*.sql"))
+        self.run_psql("--single-transaction", *(item for file in files for item in ("-f", str(file))),
+                      database=database)
+        pg = {**self.pg, "PGDATABASE": database}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = root / "app/server/wrangler.jsonc"
+            config.parent.mkdir(parents=True)
+
+            def configure(app_env, flag):
+                config.write_text("// Wrangler config\n" + json.dumps({"env": {"staging": {"vars": {
+                    "APP_ENV": app_env, "ENABLE_OPERATOR_DEMO": flag,
+                }}}}), encoding="utf-8")
+
+            for app_env, flag in (("staging", None), ("staging", "TRUE"), ("staging", " true "), ("production", "true")):
+                with self.subTest(app_env=app_env, flag=flag):
+                    configure(app_env, flag)
+                    runner.verify_demo_grants(root, pg)
+            with self.assertRaisesRegex(ValueError, "demo_runtime_grants_missing"):
+                runner.verify_demo_grants(ROOT, pg)
+            self.assertEqual(self.run_psql(
+                "-c", f"SELECT has_function_privilege('{role}', 'public.operator_demo_lock(uuid)', 'EXECUTE')",
+                database=database,
+            ), "f")
+            self.run_psql("-v", f"runtime_role={role}",
+                          "-f", str(ROOT / "tools/staging-operator-demo-grants.sql"), database=database)
+            runner.verify_demo_grants(ROOT, pg)
+            self.run_psql("-c", f"REVOKE INSERT ON public.operator_demo_deposits FROM {role}", database=database)
+            with self.assertRaisesRegex(ValueError, "demo_runtime_grants_missing"):
+                runner.verify_demo_grants(ROOT, pg)
 
     def test_pending_hashes_and_atomic_rollback(self):
         runner = load_runner()

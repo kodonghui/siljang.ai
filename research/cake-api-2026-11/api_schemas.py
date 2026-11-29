@@ -1642,3 +1642,25 @@ S["OriginalValue"] = all_required({
         "items": arr(ref("OperatorMessageText"), 0, 20, desc="그 페이지의 메시지(API-075의 기본 페이지와 같은 20개까지)"),
     }, desc="연 상담의 대화 글 한 페이지(REQ-227). 다른 페이지도 사유를 적어 엶")),
 }, desc="연 원래 값·보관 기록·대화 글 한 페이지(targetKind의 필드만 있고 나머지는 null). 이 응답과 그 화면에만 있고 로그·오류 보고에는 없음(G6)")
+
+
+# 스테이징 운영자 시연 조회
+S["OperatorDemoState"] = all_required({
+    "seeded": boolean(),
+    "shopId": nullable(UUID),
+    "orders": arr(all_required({
+        "orderNo": ORDER_NO,
+        "status": enum(ORDER_STATUS),
+        "pickupDay": DATE,
+        "paymentRequestId": UUID,
+        "paymentStatus": string(1, 30),
+        "amount": integer(0, 100000000),
+        "hasPickupNotice": boolean(),
+    }), hi=50),
+    "deposits": arr(all_required({
+        "id": UUID,
+        "orderNo": ORDER_NO,
+        "amount": integer(1, 100000000),
+        "receivedAt": DT,
+    }), hi=20),
+})

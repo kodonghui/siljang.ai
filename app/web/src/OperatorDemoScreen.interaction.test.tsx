@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
+import { App } from "./App";
 import { OperatorArea } from "./OperatorArea";
 import { OperatorDemoScreen } from "./OperatorDemoScreen";
 
@@ -24,7 +25,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("시연 조회가 404면 실행 버튼을 표시하지 않는다", async () => {
+it("서버가 시연 기능을 열지 않으면 시연 화면을 표시하지 않는다", async () => {
   const fetch = vi.fn((url: string) =>
     Promise.resolve(url.endsWith("/me") ? json(identity) : new Response(null, { status: 404 })),
   );
@@ -36,13 +37,30 @@ it("시연 조회가 404면 실행 버튼을 표시하지 않는다", async () =
   );
   await screen.findByText("찾을 수 없어요");
   expect(screen.queryByRole("button", { name: "시연 자료 만들기" })).toBeNull();
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/operator/me", "/api/operator/demo"]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/operator/me"]);
+});
+
+it.each(["/operator/Demo", "/operator%2Fdemo"])("SPA 폴백의 %s에서 시연 화면과 API를 열지 않는다", (path) => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={[path]}>
+      <App />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByRole("heading", { name: "데이터 만들기" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "시연 자료 만들기" })).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("시연 조회가 성공하면 화면을 열 수 있다", async () => {
   vi.stubGlobal(
     "fetch",
-    vi.fn((url: string) => Promise.resolve(json(url.endsWith("/me") ? identity : empty))),
+    vi.fn((url: string) =>
+      Promise.resolve(
+        url.endsWith("/me") ? Response.json(identity, { headers: { "Siljang-Operator-Demo": "true" } }) : json(empty),
+      ),
+    ),
   );
   render(
     <MemoryRouter initialEntries={["/operator/demo"]}>
@@ -51,6 +69,26 @@ it("시연 조회가 성공하면 화면을 열 수 있다", async () => {
   );
   expect(await screen.findByRole("heading", { name: "데이터 만들기" })).toBeTruthy();
   expect(await screen.findByRole("button", { name: "시연 자료 만들기" })).toBeTruthy();
+});
+
+it.each([null, "false", "TRUE", "true"])("서버 시연 설정이 %s일 때 링크 표시에 반영한다", async (flag) => {
+  const fetch = vi.fn(async (url: string) => {
+    if (url === "/api/operator/me") {
+      return Response.json(identity, flag === null ? undefined : { headers: { "Siljang-Operator-Demo": flag } });
+    }
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={["/operator/shops"]}>
+      <OperatorArea />
+    </MemoryRouter>,
+  );
+  await screen.findByRole("heading", { name: "영업 신고 확인 목록" });
+  expect(screen.queryByRole("link", { name: "데이터 만들기" })?.getAttribute("href") ?? null).toBe(
+    flag === "true" ? "/operator/demo" : null,
+  );
+  expect(fetch.mock.calls.some(([url]) => url === "/api/operator/demo")).toBe(false);
 });
 
 it("메시지 응답 카드와 대조 금액을 표시하고 삭제를 한 번 더 확인한다", async () => {
@@ -83,4 +121,31 @@ it("메시지 응답 카드와 대조 금액을 표시하고 삭제를 한 번 �
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/clear"))).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "지우기" }));
   await waitFor(() => expect(screen.queryByRole("heading", { name: "시연 주문" })).toBeNull());
+});
+
+it("삭제가 차단되면 서버 사유를 표시하고 시연 주문을 유지한다", async () => {
+  const message = "시연 가게에 지우기 범위 밖 기록(장부·보관 기록 등)이 있어 초기화하지 않았어요";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (!url.endsWith("/clear")) return json(seeded);
+      return Response.json(
+        {
+          type: "/problems/demo_reset_blocked",
+          title: message,
+          status: 409,
+          code: "demo_reset_blocked",
+          traceId: "00000000000000000000000000000000",
+          detail: "환불 기록",
+        },
+        { status: 409, headers: { "content-type": "application/problem+json" } },
+      );
+    }),
+  );
+  render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "시연 자료 지우기" }));
+  fireEvent.click(screen.getByRole("button", { name: "지우기" }));
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.getByText("환불 기록")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "시연 주문" })).toBeTruthy();
 });

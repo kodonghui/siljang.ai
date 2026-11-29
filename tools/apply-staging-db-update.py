@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Apply the committed staging SQL without logging connection parameters or raw psql output."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -54,14 +55,7 @@ def staging_connection(url, project_ref):
     raise ValueError("STAGING_DB_ADMIN_URL은 서울 siljang-dev 스테이징 프로젝트의 Session pooler 연결이어야 합니다.")
 
 
-def apply(root, source, role, pg):
-    spec = importlib.util.spec_from_file_location("staging_sql", ROOT / "tools/build-staging-db-update.py")
-    generator = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(generator)
-    try:
-        sql = generator.build(root, source, role, None, psql_transaction=True)
-    except (ValueError, OSError):
-        raise ValueError("staging_update_source_invalid") from None
+def psql_transaction(sql, pg):
     result = subprocess.run(
         ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=terse",
          "--single-transaction", "-f", "-"],
@@ -74,10 +68,52 @@ def apply(root, source, role, pg):
         reason = match[1] if match and match[1] in CHECK_ERRORS else "migration_sql_failed"
         raise ValueError(f"psql 실패 ({result.returncode}): {reason}")
 
+    return result.stdout
+
+
+def verify_demo_grants(root, pg):
+    config_text = (root / "app/server/wrangler.jsonc").read_text(encoding="utf-8")
+    # Preserve JSON strings while stripping JSONC comments and trailing commas.
+    strings = r'"(?:[^"\\]|\\.)*"'
+    without_comments = re.sub(rf'({strings})|//[^\r\n]*|/\*[\s\S]*?\*/', lambda match: match[1] or "", config_text)
+    json_text = re.sub(rf'({strings})|,(?=\s*[}}\]])', lambda match: match[1] or "", without_comments)
+    try:
+        variables = json.loads(json_text).get("env", {}).get("staging", {}).get("vars", {})
+        enabled = variables.get("APP_ENV") == "staging" and variables.get("ENABLE_OPERATOR_DEMO") == "true"
+    except (ValueError, AttributeError):
+        raise ValueError("demo_staging_config_invalid") from None
+    if not enabled:
+        return
+
+    ready = psql_transaction("""
+        SET TRANSACTION READ ONLY;
+        SET LOCAL statement_timeout = '10s';
+        SELECT pg_catalog.has_function_privilege(r.oid, 'public.operator_demo_lock(uuid)', 'EXECUTE')
+           AND pg_catalog.has_function_privilege(r.oid, 'public.operator_demo_fixtures(uuid,text,timestamptz,boolean)', 'EXECUTE')
+           AND pg_catalog.has_table_privilege(r.oid, 'public.operator_demo_deposits', 'SELECT')
+           AND pg_catalog.has_table_privilege(r.oid, 'public.operator_demo_deposits', 'INSERT')
+           AND pg_catalog.has_column_privilege(r.oid, 'public.orders', 'finished_at', 'SELECT')
+        FROM pg_catalog.pg_roles AS r
+        WHERE r.rolname = 'siljang_runtime';
+    """, pg)
+    if ready.strip() != "t":
+        raise ValueError("demo_runtime_grants_missing: tools/staging-operator-demo-grants.sql 적용을 확인해 주세요.")
+
+
+def apply(root, source, role, pg):
+    spec = importlib.util.spec_from_file_location("staging_sql", ROOT / "tools/build-staging-db-update.py")
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    try:
+        sql = generator.build(root, source, role, None, psql_transaction=True)
+    except (ValueError, OSError):
+        raise ValueError("staging_update_source_invalid") from None
+    stdout = psql_transaction(sql, pg)
+
     pending = []
     count = None
     staging_marker_present = False
-    for line in result.stdout.splitlines():
+    for line in stdout.splitlines():
         if match := re.fullmatch(r"pending\|([0-9]{4}_[a-z0-9_-]+\.sql)", line):
             pending.append(match[1])
         if match := re.fullmatch(r"verified\|([0-9]+)", line):
@@ -111,6 +147,7 @@ def main():
             ca.write_text(cert, encoding="utf-8")
             pg["PGSSLROOTCERT"] = str(ca)
             pending, count, staging_marker_present = apply(ROOT, os.environ.get("GITHUB_SHA", ""), "siljang_runtime", pg)
+            verify_demo_grants(ROOT, pg)
     except ValueError as error:
         print(f"스테이징 이행 실패: {error}", file=sys.stderr)
         return 1

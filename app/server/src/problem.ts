@@ -1,6 +1,6 @@
 /**
  * 오류 응답(06 계약의 Problem: RFC 9457에 code·traceId를 더함, application/problem+json). TASK-018.
- * - 오류 코드 38개(ERRORS)와 필드 오류 사유 24개(FIELD_REASONS)는 api/openapi.yaml의
+ * - 오류 코드 39개(ERRORS)와 필드 오류 사유 24개(FIELD_REASONS)는 api/openapi.yaml의
  *   components.x-corthex.errors·fieldErrors를 옮긴 것이다. test/contract.test.ts가 계약과 같은지
  *   (빠짐·더함 없이 코드·상태·말이 같은지) 보고, 코드마다 응답 본문을 계약의 Problem 스키마로 검사한다.
  * - 업무 코드는 ApiError를 던지고, app.ts의 onError가 이 모듈로 응답을 만든다.
@@ -27,6 +27,10 @@ export const ERRORS = {
   method_not_allowed: { status: 405, title: "지원하지 않는 요청이에요" },
   version_conflict: { status: 409, title: "그 사이 바뀌었어요. 지금 상태를 확인해 주세요" },
   invalid_state: { status: 409, title: "지금 상태에서는 할 수 없어요" },
+  demo_reset_blocked: {
+    status: 409,
+    title: "시연 가게에 지우기 범위 밖 기록(장부·보관 기록 등)이 있어 초기화하지 않았어요",
+  },
   already_decided: { status: 409, title: "이미 처리됐어요" },
   order_cancelled: { status: 409, title: "그 사이 주문이 취소됐어요" },
   confirmation_required: { status: 409, title: "저장하기 전에 확인해 주세요" },

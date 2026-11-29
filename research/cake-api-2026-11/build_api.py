@@ -197,6 +197,9 @@ def header(name, o):
     if name == "Siljang-Outcome":
         return {"description": "스킬 결과 코드(DEC-07). 200 예시 이름과 같음. 뜻은 components.x-corthex.skillOutcomes",
                 "required": True, "schema": {"type": "string", "enum": list(o["outcomes"])}}
+    if name == "Siljang-Operator-Demo":
+        return {"description": "시연 기능을 켠 스테이징에서만 반환. 로그인한 운영자의 메뉴 표시 기준.",
+                "schema": {"type": "string", "enum": ["true"]}}
     if name == "Cache-Control":
         return {"description": "최대 60초 캐시. 내린 사진은 5분 안에 사라짐(SPEC-063)", "required": True,
                 "schema": {"type": "string", "maxLength": 100}, "example": "public, max-age=60"}
@@ -256,6 +259,9 @@ def build_operation(o):
     if params:
         d["parameters"] = params
     d["security"] = copy.deepcopy(SECURITY[o["auth"]])
+    if o.get("staging"):
+        d["servers"] = [{"url": "https://staging.siljang.example/api", "description": "스테이징 예시 주소"}]
+        d["externalDocs"] = {"description": "시연 명령 계약", "url": "../docs/06-api/operator-demo.md"}
     if o["body"]:
         if o["body_type"] == "multipart":
             content = {"multipart/form-data": {"schema": {"$ref": SCHEMA_REF + o["body"]},
@@ -314,7 +320,7 @@ def schemas():
 INFO_DESCRIPTION = """수제케이크 주문제작 AI 상담·예약(Siljang)의 API 계약. 05단계 테이블(db/schema.sql)과 04단계 기능 명세(SPEC-001~079)에서 만들었다.
 이 파일은 research/cake-api-2026-11/build_api.py가 만든다. 손으로 고치지 않는다.
 
-**API와 응답의 ID.** API마다 `x-corthex.id`(API-001~084)와 `x-corthex.spec`(SPEC ID). 응답 하나는 `API-001#401`처럼 쓴다.
+**API와 응답의 ID.** 제품 API마다 `x-corthex.id`(API-001~084)와 `x-corthex.spec`(SPEC ID). 응답 하나는 `API-001#401`처럼 쓴다. 스테이징 전용 API는 `components.x-corthex.stagingPaths`에 둔다.
 `x-corthex.omit`은 응답 목록(2xx·422·401·403·404·409·default) 가운데 그 API가 반환하지 않는 것과 사유, `x-corthex.kinds`는 케이스 유형마다 그 경우를 보여 주는 응답·예시다.
 
 **오류 형식.** 모든 오류는 RFC 9457 Problem Details(`application/problem+json`)에 `code`와 `traceId`를 더한 형식. 코드는 `components.x-corthex.errors`에만 있다.
@@ -338,8 +344,12 @@ def build_document():
     paths = {}
     for o in ops:
         paths.setdefault(o["path"], {})[o["method"]] = build_operation(o)
+    staging_paths = {}
+    for o in O.STAGING_OPS:
+        staging_paths.setdefault(o["path"], {})[o["method"]] = build_operation(o)
     errs, outs, confs = usage()
     x = {
+        "stagingPaths": staging_paths,
         "errors": {c: {**{k: v for k, v in e.items()}, "operations": errs.get(c, [])} for c, e in C.ERRORS.items()},
         "fieldErrors": dict(C.FIELD_CODES),
         "confirmations": {k: {**v, "operations": confs.get(k, [])} for k, v in C.CONFIRMATIONS.items()},

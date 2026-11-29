@@ -1,5 +1,14 @@
 import { createDayBeforeNotice } from "./day-before-notice";
-import { DEMO_CHANNEL_ID, DEMO_SHOP_ID } from "./demo-config";
+import { sqlStateOf } from "./db";
+import {
+  DEMO_BOT_ID,
+  DEMO_CHANNEL_ID,
+  DEMO_CONTACT_EMAIL,
+  DEMO_KAKAO_ACCOUNT_ID,
+  DEMO_OWNER_ID,
+  DEMO_SHOP_ID,
+  demoResetPrecheckDetail,
+} from "./demo-config";
 import { DUE_SOURCES } from "./due-sources";
 import { eventKeys } from "./event-keys";
 import { ApiError } from "./problem";
@@ -14,6 +23,23 @@ export async function active(db: ShopDb, operatorId: string) {
     [operatorId],
   );
   return result.rows[0]?.active === true;
+}
+
+export async function readActive(db: ShopDb, operatorId: string): Promise<boolean> {
+  const state = await db.found<{ operator_enabled: boolean; valid_anchor: boolean; active: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM operators WHERE id=$2 AND disabled_at IS NULL AND mfa_enrolled_at IS NOT NULL)
+         AS operator_enabled,
+       NOT EXISTS (SELECT 1 FROM shops WHERE id=$1)
+       OR EXISTS (
+         SELECT 1 FROM shops s JOIN owners o ON o.id=s.owner_id
+         WHERE s.id=$1 AND o.id=$5 AND o.kakao_account_id=$6 AND s.contact_email=$7
+       ) AS valid_anchor,
+       EXISTS (SELECT 1 FROM kakao_channels WHERE shop_id=$1 AND id=$3 AND bot_id=$4 AND status='linked') AS active`,
+    [operatorId, DEMO_CHANNEL_ID, DEMO_BOT_ID, DEMO_OWNER_ID, DEMO_KAKAO_ACCOUNT_ID, DEMO_CONTACT_EMAIL],
+  );
+  if (!state.operator_enabled) throw new ApiError("unauthenticated");
+  if (!state.valid_anchor) throw new ApiError("internal");
+  return state.active;
 }
 
 export async function snapshot(db: ShopDb, seeded: boolean) {
@@ -131,6 +157,27 @@ export async function changeFixtures(
     [operatorId, account, now, clear],
   );
   return result.rows[0]?.active === true;
+}
+
+export async function clearFixtures(db: ShopDb, operatorId: string, now: Date) {
+  // 0059을 바꾸거나 앱 역할에 다른 가게의 보관 자료 조회 권한을 주지 않는다.
+  const blocked = await db.found<{ has_refund: boolean; has_ledger_write: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM refunds WHERE shop_id=$1) AS has_refund,
+       EXISTS (SELECT 1 FROM ledger_writes WHERE shop_id=$1) AS has_ledger_write`,
+  );
+  if (blocked.has_refund || blocked.has_ledger_write) {
+    throw new ApiError("demo_reset_blocked", {
+      detail: demoResetPrecheckDetail(blocked.has_refund, blocked.has_ledger_write),
+    });
+  }
+  try {
+    return await changeFixtures(db, operatorId, null, now, true);
+  } catch (error) {
+    // 이 호출의 외래 키 위반은 0059의 삭제 범위 밖에 참조 행이 남았다는 뜻이다.
+    // 명령 트랜잭션이 롤백되므로 0059에서 먼저 지운 행도 복구된다.
+    if (sqlStateOf(error) === "23503") throw new ApiError("demo_reset_blocked");
+    throw error;
+  }
 }
 
 export async function demoSubjects(db: ShopDb, userId: string) {

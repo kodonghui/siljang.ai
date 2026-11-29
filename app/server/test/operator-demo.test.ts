@@ -4,27 +4,37 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import { testEnv } from "./support/db";
 
+const disabledEnvs = [
+  { APP_ENV: "production", ENABLE_OPERATOR_DEMO: "true" },
+  { APP_ENV: "development", ENABLE_OPERATOR_DEMO: "true" },
+  { ENABLE_OPERATOR_DEMO: "true" },
+  { APP_ENV: "staging" },
+  { APP_ENV: "staging", ENABLE_OPERATOR_DEMO: "TRUE" },
+  { APP_ENV: "staging", ENABLE_OPERATOR_DEMO: " true " },
+];
+
 describe("운영자 시연 기능 접근", () => {
-  it.each([
-    { APP_ENV: "production", ENABLE_OPERATOR_DEMO: "true" },
-    { APP_ENV: "staging" },
-    { APP_ENV: "development", ENABLE_OPERATOR_DEMO: "true" },
-  ])("%j에서는 시연 경로를 세션과 연결에 앞서 404로 닫는다", async (env) => {
+  it.each(disabledEnvs)("%j에서는 시연 경로를 세션과 연결에 앞서 404로 닫는다", async (env) => {
     const operatorAccount = vi.fn();
     const connect = vi.fn(() => {
       throw new Error("시연 경로에서 연결을 열면 안 됨");
     });
     const app = createApp({ connect, operatorAccount });
     for (const [method, path] of [
-      ["GET", ""],
-      ["POST", "/seed"],
-      ["POST", "/clear"],
-      ["POST", "/message"],
-      ["POST", "/deposit"],
-      ["POST", "/job"],
-      ["DELETE", ""],
+      ["GET", "/api/operator/demo"],
+      ["HEAD", "/api/operator/demo"],
+      ["OPTIONS", "/api/operator/demo"],
+      ["POST", "/api/operator/demo/seed"],
+      ["POST", "/api/operator/demo/clear"],
+      ["POST", "/api/operator/demo/message"],
+      ["POST", "/api/operator/demo/deposit"],
+      ["POST", "/api/operator/demo/job"],
+      ["DELETE", "/api/operator/demo"],
+      ["GET", "/api/operator/demo/"],
+      ["POST", "/api/operator/demo%2Fseed"],
+      ["POST", "/api/operator/Demo/seed"],
     ] as const) {
-      expect((await app.request(`/api/operator/demo${path}`, { method }, env)).status).toBe(404);
+      expect((await app.request(path, { method }, env)).status, path).toBe(404);
     }
     expect(operatorAccount).not.toHaveBeenCalled();
     expect(connect).not.toHaveBeenCalled();
@@ -41,7 +51,14 @@ describe("운영자 시연 기능 접근", () => {
 import { readdirSync, readFileSync } from "node:fs";
 import { afterAll, beforeAll } from "vitest";
 import type { RequestDb } from "../src/db";
-import { DEMO_SHOP_ID } from "../src/demo-config";
+import {
+  DEMO_BOT_ID,
+  DEMO_CHANNEL_ID,
+  DEMO_CONTACT_EMAIL,
+  DEMO_KAKAO_ACCOUNT_ID,
+  DEMO_OWNER_ID,
+  DEMO_SHOP_ID,
+} from "../src/demo-config";
 import worker from "../src/index";
 import { describeDb, newRequestKey, testDb } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
@@ -54,27 +71,41 @@ it("장부 이행 0057·0058 뒤의 다음 번호를 시연 이행에 사용한�
   expect(files.filter((file) => file.endsWith("_operator_demo.sql"))).toEqual(["0059_operator_demo.sql"]);
 });
 
-it.each(["seed", "clear"])("운영 설정의 %s 명령은 입력을 읽기 전에 404를 반환한다", (action) => {
-  const script = fileURLToPath(new URL("../../../tools/operator-demo.mjs", import.meta.url));
-  const result = spawnSync(process.execPath, [script, action], {
-    env: { APP_ENV: "production", ENABLE_OPERATOR_DEMO: "true" },
-    encoding: "utf8",
-    timeout: 3000,
-  });
-  expect(result.status).toBe(1);
-  expect(result.stderr).toBe("404 Not Found\n");
+it("읽기와 0059 잠금 함수가 같은 고정 합성 가게를 확인한다", () => {
+  const migration = readFileSync(new URL("../../../db/migrations/0059_operator_demo.sql", import.meta.url), "utf8");
+  const lock = migration.split("$demo_lock$")[1] ?? "";
+  for (const value of [DEMO_SHOP_ID, DEMO_OWNER_ID, DEMO_CHANNEL_ID, DEMO_BOT_ID, DEMO_CONTACT_EMAIL]) {
+    expect(lock).toContain(`'${value}'`);
+  }
+  expect(lock).toContain(`o.kakao_account_id = ${DEMO_KAKAO_ACCOUNT_ID}\n`);
 });
 
-it("운영 화면 경로도 정적 자산에 앞서 404를 반환한다", async () => {
+it.each(disabledEnvs)("%j에서는 CLI가 입력을 읽기 전에 404를 반환한다", (env) => {
+  const script = fileURLToPath(new URL("../../../tools/operator-demo.mjs", import.meta.url));
+  for (const action of ["seed", "clear"]) {
+    const result = spawnSync(process.execPath, [script, action], { env, encoding: "utf8", timeout: 3000 });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("404 Not Found\n");
+  }
+});
+
+it.each(disabledEnvs)("%j에서는 운영자 시연 화면을 정적 자산에 앞서 404로 닫는다", async (env) => {
+  const fetchAsset = vi.fn(async () => new Response("app"));
+  for (const path of ["/operator/demo", "/operator/demo/", "/operator%2Fdemo", "/operator/Demo"]) {
+    for (const method of ["GET", "HEAD", "OPTIONS"]) {
+      const response = await worker.fetch(new Request(`https://demo.example${path}`, { method }), {
+        ...env,
+        ASSETS: { fetch: fetchAsset },
+      });
+      expect(response.status, `${method} ${path}`).toBe(404);
+    }
+  }
+  expect(fetchAsset).not.toHaveBeenCalled();
+});
+
+it("스테이징 시연 화면은 정적 자산을 반환한다", async () => {
   const fetchAsset = vi.fn(async () => new Response("app"));
   const url = new Request("https://demo.example/operator/demo");
-  const disabled = await worker.fetch(url, {
-    APP_ENV: "production",
-    ENABLE_OPERATOR_DEMO: "true",
-    ASSETS: { fetch: fetchAsset },
-  });
-  expect(disabled.status).toBe(404);
-  expect(fetchAsset).not.toHaveBeenCalled();
   const enabled = await worker.fetch(url, {
     APP_ENV: "staging",
     ENABLE_OPERATOR_DEMO: "true",
@@ -100,9 +131,12 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
   let cookie: string;
   let operatorId: string;
 
-  function connect(): RequestDb {
+  function connect(withLockTimeout = false): RequestDb {
     const db = isolated.connect();
-    const ready = db.query(`SET ROLE "${role}"`);
+    const ready = (async () => {
+      await db.query(`SET ROLE "${role}"`);
+      if (withLockTimeout) await db.query("SET lock_timeout TO '500ms'");
+    })();
     return {
       query: async (sql, params) => {
         await ready;
@@ -119,7 +153,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       },
     };
   }
-  const app = createApp({ connect, services: { now: () => now, fieldCrypto } });
+  const app = createApp({ connect: () => connect(), services: { now: () => now, fieldCrypto } });
   const origin = "https://demo.example";
   function post(action: string, body: object = {}, key = newRequestKey(), requestOrigin = origin) {
     return app.request(
@@ -180,7 +214,38 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     const me = await app.request(`${origin}/api/operator/me`, { headers: { cookie } }, env);
     expect(me.status).toBe(200);
     expect(await me.json()).toEqual({ operatorId, displayName: "합성 운영자" });
+    expect(me.headers.get("Siljang-Operator-Demo")).toBe("true");
+    for (const disabledEnv of disabledEnvs) {
+      const response = await app.request(
+        `${origin}/api/operator/me`,
+        { headers: { cookie } },
+        {
+          ...testEnv(),
+          APP_ENV: undefined,
+          ...disabledEnv,
+        },
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.has("Siljang-Operator-Demo")).toBe(false);
+    }
     expect((await app.request(`${origin}/api/operator/demo`, { headers: { cookie } }, env)).status).toBe(200);
+  });
+
+  it("시연 상태 조회는 명령의 advisory lock을 기다리지 않는다", async () => {
+    const locked = isolated.connect();
+    try {
+      await locked.query("BEGIN");
+      await locked.query("SELECT pg_advisory_xact_lock(hashtextextended('siljang:operator-demo:v1', 0))");
+      const probe = createApp({
+        connect: () => connect(true),
+        services: { now: () => now },
+      });
+      const response = await probe.request(`${origin}/api/operator/demo`, { headers: { cookie } }, env);
+      expect(await ok(response)).toMatchObject({ seeded: false, orders: [], deposits: [] });
+    } finally {
+      await locked.query("ROLLBACK");
+      await locked.close();
+    }
   });
 
   it("빈 상태의 삭제 명령은 가게와 사장님을 생성하지 않는다", async () => {
@@ -215,6 +280,109 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     }
   });
 
+  it.each([
+    { table: "refunds", detail: "환불 기록" },
+    { table: "ledger_writes", detail: "장부 쓰기 기록" },
+    { table: "ledger_rows", detail: undefined },
+    { table: "kept_records", detail: undefined },
+  ])("$table 기록이 있으면 삭제를 중단하고 시연 자료를 보존한다", async ({ table, detail }) => {
+    const seeded = await ok(await post("seed"));
+    await ok(await post("deposit", { paymentRequestId: seeded.orders[0]?.paymentRequestId, amount: 34000 }));
+    await ok(await post("job", { job: "day_before_notice" }));
+    const order = (
+      await isolated.db.query<{ id: string }>("SELECT id FROM orders WHERE shop_id=$1 AND order_no='DEMO0002'", [
+        DEMO_SHOP_ID,
+      ])
+    ).rows[0]?.id;
+    expect(order).toBeDefined();
+    const getState = async () => ok(await app.request(`${origin}/api/operator/demo`, { headers: { cookie } }, env));
+    try {
+      if (table === "refunds") {
+        await isolated.db.query(
+          `INSERT INTO refunds (shop_id, order_id, cause, cancelled_order_id, event_key, decision, amount,
+             calculated_amount, calc_basis)
+           VALUES ($1,$2,'customer_cancel',$2,'refund:'||$2::uuid::text||':customer_cancel','none',0,0,'{}')`,
+          [DEMO_SHOP_ID, order],
+        );
+      } else if (table === "kept_records") {
+        await isolated.db.query(
+          `INSERT INTO kept_records (shop_id, order_id, finished_at, contract_keep_until)
+           VALUES ($1,$2,$3,$3::timestamptz+interval '5 years')`,
+          [DEMO_SHOP_ID, order, now],
+        );
+      } else {
+        const ledgerRow = (
+          await isolated.db.query<{ id: string }>(
+            "INSERT INTO ledger_rows (shop_id, order_id) VALUES ($1,$2) RETURNING id",
+            [DEMO_SHOP_ID, order],
+          )
+        ).rows[0]?.id;
+        if (table === "ledger_writes") {
+          await isolated.db.query(
+            `INSERT INTO ledger_writes (shop_id, ledger_row_id, event_key, event_kind)
+             VALUES ($1,$2,'ledger:synthetic-confirmation:confirmed','confirmed')`,
+            [DEMO_SHOP_ID, ledgerRow],
+          );
+        }
+      }
+      const before = await getState();
+      const key = newRequestKey();
+      const response = await post("clear", {}, key);
+      expect(response.status).toBe(409);
+      const problem = (await response.json()) as { code: string; title: string; detail?: string };
+      expect(problem.code).toBe("demo_reset_blocked");
+      expect(problem.title).toBe("시연 가게에 지우기 범위 밖 기록(장부·보관 기록 등)이 있어 초기화하지 않았어요");
+      expect(problem.detail).toBe(detail);
+      const replay = await post("clear", {}, key);
+      expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
+      expect(replay.status).toBe(409);
+      const replayedProblem = (await replay.json()) as typeof problem;
+      expect(replayedProblem).toMatchObject({ code: problem.code, title: problem.title });
+      expect(replayedProblem.detail).toBe(detail);
+      expect(await getState()).toEqual(before);
+      expect((await isolated.db.query(`SELECT id FROM ${table} WHERE shop_id=$1`, [DEMO_SHOP_ID])).rowCount).toBe(1);
+    } finally {
+      for (const name of ["ledger_writes", "ledger_rows", "refunds", "kept_records"]) {
+        await isolated.db.query(`DELETE FROM ${name} WHERE shop_id=$1`, [DEMO_SHOP_ID]);
+      }
+      expect((await ok(await post("clear"))).seeded).toBe(false);
+    }
+  });
+
+  it("초기화 중 예상 밖 데이터베이스 오류는 내부 정보 없는 500을 반환한다", async () => {
+    await ok(await post("seed"));
+    // 별도 연결에서 일정 시간만 잠가 0059에서 FK 위반과 다른 오류가 나도록 한다.
+    const locked = isolated.connect();
+    try {
+      await locked.query("BEGIN");
+      await locked.query("LOCK TABLE public.operator_demo_deposits IN SHARE MODE");
+      const probe = createApp({
+        connect: () => connect(true),
+        services: { now: () => now },
+      });
+      const request = new Request(`${origin}/api/operator/demo/clear`, {
+        method: "POST",
+        body: "{}",
+        headers: {
+          cookie,
+          origin,
+          "content-type": "application/json",
+          "Idempotency-Key": newRequestKey(),
+          "cf-connecting-ip": "192.0.2.15",
+        },
+      });
+      const response = await probe.fetch(request, env);
+      expect(response.status).toBe(500);
+      const problem = await response.json();
+      expect(problem).toMatchObject({ code: "internal" });
+      expect(problem).not.toHaveProperty("detail");
+    } finally {
+      await locked.query("ROLLBACK");
+      await locked.close();
+      expect((await ok(await post("clear"))).seeded).toBe(false);
+    }
+  });
+
   it("시연 기록의 생성·재생·수신·대조·예약 작업과 삭제를 다른 가게 밖에서 실행한다", async () => {
     const realShop = await createShop(isolated.db, "[시연] 이름만 비슷한 일반 가게");
     await isolated.db.query(
@@ -223,6 +391,14 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       [realShop.paymentRequestId, now],
     );
     const before = await snapshotShop(isolated.db, realShop);
+    const countDemoLogs = async () =>
+      (
+        await isolated.db.query(
+          "SELECT action FROM access_logs WHERE shop_id=$1 AND operator_id=$2 AND api_id='API-085'",
+          [DEMO_SHOP_ID, operatorId],
+        )
+      ).rowCount;
+    const logsBefore = await countDemoLogs();
     const link = await app.request(`${origin}/api/operator/demo`, { headers: { cookie } }, env);
     expect(await ok(link)).toMatchObject({ seeded: false, orders: [], deposits: [] });
     expect((await post("seed", {}, newRequestKey(), "https://elsewhere.example")).status).toBe(401);
@@ -286,6 +462,9 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect((await ok(await post("job", { job: "payment_due" }))).result).toEqual({ job: "payment_due", changed: 0 });
       expect((await ok(await post("job", { job: "day_before_notice" }))).result).toMatchObject({ changed: 1 });
       expect((await ok(await post("job", { job: "day_before_notice" }))).result).toMatchObject({ changed: 0 });
+      for (const table of ["ledger_rows", "ledger_writes", "refunds", "kept_records"]) {
+        expect((await isolated.db.query(`SELECT id FROM ${table} WHERE shop_id=$1`, [DEMO_SHOP_ID])).rowCount).toBe(0);
+      }
       expect((await ok(await post("clear"))).seeded).toBe(false);
       expect((await ok(await post("clear"))).deposits).toEqual([]);
       const queue = await app.request(`${origin}/api/operator/shops?status=pending`, { headers: { cookie } }, env);
@@ -294,14 +473,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(queueText).toContain(realShop.shopId);
       expect(queueText).not.toContain(DEMO_SHOP_ID);
       expect(await snapshotShop(isolated.db, realShop)).toEqual(before);
-      expect(
-        (
-          await isolated.db.query(
-            "SELECT action FROM access_logs WHERE shop_id=$1 AND operator_id=$2 AND api_id='API-085'",
-            [DEMO_SHOP_ID, operatorId],
-          )
-        ).rowCount,
-      ).toBe(11);
+      expect(await countDemoLogs()).toBe(logsBefore + 11);
       expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();

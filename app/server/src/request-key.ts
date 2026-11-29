@@ -20,6 +20,7 @@
 import type { Context } from "hono";
 import type { HonoEnv } from "./app";
 import type { Queryable, RequestDb } from "./db";
+import { demoResetBlockDetail, demoResetBlockReason } from "./demo-config";
 import { ApiError, ERRORS, type ErrorCode, fieldError, problemResponse } from "./problem";
 import type { Secret } from "./settings";
 
@@ -230,7 +231,10 @@ function isErrorCode(code: string): code is ErrorCode {
 function replayedResponse(c: Context<HonoEnv>, stored: StoredResult, body: unknown): Response {
   if (stored.status >= 400) {
     if (!isErrorCode(stored.code)) throw new TypeError("stored error code is not in the contract");
-    return problemResponse(stored.code, c.get("traceId"), pathOf(c), {}, { [REPLAYED_HEADER]: "true" });
+    const detail = stored.code === "demo_reset_blocked" ? demoResetBlockDetail(stored.ref.demoResetBlock) : undefined;
+    return problemResponse(stored.code, c.get("traceId"), pathOf(c), detail === undefined ? {} : { detail }, {
+      [REPLAYED_HEADER]: "true",
+    });
   }
   const headers = { [REPLAYED_HEADER]: "true", "cache-control": "no-store" };
   if (stored.status === 204 || body === undefined) return c.body(null, stored.status as 204, headers);
@@ -282,9 +286,14 @@ export async function runCommand(c: Context<HonoEnv>, spec: CommandSpec): Promis
   } catch (err) {
     if (err instanceof LostClaimError) throw new ApiError("request_in_progress");
     if (err instanceof ApiError && isStoredError(err.code)) {
-      // 명령은 아무것도 남기지 않았다(되돌림). 그 결과(상태 코드·오류 코드)만 처음 결과로 남긴다.
+      // 롤백한 명령은 상태와 오류 코드만 남긴다. 시연 초기화는 허용 목록에 있는 사유 코드만 추가로 보존한다.
+      const demoResetBlock = err.code === "demo_reset_blocked" ? demoResetBlockReason(err.extras.detail) : undefined;
       try {
-        await completeRequestKey(db, id, token, { status: ERRORS[err.code].status, code: err.code, ref: {} });
+        await completeRequestKey(db, id, token, {
+          status: ERRORS[err.code].status,
+          code: err.code,
+          ref: demoResetBlock === undefined ? {} : { demoResetBlock },
+        });
       } catch (e) {
         if (e instanceof LostClaimError) throw new ApiError("request_in_progress");
         throw e;

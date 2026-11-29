@@ -11,7 +11,7 @@ info:
     수제케이크 주문제작 AI 상담·예약(Siljang)의 API 계약. 05단계 테이블(db/schema.sql)과 04단계 기능 명세(SPEC-001~079)에서 만들었다.
     이 파일은 research/cake-api-2026-11/build_api.py가 만든다. 손으로 고치지 않는다.
 
-    **API와 응답의 ID.** API마다 `x-corthex.id`(API-001~084)와 `x-corthex.spec`(SPEC ID). 응답 하나는 `API-001#401`처럼 쓴다.
+    **API와 응답의 ID.** 제품 API마다 `x-corthex.id`(API-001~084)와 `x-corthex.spec`(SPEC ID). 응답 하나는 `API-001#401`처럼 쓴다. 스테이징 전용 API는 `components.x-corthex.stagingPaths`에 둔다.
     `x-corthex.omit`은 응답 목록(2xx·422·401·403·404·409·default) 가운데 그 API가 반환하지 않는 것과 사유, `x-corthex.kinds`는 케이스 유형마다 그 경우를 보여 주는 응답·예시다.
 
     **오류 형식.** 모든 오류는 RFC 9457 Problem Details(`application/problem+json`)에 `code`와 `traceId`를 더한 형식. 코드는 `components.x-corthex.errors`에만 있다.
@@ -686,6 +686,13 @@ paths:
       responses:
         "200":
           description: '성공. 예시: operator'
+          headers:
+            Siljang-Operator-Demo:
+              description: 시연 기능을 켠 스테이징에서만 반환. 로그인한 운영자의 메뉴 표시 기준.
+              schema:
+                type: string
+                enum:
+                - "true"
           content:
             application/json:
               schema:
@@ -24919,6 +24926,7 @@ components:
           - not_set
           - method_not_allowed
           - version_conflict
+          - demo_reset_blocked
           - invalid_state
           - already_decided
           - order_cancelled
@@ -33749,6 +33757,100 @@ components:
               description: 그 페이지의 메시지(API-075의 기본 페이지와 같은 20개까지)
           additionalProperties: false
       additionalProperties: false
+    OperatorDemoState:
+      type: object
+      required:
+      - seeded
+      - shopId
+      - orders
+      - deposits
+      properties:
+        seeded:
+          type: boolean
+        shopId:
+          type:
+          - string
+          - "null"
+          format: uuid
+        orders:
+          type: array
+          items:
+            type: object
+            required:
+            - orderNo
+            - status
+            - pickupDay
+            - paymentRequestId
+            - paymentStatus
+            - amount
+            - hasPickupNotice
+            properties:
+              orderNo:
+                type: string
+                minLength: 6
+                maxLength: 8
+                pattern: ^[0-9A-Z]{6,8}$
+                description: 주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)
+              status:
+                type: string
+                enum:
+                - requested
+                - awaiting_payment
+                - payment_overdue
+                - confirmed
+                - received
+                - no_pickup
+                - rejected
+                - cancelled
+              pickupDay:
+                type: string
+                format: date
+              paymentRequestId:
+                type: string
+                format: uuid
+              paymentStatus:
+                type: string
+                minLength: 1
+                maxLength: 30
+              amount:
+                type: integer
+                minimum: 0
+                maximum: 100000000
+              hasPickupNotice:
+                type: boolean
+            additionalProperties: false
+          minItems: 0
+          maxItems: 50
+        deposits:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - orderNo
+            - amount
+            - receivedAt
+            properties:
+              id:
+                type: string
+                format: uuid
+              orderNo:
+                type: string
+                minLength: 6
+                maxLength: 8
+                pattern: ^[0-9A-Z]{6,8}$
+                description: 주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)
+              amount:
+                type: integer
+                minimum: 1
+                maximum: 100000000
+              receivedAt:
+                type: string
+                format: date-time
+            additionalProperties: false
+          minItems: 0
+          maxItems: 20
+      additionalProperties: false
   parameters:
     Cursor:
       name: cursor
@@ -33814,6 +33916,114 @@ components:
       name: Siljang-Skill-Key
       description: 가게 연결마다 다른 스킬 키. 오픈빌더 스킬 설정의 헤더 값. 지금 버전과, 바꾼 뒤 24시간 동안의 앞 버전을 받음(DEC-08, REQ-237)
   x-corthex:
+    stagingPaths:
+      /operator/demo:
+        get:
+          operationId: getOperatorDemo
+          summary: 운영자 시연 준비 상태 조회
+          description: |-
+            시연 기능을 켠 스테이징의 합성 가게 준비 상태와 주문·입금을 읽는다. 그 외 환경에서는 404다. 같은 시연 경로의 생성·삭제·메시지·입금·예약 작업 명령과 초기화 차단 응답은 연결된 내부 계약에 적는다.
+
+            SPEC: SPEC-071
+          tags:
+          - 운영자
+          security:
+          - operatorSession: []
+          servers:
+          - url: https://staging.siljang.example/api
+            description: 스테이징 예시 주소
+          externalDocs:
+            description: 시연 명령 계약
+            url: ../docs/06-api/operator-demo.md
+          responses:
+            "200":
+              description: '성공. 예시: empty'
+              content:
+                application/json:
+                  schema:
+                    $ref: '#/components/schemas/OperatorDemoState'
+                  examples:
+                    empty:
+                      summary: 빈 목록
+                      value:
+                        seeded: false
+                        shopId: null
+                        orders: []
+                        deposits: []
+            "401":
+              description: |-
+                로그인이나 스킬 키가 없거나 맞지 않음
+
+                - `unauthenticated`: 로그인(세션 쿠키)이 없거나 만료됨
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    unauthenticated:
+                      value:
+                        type: /problems/unauthenticated
+                        title: 다시 로그인해 주세요
+                        status: 401
+                        detail: 로그인(세션 쿠키)이 없거나 만료됨
+                        instance: /operator/demo
+                        code: unauthenticated
+                        traceId: 0def9bed8f46ddebe4c5fb2749ef8aec
+            "404":
+              description: |-
+                찾을 수 없음(DEC-02)
+
+                - `not_found`: 경로의 기록이 없거나, 다른 가게 것이거나, ID 형식이 틀림. 셋을 구분하지 않음
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    not_found:
+                      value:
+                        type: /problems/not_found
+                        title: 찾을 수 없어요
+                        status: 404
+                        detail: 경로의 기록이 없거나, 다른 가게 것이거나, ID 형식이 틀림
+                        instance: /operator/demo
+                        code: not_found
+                        traceId: f313eb2226b4b593c63860de440d48fe
+            default:
+              description: 예상하지 못한 서버 오류(500). 내용은 로그에만
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    internal:
+                      value:
+                        type: /problems/internal
+                        title: 문제가 생겼어요. 다시 시도해 주세요
+                        status: 500
+                        detail: 예상하지 못한 서버 오류
+                        instance: /operator/demo
+                        code: internal
+                        traceId: db8f8f708dca281da4975d8912bba3ff
+          x-corthex:
+            id: API-085
+            spec:
+            - SPEC-071
+            omit:
+              "403": 운영자 계정은 모두 같은 권한(첫 버전)
+              "409": 읽기만 함
+              "422": 받는 입력이 없음
+            kinds:
+              접근:
+              - security
+              - 401:unauthenticated
+              대상:
+              - 404:not_found
+              노출:
+              - closed
+              빈·끊김:
+              - example:empty
+              화면:
+              - screen
     errors:
       validation_failed:
         status: 422
@@ -34194,6 +34404,14 @@ components:
         - API-061
         - API-063
         - API-065
+      demo_reset_blocked:
+        status: 409
+        meaning: 시연 가게에 삭제 범위 밖 기록이 있어 명령을 중단함
+        message: 시연 가게에 지우기 범위 밖 기록(장부·보관 기록 등)이 있어 초기화하지 않았어요
+        client: 시연 화면에 중단 사유를 표시함
+        spec: SPEC-071
+        scope: 운영자 시연 자료 초기화(API-085)
+        operations: []
       invalid_state:
         status: 409
         meaning: 지금 상태에서는 할 수 없는 명령(상태 머신 1-1~1-8이 허용하지 않음)
