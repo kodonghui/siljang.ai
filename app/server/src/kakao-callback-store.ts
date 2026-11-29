@@ -4,6 +4,11 @@ import { type KakaoAiDisclosure, markKakaoAiDisclosure } from "./kakao-ai-disclo
 import { type KakaoCallback, SKILL_CALLBACK_MS } from "./kakao-callback";
 import { decodeKakaoCallbackContext, encodeKakaoCallbackContext } from "./kakao-callback-context";
 import {
+  consultationReplyTrace,
+  type DeliveredConsultationText,
+  settleClosedDayReply,
+} from "./kakao-consultation-trace";
+import {
   type DeferredKakaoCallbackClaim,
   type DeferredKakaoMessage,
   markDeferredKakaoMessages,
@@ -214,7 +219,7 @@ export async function prepareKakaoCallbackHandoff(
     if (discardReplyId !== undefined)
       await tx.run(
         `UPDATE messages SET delivery='failed' WHERE shop_id=$1 AND id=$2 AND consultation_id=$3
-         AND trace_id=$4 AND direction='outbound' AND (author='ai' OR (author='system' AND kind='card')) AND delivery='deferred' AND sent_at IS NULL`,
+         AND ${consultationReplyTrace("$4")} AND direction='outbound' AND (author='ai' OR (author='system' AND kind IN ('card','text'))) AND delivery='deferred' AND sent_at IS NULL`,
         [discardReplyId, claim.consultation_id, messageId],
       );
     await tx.run(
@@ -250,6 +255,7 @@ export async function finishKakaoCallback(
   } = {},
 ): Promise<void> {
   await db.transaction(async (tx) => {
+    await tx.run("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE", [claim.customer_id]);
     const owned = await tx.run(
       `UPDATE messages SET kakao_callback_enc = NULL, kakao_callback_deadline_at = NULL, kakao_callback_claim_until = NULL,
         kind=CASE WHEN trace_id=$5 THEN 'photo' WHEN trace_id=$6 THEN 'card' ELSE kind END
@@ -274,13 +280,16 @@ export async function finishKakaoCallback(
     if (delivery.callbackClaim !== undefined)
       await releaseDeferredKakaoClaim(tx, claim.customer_id, delivery.callbackClaim);
     if (preparedReplyId !== undefined) {
-      if (sentAt !== null && delivery.replyIncluded !== false)
-        await tx.run(
+      if (sentAt !== null && delivery.replyIncluded !== false) {
+        const marked = await tx.run<DeliveredConsultationText>(
           `UPDATE messages SET delivery = 'callback', sent_at = $4
             WHERE shop_id = $1 AND id = $2 AND consultation_id = $3
-              AND direction = 'outbound' AND (author = 'ai' OR (author='system' AND kind IN ('card','photo'))) AND delivery = 'deferred' AND sent_at IS NULL`,
+              AND direction = 'outbound' AND (author = 'ai' OR (author='system' AND kind IN ('card','photo','text'))) AND delivery = 'deferred' AND sent_at IS NULL
+            RETURNING id,consultation_id,trace_id`,
           [preparedReplyId, claim.consultation_id, sentAt],
         );
+        if (marked.rows[0] !== undefined) await settleClosedDayReply(tx, marked.rows[0], sentAt);
+      }
       return;
     }
     const replySentAt = delivery.replyIncluded === false ? null : sentAt;
@@ -332,8 +341,8 @@ export async function deferExpiredKakaoCallback(
     )
       return "discarded";
     const prepared = await tx.run(
-      `SELECT id FROM messages WHERE shop_id = $1 AND consultation_id = $2 AND trace_id = $3
-        AND direction = 'outbound' AND (author = 'ai' OR (author='system' AND kind IN ('card','photo'))) AND body_masked IS NOT NULL
+      `SELECT id FROM messages WHERE shop_id = $1 AND consultation_id = $2 AND ${consultationReplyTrace("$3")}
+        AND direction = 'outbound' AND (author = 'ai' OR (author='system' AND kind IN ('card','photo','text'))) AND body_masked IS NOT NULL
         AND delivery IN ('deferred', 'callback', 'delivered_later') LIMIT 1`,
       [row.consultation_id, messageId],
     );

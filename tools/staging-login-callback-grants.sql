@@ -62,6 +62,13 @@ GRANT SELECT (id, shop_id, consultation_id, status, revision, lettering, design_
   INSERT (shop_id, consultation_id, lettering, design_notes, colors, excluded_ingredients, courier_pickup, created_at, updated_at),
   UPDATE (lettering, design_notes, colors, excluded_ingredients, courier_pickup, revision, updated_at)
   ON order_drafts TO :"runtime_role";
+-- TASK-069·071: 상담 초안의 픽업·옵션·서버 계산 주문 종류 및 읽기 도구 기록.
+GRANT UPDATE (price_list_id, pickup_day, pickup_time, size_option_id, flavor_option_id, design_option_id, design_id, order_kind)
+  ON order_drafts TO :"runtime_role";
+-- 가격표가 바뀌거나 손님이 옵션을 바꾸면 같은 가게/초안의 옵션 연결을 교체한다.
+GRANT INSERT (shop_id, draft_id, price_list_id, option_id), DELETE ON order_draft_extras TO :"runtime_role";
+GRANT INSERT (shop_id, ai_call_id, consultation_id, tool_name, target_id, args_masked, result, called_at)
+  ON ai_tool_calls TO :"runtime_role";
 -- TASK-086: 같은 손님/상담의 준비된 주문 카드만 서버에서 표시한다. AI 문맥에는 이 값을 넣지 않는다.
 -- 견적의 UPDATE와 초안의 개인정보 UPDATE 권한은 열지 않는다.
 GRANT SELECT (price_list_id, pickup_day, pickup_time, customer_name, customer_phone,

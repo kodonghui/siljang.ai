@@ -240,6 +240,9 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
     return { job, consultationId: inbound?.consultation_id };
   }
 
+  const LETTERING_REPLY =
+    "문구를 확인했어요.\n픽업 날짜, 픽업 시간, 크기, 맛, 빼야 할 재료(없으면 없음)을 알려 주세요.";
+
   function failNextWrite(pattern: RegExp, boundValue?: string): DbConnector {
     let failed = false;
     return (dsn) => {
@@ -305,7 +308,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
     await expect(
       consumeKakaoCallback(job, env, {
         ...options,
-        connect: failNextWrite(/INSERT INTO messages/, "문구를 확인했어요."),
+        connect: failNextWrite(/INSERT INTO messages/, LETTERING_REPLY),
       }),
     ).rejects.toThrow("합성 결과 저장 중단");
     expect(post).not.toHaveBeenCalled();
@@ -391,7 +394,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
           [shop.shopId, consultationId],
         )
       ).rows,
-    ).toEqual([{ author: "ai", body_masked: "문구를 확인했어요.", delivery: "deferred" }]);
+    ).toEqual([{ author: "ai", body_masked: LETTERING_REPLY, delivery: "deferred" }]);
     expect(
       (await db.query("SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2", [shop.shopId, consultationId]))
         .rowCount,
@@ -522,7 +525,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
     expect(vendor).toHaveBeenCalledTimes(1);
     expect(callback).toHaveBeenCalledTimes(1);
     const body = JSON.parse(String(callback.mock.calls[0]?.[1]?.body));
-    expect(body.template.outputs).toEqual([{ simpleText: { text: output.reply } }]);
+    expect(body.template.outputs).toEqual([{ simpleText: { text: LETTERING_REPLY } }]);
     const calls = await db.query<{ n: number }>(
       "SELECT count(*)::integer n FROM ai_calls WHERE shop_id=$1 AND consultation_id=$2 AND result='success'",
       [shop.shopId, inbound?.consultation_id],

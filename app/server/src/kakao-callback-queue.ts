@@ -294,7 +294,7 @@ export async function consumeKakaoCallback(
     if (replyIncluded) {
       const combined = mergeKakaoAmountConfirmations(
         previousTexts,
-        preparedReply?.contents ?? [preparedReply?.card ?? text],
+        preparedReply?.contents ?? [preparedReply?.card ?? preparedReply?.dayNotice ?? text],
       );
       const added = combined.length - previousTexts.length;
       replyIncluded = (!previousBatch.currentBlocked || added === 0) && prefix.length + combined.length <= 3;
@@ -325,6 +325,13 @@ export async function consumeKakaoCallback(
       replyIncluded,
       callbackClaim,
     });
+    if (
+      deliveredAt !== null &&
+      replyIncluded &&
+      preparedReply?.outcome !== undefined &&
+      preparedReply.card === undefined
+    )
+      log("info", { event: "kakao_callback_result", code: preparedReply.outcome }, options.logSink);
     return "done";
   } catch (error) {
     if (owned !== null) await releaseKakaoCallback(db, job.messageId, owned).catch(() => {});

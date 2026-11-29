@@ -48,6 +48,11 @@ export interface KakaoConsentWithdrawalContent {
   readonly view: KakaoConsentWithdrawalView;
   readonly part?: number;
 }
+export interface KakaoPickupDayContent {
+  readonly kind: "pickup_day_notice";
+  readonly text: string;
+  readonly suggestedDays: readonly string[];
+}
 export type KakaoMessageContent =
   | string
   | ConfirmCardView
@@ -56,7 +61,8 @@ export type KakaoMessageContent =
   | KakaoCustomerNoticeContent
   | KakaoChangeRequestContent
   | KakaoConsentWithdrawalContent
-  | KakaoIssueReportContent;
+  | KakaoIssueReportContent
+  | KakaoPickupDayContent;
 type MyOrderButton = Extract<KakaoMyOrderOutput, { readonly textCard: unknown }>["textCard"]["buttons"][number];
 export type KakaoMessageOutput =
   | { readonly simpleText: { readonly text: string } }
@@ -74,6 +80,21 @@ export interface KakaoQuickReply {
   readonly action: "message";
   readonly messageText: string;
 }
+export function kakaoDateReplies(days: readonly string[]) {
+  if (days.length > 3 || new Set(days).size !== days.length) throw new RangeError("invalid suggested days");
+  return days.map((day) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new RangeError("invalid suggested day");
+    const date = new Date(`${day}T12:00:00Z`);
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day)
+      throw new RangeError("invalid suggested day");
+    return {
+      action: "message" as const,
+      label: `${Number(day.slice(5, 7))}월 ${Number(day.slice(8, 10))}일`,
+      messageText: day,
+    };
+  });
+}
+
 interface PresentationBody {
   readonly template: {
     readonly outputs: readonly KakaoMessageOutput[];
@@ -166,6 +187,7 @@ function expandContents(contents: readonly KakaoMessageContent[], render = prese
         throw new RangeError("invalid presentation output part");
       return [content];
     }
+    if (typeof content !== "string" && content.kind === "pickup_day_notice") return [content];
     if (typeof content !== "string" && content.amountConfirmation !== undefined)
       return expandContents([{ kind: "payment_notice", view: content.amountConfirmation }], render);
     if (typeof content === "string" || content.kind !== "order_request") return [content];
@@ -235,6 +257,10 @@ export function kakaoMessageOutputs(contents: readonly KakaoMessageContent[]): K
       if (!text(content, 1000)) throw new RangeError("invalid Kakao text");
       return { simpleText: { text: content } };
     }
+    if (content.kind === "pickup_day_notice") {
+      if (!text(content.text, 1000)) throw new RangeError("invalid Kakao pickup day text");
+      return { simpleText: { text: content.text } };
+    }
     if (isPresentation(content)) {
       const output = presentationBody(content).template.outputs[content.part ?? 0];
       if (output === undefined) throw new RangeError("missing presentation output part");
@@ -292,6 +318,9 @@ export function kakaoMessageTemplate(contents: readonly KakaoMessageContent[]): 
       ? (presentationBody(content).template.quickReplies ?? [])
       : [],
   );
-  const quickReplies = limitKakaoQuickReplies([...paymentReplies, ...orderReplies]);
+  const dayReplies = expanded.flatMap((content) =>
+    typeof content !== "string" && content.kind === "pickup_day_notice" ? kakaoDateReplies(content.suggestedDays) : [],
+  );
+  const quickReplies = limitKakaoQuickReplies([...paymentReplies, ...orderReplies, ...dayReplies]);
   return { outputs, ...(quickReplies.length ? { quickReplies } : {}) };
 }

@@ -64,9 +64,7 @@ export async function readPreparedOrderSummary(
     !row.pickup_time ||
     !row.size_name ||
     !row.flavor_name ||
-    (!row.design_name && !row.design_notes && !row.has_photos) ||
     row.lettering === null ||
-    row.colors === null ||
     !row.customer_name?.trim() ||
     !row.customer_phone ||
     !/^[0-9-]{8,14}$/.test(row.customer_phone) ||
@@ -92,10 +90,10 @@ export async function readPreparedOrderSummary(
   const lines = [
     `픽업 ${row.pickup_day} ${row.pickup_time.slice(0, 5)}${row.courier_pickup ? " · 퀵" : ""}`,
     `크기 ${row.size_name} · 맛 ${row.flavor_name}`,
-    `디자인 ${row.design_name ?? row.design_notes ?? "참고 사진"}`,
+    `디자인 ${row.design_name || row.design_notes || (row.has_photos ? "참고 사진" : "미지정")}`,
     ...(row.design_name && row.design_notes ? [`디자인 설명 ${row.design_notes}`] : []),
     `문구 ${row.lettering || "없음"}`,
-    `색 ${row.colors || "없음"}`,
+    `색 ${row.colors === null ? "미지정" : row.colors || "없음"}`,
     `주문자 ${row.customer_name} · ${row.customer_phone}`,
     row.allergy_consent === "declined" ? "알레르기 정보 동의 안 함" : `알레르기 ${row.allergy_answer}`,
     ...(row.excluded_ingredients ? [`빼야 할 재료 ${row.excluded_ingredients}`] : []),

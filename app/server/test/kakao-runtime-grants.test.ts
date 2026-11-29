@@ -288,7 +288,9 @@ describeDb("스테이징 권한 파일로 제한한 카카오 실패 처리(TASK
     }
   });
 
-  it.each([false, true])("제한 역할에서 모델/초안과 서버 검증 거절(%s)까지 실행", async (reject) => {
+  it.each(["reply", "rejected", "quote"])("제한 역할에서 모델·초안·견적을 처리한다(%s)", async (mode) => {
+    const reject = mode === "rejected";
+    const pricing = mode === "quote";
     const at = new Date("2026-11-22T08:00:00Z");
     const target = await createShop(db, "제한 역할 모델 시험");
     await issueTestBookingLink(db, target);
@@ -337,8 +339,35 @@ describeDb("스테이징 권한 파일로 제한한 카카오 실패 처리(TASK
     ]);
     const output = {
       reply: reject ? "총 50,000원이에요." : "문구를 기록했어요.",
-      draft_patch: { lettering: "제한 역할 문구" },
+      draft_patch: {
+        lettering: "제한 역할 문구",
+        ...(pricing ? { size: "1호", flavor: "생크림", extras: ["칼"], pickup_day: "2026-11-27" } : {}),
+      },
+      ...(pricing ? { quote_request: { size: "1호", flavor: "생크림" } } : {}),
     };
+    if (pricing) {
+      const draftId = newUuid();
+      const oldExtra = newUuid();
+      await db.transaction(async (tx) => {
+        await tx.query(
+          `INSERT INTO price_options(id,shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position)
+           VALUES($1,$2,$3,'extra','초','fixed',2000,true,4),($4,$2,$3,'extra','칼','fixed',1000,true,5)`,
+          [oldExtra, target.shopId, target.priceListId, newUuid()],
+        );
+        await tx.query("INSERT INTO order_drafts(id,shop_id,consultation_id,price_list_id) VALUES($1,$2,$3,$4)", [
+          draftId,
+          target.shopId,
+          consultationId,
+          target.priceListId,
+        ]);
+        await tx.query("INSERT INTO order_draft_extras(shop_id,draft_id,price_list_id,option_id) VALUES($1,$2,$3,$4)", [
+          target.shopId,
+          draftId,
+          target.priceListId,
+          oldExtra,
+        ]);
+      });
+    }
     const vendor = vi.fn<typeof fetch>(async () =>
       sseResponse(
         anthropicStream("claude-haiku-5-5", JSON.stringify(output), {
@@ -360,22 +389,43 @@ describeDb("스테이징 권한 파일로 제한한 카카오 실패 처리(TASK
       },
       { fetch: vendor, now: () => at },
     );
+    const sent = vi.fn<typeof fetch>(async () => Response.json({ status: "SUCCESS" }));
     const options = {
       now: () => new Date(at.getTime() + 5000),
-      fetch: async () => Response.json({ status: "SUCCESS" }),
+      fetch: sent,
       services: { aiModel: model },
       logSink: () => {},
     };
     expect(await consumeKakaoCallback(job, env, options)).toBe("done");
     expect(await consumeKakaoCallback(job, env, options)).toBe("done");
     expect(vendor).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveBeenCalledOnce();
     expect(
       (await db.query("SELECT result, fallback_reason FROM ai_calls WHERE consultation_id=$1", [consultationId])).rows,
     ).toEqual([{ result: "success", fallback_reason: reject ? "schema_invalid" : null }]);
     const drafts = await db.query("SELECT lettering, revision FROM order_drafts WHERE consultation_id=$1", [
       consultationId,
     ]);
-    expect(drafts.rows).toEqual(reject ? [] : [{ lettering: "제한 역할 문구", revision: 1 }]);
+    expect(drafts.rows).toEqual(reject ? [] : [{ lettering: "제한 역할 문구", revision: pricing ? 2 : 1 }]);
+    if (pricing) {
+      expect(String(sent.mock.calls[0]?.[1]?.body)).toContain("36,000원");
+      expect(
+        (
+          await db.query(
+            `SELECT q.amount,d.pickup_day::text,d.pickup_time FROM quotes q
+         JOIN order_drafts d ON d.shop_id=q.shop_id AND d.id=q.draft_id WHERE d.consultation_id=$1`,
+            [consultationId],
+          )
+        ).rows,
+      ).toEqual([{ amount: 36000, pickup_day: "2026-11-27", pickup_time: null }]);
+      expect(
+        (
+          await db.query("SELECT tool_name FROM ai_tool_calls WHERE consultation_id=$1 ORDER BY tool_name", [
+            consultationId,
+          ])
+        ).rows,
+      ).toEqual([{ tool_name: "check_day" }, { tool_name: "quote" }]);
+    }
   });
 
   it("제한 역할의 API-072도 같은 후기 세 번을 한 버전만 저장하고 본문 수정/삭제는 못 함", async () => {

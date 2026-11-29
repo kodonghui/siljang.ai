@@ -98,7 +98,7 @@ describeDb("손님 메시지 수신의 친구 여부·글 길이·상담 경계(
         errorKind: null,
         fallbackReason: null,
       });
-      return { ok: true, aiCallId, output: { reply: "합성 질문을 확인했어요." } };
+      return { ok: true, aiCallId, output: { reply: "질문을 확인했어요." } };
     });
     return { provider: "anthropic" as const, model: "claude-haiku-5-5", call };
   }
@@ -171,7 +171,7 @@ describeDb("손님 메시지 수신의 친구 여부·글 길이·상담 경계(
     const body = JSON.parse(String(callback.mock.calls[0]?.[1]?.body));
     expect(body.template.outputs.map((x: { simpleText: { text: string } }) => x.simpleText.text)).toEqual([
       text,
-      "합성 질문을 확인했어요.",
+      "질문을 확인했어요.",
     ]);
     expect((await isolated.db.query("SELECT status FROM notifications WHERE id=$1", [noticeId])).rows[0]?.status).toBe(
       "delivered_on_reply",
@@ -240,7 +240,7 @@ describeDb("손님 메시지 수신의 친구 여부·글 길이·상담 경계(
     expect(ai.call).toHaveBeenCalledOnce();
     expect(ai.call.mock.calls[0]?.[0].consultationId).not.toBe(shop.consultationId);
     expect(JSON.parse(String(callback.mock.calls[0]?.[1]?.body)).template.outputs).toEqual([
-      { simpleText: { text: "합성 질문을 확인했어요." } },
+      { simpleText: { text: "질문을 확인했어요." } },
     ]);
     expect(
       (
