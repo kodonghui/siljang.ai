@@ -12,6 +12,7 @@ import { FieldCryptoError, fieldCrypto } from "../src/field-crypto";
 import { createHandoffTask } from "../src/handoff-task";
 import { consumeKakaoCallback } from "../src/kakao-callback-queue";
 import type { KakaoCallbackJob, KakaoCallbackQueue } from "../src/kakao-callback-store";
+import * as consultationDraft from "../src/kakao-consultation-draft";
 import { kakaoMessageOutputs } from "../src/kakao-message-content";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { openMaskedValue } from "../src/masked-values";
@@ -819,6 +820,20 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const body = JSON.parse(await sentText(job, model()));
     const text = body.template.outputs[0]?.simpleText.text;
     expect(text).toBe(draft ? "사장님 확인 뒤 답드릴게요." : prefix + effect);
+  });
+
+  it("견적 옵션이 모두 제안됐어도 초안을 확보하지 못하면 크기와 맛을 다시 묻는다", async () => {
+    vi.spyOn(consultationDraft, "updateConsultationDraft").mockResolvedValueOnce({});
+    await send(newUuid(), "1호 생크림은 얼마예요?");
+    const job = required(jobs[0]);
+    const body = await sentText(
+      job,
+      consultationModel({
+        reply: "견적 요청",
+        quote_request: { size: "1호", flavor: "생크림" },
+      }),
+    );
+    expect(body).toContain("견적을 계산할 케이크 크기와 맛 정보를 알려 주세요.");
   });
 
   function paymentCardModel() {

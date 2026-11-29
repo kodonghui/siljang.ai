@@ -285,8 +285,9 @@ async function decideConsultation(
 
   const draft = saved.draft;
   const quoteFields: OrderField[] = [];
-  if (draft?.size_option_id == null && selection?.size === undefined) quoteFields.push("size");
-  if (draft?.flavor_option_id == null && selection?.flavor === undefined) quoteFields.push("flavor");
+  if (draft === undefined || (draft.size_option_id === null && selection?.size === undefined)) quoteFields.push("size");
+  if (draft === undefined || (draft.flavor_option_id === null && selection?.flavor === undefined))
+    quoteFields.push("flavor");
   if (draft === undefined || quoteFields.length > 0) {
     const fields = quoteFields.map((field) => ORDER_FIELD_LABELS[field]).join("와 ");
     return { text: `견적을 계산할 케이크 ${fields} 정보를 알려 주세요.`, askedFields: quoteFields };
