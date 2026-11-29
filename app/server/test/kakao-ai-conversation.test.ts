@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import { sealAccountNumber } from "../src/account-number";
 import { recordAiCall } from "../src/ai-calls";
 import * as conversation from "../src/ai-conversation";
+import type { AiTurnOutput } from "../src/ai-turn-output";
 import type { AiModel } from "../src/ai-model";
 import { createApp } from "../src/app";
 import { pressConfirmCard, readConfirmCardDelivery } from "../src/confirm-card-store";
@@ -150,6 +151,80 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(JSON.stringify(saved.rows)).not.toContain(name);
     expect(ai.call).toHaveBeenCalledOnce();
   });
+  function consultationModel(output: AiTurnOutput) {
+    const ai = model();
+    const invoke = required(ai.call.getMockImplementation());
+    ai.call.mockImplementation(async (input) => {
+      const result = await invoke(input);
+      return result.ok ? { ...result, output } : result;
+    });
+    return ai;
+  }
+
+  it("수신에서 날짜·시간·옵션을 초안에 저장하고 계산한 견적만 전송한다", async () => {
+    const ai = consultationModel({
+      reply: "예약 확정, 10,000원입니다.",
+      draft_patch: { pickup_day: "2026-11-30", pickup_time: "15:00", size: "1호", flavor: "생크림", lettering: "생일 축하해" },
+      quote_request: { size: "1호", flavor: "생크림" },
+    });
+    await send(newUuid(), "11/30 오후 3시, 1호 생크림, 문구는 생일 축하해. 얼마예요?");
+    const callback = await consume(required(jobs[0]), ai);
+    const body = String(required(callback.mock.calls[0])[1]?.body);
+    expect(body).toContain("35,000원");
+    expect(body).toContain("자리를 잡아 두지");
+    expect(body).not.toContain("10,000원");
+    expect(body).not.toContain("예약 확정");
+    const saved = await isolated.db.query(
+      `SELECT d.pickup_day::text,d.pickup_time::text,d.lettering,q.amount,p.version
+       FROM order_drafts d JOIN quotes q ON q.draft_id=d.id JOIN price_lists p ON p.id=q.price_list_id
+       JOIN messages m ON m.consultation_id=d.consultation_id AND m.id=$1`,
+      [required(jobs[0]).messageId],
+    );
+    expect(saved.rows).toEqual([{ pickup_day: "2026-11-30", pickup_time: "15:00:00", lettering: "생일 축하해", amount: 35000, version: 1 }]);
+  });
+
+  it("알레르기 안전 질문을 모델 글과 초안 수정 없이 사장님께 전달한다", async () => {
+    const ai = consultationModel({
+      reply: "먹어도 안전해요.",
+      handoff: { reason: "edibility" },
+      draft_patch: { excluded_ingredients: "땅콩" },
+    });
+    await send(newUuid(), "땅콩 알레르기인데 먹어도 되나요?");
+    const callback = await consume(required(jobs[0]), ai);
+    expect(String(required(callback.mock.calls[0])[1]?.body)).not.toContain("먹어도 안전");
+    expect((await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [required(jobs[0]).messageId])).rows)
+      .toEqual([{ reason: "edibility" }]);
+  });
+
+  it("주문 준비에서 빈 항목을 묻고 퀵을 저장한다", async () => {
+    const ai = consultationModel({
+      reply: "알레르기와 연락처를 알려 주세요.",
+      draft_patch: { pickup_day: "2026-11-30", size: "1호", flavor: "생크림", courier_pickup: true },
+      card: { kind: "order_request" },
+    });
+    await send(newUuid(), "11/30에 1호 생크림 주문할게요. 퀵으로 받을게요.");
+    const job = required(jobs[0]);
+    const callback = await consume(job, ai);
+    const body = String(required(callback.mock.calls[0])[1]?.body);
+    expect(body).toContain("픽업 시간");
+    expect(body).toContain("빼야 할 재료");
+    expect(body).not.toContain("연락처");
+    expect(body).not.toContain("textCard");
+    expect((await isolated.db.query("SELECT d.courier_pickup,d.pickup_time FROM order_drafts d JOIN messages m ON d.consultation_id=m.consultation_id WHERE m.id=$1", [job.messageId])).rows)
+      .toEqual([{ courier_pickup: true, pickup_time: null }]);
+  });
+
+  it("도구만 요청하는 모의 모델을 여덟 번에서 멈춘다", async () => {
+    const ai = consultationModel({ reply: "", quote_request: { pickup_day: "2026-11-30" } });
+    await send(newUuid(), "11/30에 받을 수 있나요?");
+    const job = required(jobs[0]);
+    await consume(job, ai);
+    expect(ai.call).toHaveBeenCalledTimes(8);
+    const calls = await isolated.db.query("SELECT attempt,call_kind,fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt", [job.messageId]);
+    expect(calls.rows.map((row) => row.attempt)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(calls.rows.at(-1)).toEqual({ attempt: 8, call_kind: "after_tool", fallback_reason: "call_limit" });
+  });
+
   function paymentCardModel() {
     const ai = model();
     const original = required(ai.call.getMockImplementation());
