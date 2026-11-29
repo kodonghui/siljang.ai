@@ -127,6 +127,7 @@ export async function updateConsultationDraft(
     priceId = price.id;
   }
 
+  const revisionIncrease = draft === undefined ? 0 : 1;
   if (draft === undefined) {
     await db.run("INSERT INTO order_drafts (shop_id,consultation_id,created_at,updated_at) VALUES ($1,$2,$3,$3)", [
       input.consultationId,
@@ -155,11 +156,11 @@ export async function updateConsultationDraft(
   await db.run(
     `UPDATE order_drafts SET price_list_id=$3,pickup_day=$4,pickup_time=$5,size_option_id=$6,flavor_option_id=$7,
        design_option_id=$8,design_id=$9,lettering=$10,colors=$11,design_notes=$12,excluded_ingredients=$13,
-       courier_pickup=$14,revision=revision+1,updated_at=$15 WHERE shop_id=$1 AND id=$2
+       courier_pickup=$14,revision=revision+$17::integer,updated_at=$15 WHERE shop_id=$1 AND id=$2
        AND ($16 OR (price_list_id,pickup_day,pickup_time,size_option_id,flavor_option_id,design_option_id,design_id,
        lettering,colors,design_notes,excluded_ingredients,courier_pickup) IS DISTINCT FROM
        ($3::uuid,$4::date,$5::time,$6::uuid,$7::uuid,$8::uuid,$9::uuid,$10::text,$11::text,$12::text,$13::text,$14::boolean))`,
-    [draft.id, ...values, input.now, extrasChanged],
+    [draft.id, ...values, input.now, extrasChanged, revisionIncrease],
   );
   if (extrasChanged && extras.length > 0)
     await db.run(

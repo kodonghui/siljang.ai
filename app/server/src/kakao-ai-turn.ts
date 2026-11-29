@@ -444,6 +444,11 @@ function rejectedReply(text: string): "empty_answer" | "forbidden_phrase" | "amo
     text.includes("\0")
   )
     return "amount_mismatch";
-  if (/(?:알레르기|알러지|연락처|전화번호|주문자\s*이름)/u.test(text)) return "forbidden_phrase";
+  if (
+    /(?:알레르기|알러지|연락처|전화\s*번호|휴대폰\s*번호|성함|(?:주문자\s*)?이름.{0,8}(?:알려|입력|말씀|적어))/u.test(
+      text,
+    )
+  )
+    return "forbidden_phrase";
   return null;
 }
