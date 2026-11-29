@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import type { HonoEnv } from "./app";
 import { readJsonBody } from "./body";
+import { DEMO_BOT_ID } from "./demo-config";
 import { fromBase64Url, toBase64Url, toHex } from "./encoding";
 import { ApiError, fieldError } from "./problem";
 import { MissingSettingError } from "./request-key";
@@ -59,7 +60,7 @@ function text(value: unknown, field: string, min: number, max: number): string {
   return value;
 }
 
-function parsePayload(body: unknown): KakaoSkillPayload {
+export function parseKakaoSkillPayload(body: unknown): KakaoSkillPayload {
   const root = record(body, "/");
   const request = record(root.userRequest, "/userRequest");
   const bot = record(root.bot, "/bot");
@@ -152,7 +153,8 @@ async function authorizeKakaoSkill(c: Context<HonoEnv>): Promise<AuthorizedKakao
   const signature = fromBase64Url(supplied);
   if (signature === null) throw new ApiError("skill_key_invalid");
 
-  const payload = parsePayload(await readJsonBody(c));
+  const payload = parseKakaoSkillPayload(await readJsonBody(c));
+  if (payload.botId === DEMO_BOT_ID) throw new ApiError("skill_key_invalid");
   const secret = c.get("settings").secrets.REQUEST_HASH_KEY;
   if (secret === null) throw new MissingSettingError("REQUEST_HASH_KEY is not set");
   const {

@@ -1133,6 +1133,7 @@ MAP: dict[str, list[tuple[str, str]]] = {
         ("주문을 확정한 결제를 비움", "orders.confirmed_payment_id"),
     ],
     "SPEC-071": [
+        ("들어온 입금 대조의 합성 시험 입력", "operator_demo_deposits.amount"),
         ("들어온 금액", "payment_requests.arrived_amount"),
         ("남긴 시각", "payment_requests.arrived_at"),
         ("닫힌 결제 안내", "payment_requests.close_reason"),

@@ -51,7 +51,9 @@ function mount(search = "") {
 function transport(list: (path: URL, init: RequestInit) => Response | Promise<Response>) {
   const fetch = vi.fn((url: string, init: RequestInit) => {
     const path = new URL(url, "https://example.org");
-    return path.pathname === "/api/operator/me" ? Promise.resolve(json(identity)) : Promise.resolve(list(path, init));
+    if (path.pathname === "/api/operator/me") return Promise.resolve(json(identity));
+    if (path.pathname === "/api/operator/demo") return Promise.resolve(new Response(null, { status: 404 }));
+    return Promise.resolve(list(path, init));
   });
   vi.stubGlobal("fetch", fetch);
   return fetch;
@@ -160,7 +162,8 @@ it("잘못된 주소는 목록을 부르지 않고 처음부터 볼 수 있다",
   const fetch = transport(() => json({ items: [], nextCursor: null }));
   mount("?status=unknown");
   await screen.findByText("입력한 내용을 확인해 주세요");
-  expect(fetch.mock.calls.every(([url]) => url.endsWith("/me"))).toBe(true);
+  expect(fetch.mock.calls.some(([url]) => url.includes("/shops?"))).toBe(false);
+  expect(screen.queryByRole("link", { name: "데이터 만들기" })).toBeNull();
   fireEvent.click(screen.getByRole("link", { name: "처음부터 보기" }));
   await screen.findByText("확인할 가게가 없어요");
 });

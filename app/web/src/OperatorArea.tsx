@@ -2,6 +2,7 @@ import { type MouseEvent, useCallback, useEffect, useRef, useState } from "react
 import { Navigate, useLocation, useNavigate } from "react-router";
 import type { ApiFailure, ApiResult } from "./api";
 import { OperatorAlertsScreen } from "./OperatorAlertsScreen";
+import { OPERATOR_DEMO_PATH, OperatorDemoLink, OperatorDemoScreen } from "./OperatorDemoScreen";
 import { OperatorRecordsScreen } from "./OperatorRecordsScreen";
 import { OperatorShopReview } from "./OperatorShopReview";
 import { OperatorShopsList } from "./OperatorShopsList";
@@ -147,7 +148,16 @@ export function OperatorArea() {
           </StateBox>
         ) : null}
         {screen.screen === "SCR-047" ? (
-          <OperatorShopsList onNavigate={follow} onSessionExpired={sessionExpired} blocked={logout === "pending"} />
+          <>
+            <OperatorDemoLink onClick={(event) => follow(OPERATOR_DEMO_PATH, event)} />
+            <OperatorShopsList onNavigate={follow} onSessionExpired={sessionExpired} blocked={logout === "pending"} />
+          </>
+        ) : screen.screen === "operator-demo" ? (
+          <OperatorDemoScreen
+            onSessionExpired={sessionExpired}
+            blocked={logout === "pending"}
+            onBusyChange={setContentBusy}
+          />
         ) : screen.screen === "SCR-049" ? (
           <OperatorAlertsScreen onNavigate={follow} onSessionExpired={sessionExpired} blocked={logout === "pending"} />
         ) : screen.screen === "SCR-048" ? (

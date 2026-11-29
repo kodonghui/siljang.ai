@@ -5,7 +5,7 @@
 ## 1. 한눈에
 
 <!-- BEGIN generated:counts -->
-작업 186개 · 크기 합 253.5일 · 반복 10개 · 동희님 17개 · Claude 169개 · SPEC 79개 · 수락 기준 333개 · API 84개 · 화면 50개(상태 368개, 09에서 그린 161개, 그리지 않은 207개) · 테이블 62개 · 앱 규칙 40개 · 공통 규칙 10개 · 열린 질문 1개 · 미룸 16개 · 구현됨 98개 · 끝난 작업 36개.
+작업 186개 · 크기 합 253.5일 · 반복 10개 · 동희님 17개 · Claude 169개 · SPEC 79개 · 수락 기준 333개 · API 84개 · 화면 50개(상태 368개, 09에서 그린 161개, 그리지 않은 207개) · 테이블 63개 · 앱 규칙 40개 · 공통 규칙 10개 · 열린 질문 1개 · 미룸 16개 · 구현됨 98개 · 끝난 작업 36개.
 <!-- END generated:counts -->
 
 - 작업 표는 [`wbs.md`](wbs.md)입니다. 작업마다 출처(SPEC·REQ·OPEN·DEC·규칙), 닿는 것(API·테이블·화면), 앞선 작업, 맡은 이, 크기, 끝난 조건이 있고, 끝에 SPEC·API·화면·테이블·규칙에서 작업을 찾는 부록 A~E가 있습니다.
@@ -26,7 +26,7 @@
 | 02 | `docs/02-prd/requirements.md` | 요구사항 269개(제외 31개), SPEC 행에 없는 유효 요구사항 8개(REQ-139, REQ-145, REQ-147, REQ-148, REQ-149, REQ-267, REQ-268, REQ-269) |
 | 03 | `docs/03-user-flow/FL-*.md` | 플로우 14개(출처 ID) |
 | 04 | `research/cake-spec-2026-11/spec_rows.py`, `docs/04-functional-spec/spec.md` | SPEC 79개, 수락 기준 333개, 공통 규칙 10개 |
-| 05 | `db/schema.sql`, `docs/05-erd/README.md`, `research/cake-erd-2026-11/erd_map.py` | 테이블 62개, 앱 규칙 40개, SPEC마다 닿는 테이블 |
+| 05 | `db/schema.sql`, `docs/05-erd/README.md`, `research/cake-erd-2026-11/erd_map.py` | 테이블 63개, 앱 규칙 40개, SPEC마다 닿는 테이블 |
 | 06 | `api/openapi.yaml`, `research/cake-api-2026-11/api_ops.py`·`api_catalog.py` | API 84개(응답 425개), 카카오 스킬 API 넷의 결과 코드 58개, 열린 질문 1개, 결정 사항 30개 |
 | 07 | `docs/07-sitemap/sitemap.yaml` | 화면 50개와 화면마다 부르는 API |
 | 08 | `research/cake-screens-2026-11/screens_*.py`, `docs/08-screens/SCR-*.md` | 상태 368개, 응답 행 987개 |
@@ -228,6 +228,7 @@ Claude Code 채팅의 결정 카드로 9-2의 1·2를 확인 요청드렸고, �
 | 날짜 | 고친 것 | 이유와 근거 | PR |
 | --- | --- | --- | --- |
 | 2026-11-29 | 합성 데이터 넣기(TASK-185)와 운영자 데이터 만들기 화면(TASK-186)을 반복 2에 추가하고 미룬 16개 작업과 병합 PR을 표시 | [시연 범위 결정(DEC-31)](../records/decisions.md). 작업 184개 → 186개, 크기 합 248.5일 → 253.5일 | 이 변경 |
+| 2026-11-29 | TASK-186 운영 환경 수락 기준을 시연 화면·서버 경로의 404와 메뉴 링크 미표시로 명시 | 한 빌드에서 환경 설정으로 시연 기능을 제어하며 기본값은 닫힘입니다. [PR #317 재검토](https://github.com/kodonghui/siljang.ai/pull/317#issuecomment-7252779684) | PR #317 |
 | 2026-11-24 | TASK-032·063·064·067·068·158·184의 끝남을 구현 완료로 정정하고 작업별 실제 확인을 progress.md에 배정 | PR #238 결정 안내7126844232의 같은 사정 감사 요청. main237 끝남38개와 수락 기록의 미확인 실환경 항목을 대조. 코드·의존 관계는 그대로 | [PR #240](https://github.com/kodonghui/siljang.ai/pull/240) |
 | 2026-11-24 | TASK-082의 끝남을 구현 완료로 바로잡고 TASK-083·098·119에 기존 SPEC-015 #8·#2·#7의 실제 연결 시험 담당을 명시 | PR #236 늦은 검토7126848739. 실제 스테이징 새 열 권한은 미확인. 공통 함수 시험과 업무 연결을 구분하며 새 기능·의존 관계는 추가하지 않음 | [PR #240](https://github.com/kodonghui/siljang.ai/pull/240) |
 | 2026-11-24 | TASK-167에 사장님 알림을 켜기 전 대기 알림의 생성 시각·대상 상태 확인과 불필요한 합성 시험 알림의 발신 제외를 더함 | TASK-072 코드 검토7121841851. MVP 기본 중단 중 쌓인 오래된 알림을 출시 때 한꺼번에 보내지 않음. 할 일은 유지하며 자동 만료 기간을 새로 정하지 않음 | [PR #231](https://github.com/kodonghui/siljang.ai/pull/231) |

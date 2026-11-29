@@ -1,0 +1,59 @@
+.operator-demo {
+  display: grid;
+  gap: var(--space-lg);
+  max-inline-size: var(--size-content);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.operator-demo__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.operator-demo form,
+.operator-demo label {
+  display: grid;
+  gap: var(--space-sm);
+  justify-items: start;
+}
+
+.operator-demo :is(input, select) {
+  box-sizing: border-box;
+  font: inherit;
+  min-block-size: var(--size-control);
+  max-inline-size: 100%;
+  padding-inline: var(--space-sm);
+  border: var(--border-width-hairline) solid var(--color-line-control);
+  border-radius: var(--radius-md);
+  color: var(--color-ink);
+  background: var(--color-surface);
+}
+
+.operator-demo :is(summary, a) {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--size-target);
+}
+
+.operator-demo summary::before {
+  content: "▸";
+  margin-inline-end: var(--space-sm);
+}
+
+.operator-demo details[open] summary::before {
+  content: "▾";
+}
+
+.operator-demo h2 {
+  margin-block: var(--space-md) 0;
+}
+
+.operator-demo :is(p, ul) {
+  margin-block: 0;
+}
+
+.operator-demo__reply {
+  white-space: pre-line;
+}

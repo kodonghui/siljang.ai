@@ -89,7 +89,7 @@ export const SCREEN_SECTION: Readonly<Record<string, string>> = {
 
 /** 그 화면이 속한 메뉴 항목. 메뉴가 없는 화면이거나 그 메뉴의 화면이 아니면 오류(화면 작업의 잘못) */
 export function sectionOf(shell: MenuShell, screen: string): MenuItem {
-  const section = SCREEN_SECTION[screen];
+  const section = shell === "operator" && screen === "operator-demo" ? "SCR-047" : SCREEN_SECTION[screen];
   const item = MENUS[shell].find((m) => m.screen === section);
   if (item === undefined) throw new Error(`${screen}은(는) ${MENU_NAME[shell]}의 화면이 아님`);
   return item;
