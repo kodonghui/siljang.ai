@@ -96,7 +96,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
       env,
     );
   }
-  function model(reply: () => string = () => "합성 질문을 확인했어요.") {
+  function model(reply: () => string = () => "질문을 확인했어요.") {
     const call = vi.fn<AiModel["call"]>(async (input) => {
       const aiCallId = await recordAiCall(input.db, {
         consultationId: input.consultationId,
@@ -228,14 +228,14 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
     ai.call.mockImplementationOnce(async (input) => {
       const answer = await invoke(input);
       await isolated.db.query("UPDATE shops SET booking_slug=NULL,booking_issued_at=NULL WHERE id=$1", [shop.shopId]);
-      return { ...answer, output: { reply: "넘김으로 폐기할 합성 AI 답" } };
+      return { ...answer, output: { reply: "이 가게 주문 상담만 도와드려요" } };
     });
     await send(user, "넘김 전 합성 질문");
     await consume(required(jobs[0]), ai);
     expect(
       (
         await isolated.db.query(
-          "SELECT delivery,sent_at FROM messages WHERE shop_id=$1 AND body_masked='넘김으로 폐기할 합성 AI 답'",
+          "SELECT delivery,sent_at FROM messages WHERE shop_id=$1 AND body_masked='이 가게 주문 상담만 도와드려요'",
           [shop.shopId],
         )
       ).rows,
@@ -247,7 +247,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
     ]);
     now = new Date(NOW.getTime() + 4000);
     await send(user, "다음 합성 질문");
-    expect(texts(await consume(required(jobs[1]), ai))).not.toContain("넘김으로 폐기할 합성 AI 답");
+    expect(texts(await consume(required(jobs[1]), ai))).not.toContain("이 가게 주문 상담만 도와드려요");
   });
   it.each(["키 없는 합성 첫 질문", ""])("AI 설정 없는 첫 응답에는 고지와 완료 기록이 없다(%s)", async (utterance) => {
     const user = newUuid(),
@@ -411,7 +411,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
       (await isolated.db.query("SELECT booking_slug FROM shops WHERE id=$1", [shop.shopId])).rows[0],
     ).booking_slug;
     expect(texts(callback)[0]).toContain(`${ORIGIN}/s/${slug}/privacy`);
-    expect(texts(callback)[1]).toBe("합성 질문을 확인했어요.");
+    expect(texts(callback)[1]).toBe("질문을 확인했어요.");
     const row = required((await record(user))[0]);
     const latest = required(
       (
@@ -435,7 +435,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
     const first = required((await record(user))[0]);
     now = new Date(NOW.getTime() + 4000);
     await send(user, "합성 이어지는 질문");
-    expect(texts(await consume(required(jobs[1]), ai))).toEqual(["합성 질문을 확인했어요."]);
+    expect(texts(await consume(required(jobs[1]), ai))).toEqual(["질문을 확인했어요."]);
     expect((await record(user))[0]).toEqual(first);
     await isolated.db.query("UPDATE consultations SET status='ended',ended_at=$2 WHERE id=$1", [first.id, now]);
     now = new Date(NOW.getTime() + 8000);
@@ -455,7 +455,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
     await send(user, "다음 합성 질문");
     const recovered = texts(await consume(required(jobs[1]), ai));
     expect(recovered[0]).toContain("AI가 상담합니다");
-    expect(recovered.slice(1)).toContain("합성 질문을 확인했어요.");
+    expect(recovered.slice(1)).toContain("질문을 확인했어요.");
     expect((await record(user))[0]?.ai_disclosed_at).not.toBeNull();
   });
 
@@ -544,9 +544,25 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
         (await isolated.db.query<{ body: string }>("SELECT body FROM notifications WHERE id=$1", [notice.id])).rows[0],
       ).body;
       const confirmedText = `${body}\n주문 내용\n크기 1호\n맛 생크림`;
-      const replies = ["합성 첫 답이에요.", "합성 둘째 답이에요.", "합성 셋째 답이에요.", "합성 넷째 답이에요."];
+      const replies = [
+        "질문을 확인했어요.",
+        "이 가게 주문 상담만 도와드려요",
+        "문구를 확인했어요.",
+        "주문서 초안 내용을 확인했어요.",
+      ];
+      const outputs = [
+        { reply: "합성 첫 답이에요." },
+        { reply: "이 가게 주문 상담만 도와드려요" },
+        { reply: "합성 셋째 답이에요.", draft_patch: { lettering: "축하해요" } },
+        { reply: "합성 넷째 답이에요.", draft_patch: { colors: "흰색" } },
+      ];
       let answered = 0;
-      const ai = model(() => required(replies[answered++]));
+      const ai = model();
+      const invoke = required(ai.call.getMockImplementation());
+      ai.call.mockImplementation(async (input) => {
+        const result = await invoke(input);
+        return result.ok ? { ...result, output: required(outputs[answered++]) } : result;
+      });
       const pending = async () =>
         required(
           (
@@ -623,12 +639,12 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
     now = new Date(now.getTime() + 4000);
     await send(user, "문의 끊김 뒤 다시 온 합성 질문");
     const callback = await consume(required(jobs[1]), ai);
-    expect(texts(callback)).toEqual(["합성 이전 닫힘 안내", "합성 질문을 확인했어요."]);
+    expect(texts(callback)).toEqual(["합성 이전 닫힘 안내", "질문을 확인했어요."]);
     expect((await record(user))[0]).toEqual(first);
     expect(ai.call).toHaveBeenCalledTimes(2);
     now = new Date(now.getTime() + 4000);
     await send(user, "합성 재개 뒤 다음 질문");
-    expect(texts(await consume(required(jobs[2]), ai))).toEqual(["합성 질문을 확인했어요."]);
+    expect(texts(await consume(required(jobs[2]), ai))).toEqual(["질문을 확인했어요."]);
     expect(ai.call).toHaveBeenCalledTimes(3);
   });
   it("고지 실패로 남은 AI 답은 고지 없는 즉시 안내에서 전하지 않는다", async () => {
@@ -656,7 +672,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
       env,
     );
     expect(response.status).toBe(200);
-    expect(await response.text()).not.toContain("합성 질문을 확인했어요.");
+    expect(await response.text()).not.toContain("질문을 확인했어요.");
     expect((await record(user))[0]).toMatchObject({ ai_disclosed_at: null, ai_disclosed_policy_version: null });
   });
   it("고지와 이전 안내 두 개가 출력 한도를 채우면 AI 답은 다음 대화에 남긴다", async () => {
@@ -692,7 +708,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
     now = new Date(NOW.getTime() + 4000);
     await send(user, "미전달 AI 답을 받을 합성 질문");
     const next = texts(await consume(required(jobs[1]), ai));
-    expect(next).toEqual(["합성 질문을 확인했어요.", "합성 질문을 확인했어요."]);
+    expect(next).toEqual(["질문을 확인했어요.", "질문을 확인했어요."]);
   });
 
   it("고지 실패 뒤 스티커 응답도 고지·미전달 AI·뒤 안내 순서로 즉시 전한다", async () => {
@@ -736,7 +752,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
     const body = (await response.json()) as { template: { outputs: { simpleText: { text: string } }[] } };
     const out = body.template.outputs.map((x) => x.simpleText.text);
     expect(out[0]).toContain("AI가 상담합니다");
-    expect(out.slice(1)).toEqual(["합성 질문을 확인했어요.", "뒤에 온 합성 사장님 답"]);
+    expect(out.slice(1)).toEqual(["질문을 확인했어요.", "뒤에 온 합성 사장님 답"]);
     expect((await record(user))[0]?.ai_disclosed_at).toEqual(now);
     now = new Date(NOW.getTime() + 8000);
     await send(user, "스티커 뒤 합성 질문");
@@ -787,7 +803,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
     ai.call.mockImplementationOnce(async (input) => {
       const result = await invoke(input);
       if (!result.ok) throw new Error("합성 실패");
-      return { ...result, output: { reply: "옛 상담에 남아야 할 합성 답" } };
+      return { ...result, output: { reply: "이 가게 주문 상담만 도와드려요" } };
     });
     await send(user, "이전 합성 상담");
     await consume(required(jobs[0]), ai, false);
@@ -795,7 +811,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
     await isolated.db.query("UPDATE consultations SET status='ended',ended_at=$2 WHERE id=$1", [first.id, NOW]);
     now = new Date(NOW.getTime() + 4000);
     await send(user, "새 합성 상담");
-    expect(texts(await consume(required(jobs[1]), ai))).not.toContain("옛 상담에 남아야 할 합성 답");
+    expect(texts(await consume(required(jobs[1]), ai))).not.toContain("이 가게 주문 상담만 도와드려요");
     expect((await record(user)).find((x) => x.id === first.id)?.ai_disclosed_at).toBeNull();
   });
   it("모델 대기 중 예약 링크가 사라지면 재시도 없이 즉시 사장님에게 넘긴다", async () => {
@@ -878,7 +894,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
       const body = (await response.json()) as { template: { outputs: { simpleText: { text: string } }[] } };
       const out = body.template.outputs.map((x) => x.simpleText.text);
       expect(out[0]).toContain("AI가 상담합니다");
-      expect(out.slice(1)).toEqual(["합성 질문을 확인했어요.", "뒤에 온 합성 안내"]);
+      expect(out.slice(1)).toEqual(["질문을 확인했어요.", "뒤에 온 합성 안내"]);
       expect(
         (
           await isolated.db.query(

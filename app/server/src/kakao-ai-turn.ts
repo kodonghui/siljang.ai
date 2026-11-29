@@ -12,9 +12,10 @@ import { kakaoAiCostLimit } from "./kakao-ai-cost";
 import type { KakaoAiDisclosure } from "./kakao-ai-disclosure";
 import { type KakaoCallbackClaim, openKakaoCallbackContext } from "./kakao-callback-store";
 import { safeDraftPatch } from "./kakao-consultation-draft";
+import { consultationQuestion, inferredHandoff } from "./kakao-consultation-guard";
 import { KAKAO_CONSULTATION_TEXT } from "./kakao-consultation-message";
 import { consultationReplyTrace, pickupDayNotice } from "./kakao-consultation-trace";
-import { inferredHandoff, prepareConsultationDecision, readConsultationTool } from "./kakao-consultation-turn";
+import { prepareConsultationDecision, readConsultationTool } from "./kakao-consultation-turn";
 import { recordKakaoHandoff } from "./kakao-handoff";
 import type { KakaoMessageContent, KakaoPickupDayContent } from "./kakao-message-content";
 import type { KakaoOrderReference } from "./kakao-order-reference";
@@ -29,7 +30,7 @@ export interface KakaoAiReply {
   readonly text: string;
   readonly delivered: boolean;
   readonly dayNotice?: KakaoPickupDayContent;
-  readonly outcome?: "answered" | "handed_over";
+  readonly outcome?: "answered" | "handed_over" | "ai_output_rejected";
   readonly card?: ConfirmCardView;
   readonly contents?: readonly KakaoMessageContent[];
   readonly deferredCard?: true;
@@ -197,6 +198,7 @@ export async function runKakaoAiTurn(
     { role: "system", content: `${SYSTEM_PROMPT} 가게의 오늘 날짜: ${prepared.date}.` },
     ...prepared.messages,
   ];
+  const safetyHandoff = inferredHandoff(prepared.sourceText);
   let attempt = FIRST_ATTEMPT;
   let retried = false;
   let regenerated = false;
@@ -204,6 +206,7 @@ export async function runKakaoAiTurn(
   let aiCallId: string | undefined;
   let fixedReply: string | undefined;
   let emptyHandoff = false;
+  let rejectedAfterRewrite = false;
   let pendingTool: AiTurnOutput | undefined;
   for (;;) {
     if (left() <= SEND_RESERVE_MS) return { kind: "failure", failure: "timeout" };
@@ -237,12 +240,15 @@ export async function runKakaoAiTurn(
     }
     aiCallId = result.aiCallId;
     const check = checkTurnOutput(result.output);
-    if (!check.ok || !safeProposal(check.value)) {
+    if (!check.ok || (safetyHandoff === undefined && !safeProposal(check.value, prepared.sourceText))) {
       await markAiCallUnused(db, aiCallId, claim.consultation_id, "schema_invalid");
       return { kind: "failure", failure: "schema_invalid" };
     }
-    output = { ...check.value, reply: stripAiPlaceholders(check.value.reply) };
-    const handoff = inferredHandoff(prepared.sourceText) !== undefined || output.handoff !== undefined;
+    output =
+      safetyHandoff === undefined
+        ? { ...check.value, reply: stripAiPlaceholders(check.value.reply) }
+        : { reply: "", handoff: { reason: safetyHandoff } };
+    const handoff = output.handoff !== undefined;
     if (!handoff && output.quote_request !== undefined && output.reply === "" && output.card === undefined) {
       if (attempt.attempt >= MAX_CALLS) {
         await markAiCallUnused(db, aiCallId, claim.consultation_id, "call_limit");
@@ -284,12 +290,17 @@ export async function runKakaoAiTurn(
       handoff ||
       output.quote_request !== undefined ||
       output.card !== undefined ||
-      output.draft_patch?.pickup_day !== undefined
+      output.draft_patch?.pickup_day !== undefined ||
+      consultationQuestion(prepared.sourceText) !== undefined
     )
       break;
 
     const rejection = rejectedReply(output.reply);
     if (rejection === null) break;
+    if (rejection === "amount_mismatch") {
+      await markAiCallUnused(db, aiCallId, claim.consultation_id, "schema_invalid");
+      return { kind: "failure", failure: "schema_invalid" };
+    }
     await markAiCallUnused(db, aiCallId, claim.consultation_id, rejection);
     if (!regenerated && attempt.attempt < MAX_CALLS && left() > AI_TOTAL_TIMEOUT_MS + SEND_RESERVE_MS) {
       if ((await kakaoAiCostLimit(db, claim.consultation_id, now())) !== "ok") return { kind: "cost_limit" };
@@ -301,7 +312,7 @@ export async function runKakaoAiTurn(
       attempt = nextAttempt(attempt, "regenerate");
       continue;
     }
-    if (rejection === "amount_mismatch") return { kind: "failure", failure: "schema_invalid" };
+    rejectedAfterRewrite = regenerated || rejection === "forbidden_phrase";
     emptyHandoff = rejection === "empty_answer" && regenerated;
     fixedReply = KAKAO_CONSULTATION_TEXT.empty;
     break;
@@ -331,7 +342,7 @@ export async function runKakaoAiTurn(
           ? await prepareConsultationDecision(tx, input(), validated, callId)
           : {
               text: emptyHandoff ? KAKAO_CONSULTATION_TEXT.handoff : fixedReply,
-              ...(emptyHandoff ? { outcome: "handed_over" as const } : {}),
+              ...(rejectedAfterRewrite ? { outcome: "ai_output_rejected" as const } : {}),
             };
       const decision =
         "next" in next && (next.next === "allergy" || next.next === "orderer")
@@ -368,8 +379,11 @@ export async function runKakaoAiTurn(
           ? decision.text
           : decision.next === "order_card"
             ? "주문 내용을 확인할 수 없어요. 잠시 뒤 다시 말씀해 주세요."
-            : validated.reply);
-      const trace = "text" in decision ? (decision.trace ?? `consultation:${messageId}`) : messageId;
+            : ordinaryReply(validated));
+      const trace =
+        "text" in decision
+          ? (("trace" in decision ? decision.trace : undefined) ?? `consultation:${messageId}`)
+          : messageId;
       if (left() <= 0) throw deadline;
       const notice = pickupDayNotice(trace, text);
       const saved = !storedCard
@@ -416,7 +430,15 @@ export async function runKakaoAiTurn(
     });
 }
 
-function safeProposal(output: AiTurnOutput): boolean {
+/** 상담 자유 문장은 판정에 쓰고, 발신에는 서버가 고른 확인 문구만 쓴다. */
+function ordinaryReply(output: AiTurnOutput): string {
+  if (output.reply === KAKAO_CONSULTATION_TEXT.fixed) return KAKAO_CONSULTATION_TEXT.fixed;
+  if (output.draft_patch?.lettering !== undefined) return "문구를 확인했어요.";
+  if (output.draft_patch !== undefined) return "주문서 초안 내용을 확인했어요.";
+  return "질문을 확인했어요.";
+}
+
+function safeProposal(output: AiTurnOutput, sourceText: string): boolean {
   return (
     (output.card === undefined ||
       (supportedCardProposal(output.card) &&
@@ -424,8 +446,8 @@ function safeProposal(output: AiTurnOutput): boolean {
           (output.draft_patch === undefined && output.quote_request === undefined)))) &&
     !output.issue_patch &&
     !output.refund_account_patch &&
-    safeDraftPatch(output.draft_patch) &&
-    safeDraftPatch(output.quote_request)
+    safeDraftPatch(output.draft_patch, sourceText) &&
+    safeDraftPatch(output.quote_request, sourceText)
   );
 }
 

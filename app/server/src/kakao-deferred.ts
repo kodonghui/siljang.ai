@@ -115,7 +115,7 @@ export async function deferredKakaoBatch(
   const merger = createKakaoAmountConfirmationMerger();
   // 목록과 참조가 같은 후보 조건을 쓴다. 별칭은 정해진 이름만 받는다.
   const requiresDisclosure = (alias: "m" | "candidate_message") =>
-    `(${alias}.author='ai' OR ${alias}.kind='card' OR split_part(${alias}.trace_id,':',1) IN ('consultation','day-answer','day-closed','quote'))`;
+    `(${alias}.author='ai' OR ${alias}.kind='card' OR coalesce(split_part(${alias}.trace_id,':',1) IN ('consultation','day-answer','day-closed','quote'),false))`;
   const candidateConditions = (
     message: "m" | "candidate_message",
     consultation: "c" | "candidate_consultation",

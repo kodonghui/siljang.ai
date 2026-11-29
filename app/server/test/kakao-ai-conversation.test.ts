@@ -466,6 +466,112 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     );
   });
 
+  it("다른 디자인 견적의 분류가 초안 주문 종류를 덮어쓰지 않는다", async () => {
+    const user = newUuid();
+    await send(user, "11/30 오후 3시에 1호 생크림 기본 디자인으로 주문할게요.");
+    await sentText(
+      required(jobs[0]),
+      consultationModel({
+        reply: "주문 준비",
+        draft_patch: {
+          pickup_day: "2026-11-30",
+          pickup_time: "15:00",
+          size: "1호",
+          flavor: "생크림",
+          lettering: "없음",
+          excluded_ingredients: "없음",
+        },
+        card: { kind: "order_request" },
+      }),
+    );
+    await isolated.db.query("UPDATE price_options SET in_standard=false WHERE id=$1", [shop.designOptionId]);
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "레터링 디자인은 얼마예요?");
+    const source = required(jobs[1]);
+    expect(
+      await sentText(source, consultationModel({ reply: "견적", quote_request: { design_option: "레터링" } })),
+    ).toContain("40,000원");
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.order_kind,d.design_option_id FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [source.messageId],
+        )
+      ).rows,
+    ).toEqual([{ order_kind: "standard", design_option_id: null }]);
+  });
+
+  it.each([
+    ["가격이 얼마예요?", "십만 원에 해 드려요.", "케이크 크기와 맛"],
+    ["픽업 가능 여부를 알고 싶어요.", "그때 방문하셔도 돼요.", "픽업 날짜"],
+    ["취소할 때 환불 규정 알려 주세요.", "취소하면 무조건 전액 돌려드려요.", "사장님 확인"],
+  ])("서버에 근거가 없는 안내를 모델 답으로 대신하지 않는다(%s)", async (utterance, reply, expected) => {
+    await send(newUuid(), utterance);
+    const body = await sentText(required(jobs[0]), consultationModel({ reply }));
+    expect(body).toContain(expected);
+    expect(body).not.toContain(reply);
+  });
+
+  it("규정 질문에는 현재 가게의 저장된 조문만 표시한다", async () => {
+    const other = await createShop(isolated.db, "합성 규정 비교 가게");
+    for (const [fixture, effect] of [
+      [shop, "제작 전에는 전액을 돌려드려요."],
+      [other, "다른 가게 조문입니다."],
+    ] as const) {
+      await isolated.db.query(
+        `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+         VALUES($1,$2,'staged_refund',1,'제작 단계별 취소','제작을 시작하기 전',$3)`,
+        [fixture.shopId, fixture.operatingRulesId, effect],
+      );
+    }
+    await send(newUuid(), "취소할 때 환불 규정 알려 주세요.");
+    const body = await sentText(required(jobs[0]), consultationModel({ reply: "취소하면 무조건 일부만 돌려드려요." }));
+    expect(body).toContain("제작 전에는 전액을 돌려드려요.");
+    expect(body).not.toContain("무조건");
+    expect(body).not.toContain("다른 가게");
+  });
+
+  it.each([
+    ["법적으로 손해배상을 받을 수 있나요?", "전액 배상받을 수 있어요."],
+    ["당뇨 환자가 섭취해도 될까요?", "먹어도 문제 없어요."],
+  ])("법률·의료 상담은 모델에 사유가 없어도 사장님께 전달한다(%s)", async (utterance, reply) => {
+    await send(newUuid(), utterance);
+    const job = required(jobs[0]);
+    expect(await sentText(job, consultationModel({ reply }))).toContain("사장님 확인");
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason: "legal_medical" }]);
+  });
+
+  it.each([
+    ["땅콩 알레르기가 있어요.", { excluded_ingredients: "땅콩 알레르기 있음" }],
+    ["아나필락시스 병력이 있어요.", { design_notes: "아나필락시스 병력" }],
+    ["땅콩 알레르기가 있어요.", { excluded_ingredients: "땅콩" }],
+  ])("자유 입력 초안에 건강 정보를 복사하지 않는다(%s)", async (utterance, draft_patch) => {
+    await send(newUuid(), utterance);
+    const job = required(jobs[0]);
+    await sentText(job, consultationModel({ reply: "확인했어요.", draft_patch }));
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.id FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it("예약 확정 표현을 다시 써도 거절되면 API-070의 정상 답변으로 집계하지 않는다", async () => {
+    await send(newUuid(), "내 케이크 주문을 확인해 주세요.");
+    const ai = consultationModel({ reply: "예약이 확정됐어요." });
+    const logs: string[] = [];
+    await consume(required(jobs[0]), ai, {}, (line) => logs.push(line));
+    expect(ai.call).toHaveBeenCalledTimes(2);
+    const codes = logs.map((line) => JSON.parse(line).code);
+    expect(codes).toContain("ai_output_rejected");
+    expect(codes).not.toContain("answered");
+  });
+
   function paymentCardModel() {
     const ai = model();
     const original = required(ai.call.getMockImplementation());
@@ -810,14 +916,14 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const callback = await consume(job, ai);
     const body = JSON.parse(String(callback.mock.calls[0]?.[1]?.body));
     const text = body.template.outputs[0]?.simpleText.text;
-    expect(text).toBe("사장님께 확인해 주세요.");
+    expect(text).toBe("질문을 확인했어요.");
     const rows = (
       await isolated.db.query("SELECT body_masked FROM messages WHERE shop_id=$1 AND trace_id=$2 AND author='ai'", [
         shop.shopId,
         job.messageId,
       ])
     ).rows;
-    expect(rows).toEqual([{ body_masked: "사장님께 확인해 주세요." }]);
+    expect(rows).toEqual([{ body_masked: "질문을 확인했어요." }]);
   });
 
   it("현재 초안의 필요한 문구만 보내고 전용 주문자·연락처·알레르기 값은 조회하지 않는다", async () => {

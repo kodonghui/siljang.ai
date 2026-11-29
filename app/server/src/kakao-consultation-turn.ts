@@ -1,6 +1,7 @@
 import type { AiTurnOutput } from "./ai-turn-output";
 import { closedDayNoticeTrace, type PickupAvailability, readPickupAvailability } from "./booking-capacity";
 import { missingOrderFields, updateConsultationDraft } from "./kakao-consultation-draft";
+import { consultationQuestion, inferredHandoff } from "./kakao-consultation-guard";
 import { KAKAO_CONSULTATION_TEXT, kakaoQuoteText } from "./kakao-consultation-message";
 import { type KakaoHandoffReason, recordKakaoHandoff } from "./kakao-handoff";
 import { customerQuote, quoteDraftInTransaction } from "./quotes";
@@ -59,10 +60,39 @@ async function escalate(db: ShopDb, input: ConsultationTurnInput, reason: KakaoH
   return { text: KAKAO_CONSULTATION_TEXT.handoff, outcome: "handed_over" };
 }
 
-export function inferredHandoff(text: string): KakaoHandoffReason | undefined {
-  if (/(?:알레르기|알러지|비건|색소|생화)/u.test(text) && /(?:먹어|먹을|안전|괜찮|섭취|가능|되나요|돼요)/u.test(text))
-    return "edibility";
-  return undefined;
+async function readShopClause(db: ShopDb, input: ConsultationTurnInput, aiCallId: string): Promise<string | undefined> {
+  const question = input.sourceText;
+  const rows = await db.run<{
+    id: string;
+    title: string;
+    condition_text: string;
+    effect_text: string;
+    clause_key: string;
+    version: number;
+  }>(
+    `SELECT c.id,c.title,c.condition_text,c.effect_text,c.clause_key,r.version FROM operating_rules r
+      JOIN rule_clauses c ON c.shop_id=$1 AND c.operating_rules_id=r.id
+      WHERE r.shop_id=$1 AND r.superseded_at IS NULL ORDER BY c.position`,
+  );
+  const byTitle = rows.rows.filter((row) => question.includes(row.title));
+  const key = /취소\s*수수료/u.test(question)
+    ? "cancellation_fee"
+    : /제작\s*전/u.test(question)
+      ? "pre_production_cancel"
+      : /환불/u.test(question)
+        ? "staged_refund"
+        : /변경.*(?:기한|마감)/u.test(question)
+          ? "change_deadline"
+          : undefined;
+  const choices = byTitle.length ? byTitle : rows.rows.filter((row) => row.clause_key === key);
+  const clause = choices[0];
+  if (choices.length !== 1 || clause === undefined) {
+    await recordConsultationTool(db, input, aiCallId, "read_clause", undefined, "denied");
+    return undefined;
+  }
+  await recordConsultationTool(db, input, aiCallId, "read_clause", undefined, "ok", clause.id);
+  const text = `가게 운영규정 (버전 ${clause.version})\n${clause.title}\n${clause.condition_text}\n${clause.effect_text}`;
+  return [...text].length <= 1000 && !text.includes("\0") ? text : undefined;
 }
 
 /** 도구 인자는 값 대신 종류만 기록하고 미리보기 중 만든 초안은 롤백한다. */
@@ -109,7 +139,7 @@ async function recordConsultationTool(
   db: ShopDb,
   input: ConsultationTurnInput,
   aiCallId: string,
-  tool: "quote" | "check_day",
+  tool: "quote" | "check_day" | "read_clause",
   day: string | undefined,
   result: "ok" | "denied",
   targetId?: string,
@@ -145,25 +175,38 @@ export async function prepareConsultationDecision(
     );
   }
   const order = output.card?.kind === "order_request";
-  if (!order && output.draft_patch === undefined && output.quote_request === undefined && reason === undefined)
+  const question = output.card === undefined ? consultationQuestion(input.sourceText) : undefined;
+  if (question === "rule") {
+    const clause = await readShopClause(db, input, aiCallId);
+    return clause === undefined ? escalate(db, input, "cannot_answer") : { text: clause };
+  }
+  if (
+    question === undefined &&
+    !order &&
+    output.draft_patch === undefined &&
+    output.quote_request === undefined &&
+    reason === undefined
+  )
     return { next: "model_reply" };
   const zone = await timeZone(db);
   const day = requestedDay(output);
   if (reason === "closed_day" && day === undefined) return { text: "확인할 픽업 날짜를 알려 주세요." };
   const selection = order ? undefined : quoteSelection(output);
-  const pricing = selection !== undefined && Object.keys(selection).length > 0;
+  const selectedQuote = selection !== undefined && Object.keys(selection).length > 0;
+  const pricing = selectedQuote || question === "quote";
   const saved = await updateConsultationDraft(
     db,
     { ...input, timeZone: zone },
     output.draft_patch ?? {},
     order,
-    pricing,
+    selectedQuote,
   );
   if (saved.invalid !== undefined) {
     if (saved.invalid === "옵션" && output.quote_request !== undefined) return escalate(db, input, "cannot_answer");
     return { text: `픽업 ${saved.invalid === "옵션" ? "크기·맛·디자인 옵션" : saved.invalid}을 다시 알려 주세요.` };
   }
   const pickupDay = order && reason !== "closed_day" ? saved.draft?.pickup_day : day;
+  if (question === "day" && pickupDay == null) return { text: "확인할 픽업 날짜를 알려 주세요." };
   const availability = pickupDay == null ? undefined : await readPickupAvailability(db, pickupDay, input.now);
   if (availability !== undefined) {
     await recordConsultationTool(db, input, aiCallId, "check_day", availability.day, "ok");
@@ -222,10 +265,11 @@ export async function prepareConsultationDecision(
   );
   if (result.kind !== "quoted") return { text: KAKAO_CONSULTATION_TEXT.handoff, outcome: "handed_over" };
   const quote = result.quote;
-  await db.run("UPDATE order_drafts SET order_kind=$3 WHERE shop_id=$1 AND id=$2 AND order_kind IS DISTINCT FROM $3", [
-    draft.id,
-    quote.orderKind,
-  ]);
+  if (order)
+    await db.run(
+      "UPDATE order_drafts SET order_kind=$3 WHERE shop_id=$1 AND id=$2 AND order_kind IS DISTINCT FROM $3",
+      [draft.id, quote.orderKind],
+    );
   const changed =
     prior !== undefined &&
     (prior.amount !== quote.amount ||

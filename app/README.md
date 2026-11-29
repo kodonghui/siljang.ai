@@ -3804,4 +3804,4 @@ DB 필수 전체 서버 시험 3,863개와 웹 시험 1,878개가 통과했습�
 
 주문 준비에서 부족한 필드를 묻고, 현재 견적을 계산해 앞서 전달한 견적과 비교합니다. 달라진 금액·표시 방식·주문 종류를 보여 주고, “이 금액으로 주문할게요”라는 응답으로 확인합니다. 초안에 알레르기 정보 동의나 주문자 정보가 없으면 전용 블록으로 연결할 상태를 반환합니다. 전용 블록 수신은 후속 작업에서 연결합니다.
 
-로컬에서는 `npm exec -w server -- vitest run test/kakao-ai-conversation.test.ts test/kakao-http-contract.test.ts test/quotes.test.ts`로 수신·견적 계약을 확인합니다. PostgreSQL 시험용 데이터베이스와 모의 모델·발신 어댑터를 사용합니다. 별도 이행이나 설정은 없습니다. 실제 모델과 스테이징은 미확인입니다.
+로컬에서는 `npm exec -w server -- vitest run test/kakao-ai-conversation.test.ts test/kakao-http-contract.test.ts test/quotes.test.ts`로 수신·견적 계약을 확인합니다. PostgreSQL 시험용 데이터베이스와 모의 모델·발신 어댑터를 사용합니다. 새 이행은 없습니다. Worker 배포 전에 `tools/staging-login-callback-grants.sql`의 `siljang_runtime` 권한을 적용해야 날짜·견적 쓰기가 작동합니다. 실제 모델과 스테이징은 미확인입니다.

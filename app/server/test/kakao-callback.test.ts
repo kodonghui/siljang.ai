@@ -522,7 +522,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
     expect(vendor).toHaveBeenCalledTimes(1);
     expect(callback).toHaveBeenCalledTimes(1);
     const body = JSON.parse(String(callback.mock.calls[0]?.[1]?.body));
-    expect(body.template.outputs).toEqual([{ simpleText: { text: output.reply } }]);
+    expect(body.template.outputs).toEqual([{ simpleText: { text: "문구를 확인했어요." } }]);
     const calls = await db.query<{ n: number }>(
       "SELECT count(*)::integer n FROM ai_calls WHERE shop_id=$1 AND consultation_id=$2 AND result='success'",
       [shop.shopId, inbound?.consultation_id],

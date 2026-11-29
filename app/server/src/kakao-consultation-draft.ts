@@ -1,5 +1,6 @@
 import { hasAiPlaceholders } from "./ai-conversation";
 import type { AiTurnOutput } from "./ai-turn-output";
+import { containsHealthInformation, explicitIngredientExclusion } from "./kakao-consultation-guard";
 import { messageNumbers } from "./message-masking";
 import type { ShopDb } from "./shop-scope";
 import { shopLocalToUtc, toShopLocal } from "./time";
@@ -30,13 +31,23 @@ interface Selection {
   price_list_id: string;
 }
 
-export function safeDraftPatch(patch: Patch | undefined): boolean {
+export function safeDraftPatch(patch: Patch | undefined, sourceText: string): boolean {
+  if (patch === undefined) return true;
+  if (
+    containsHealthInformation(sourceText) &&
+    (patch.design_notes !== undefined ||
+      (patch.excluded_ingredients !== undefined && !explicitIngredientExclusion(sourceText)))
+  )
+    return false;
   return Object.values(patch ?? {})
     .flat()
     .every(
       (value) =>
         typeof value !== "string" ||
-        (!hasAiPlaceholders(value) && !value.includes("\0") && messageNumbers(value).length === 0),
+        (!containsHealthInformation(value) &&
+          !hasAiPlaceholders(value) &&
+          !value.includes("\0") &&
+          messageNumbers(value).length === 0),
     );
 }
 
