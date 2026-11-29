@@ -188,15 +188,13 @@ export interface OperatorRequest {
 
 export interface OperatorRouteDecl {
   readonly kind: "operator";
-  readonly demo?: undefined;
   readonly method: Method;
   readonly path: string;
   readonly handler: (r: OperatorRequest) => Promise<Response>;
 }
 
 interface OperatorDemoRouteDecl {
-  readonly kind: "operator";
-  readonly demo: true;
+  readonly kind: "operator-demo";
   readonly method: "GET" | "POST";
   readonly path: string;
   readonly handler: (c: Context<HonoEnv>, operator: OperatorScope) => Promise<Response>;
@@ -259,7 +257,7 @@ export function operatorDemoRoute(
   path: "/operator/demo" | `/operator/demo/${string}`,
   handler: OperatorDemoRouteDecl["handler"],
 ): OperatorDemoRouteDecl {
-  return { kind: "operator", demo: true, method, path, handler };
+  return { kind: "operator-demo", method, path, handler };
 }
 
 export function operatorRoute(
@@ -480,13 +478,15 @@ export function mountRoutes(
       });
       continue;
     }
-    if (route.kind === "operator") {
+    if (route.kind === "operator" || route.kind === "operator-demo") {
       app.on(route.method, route.path, async (c) => {
         const operator = await operatorResolver(c);
         if (!isOperatorScope(operator)) {
           throw new ForgedScopeError("operator scope did not come from createOperatorScope");
         }
-        return route.demo === true ? route.handler(c, operator) : route.handler(operatorRequest(c, operator));
+        return route.kind === "operator-demo"
+          ? route.handler(c, operator)
+          : route.handler(operatorRequest(c, operator));
       });
       continue;
     }
