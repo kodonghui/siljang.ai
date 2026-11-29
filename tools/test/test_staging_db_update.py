@@ -161,6 +161,10 @@ class PostgresTests(unittest.TestCase):
             database = "staging_migration_fixture"
             self.run_psql("-c", "CREATE ROLE siljang_staging_fixture LOGIN NOINHERIT")
             self.addCleanup(self.run_psql, "-c", "DROP ROLE siljang_staging_fixture")
+            api_roles = ("anon", "authenticated", "service_role")
+            for role in api_roles:
+                self.run_psql("-c", f"CREATE ROLE {role} NOLOGIN")
+                self.addCleanup(self.run_psql, "-c", f"DROP ROLE {role}")
             self.run_psql("-c", f"CREATE DATABASE {database} TEMPLATE template0")
             self.addCleanup(self.run_psql, "-c", f"DROP DATABASE {database}")
 
@@ -177,14 +181,22 @@ class PostgresTests(unittest.TestCase):
                     applied_at timestamptz NOT NULL DEFAULT now()
                 );
                 INSERT INTO siljang_deploy.migrations (filename, source_commit, sha256) VALUES {rows};
+                GRANT SELECT ON public.orders TO anon, authenticated, service_role;
             """, database=database)
+            self.run_psql("-c", f"ALTER DATABASE {database} SET search_path = pg_catalog")
+            self.run_psql("-c", f"ALTER DATABASE {database} SET statement_timeout = '0'")
 
             pg = {**self.pg, "PGDATABASE": database}
             ledger = "SELECT filename, source_commit, sha256, applied_at FROM siljang_deploy.migrations ORDER BY filename"
             read = lambda query: self.run_psql("-c", query, database=database)
             original_rows = read(ledger)
-            privilege = "SELECT has_table_privilege('siljang_staging_fixture', 'owner_sessions', 'UPDATE')"
+            privilege = "SELECT has_table_privilege('siljang_staging_fixture', 'public.owner_sessions', 'UPDATE')"
             self.assertEqual(read(privilege), "f")
+            public_access = (
+                "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role') "
+                "AND pg_catalog.has_table_privilege(oid, 'public.orders', 'SELECT')"
+            )
+            self.assertEqual(read(public_access), "3")
 
             self.run_psql("-c", f"ALTER DATABASE {database} SET siljang.environment = 'production'")
             with self.assertRaisesRegex(ValueError, "migration_environment_mismatch"):
@@ -212,13 +224,27 @@ class PostgresTests(unittest.TestCase):
             self.assertEqual(read(schema), original_schema)
             self.assertEqual(read(privilege), "f")
 
-            grants.write_text(original_grants)
+            # Execute inside the generated migration transaction, where SET LOCAL still applies.
+            grants.write_text(original_grants + """
+IF pg_catalog.current_setting('search_path') <> 'public, pg_temp'
+   OR pg_catalog.current_setting('statement_timeout') <> '30s' THEN
+  RAISE EXCEPTION 'migration_wrapper_settings_missing';
+END IF;
+""")
+            source = commit()
             pending, count, staging_marker_present = runner.apply(copy, source, "siljang_staging_fixture", pg)
             self.assertFalse(staging_marker_present)
             self.assertEqual(pending, [file.name for file in files[51:]])
             self.assertEqual(count, len(files))
             self.assertTrue(read(ledger).startswith(original_rows + "\n"))
             self.assertEqual(read(privilege), "t")
+            self.assertEqual(read(public_access), "0")
+            recovery = "siljang_ledger_private.lock_ledger_recovery_orders(uuid,uuid,uuid,timestamptz,text,text,text,jsonb)"
+            self.assertEqual(read(f"SELECT has_function_privilege('siljang_staging_fixture', '{recovery}', 'EXECUTE')"), "t")
+            self.assertEqual(read(
+                "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role') "
+                f"AND pg_catalog.has_function_privilege(oid, '{recovery}', 'EXECUTE')"
+            ), "0")
             self.assertEqual(read("SELECT filename || '|' || sha256 FROM siljang_deploy.migrations ORDER BY filename").splitlines(),
                              [f"{file.name}|{hashlib.sha256(file.read_bytes()).hexdigest()}" for file in files])
             applied_rows = read(ledger)

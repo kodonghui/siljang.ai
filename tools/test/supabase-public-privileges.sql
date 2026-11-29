@@ -95,6 +95,14 @@ FROM roles r CROSS JOIN pg_proc f
 WHERE f.pronamespace = 'public'::regnamespace AND has_function_privilege(r.oid, f.oid, 'EXECUTE')
   AND NOT EXISTS (SELECT FROM acl_probe_extensions e WHERE e.objid = f.oid);
 
+DO $test$
+BEGIN
+  IF (SELECT count(DISTINCT rolname) FROM acl_probe_effective
+      WHERE rolname IN ('anon', 'authenticated', 'service_role')) <> 3 THEN
+    RAISE EXCEPTION '이행 전 시험 설정에서 공개 역할별 유효 권한이 누락됨';
+  END IF;
+END $test$;
+
 CREATE TEMP TABLE acl_probe_app_before AS
 SELECT * FROM acl_probe_effective WHERE rolname LIKE 'siljang_%';
 CREATE FUNCTION pg_temp.assert_acl_probe() RETURNS void LANGUAGE plpgsql AS $test$
@@ -115,6 +123,12 @@ BEGIN
   ) THEN
     RAISE EXCEPTION '확장 구성 루틴의 기존 권한이 바뀜';
   END IF;
+  IF EXISTS (
+    SELECT FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')
+      AND has_function_privilege(oid, 'siljang_ledger_private.lock_ledger_recovery_orders(uuid,uuid,uuid,timestamptz,text,text,text,jsonb)', 'EXECUTE')
+  ) THEN
+    RAISE EXCEPTION '공개 역할의 장부 복구 함수 실행 권한이 남음';
+  END IF;
   IF NOT has_function_privilege('anon', 'acl_other.acl_probe()', 'EXECUTE') THEN
     RAISE EXCEPTION '기존 비공개 스키마 함수 권한이 바뀜';
   END IF;
@@ -127,9 +141,11 @@ GRANT acl_inherited_grantee TO acl_unexpected_creator;
 \set ON_ERROR_STOP off
 \ir ../../db/migrations/0060_revoke_supabase_public_privileges.sql
 \set migration_sqlstate :SQLSTATE
+\set migration_message :LAST_ERROR_MESSAGE
 \set ON_ERROR_STOP on
 ROLLBACK TO unexpected_creator;
-SELECT :'migration_sqlstate' = '42501' AS expected_rejection \gset
+SELECT :'migration_sqlstate' = '42501'
+  AND :'migration_message' = '0060: 허용 목록 밖 역할의 public CREATE 권한이 남음 (역할 acl_inherited_grantee)' AS expected_rejection \gset
 \if :expected_rejection
 \else
 DO $$ BEGIN RAISE EXCEPTION '허용 목록 밖 역할의 public CREATE를 허용함'; END $$;
@@ -141,9 +157,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT ON TABLES TO acl_inherit
 \set ON_ERROR_STOP off
 \ir ../../db/migrations/0060_revoke_supabase_public_privileges.sql
 \set migration_sqlstate :SQLSTATE
+\set migration_message :LAST_ERROR_MESSAGE
 \set ON_ERROR_STOP on
 ROLLBACK TO inherited_default;
-SELECT :'migration_sqlstate' = '42501' AS expected_rejection \gset
+SELECT :'migration_sqlstate' = '42501'
+  AND :'migration_message' = '0060: public에 적용되는 기본 ACL에 공개 권한이 남음 (객체 생성 역할 postgres)' AS expected_rejection \gset
 \if :expected_rejection
 \else
 DO $$ BEGIN RAISE EXCEPTION '상속되는 전역 기본 권한을 놓침'; END $$;
@@ -156,9 +174,11 @@ GRANT SELECT ON public.pg_stat_statements TO anon;
 \set ON_ERROR_STOP off
 \ir ../../db/migrations/0060_revoke_supabase_public_privileges.sql
 \set migration_sqlstate :SQLSTATE
+\set migration_message :LAST_ERROR_MESSAGE
 \set ON_ERROR_STOP on
 ROLLBACK TO unsupported_extension;
-SELECT :'migration_sqlstate' = '42501' AS expected_rejection \gset
+SELECT :'migration_sqlstate' = '42501'
+  AND :'migration_message' = '0060: 허용 목록 밖 확장이 public에 있음 (확장 pg_stat_statements)' AS expected_rejection \gset
 \if :expected_rejection
 \else
 DO $$ BEGIN RAISE EXCEPTION '허용 목록 밖 public 확장을 허용함'; END $$;
