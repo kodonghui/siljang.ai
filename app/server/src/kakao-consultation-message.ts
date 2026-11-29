@@ -1,7 +1,12 @@
 /** SCR003의 응답 표시. 업무 상태·견적·가까운 날은 서버가 확인한 값을 받으며 이 모듈은 DB/AI/HTTP를 호출하지 않는다. */
 
 import { kakaoChannelIdentifierError } from "./kakao-channel-input";
-import { type KakaoMessageContent, kakaoMessageTemplate, limitKakaoQuickReplies } from "./kakao-message-content";
+import {
+  type KakaoMessageContent,
+  kakaoDateReplies,
+  kakaoMessageTemplate,
+  limitKakaoQuickReplies,
+} from "./kakao-message-content";
 import type { customerQuote } from "./quotes";
 import { toShopLocal } from "./time";
 
@@ -57,21 +62,6 @@ export type KakaoConsultationView =
 function template(contents: readonly KakaoMessageContent[]) {
   return { version: "2.0" as const, template: kakaoMessageTemplate(contents) };
 }
-function dateReplies(days: readonly string[]) {
-  if (days.length > 3 || new Set(days).size !== days.length) throw new RangeError("invalid suggested days");
-  return days.map((day) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new RangeError("invalid suggested day");
-    const date = new Date(`${day}T12:00:00Z`);
-    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day)
-      throw new RangeError("invalid suggested day");
-    return {
-      action: "message" as const,
-      label: `${Number(day.slice(5, 7))}월 ${Number(day.slice(8, 10))}일`,
-      messageText: day,
-    };
-  });
-}
-
 /** 빈 AI 답을 언제 선택할지·두 번째 빈 답의 에스컬레이션은 업무 처리기의 몫이다. */
 export function kakaoConsultationMessage(view: KakaoConsultationView) {
   switch (view.state) {
@@ -87,7 +77,7 @@ export function kakaoConsultationMessage(view: KakaoConsultationView) {
       const body = template(view.contents);
       const quickReplies = limitKakaoQuickReplies([
         ...(body.template.quickReplies ?? []),
-        ...dateReplies(view.suggestedDays ?? []),
+        ...kakaoDateReplies(view.suggestedDays ?? []),
       ]);
       return quickReplies.length === 0 ? body : { ...body, template: { ...body.template, quickReplies } };
     }
@@ -175,7 +165,7 @@ export function kakaoConsultationMessage(view: KakaoConsultationView) {
 }
 
 /** 금액을 계산하지 않는다. customerQuote로 좁힌 실제 견적만 손님 문구로 만든다. */
-export function kakaoQuoteMessage(
+export function kakaoQuoteText(
   quote: ReturnType<typeof customerQuote>,
   timeZone: string,
   options: { readonly custom?: boolean; readonly renewed?: boolean } = {},
@@ -191,12 +181,19 @@ export function kakaoQuoteMessage(
   else if (quote.displayKind === "from") amount += "부터";
   const until = toShopLocal(new Date(quote.validUntil), timeZone);
   const expires = `${Number(until.date.slice(5, 7))}월 ${Number(until.date.slice(8, 10))}일 ${until.time}`;
-  const content = [
+  return [
     ...(options.renewed ? ["새 견적이에요. 이 금액으로 주문할까요?"] : []),
     `${amount} · ${expires}까지`,
     "견적만으로 그날 자리를 잡아 두지는 않아요",
     ...(options.custom ? ["사장님이 보고 금액을 정해 수락해야 결제 안내가 가요"] : []),
   ].join("\n");
+}
+export function kakaoQuoteMessage(
+  quote: ReturnType<typeof customerQuote>,
+  timeZone: string,
+  options: { readonly custom?: boolean; readonly renewed?: boolean } = {},
+) {
+  const content = kakaoQuoteText(quote, timeZone, options);
   return options.renewed
     ? kakaoConsultationMessage({ state: "stale", contents: [content] })
     : kakaoConsultationMessage({ state: "normal", contents: [content] });

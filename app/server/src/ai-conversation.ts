@@ -49,19 +49,31 @@ export async function readAiConversation(
   const draft = await db.run<{
     id: string;
     revision: number;
+    pickup_day: string | null;
+    pickup_time: string | null;
+    size_name: string | null;
+    flavor_name: string | null;
     lettering: string | null;
     design_notes: string | null;
     colors: string | null;
     excluded_ingredients: string | null;
     courier_pickup: boolean;
   }>(
-    `SELECT id,revision,lettering,design_notes,colors,excluded_ingredients,courier_pickup FROM order_drafts
-      WHERE shop_id=$1 AND consultation_id=$2 AND status='active' ORDER BY created_at DESC,id DESC LIMIT 1`,
+    `SELECT d.id,d.revision,d.lettering,d.design_notes,d.colors,d.excluded_ingredients,d.courier_pickup,
+          d.pickup_day::text,left(d.pickup_time::text,5) AS pickup_time,sz.name AS size_name,fl.name AS flavor_name
+        FROM order_drafts d
+        LEFT JOIN price_options sz ON sz.shop_id=$1 AND sz.price_list_id=d.price_list_id AND sz.id=d.size_option_id
+        LEFT JOIN price_options fl ON fl.shop_id=$1 AND fl.price_list_id=d.price_list_id AND fl.id=d.flavor_option_id
+        WHERE d.shop_id=$1 AND d.consultation_id=$2 AND d.status='active' ORDER BY d.created_at DESC,d.id DESC LIMIT 1`,
     [source.consultationId],
   );
   if (draft.rows[0]) {
     const fields = draft.rows[0];
     const safe = {
+      pickupDay: fields.pickup_day,
+      pickupTime: fields.pickup_time,
+      size: fields.size_name === null ? null : await mask(fields.size_name),
+      flavor: fields.flavor_name === null ? null : await mask(fields.flavor_name),
       lettering: fields.lettering === null ? null : await mask(fields.lettering),
       designNotes: fields.design_notes === null ? null : await mask(fields.design_notes),
       colors: fields.colors === null ? null : await mask(fields.colors),
@@ -79,6 +91,7 @@ export async function readAiConversation(
       }>(
         `SELECT q.amount,q.amount_max,q.display_kind,q.order_kind,q.valid_until FROM quotes q
        JOIN price_lists p ON p.shop_id=$1 AND p.id=q.price_list_id AND p.superseded_at IS NULL
+       JOIN operating_rules r ON r.shop_id=$1 AND r.id=q.operating_rules_id AND r.superseded_at IS NULL
          WHERE q.shop_id=$1 AND q.draft_id=$2 AND q.draft_revision=$3
          AND q.quoted_at<=$4 AND q.valid_until>$4 ORDER BY q.quoted_at DESC,q.id DESC LIMIT 1`,
         [fields.id, fields.revision, services.now()],
@@ -97,10 +110,12 @@ export async function readAiConversation(
       });
   }
   const replies = await db.run<{ trace_id: string; body_masked: string }>(
-    `SELECT DISTINCT ON (trace_id) trace_id,body_masked FROM messages WHERE shop_id=$1 AND consultation_id=$2
-      AND direction='outbound' AND author='ai' AND trace_id=ANY($3::text[]) AND body_masked IS NOT NULL
-      AND delivery IN ('deferred','callback','delivered_later')
-      ORDER BY trace_id,created_at,id`,
+    `SELECT DISTINCT ON (src.trace_id) src.trace_id,m.body_masked FROM messages m
+      CROSS JOIN LATERAL (SELECT CASE WHEN m.author='system' THEN split_part(m.trace_id,':',2) ELSE m.trace_id END AS trace_id) src
+      WHERE m.shop_id=$1 AND m.consultation_id=$2 AND m.direction='outbound' AND m.body_masked IS NOT NULL
+      AND src.trace_id=ANY($3::text[]) AND m.delivery IN ('callback','delivered_later','skill_response')
+      AND (m.author='ai' OR (m.author='system' AND m.kind='text' AND split_part(m.trace_id,':',1) IN ('consultation','quote','day-answer','day-closed')))
+      ORDER BY src.trace_id,m.created_at,m.id`,
     [source.consultationId, turns.rows.filter((turn) => turn.id !== source.messageId).map((turn) => turn.id)],
   );
   const replyByTurn = new Map(replies.rows.map((row) => [row.trace_id, row.body_masked]));

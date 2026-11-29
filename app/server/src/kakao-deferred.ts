@@ -17,6 +17,7 @@ import {
   prependKakaoDisclosure,
 } from "./kakao-ai-disclosure";
 import { SKILL_CALLBACK_MS } from "./kakao-callback";
+import { type DeliveredConsultationText, pickupDayNotice, settleClosedDayReply } from "./kakao-consultation-trace";
 import {
   createKakaoAmountConfirmationMerger,
   type KakaoMessageContent,
@@ -113,6 +114,8 @@ export async function deferredKakaoBatch(
     scanLimited = false;
   const merger = createKakaoAmountConfirmationMerger();
   // 목록과 참조가 같은 후보 조건을 쓴다. 별칭은 정해진 이름만 받는다.
+  const requiresDisclosure = (alias: "m" | "candidate_message") =>
+    `(${alias}.author='ai' OR ${alias}.kind='card' OR split_part(${alias}.trace_id,':',1) IN ('consultation','day-answer','day-closed','quote'))`;
   const candidateConditions = (
     message: "m" | "candidate_message",
     consultation: "c" | "candidate_consultation",
@@ -121,7 +124,7 @@ export async function deferredKakaoBatch(
           AND (${message}.trace_id IS NULL OR ${message}.trace_id NOT LIKE 'ai-disclosure:%')
           AND ($5::uuid IS NULL OR ${message}.id <> $5)
           AND ($6::timestamptz IS NULL OR (${message}.created_at,${message}.id) > ($6::timestamptz,$7::uuid))
-          AND NOT ((${message}.author='ai' OR ${message}.kind='card') AND ${consultation}.ai_disclosed_at IS NULL AND ${consultation}.status IN ('ended','deleted','dropped'))`;
+          AND NOT (${requiresDisclosure(message)} AND ${consultation}.ai_disclosed_at IS NULL AND ${consultation}.status IN ('ended','deleted','dropped'))`;
   // 같은 주문의 차액 문맥은 참조 메시지마다 다시 읽지 않는다. 권한·상태·기한은 같은 조회 시점에 대조한다.
   // LATERAL의 OFFSET 0은 후보별 참조 조건을 먼저 적용해, 과거 카드 전체를 앞서 읽는 재배치를 막는다.
   const unreadableDifferenceOrders = `WITH blocked_difference_orders AS MATERIALIZED (
@@ -187,7 +190,7 @@ export async function deferredKakaoBatch(
     const result = await db.run<MessageRow>(
       `${unreadableDifferenceOrders} SELECT m.id, m.body_masked, m.kind, m.trace_id, m.consultation_id, m.created_at::text AS cursor_created_at,
         (extract(epoch FROM m.created_at) * 1000000)::bigint::text AS created_order,
-        ((m.author='ai' OR m.kind='card') AND c.ai_disclosed_at IS NULL AND c.id IS DISTINCT FROM $4::uuid) AS blocked ${messageFrom}
+        (${requiresDisclosure("m")} AND c.ai_disclosed_at IS NULL AND c.id IS DISTINCT FROM $4::uuid) AS blocked ${messageFrom}
         ORDER BY m.created_at, m.id LIMIT $3 FOR UPDATE OF m`,
       messageParams(limit),
     );
@@ -224,11 +227,13 @@ export async function deferredKakaoBatch(
         if (error instanceof CustomerNoticeTemporarilyUnavailable) continue;
         throw error;
       }
+      const pickupDay = pickupDayNotice(row.trace_id, row.body_masked);
+      const contents = content?.contents ?? (pickupDay === undefined ? undefined : [pickupDay]);
       messages.push({
         id: row.id,
         text: content?.text ?? row.body_masked,
         ...(content?.card === undefined ? {} : { card: content.card }),
-        ...(content?.contents === undefined ? {} : { contents: content.contents }),
+        ...(contents === undefined ? {} : { contents }),
         source: "message",
         at: BigInt(row.created_order),
         blocked: row.blocked,
@@ -447,13 +452,15 @@ export async function markDeferredKakaoMessages(
       await recordPaymentNoticeDelivery(db, row.id, customerId, at);
       continue;
     }
-    await db.run(
+    const marked = await db.run<DeliveredConsultationText>(
       `UPDATE messages m SET delivery = 'delivered_later', sent_at = $4
         FROM consultations c
         WHERE m.shop_id = $1 AND c.shop_id = $1 AND m.consultation_id = c.id
-          AND m.id = $2 AND c.customer_id = $3 AND m.delivery = 'deferred'`,
+          AND m.id = $2 AND c.customer_id = $3 AND m.delivery = 'deferred'
+        RETURNING m.id,m.consultation_id,m.trace_id`,
       [row.id, customerId, at],
     );
+    if (marked.rows[0] !== undefined) await settleClosedDayReply(db, marked.rows[0], at);
   }
 }
 

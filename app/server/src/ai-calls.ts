@@ -104,7 +104,7 @@ export async function markAiCallUnused(
   db: ShopDb,
   aiCallId: string,
   consultationId: string,
-  reason: ModuleFallbackReason,
+  reason: ModuleFallbackReason | "call_limit" | "cost_limit" | "forbidden_phrase" | "empty_answer" | "amount_mismatch",
 ): Promise<void> {
   await db.run(
     `UPDATE ai_calls SET fallback_reason = $4 WHERE shop_id = $1 AND id = $2 AND consultation_id = $3

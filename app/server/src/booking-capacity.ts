@@ -34,7 +34,7 @@ function storedAvailability(stored: PickupAvailability | null, day: string): Pic
   return { day, status: "closed", alternatives, message: availabilityMessage("closed", alternatives) };
 }
 
-async function readAvailability(db: ShopDb, rawDay: string, now: Date): Promise<PickupAvailability> {
+export async function readPickupAvailability(db: ShopDb, rawDay: string, now: Date): Promise<PickupAvailability> {
   const day = calendarDate(rawDay, "/pickupDay");
   const days = await calendarBookingDays(db, now);
   const desired = days.find((row) => row.day === day);
@@ -56,7 +56,7 @@ async function readAvailability(db: ShopDb, rawDay: string, now: Date): Promise<
 }
 
 export function assessPickupDay(db: ShopRequestDb, day: string, now: Date): Promise<PickupAvailability> {
-  return db.transaction((tx) => readAvailability(tx, day, now));
+  return db.transaction((tx) => readPickupAvailability(tx, day, now));
 }
 
 /** 서버가 만든 마감 안내를 수신 메시지와 날짜에 묶는다. */
@@ -101,8 +101,8 @@ async function previousRequest(
   ).rows[0];
   if (!row) return null;
   if (row.reason !== "closed_day" || row.requested_day !== day)
-    return { kind: "already_handed_off", handoffId: row.id, availability: await readAvailability(tx, day, now) };
-  const availability = storedAvailability(row.availability, day) ?? (await readAvailability(tx, day, now));
+    return { kind: "already_handed_off", handoffId: row.id, availability: await readPickupAvailability(tx, day, now) };
+  const availability = storedAvailability(row.availability, day) ?? (await readPickupAvailability(tx, day, now));
   return { kind: "handed_off", handoffId: row.id, availability };
 }
 
@@ -121,7 +121,7 @@ export async function recordClosedPickupDayInTransaction(
   );
   if (!input.insist) {
     const previous = await previousRequest(tx, sourceId, consultationId, day, input.now);
-    return previous ?? { kind: "not_requested", availability: await readAvailability(tx, day, input.now) };
+    return previous ?? { kind: "not_requested", availability: await readPickupAvailability(tx, day, input.now) };
   }
   await tx.found("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE", [source.customer_id]);
   const consultation = await tx.found<{ status: string }>(
@@ -131,7 +131,7 @@ export async function recordClosedPickupDayInTransaction(
   const previous = await previousRequest(tx, sourceId, consultationId, day, input.now);
   if (previous) return previous;
   if (["ended", "deleted", "dropped"].includes(consultation.status)) throw new ApiError("not_found");
-  const availability = await readAvailability(tx, day, input.now);
+  const availability = await readPickupAvailability(tx, day, input.now);
   if (availability.status !== "closed") return { availability, kind: "not_requested" };
   const notice = await tx.found<{ delivery: string; sent_at: Date | null; body_masked: string }>(
     `SELECT delivery,sent_at,body_masked FROM messages WHERE shop_id=$1 AND id=$2 AND consultation_id=$3
