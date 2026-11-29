@@ -21,6 +21,13 @@ import type { ShopDb, ShopRequestDb } from "./shop-scope";
 import { toShopLocal } from "./time";
 
 type FailureReason = "callback_timeout" | "ai_failure" | "ai_cost_limit" | "masking_failed" | "cannot_answer";
+export type KakaoHandoffReason =
+  | FailureReason
+  | "edibility"
+  | "legal_medical"
+  | "customer_request"
+  | "pre_receipt_issue"
+  | "empty_answer";
 
 /** 현재 답의 생성·사장님 할 일·이전 답의 전달 표시를 한 트랜잭션으로 기록한다. */
 export async function replyWithKakaoHandoff(
@@ -107,7 +114,7 @@ export async function recordKakaoHandoff(
   db: ShopDb,
   consultationId: string,
   messageId: string,
-  reason: FailureReason,
+  reason: KakaoHandoffReason,
   now: Date,
 ): Promise<void> {
   const previous = await db.run<{ id: string }>(

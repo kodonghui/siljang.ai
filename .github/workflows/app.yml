@@ -188,6 +188,9 @@ jobs:
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.SILJANG_STAGING_DOMAIN != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    concurrency:
+      group: siljang-staging-deploy
+      cancel-in-progress: false
     environment:
       name: staging
       url: https://${{ vars.SILJANG_STAGING_DOMAIN }}
@@ -213,6 +216,41 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build -w web
+
+      - name: PostgreSQL 17 클라이언트 설치
+        working-directory: .
+        run: |
+          key_dir=$(mktemp -d)
+          trap 'rm -rf "$key_dir"' EXIT
+          curl --fail --silent --show-error --max-time 20 \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$key_dir/download.asc"
+          fingerprint=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+          gpg --batch --homedir "$key_dir" --import "$key_dir/download.asc"
+          gpg --batch --homedir "$key_dir" --export "$fingerprint" > "$key_dir/pgdg.gpg"
+          test -s "$key_dir/pgdg.gpg"
+          sudo install -m 644 "$key_dir/pgdg.gpg" /usr/share/keyrings/siljang-pgdg.gpg
+          printf '%s\n' 'deb [signed-by=/usr/share/keyrings/siljang-pgdg.gpg] https://apt.postgresql.org/pub/repos/apt/ noble-pgdg main' |
+            sudo tee /etc/apt/sources.list.d/siljang-pgdg.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          /usr/lib/postgresql/17/bin/psql --version
+
+      - name: 스테이징 데이터베이스 이행 적용
+        working-directory: .
+        env:
+          STAGING_DB_ADMIN_URL: ${{ secrets.STAGING_DB_ADMIN_URL }}
+          STAGING_DB_PROJECT_REF: ${{ vars.STAGING_DB_PROJECT_REF }}
+          STAGING_DB_SSL_ROOT_CERT: ${{ vars.STAGING_DB_SSL_ROOT_CERT }}
+        run: |
+          set +x
+          if [[ -n "$STAGING_DB_ADMIN_URL" ]]; then
+            mask=${STAGING_DB_ADMIN_URL//%/%25}
+            mask=${mask//$'\r'/%0D}
+            mask=${mask//$'\n'/%0A}
+            printf '::add-mask::%s\n' "$mask"
+            unset mask
+          fi
+          PATH="/usr/lib/postgresql/17/bin:$PATH" python3 -I tools/apply-staging-db-update.py
 
       - name: 스테이징 큐와 비밀 값 준비
         env:
