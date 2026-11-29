@@ -677,6 +677,90 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual(allowed ? [{ excluded_ingredients: ingredient }] : []);
   });
 
+  it("픽업 날짜가 열려 있어도 저장한 날짜 뒤의 미입력 항목을 묻는다", async () => {
+    await send(newUuid(), "11월 30일에 픽업할게요.");
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({ reply: "확인", draft_patch: { pickup_day: "2026-11-30" } }),
+    );
+    expect(body).toContain("그날 주문을 받을 수 있어요.");
+    expect(body).toContain("픽업 시간, 크기, 맛, 문구(없으면 없음), 빼야 할 재료(없으면 없음)");
+  });
+
+  it("의료 전달과 별개로 손님이 말한 정상 디자인을 저장한다", async () => {
+    await send(newUuid(), "하늘색 별을 넣어 주세요. 당뇨 환자가 먹어도 될까요?");
+    const job = required(jobs[0]);
+    const body = await sentText(
+      job,
+      consultationModel({
+        reply: "확인",
+        draft_patch: { design_notes: "하늘색 별", colors: "당뇨 환자의 혈당 반응" },
+      }),
+    );
+    expect(body).toContain("사장님 확인");
+    expect(body).toContain("주문서 초안 내용을 확인했어요.");
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.design_notes,d.colors FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([{ design_notes: "하늘색 별", colors: null }]);
+  });
+
+  it("건강 단어가 있는 축하 문구를 명시한 레터링으로 저장한다", async () => {
+    await send(newUuid(), "문구는 “당뇨 치료 파이팅”으로 해 주세요.");
+    const job = required(jobs[0]);
+    expect(
+      await sentText(job, consultationModel({ reply: "확인", draft_patch: { lettering: "당뇨 치료 파이팅" } })),
+    ).toContain("문구를 확인했어요.");
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.lettering FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([{ lettering: "당뇨 치료 파이팅" }]);
+  });
+
+  it.each([
+    ["케이크 디자인을 부탁해요.", "다른 대화의 하늘색 별"],
+    ["유당불내증이라서 걱정돼요.", "유당불내증"],
+  ])("디자인 메모는 현재 수신의 안전한 원문만 저장한다(%s)", async (utterance, design_notes) => {
+    await send(newUuid(), utterance);
+    const job = required(jobs[0]);
+    await sentText(job, consultationModel({ reply: "확인", draft_patch: { design_notes } }));
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.design_notes FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it("저장된 자유 입력 초안은 값 대신 디자인 메모 유무만 모델에 전달한다", async () => {
+    const ai = model();
+    await send(newUuid(), "두 번째 합성 상담 질문");
+    const job = required(jobs[0]);
+    await isolated.db.query(
+      `INSERT INTO order_drafts(shop_id,consultation_id,design_notes,colors,lettering,excluded_ingredients)
+       SELECT $1,consultation_id,'합성 유당불내증 설명','합성 사적인 배경 설명','축하해요','호두, 합성 이전 메모'
+       FROM messages WHERE shop_id=$1 AND id=$2`,
+      [shop.shopId, job.messageId],
+    );
+    await consume(job, ai);
+    const payload = JSON.stringify(required(ai.call.mock.calls[0])[0].messages);
+    expect(payload).toContain("designNotesPresent");
+    expect(payload).toContain("축하해요");
+    expect(payload).toContain("호두");
+    for (const value of ["합성 유당불내증 설명", "합성 사적인 배경 설명", "합성 이전 메모"])
+      expect(payload).not.toContain(value);
+  });
+
   function paymentCardModel() {
     const ai = model();
     const original = required(ai.call.getMockImplementation());
@@ -1045,7 +1129,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     await consume(job, ai);
     const input = JSON.stringify(required(ai.call.mock.calls[0])[0].messages);
     expect(input).toContain("합성 축하 문구");
-    expect(input).toContain("[전화번호1]");
+    expect(input).toContain("designNotesPresent");
+    expect(input).not.toContain("[전화번호1]");
     for (const privateText of ["합성이지우", "010-0000-1234", "010-0000-5678", "땅콩", "allergyAnswer", "customerName"])
       expect(input).not.toContain(privateText);
     expect(

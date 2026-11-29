@@ -3,9 +3,10 @@ import type { AiTurnOutput } from "./ai-turn-output";
 import {
   consultationIntent,
   containsHealthInformation,
-  explicitCelebrationLettering,
+  explicitDisplayLettering,
   explicitIngredientExclusion,
 } from "./kakao-consultation-guard";
+import { ingredientNames, recognizedIngredients } from "./kakao-consultation-ingredients";
 import { messageNumbers } from "./message-masking";
 import type { ShopDb } from "./shop-scope";
 import { shopLocalToUtc, toShopLocal } from "./time";
@@ -46,49 +47,6 @@ export function safeDraftPatch(patch: Patch | undefined): boolean {
     );
 }
 
-// 식품안전나라 식품 알레르기 예방하기 자료와 주문에서 쓰는 재료 이름. 섭취 가능 여부는 판정하지 않는다.
-const COMMON_INGREDIENTS = new Set([
-  "달걀",
-  "계란",
-  "난류",
-  "메추리알",
-  "우유",
-  "유제품",
-  "메밀",
-  "밀",
-  "밀가루",
-  "대두",
-  "콩",
-  "땅콩",
-  "견과류",
-  "잣",
-  "호두",
-  "아몬드",
-  "캐슈넛",
-  "피스타치오",
-  "게",
-  "새우",
-  "오징어",
-  "고등어",
-  "조개류",
-  "굴",
-  "홍합",
-  "전복",
-  "복숭아",
-  "토마토",
-  "닭고기",
-  "돼지고기",
-  "쇠고기",
-  "소고기",
-  "아황산류",
-]);
-const ingredientNames = (text: string) =>
-  text
-    .normalize("NFKC")
-    .split(/[,·/\n]+/u)
-    .map((name) => name.trim())
-    .filter(Boolean);
-
 function explicitlyNamesIngredient(text: string, ingredient: string): boolean {
   const literal = ingredient.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(
@@ -105,13 +63,12 @@ export async function screenConsultationPatch(db: ShopDb, draftPatch: Patch | un
   for (const field of ["lettering", "design_notes", "colors", "excluded_ingredients"] as const) {
     const value = patch[field];
     if (typeof value !== "string") continue;
-    const isCelebration = field === "lettering" && explicitCelebrationLettering(source, value);
-    if (
-      !isCelebration &&
-      (containsHealthInformation(value) || (health && (field === "design_notes" || field === "colors")))
-    ) {
+    const isCelebration = field === "lettering" && explicitDisplayLettering(source, value);
+    if (!isCelebration && containsHealthInformation(value)) {
       delete patch[field];
       healthBlocked = true;
+    } else if (field === "design_notes" && (!value.trim() || !source.includes(value))) {
+      delete patch[field];
     }
   }
   const names = patch.excluded_ingredients;
@@ -129,23 +86,9 @@ export async function screenConsultationPatch(db: ShopDb, draftPatch: Patch | un
       (name) =>
         directAnswer.includes(name) || (explicitIngredientExclusion(intent) && explicitlyNamesIngredient(intent, name)),
     );
-  const shopNames = proposed.filter((name) => !COMMON_INGREDIENTS.has(name));
-  const matches =
-    shopNames.length === 0
-      ? []
-      : (
-          await db.run<{ name: string }>(
-            `SELECT DISTINCT p.name FROM price_options p JOIN price_lists l ON l.shop_id=$1 AND l.id=p.price_list_id
-       WHERE p.shop_id=$1 AND l.superseded_at IS NULL AND p.option_group IN ('flavor','extra') AND p.name=ANY($2::text[])`,
-            [shopNames],
-          )
-        ).rows;
+  const allowed = await recognizedIngredients(db, proposed);
   const canonical = proposed.join(", ");
-  if (
-    listedByCustomer &&
-    [...canonical].length <= 200 &&
-    shopNames.every((name) => matches.some((row) => row.name === name))
-  ) {
+  if (listedByCustomer && [...canonical].length <= 200 && allowed.length === proposed.length) {
     patch.excluded_ingredients = canonical;
     return { patch, healthBlocked, unknownIngredient: false };
   }

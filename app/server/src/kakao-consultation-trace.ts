@@ -10,7 +10,7 @@ export function consultationReplyTrace(param: "$3" | "$4"): string {
 
 export function pickupDayNotice(trace: string | null, text: string): KakaoPickupDayContent | undefined {
   if (!trace?.startsWith("day-closed:") && !trace?.startsWith("day-answer:")) return undefined;
-  const match = /\n가까운 날짜: (\d{4}-\d{2}-\d{2}(?:, \d{4}-\d{2}-\d{2}){0,2})$/u.exec(text);
+  const match = /^가까운 날짜: (\d{4}-\d{2}-\d{2}(?:, \d{4}-\d{2}-\d{2}){0,2})$/mu.exec(text);
   if (match?.[1] === undefined) return undefined;
   return { kind: "pickup_day_notice", text, suggestedDays: match[1].split(", ") };
 }

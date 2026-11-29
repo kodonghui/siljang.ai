@@ -1,6 +1,11 @@
 import type { AiTurnOutput } from "./ai-turn-output";
 import { closedDayNoticeTrace, type PickupAvailability, readPickupAvailability } from "./booking-capacity";
-import { missingOrderFields, screenConsultationPatch, updateConsultationDraft } from "./kakao-consultation-draft";
+import {
+  missingOrderFields,
+  readConsultationDraft,
+  screenConsultationPatch,
+  updateConsultationDraft,
+} from "./kakao-consultation-draft";
 import { consultationQuestion, inferredHandoff } from "./kakao-consultation-guard";
 import { KAKAO_CONSULTATION_TEXT, kakaoQuoteText } from "./kakao-consultation-message";
 import { type KakaoHandoffReason, recordKakaoHandoff } from "./kakao-handoff";
@@ -18,6 +23,7 @@ interface TurnText {
   readonly text: string;
   readonly trace?: string;
   readonly author?: "ai";
+  readonly askWithoutDraft?: true;
   readonly outcome?: "handed_over" | "answered";
 }
 export type ConsultationDecision =
@@ -93,7 +99,7 @@ async function readShopClause(db: ShopDb, input: ConsultationTurnInput, aiCallId
   }
   await recordConsultationTool(db, input, aiCallId, "read_clause", undefined, "ok", clause.id);
   const text = `가게 운영규정 (버전 ${clause.version})\n${clause.title}\n${clause.condition_text}\n${clause.effect_text}`;
-  return [...text].length <= 900 && !text.includes("\0") ? text : undefined;
+  return [...text].length <= 850 && !text.includes("\0") ? text : undefined;
 }
 
 /** 도구 인자는 값 대신 종류만 기록하고 미리보기 중 만든 초안은 롤백한다. */
@@ -169,6 +175,23 @@ export async function prepareConsultationDecision(
   output: AiTurnOutput,
   aiCallId: string,
 ): Promise<ConsultationDecision> {
+  const decision = await decideConsultation(db, input, output, aiCallId);
+  if (!("text" in decision) || decision.outcome === "handed_over" || decision.text === KAKAO_CONSULTATION_TEXT.fixed)
+    return decision;
+  const draft = await readConsultationDraft(db, input.consultationId);
+  if (draft === undefined && !decision.askWithoutDraft) return decision;
+  const fields = missingOrderFields(draft).filter((field) => !decision.text.includes(field));
+  if (fields.length === 0) return decision;
+  const question = `${fields.join(", ")}을 알려 주세요.`;
+  return { ...decision, text: [decision.text, question].filter(Boolean).join("\n") };
+}
+
+async function decideConsultation(
+  db: ShopDb,
+  input: ConsultationTurnInput,
+  output: AiTurnOutput,
+  aiCallId: string,
+): Promise<ConsultationDecision> {
   const reason = inferredHandoff(input.sourceText) ?? output.handoff?.reason;
   const question = consultationQuestion(input.sourceText);
   if (reason === undefined && question !== "rule" && output.card !== undefined && output.card.kind !== "order_request")
@@ -228,16 +251,11 @@ export async function prepareConsultationDecision(
     }
   }
   const missing = order ? missingOrderFields(saved.draft) : [];
-  if (missing.length > 0) return { text: `${missing.join(", ")}을 알려 주세요.` };
+  if (missing.length > 0) return { text: "", askWithoutDraft: true };
   if (!order && !pricing) {
     if (availability !== undefined) return { text: dayText(availability) };
     if (output.reply === KAKAO_CONSULTATION_TEXT.fixed) return { text: KAKAO_CONSULTATION_TEXT.fixed, author: "ai" };
-    const fields = saved.draft === undefined ? [] : missingOrderFields(saved.draft);
-    const answer = [
-      draftConfirmation ?? "질문을 확인했어요.",
-      ...(fields.length ? [`${fields.join(", ")}을 알려 주세요.`] : []),
-    ].join("\n");
-    return { text: answer, author: "ai" };
+    return { text: draftConfirmation ?? "질문을 확인했어요.", author: "ai" };
   }
 
   const draft = saved.draft;
