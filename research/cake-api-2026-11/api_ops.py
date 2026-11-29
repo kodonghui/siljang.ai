@@ -1,4 +1,4 @@
-"""06단계 API 계약의 API 85개(API-001~085). build_api.py가 OpenAPI paths로 바꾼다.
+"""06단계 API 계약의 제품 API 84개(API-001~084)와 스테이징 시연 API. build_api.py가 OpenAPI paths로 바꾼다.
 
 API마다 적는 것
 - id·method·path·op(operationId)·tag·summary·desc·spec(SPEC ID)
@@ -58,6 +58,7 @@ CURSOR = "#/components/parameters/Cursor"
 LIMIT = "#/components/parameters/Limit"
 
 OPS = []
+STAGING_OPS = []
 
 
 def op(**kw):
@@ -74,7 +75,7 @@ def op(**kw):
     kw.setdefault("body_examples", {})
     kw.setdefault("callbacks", False)
     kw.setdefault("ai", None)
-    OPS.append(kw)
+    (STAGING_OPS if kw.get("staging") else OPS).append(kw)
 
 
 # ═══ 로그인 ═══════════════════════════════════════════════════════════════════
