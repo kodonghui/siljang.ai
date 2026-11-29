@@ -32,7 +32,7 @@ import { type OperatorShopDirectory, operatorShopDirectory } from "./operator-sh
 import { isOwnerScope, type OwnerScope } from "./owner-scope";
 import { type OwnerShopDb, ownerShopDb } from "./owner-shop-db";
 import { ApiError } from "./problem";
-import { type CommandResult, runCommand, type StoredResult } from "./request-key";
+import { type Actor, type CommandResult, runCommand, type StoredResult } from "./request-key";
 import type { Services } from "./services";
 import {
   actorOf,
@@ -330,6 +330,14 @@ export function shopRequest(c: Context<HonoEnv>, scope: ShopScope): ShopRequest 
   };
 }
 
+export function startRouteAccessLog(c: Context<HonoEnv>, actor: Actor, api: string): AccessRecorder {
+  return AccessRecorder.start(
+    { actor, api, url: c.req.url, headers: c.req.raw.headers },
+    c.get("log"),
+    c.get("traceId"),
+  );
+}
+
 function accessRequest(c: Context<HonoEnv>, scope: ShopScope, api: string, recorder: AccessRecorder): AccessRequest {
   const db = shopRequestDb(scope, c.get("db"));
   const headers = { "cache-control": "no-store" };
@@ -470,11 +478,7 @@ export function mountRoutes(
           throw new ForgedScopeError("scope did not come from createShopScope for this route");
         }
         // 접속지 헤더가 없거나 틀리면 아무것도 읽기 전에 닫힌다(500, access-log.ts).
-        const recorder = AccessRecorder.start(
-          { actor: actorOf(scope), api: decl.access, url: c.req.url, headers: c.req.raw.headers },
-          c.get("log"),
-          c.get("traceId"),
-        );
+        const recorder = startRouteAccessLog(c, actorOf(scope), decl.access);
         const res = await decl.handler(accessRequest(c, scope, decl.access, recorder));
         recorder.assertLogged(res.status);
         return res;

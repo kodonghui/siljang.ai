@@ -1,5 +1,4 @@
 import type { Context, Hono } from "hono";
-import { AccessRecorder } from "./access-log";
 import type { HonoEnv } from "./app";
 import { readJsonBody } from "./body";
 import { DEMO_API_ID, DEMO_BOT_ID, DEMO_CHANNEL_ID, DEMO_SHOP_ID } from "./demo-config";
@@ -10,7 +9,7 @@ import { active, changeFixtures, demoSubjects, type Job, recordDeposit, runJob, 
 import { isOperatorScope } from "./operator-scope";
 import { ApiError, fieldError } from "./problem";
 import { MissingSettingError, runCommand } from "./request-key";
-import { type OperatorResolver, shopRequest } from "./routes";
+import { type OperatorResolver, shopRequest, startRouteAccessLog } from "./routes";
 import { createShopScope, isUuid, shopDb, shopTransactionDb } from "./shop-scope";
 
 const API = "/operator/demo";
@@ -70,12 +69,8 @@ export function mountOperatorDemo(app: Hono<HonoEnv>, resolve: OperatorResolver)
       const actor = { kind: "operator", id: operatorId } as const;
       const scope = createShopScope(DEMO_SHOP_ID, { kind: "operator", operatorId });
       const input = inputFor(action, await readJsonBody(c));
-      const recorder = AccessRecorder.start(
-        { actor, api: DEMO_API_ID, url: c.req.url, headers: c.req.raw.headers },
-        c.get("log"),
-        c.get("traceId"),
-      );
-      return runCommand(c, {
+      const recorder = startRouteAccessLog(c, actor, DEMO_API_ID);
+      const response = await runCommand(c, {
         command: DEMO_API_ID,
         actor,
         pathIds: [DEMO_SHOP_ID],
@@ -147,6 +142,9 @@ export function mountOperatorDemo(app: Hono<HonoEnv>, resolve: OperatorResolver)
           return { ...(await snapshot(db, seeded)), replayed: true };
         },
       });
+      recorder.markCommitted();
+      recorder.assertLogged(response.status);
+      return response;
     });
   }
 }
