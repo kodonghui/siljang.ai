@@ -30,6 +30,13 @@ GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role
 GRANT EXECUTE ON ALL ROUTINES IN SCHEMA public TO anon, authenticated, service_role;
 
 CREATE TABLE public.acl_probe (id bigint GENERATED ALWAYS AS IDENTITY, secret text);
+-- 같은 확장에 속해도 데이터 객체는 회수 대상이다.
+CREATE TABLE public.acl_extension_table (id integer);
+CREATE VIEW public.acl_extension_view AS SELECT id FROM public.acl_extension_table;
+CREATE SEQUENCE public.acl_extension_sequence;
+ALTER EXTENSION btree_gist ADD TABLE public.acl_extension_table;
+ALTER EXTENSION btree_gist ADD VIEW public.acl_extension_view;
+ALTER EXTENSION btree_gist ADD SEQUENCE public.acl_extension_sequence;
 CREATE FUNCTION public.acl_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1';
 CREATE PROCEDURE public.acl_probe_proc() LANGUAGE sql AS 'SELECT 1';
 CREATE FUNCTION public.acl_probe_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER
@@ -37,6 +44,7 @@ CREATE FUNCTION public.acl_probe_definer() RETURNS integer LANGUAGE sql SECURITY
 REVOKE EXECUTE ON FUNCTION public.acl_probe_definer() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.acl_probe_definer() TO siljang_runtime;
 CREATE SCHEMA acl_other;
+CREATE EXTENSION pg_stat_statements SCHEMA acl_other;
 CREATE FUNCTION acl_other.acl_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1';
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA acl_other GRANT SELECT ON TABLES TO anon;
 REVOKE SELECT ON public.acl_probe FROM authenticated;
@@ -47,12 +55,13 @@ GRANT UPDATE ON public.acl_probe TO siljang_deploy;
 
 -- 역할별 객체·열·권한 조합을 비교한다. 서버 버전의 테이블 권한 목록을 사용한다.
 CREATE TEMP VIEW acl_probe_extensions AS
-SELECT classid, objid FROM pg_depend
-WHERE deptype = 'e' AND refclassid = 'pg_extension'::regclass;
+SELECT d.objid FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
+WHERE d.deptype = 'e' AND d.refclassid = 'pg_extension'::regclass
+  AND d.classid = 'pg_proc'::regclass AND e.extname = 'btree_gist';
 
 CREATE TEMP TABLE acl_probe_extension_before AS
 SELECT f.oid, has_function_privilege('anon', f.oid, 'EXECUTE') AS executable
-FROM pg_proc f JOIN acl_probe_extensions e ON e.classid = 'pg_proc'::regclass AND e.objid = f.oid
+FROM pg_proc f JOIN acl_probe_extensions e ON e.objid = f.oid
 WHERE f.pronamespace = 'public'::regnamespace;
 
 CREATE TEMP VIEW acl_probe_effective AS
@@ -62,7 +71,6 @@ WITH roles AS (
 ), relations AS (
   SELECT oid, relname, relkind, relowner FROM pg_class
   WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
-    AND NOT EXISTS (SELECT FROM acl_probe_extensions e WHERE e.classid = 'pg_class'::regclass AND e.objid = pg_class.oid)
 )
 SELECT r.rolname, c.relname::text AS object_name, ''::text AS column_name, a.privilege_type
 FROM roles r CROSS JOIN relations c
@@ -79,7 +87,7 @@ UNION ALL
 SELECT r.rolname, f.oid::regprocedure::text, '', 'EXECUTE'
 FROM roles r CROSS JOIN pg_proc f
 WHERE f.pronamespace = 'public'::regnamespace AND has_function_privilege(r.oid, f.oid, 'EXECUTE')
-  AND NOT EXISTS (SELECT FROM acl_probe_extensions e WHERE e.classid = 'pg_proc'::regclass AND e.objid = f.oid);
+  AND NOT EXISTS (SELECT FROM acl_probe_extensions e WHERE e.objid = f.oid);
 
 CREATE TEMP TABLE acl_probe_app_before AS
 SELECT * FROM acl_probe_effective WHERE rolname LIKE 'siljang_%';
@@ -133,6 +141,21 @@ SELECT :'migration_sqlstate' = '42501' AS expected_rejection \gset
 \if :expected_rejection
 \else
 DO $$ BEGIN RAISE EXCEPTION '상속되는 전역 기본 권한을 놓침'; END $$;
+\endif
+
+-- public에 등록된 미승인 확장은 그 뷰의 권한을 남겨 둔 채 통과할 수 없다.
+SAVEPOINT unsupported_extension;
+ALTER EXTENSION pg_stat_statements SET SCHEMA public;
+GRANT SELECT ON public.pg_stat_statements TO anon;
+\set ON_ERROR_STOP off
+\ir ../../db/migrations/0060_revoke_supabase_public_privileges.sql
+\set migration_sqlstate :SQLSTATE
+\set ON_ERROR_STOP on
+ROLLBACK TO unsupported_extension;
+SELECT :'migration_sqlstate' = '42501' AS expected_rejection \gset
+\if :expected_rejection
+\else
+DO $$ BEGIN RAISE EXCEPTION '허용 목록 밖 public 확장을 허용함'; END $$;
 \endif
 
 SAVEPOINT pre_interim;

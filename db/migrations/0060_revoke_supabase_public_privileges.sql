@@ -2,6 +2,7 @@
 DO $supabase_acl$
 DECLARE
   api_role_names constant text[] := ARRAY['anon', 'authenticated', 'service_role'];
+  allowed_extensions constant name[] := ARRAY['btree_gist']::name[];
   api_roles text;
   creator record;
   object_kind text;
@@ -17,6 +18,23 @@ BEGIN
 
   -- Supabase 역할이 없는 표준 PostgreSQL에서도 같은 이행 체인을 사용한다.
   IF api_roles IS NULL THEN RETURN; END IF;
+
+  -- 확장의 기본 스키마와 실제 구성 객체의 위치를 모두 확인한다.
+  SELECT e.extname INTO extension_name
+  FROM pg_catalog.pg_extension e
+  WHERE e.extname <> ALL(allowed_extensions) AND (
+    e.extnamespace = 'public'::regnamespace OR EXISTS (
+      SELECT FROM pg_catalog.pg_depend d
+      CROSS JOIN LATERAL pg_catalog.pg_identify_object(d.classid, d.objid, d.objsubid) member
+      WHERE d.refclassid = 'pg_extension'::regclass AND d.refobjid = e.oid
+        AND d.deptype = 'e' AND member.schema = 'public'
+    )
+  )
+  ORDER BY e.extname LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION '0060: 허용 목록 밖 확장이 public에 있음 (확장 %)', extension_name
+      USING ERRCODE = '42501';
+  END IF;
 
   -- 슈퍼유저는 ACL을 우회한다. pg_database_owner의 유일한 암묵적 멤버인 현재 DB 소유자는
   -- 별도 역할로 평가한다.
@@ -77,19 +95,27 @@ BEGIN
       EXISTS (SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a WHERE a.grantee = 0)
     FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace
   LOOP
-    -- 관리형 확장의 지원 객체는 플랫폼이 관리한다. 구성 객체만 예외로 두고 앱 객체는 모두 검사한다.
-    SELECT e.extname INTO extension_name
-    FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
-    WHERE d.classid = obj.classid AND d.objid = obj.oid AND d.objsubid = 0
-      AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e';
-    IF FOUND THEN
-      IF NOT extension_name = ANY(excluded_extensions) THEN
-        excluded_extensions := array_append(excluded_extensions, extension_name);
+    -- 테이블·뷰·시퀀스는 확장에 속해도 회수한다. 루틴은 허용된 확장의 지원 객체만 예외다.
+    -- 확장의 타입·연산자·연산자 클래스는 테이블·시퀀스·루틴 권한 회수의 대상이 아니다.
+    IF obj.kind = 'ROUTINE' THEN
+      SELECT e.extname INTO extension_name
+      FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+      WHERE d.classid = obj.classid AND d.objid = obj.oid AND d.objsubid = 0
+        AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e' AND e.extname = ANY(allowed_extensions);
+      IF FOUND THEN
+        IF NOT extension_name = ANY(excluded_extensions) THEN
+          excluded_extensions := array_append(excluded_extensions, extension_name);
+        END IF;
+        CONTINUE;
       END IF;
-      CONTINUE;
     END IF;
 
-    EXECUTE pg_catalog.format('REVOKE ALL ON %s %s FROM %s', obj.kind, obj.signature, api_roles);
+    BEGIN
+      EXECUTE pg_catalog.format('REVOKE ALL ON %s %s FROM %s', obj.kind, obj.signature, api_roles);
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE EXCEPTION '0060: public 객체 권한을 회수할 수 없음 (객체 %, 소유자 %)', obj.signature, obj.owner::regrole
+        USING ERRCODE = '42501';
+    END;
     IF obj.publicly_executable THEN
       EXECUTE pg_catalog.format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', obj.signature);
       -- PUBLIC을 통해서만 실행할 수 있던 앱 역할에는 같은 실행 권한을 유지한다.
@@ -118,6 +144,6 @@ BEGIN
     END IF;
   END LOOP;
   IF cardinality(excluded_extensions) > 0 THEN
-    RAISE NOTICE '0060: 제외한 public 확장 구성 객체의 확장 목록 %', excluded_extensions;
+    RAISE NOTICE '0060: 제외한 public 확장 지원 루틴의 확장 목록 %', excluded_extensions;
   END IF;
 END $supabase_acl$;
