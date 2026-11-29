@@ -49,7 +49,6 @@ export interface OperatorCredentials {
 export interface OperatorIdentity {
   readonly operatorId: string;
   readonly displayName: string;
-  readonly demoEnabled?: true;
 }
 
 async function verifiedOperator(result: Promise<ApiResult<unknown>>): Promise<ApiResult<OperatorIdentity>> {
@@ -67,14 +66,7 @@ async function verifiedOperator(result: Promise<ApiResult<unknown>>): Promise<Ap
     [...data.displayName].length >= 1 &&
     [...data.displayName].length <= 40
   ) {
-    return {
-      ...resolved,
-      data: {
-        operatorId: data.operatorId,
-        displayName: data.displayName,
-        ...("demoEnabled" in data && data.demoEnabled === true ? { demoEnabled: true as const } : {}),
-      },
-    };
+    return { ...resolved, data: { operatorId: data.operatorId, displayName: data.displayName } };
   }
   return INVALID_API_RESPONSE;
 }

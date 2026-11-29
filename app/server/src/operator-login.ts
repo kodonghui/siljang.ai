@@ -231,11 +231,7 @@ export async function createOperatorSession(c: Context<HonoEnv>): Promise<Respon
 
 /** API-005 로그인한 운영자(operatorRoute). */
 export async function getOperatorMe(r: OperatorRequest): Promise<Response> {
-  return r.json({
-    operatorId: r.operator.operatorId,
-    displayName: r.operator.displayName,
-    ...(r.demoEnabled ? { demoEnabled: true } : {}),
-  });
+  return r.json({ operatorId: r.operator.operatorId, displayName: r.operator.displayName });
 }
 
 /**

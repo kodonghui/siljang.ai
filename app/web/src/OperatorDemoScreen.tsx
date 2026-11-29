@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type MouseEventHandler, useEffect, useState } from "react";
 import { type ApiResult, request } from "./api";
 import { classify } from "./problems";
 import { Button, LoadFailure, Skeleton } from "./ui";
@@ -27,10 +27,7 @@ interface DemoState {
   }[];
   readonly deposits: readonly { id: string; orderNo: string; amount: number; receivedAt: string }[];
   readonly replayed?: boolean;
-  readonly result?:
-    | { outcome: string; card: unknown }
-    | { job: string; changed: number }
-    | { job: string; available: false };
+  readonly result?: { outcome: string; card: unknown } | { job: string; changed: number };
 }
 
 const ORDER_STATUS: Record<string, string> = {
@@ -50,6 +47,26 @@ const money = (amount: number) => `${amount.toLocaleString("ko-KR")}원`;
 
 function readDemo(signal: AbortSignal) {
   return request<DemoState>(OPERATOR_DEMO_PATH, { cache: "no-store", signal });
+}
+
+export function OperatorDemoLink({ onClick }: { onClick: MouseEventHandler<HTMLAnchorElement> }) {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    const abort = new AbortController();
+    void readDemo(abort.signal)
+      .then((result) => {
+        if (!abort.signal.aborted) setAvailable(result.ok);
+      })
+      .catch(() => {});
+    return () => abort.abort();
+  }, []);
+  return available ? (
+    <p>
+      <a href={OPERATOR_DEMO_PATH} onClick={onClick}>
+        데이터 만들기
+      </a>
+    </p>
+  ) : null;
 }
 
 function replyText(card: unknown): string[] {
@@ -106,6 +123,7 @@ export function OperatorDemoScreen({
 
   const load = loaded?.revision === revision ? loaded.result : null;
   if (!load) return <Skeleton label="시연 자료를 확인하고 있어요" />;
+  if (!load.ok && load.status === 404) return <p>찾을 수 없어요</p>;
   if (!load.ok)
     return (
       <LoadFailure
@@ -267,11 +285,8 @@ export function OperatorDemoScreen({
               결제 기한 확인
             </Button>
           </div>
-          {result && "job" in result ? (
-            <p role="status">
-              {"changed" in result ? `처리 ${result.changed}건` : "결제 기한 만료 처리는 구현 대기 중입니다."}
-            </p>
-          ) : null}
+          {result && "job" in result ? <p role="status">처리 {result.changed}건</p> : null}
+
           <h2>시연 주문</h2>
           {data.shopId ? (
             <p>

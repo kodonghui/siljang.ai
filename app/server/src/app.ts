@@ -24,7 +24,7 @@ import {
 } from "./operating-rules";
 import { listOperatorAlerts } from "./operator-alerts";
 import { AuthUnavailableError } from "./operator-auth";
-import { mountOperatorDemo } from "./operator-demo";
+import { operatorDemoRoutes } from "./operator-demo";
 import { listIdentityChanges, reviewIdentityChange } from "./operator-identity-change";
 import { getReviewShop, listReviewShops, reviewLicense } from "./operator-license-review";
 import { createOperatorSession, deleteOperatorSession, getOperatorMe, resolveOperatorSession } from "./operator-login";
@@ -159,6 +159,7 @@ export interface AppOptions {
  * (test/support/cross-shop.ts의 CROSS_SHOP_CASES)에도 더한다. 빠지면 시험이 실패한다(TASK-019).
  */
 export const APP_ROUTES: readonly RouteDecl[] = [
+  ...operatorDemoRoutes,
   accessRoute("POST", "/operator/shops/:shopId/originals", "operator", "API-077", openOperatorOriginal),
   accessRoute(
     "GET",
@@ -383,8 +384,6 @@ export function createApp(options: AppOptions = {}): Hono<HonoEnv> {
     options.ownerAccount ?? resolveOwnerSession,
     options.operatorAccount ?? resolveOperatorSession,
   );
-
-  mountOperatorDemo(app, options.operatorAccount ?? resolveOperatorSession);
 
   app.notFound((c) => {
     const traceId = c.get("traceId") ?? newTraceId();

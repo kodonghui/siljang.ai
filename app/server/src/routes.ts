@@ -24,7 +24,6 @@ import { ACCESS_LOG_APIS, type AccessEntry, AccessRecorder } from "./access-log"
 import type { HonoEnv, Logger } from "./app";
 import { readJsonBody } from "./body";
 import type { Queryable } from "./db";
-import { demoEnabled } from "./demo-config";
 import type { AuthorizedKakaoSkill } from "./kakao-skill-auth";
 import { type OperatorAlertDirectory, operatorAlertDirectory } from "./operator-alert-directory";
 import { isOperatorScope, type OperatorScope } from "./operator-scope";
@@ -177,7 +176,6 @@ export interface OwnerRouteDecl {
 
 /** 운영자 범위 경로의 처리기가 받는 것. 데이터베이스 연결이 없다(가게 기록은 가게 범위 경로로만). */
 export interface OperatorRequest {
-  readonly demoEnabled?: boolean;
   readonly operator: OperatorScope;
   readonly shops: OperatorShopDirectory;
   readonly alerts: OperatorAlertDirectory;
@@ -190,9 +188,18 @@ export interface OperatorRequest {
 
 export interface OperatorRouteDecl {
   readonly kind: "operator";
+  readonly demo?: undefined;
   readonly method: Method;
   readonly path: string;
   readonly handler: (r: OperatorRequest) => Promise<Response>;
+}
+
+interface OperatorDemoRouteDecl {
+  readonly kind: "operator";
+  readonly demo: true;
+  readonly method: "GET" | "POST";
+  readonly path: string;
+  readonly handler: (c: Context<HonoEnv>, operator: OperatorScope) => Promise<Response>;
 }
 
 export interface OpenRouteDecl {
@@ -204,7 +211,13 @@ export interface OpenRouteDecl {
   readonly handler: (c: Context<HonoEnv>) => Response | Promise<Response>;
 }
 
-export type RouteDecl = ShopRouteDecl | AccessRouteDecl | OwnerRouteDecl | OperatorRouteDecl | OpenRouteDecl;
+export type RouteDecl =
+  | ShopRouteDecl
+  | AccessRouteDecl
+  | OwnerRouteDecl
+  | OperatorRouteDecl
+  | OperatorDemoRouteDecl
+  | OpenRouteDecl;
 
 export function shopRoute(
   method: Method,
@@ -238,6 +251,15 @@ export function ownerRoute(
   handler: (r: OwnerRequest) => Promise<Response>,
 ): OwnerRouteDecl {
   return { kind: "owner", method, path, handler };
+}
+
+/** 내부 시연 경로는 기존 운영자 해석기 사용 후 고정 가게의 명령을 연다. */
+export function operatorDemoRoute(
+  method: OperatorDemoRouteDecl["method"],
+  path: "/operator/demo" | `/operator/demo/${string}`,
+  handler: OperatorDemoRouteDecl["handler"],
+): OperatorDemoRouteDecl {
+  return { kind: "operator", demo: true, method, path, handler };
 }
 
 export function operatorRoute(
@@ -390,7 +412,6 @@ function operatorRequest(c: Context<HonoEnv>, operator: OperatorScope): Operator
   const headers = { "cache-control": "no-store" };
   return {
     operator,
-    demoEnabled: demoEnabled(c.env ?? {}),
     shops: operatorShopDirectory(c.get("db"), operator),
     alerts: operatorAlertDirectory(c.get("db"), operator),
     req: c.req,
@@ -465,7 +486,7 @@ export function mountRoutes(
         if (!isOperatorScope(operator)) {
           throw new ForgedScopeError("operator scope did not come from createOperatorScope");
         }
-        return route.handler(operatorRequest(c, operator));
+        return route.demo === true ? route.handler(c, operator) : route.handler(operatorRequest(c, operator));
       });
       continue;
     }

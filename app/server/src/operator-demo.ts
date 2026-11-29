@@ -1,15 +1,21 @@
-import type { Context, Hono } from "hono";
-import type { HonoEnv } from "./app";
 import { readJsonBody } from "./body";
 import { DEMO_API_ID, DEMO_BOT_ID, DEMO_CHANNEL_ID, DEMO_SHOP_ID } from "./demo-config";
 import { isKakaoPhotoUtterance } from "./kakao-photo-inbound";
 import { handleSkill } from "./kakao-skill";
 import { parseKakaoSkillPayload } from "./kakao-skill-auth";
-import { active, changeFixtures, demoSubjects, type Job, recordDeposit, runJob, snapshot } from "./operator-demo-store";
-import { isOperatorScope } from "./operator-scope";
+import {
+  active,
+  changeFixtures,
+  demoSubjects,
+  hasDemoAnchor,
+  type Job,
+  recordDeposit,
+  runJob,
+  snapshot,
+} from "./operator-demo-store";
 import { ApiError, fieldError } from "./problem";
 import { MissingSettingError, runCommand } from "./request-key";
-import { type OperatorResolver, shopRequest, startRouteAccessLog } from "./routes";
+import { operatorDemoRoute, shopRequest, startRouteAccessLog } from "./routes";
 import { createShopScope, isUuid, shopDb, shopTransactionDb } from "./shop-scope";
 
 const API = "/operator/demo";
@@ -50,22 +56,14 @@ function inputFor(action: Action, body: unknown): DemoInput {
   return { kind: action } as const;
 }
 
-async function operator(c: Context<HonoEnv>, resolve: OperatorResolver) {
-  const scope = await resolve(c);
-  if (!isOperatorScope(scope)) throw new ApiError("unauthenticated");
-  return scope;
-}
-
-export function mountOperatorDemo(app: Hono<HonoEnv>, resolve: OperatorResolver): void {
-  app.get(API, async (c) => {
-    const { operatorId } = await operator(c, resolve);
+export const operatorDemoRoutes = [
+  operatorDemoRoute("GET", API, async (c, { operatorId }) => {
     const scope = createShopScope(DEMO_SHOP_ID, { kind: "operator", operatorId });
     const data = await shopRequest(c, scope).db.transaction(async (db) => snapshot(db, await active(db, operatorId)));
     return c.json(data, 200, { "cache-control": "no-store" });
-  });
-  for (const action of ["seed", "clear", "message", "deposit", "job"] as const) {
-    app.post(`${API}/${action}`, async (c) => {
-      const { operatorId } = await operator(c, resolve);
+  }),
+  ...(["seed", "clear", "message", "deposit", "job"] as const).map((action) =>
+    operatorDemoRoute("POST", `${API}/${action}`, async (c, { operatorId }) => {
       const actor = { kind: "operator", id: operatorId } as const;
       const scope = createShopScope(DEMO_SHOP_ID, { kind: "operator", operatorId });
       const input = inputFor(action, await readJsonBody(c));
@@ -82,6 +80,7 @@ export function mountOperatorDemo(app: Hono<HonoEnv>, resolve: OperatorResolver)
           let result: unknown;
           let subjects: string[] = [];
           if (input.kind === "seed" || input.kind === "clear") {
+            if (input.kind === "clear" && !(await hasDemoAnchor(db))) throw new ApiError("not_found");
             const account =
               input.kind === "seed" && !seeded
                 ? await c.get("services").fieldCrypto().seal("000000000000", {
@@ -145,6 +144,6 @@ export function mountOperatorDemo(app: Hono<HonoEnv>, resolve: OperatorResolver)
       recorder.markCommitted();
       recorder.assertLogged(response.status);
       return response;
-    });
-  }
-}
+    }),
+  ),
+];

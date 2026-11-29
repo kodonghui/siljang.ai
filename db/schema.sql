@@ -2849,7 +2849,9 @@ DECLARE
   v_pickup timestamptz;
   v_active boolean := public.operator_demo_lock(p_operator);
 BEGIN
-  IF NOT p_clear AND v_active THEN
+  IF p_clear AND NOT v_active THEN
+    RETURN false;
+  ELSIF NOT p_clear AND v_active THEN
     RETURN true;
   END IF;
 
@@ -2907,7 +2909,6 @@ BEGIN
     '시연용 주소', '시연용 픽업 장소', '달빛 케이크', '시연대표', '0000000000', '시연용',
     'DEMO-001', 'bakery', 'demo/license-placeholder', 'demo-v1', p_now)
   ON CONFLICT (id) DO NOTHING;
-  IF p_clear THEN RETURN false; END IF;
 
   INSERT INTO public.kakao_channels (id, shop_id, bot_id, channel_public_id, status, linked_at, card_block_id,
     orderer_block_id, allergy_block_id, depositor_block_id, review_block_id, verified_blocks)

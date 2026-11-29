@@ -24,8 +24,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("운영자 조회에 기능 표시가 없으면 화면 주소와 실행 버튼을 표시하지 않는다", async () => {
-  const fetch = vi.fn(() => Promise.resolve(json(identity)));
+it("시연 조회가 404면 실행 버튼을 표시하지 않는다", async () => {
+  const fetch = vi.fn((url: string) =>
+    Promise.resolve(url.endsWith("/me") ? json(identity) : new Response(null, { status: 404 })),
+  );
   vi.stubGlobal("fetch", fetch);
   render(
     <MemoryRouter initialEntries={["/operator/demo"]}>
@@ -33,15 +35,14 @@ it("운영자 조회에 기능 표시가 없으면 화면 주소와 실행 버�
     </MemoryRouter>,
   );
   await screen.findByText("찾을 수 없어요");
-  expect(screen.queryByRole("heading", { name: "데이터 만들기" })).toBeNull();
   expect(screen.queryByRole("button", { name: "시연 자료 만들기" })).toBeNull();
-  expect(fetch.mock.calls).toHaveLength(1);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/operator/me", "/api/operator/demo"]);
 });
 
-it("운영자 조회에 기능 표시가 있으면 직접 화면을 열 수 있다", async () => {
+it("시연 조회가 성공하면 화면을 열 수 있다", async () => {
   vi.stubGlobal(
     "fetch",
-    vi.fn((url: string) => Promise.resolve(json(url.endsWith("/me") ? { ...identity, demoEnabled: true } : empty))),
+    vi.fn((url: string) => Promise.resolve(json(url.endsWith("/me") ? identity : empty))),
   );
   render(
     <MemoryRouter initialEntries={["/operator/demo"]}>

@@ -2,7 +2,7 @@ import { type MouseEvent, useCallback, useEffect, useRef, useState } from "react
 import { Navigate, useLocation, useNavigate } from "react-router";
 import type { ApiFailure, ApiResult } from "./api";
 import { OperatorAlertsScreen } from "./OperatorAlertsScreen";
-import { OPERATOR_DEMO_PATH, OperatorDemoScreen } from "./OperatorDemoScreen";
+import { OPERATOR_DEMO_PATH, OperatorDemoLink, OperatorDemoScreen } from "./OperatorDemoScreen";
 import { OperatorRecordsScreen } from "./OperatorRecordsScreen";
 import { OperatorShopReview } from "./OperatorShopReview";
 import { OperatorShopsList } from "./OperatorShopsList";
@@ -127,13 +127,6 @@ export function OperatorArea() {
     );
   }
 
-  if (screen.screen === "operator-demo" && !session.data.demoEnabled) {
-    return (
-      <main>
-        <p>찾을 수 없어요</p>
-      </main>
-    );
-  }
   const back = screen.screen === "SCR-050" ? location.pathname.split("/").slice(0, 4).join("/") : OPERATOR_HOME;
   return (
     <OperatorLayout
@@ -156,13 +149,7 @@ export function OperatorArea() {
         ) : null}
         {screen.screen === "SCR-047" ? (
           <>
-            {session.data.demoEnabled ? (
-              <p>
-                <a href={OPERATOR_DEMO_PATH} onClick={(event) => follow(OPERATOR_DEMO_PATH, event)}>
-                  데이터 만들기
-                </a>
-              </p>
-            ) : null}
+            <OperatorDemoLink onClick={(event) => follow(OPERATOR_DEMO_PATH, event)} />
             <OperatorShopsList onNavigate={follow} onSessionExpired={sessionExpired} blocked={logout === "pending"} />
           </>
         ) : screen.screen === "operator-demo" ? (
