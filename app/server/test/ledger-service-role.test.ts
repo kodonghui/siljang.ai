@@ -10,7 +10,11 @@ it.skipIf(!TEST_DATABASE_URL)("기본 권한이 새 함수 실행을 허용해�
   const isolated = await isolatedTestDb({ lastMigration: 56 });
   try {
     await isolated.db.query("ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO service_role");
-    for (const file of ["0057_ledger_job_credential.sql", "0058_ledger_write_lease.sql"]) {
+    for (const file of [
+      "0057_ledger_job_credential.sql",
+      "0058_ledger_write_lease.sql",
+      "0061_ledger_write_followup.sql",
+    ]) {
       await isolated.db.query(readFileSync(new URL(`../../../db/migrations/${file}`, import.meta.url), "utf8"));
     }
     for (const fn of [
@@ -18,6 +22,7 @@ it.skipIf(!TEST_DATABASE_URL)("기본 권한이 새 함수 실행을 허용해�
       "claim_ledger_write(uuid,uuid,timestamptz)",
       "save_ledger_checkpoint(uuid,uuid,timestamptz,uuid,jsonb)",
       "ledger_purged_orders(uuid,uuid,uuid,timestamptz,uuid[])",
+      "lock_ledger_recovery_orders(uuid,uuid,uuid,timestamptz,text,text,text,jsonb)",
       "prepare_ledger_confirmation(uuid,uuid,uuid)",
       "confirm_ledger_order(uuid,uuid,uuid,uuid,text,text,text,text)",
       "guard_ledger_write(uuid,uuid,uuid,timestamptz,text,text)",

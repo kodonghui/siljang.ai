@@ -1,6 +1,6 @@
 import { type DbConnector, pgConnector } from "./db";
 import type { DueItem, LeaseContext } from "./job-runner";
-import type { LedgerCheckpoint } from "./ledger-checkpoint";
+import { type LedgerCheckpoint, ledgerCheckpointKeyVersion } from "./ledger-checkpoint";
 import { guardedLedgerFetch } from "./ledger-guarded-fetch";
 import { openLedgerJobCredential } from "./ledger-job-credential";
 import { googleLedgerRefresh } from "./ledger-refresh";
@@ -75,11 +75,11 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
       const key = settings.secrets.REQUEST_HASH_KEY;
       if (key === null) throw new Error("ledger key is not configured");
       const keyVersion = await ledgerRowDigest(key, ["ledger-key-version-v1"]);
+      const targetKey = await ledgerRowDigest(key, ["ledger-target", row.file, row.tab]);
       if (
         ((row.expectedDigest || row.confirmedTarget) && row.signatureVersion !== keyVersion) ||
-        (row.checkpoint && row.checkpoint.keyVersion !== keyVersion) ||
-        (row.confirmedTarget &&
-          row.confirmedTarget !== (await ledgerRowDigest(key, ["ledger-target", row.file, row.tab])))
+        (row.checkpoint && row.checkpoint.keyVersion !== (await ledgerCheckpointKeyVersion(key))) ||
+        (row.confirmedTarget && row.confirmedTarget !== targetKey)
       )
         return row.auditing
           ? { status: "audit_retry" }
@@ -158,7 +158,38 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
               verifiedDigest = digest;
             },
           },
-          { fetch: bounded },
+          {
+            fetch: bounded,
+            recoveryGuard: async (rows, checkpointKeyVersion, restore) => {
+              if (!row.leaseUntil) throw new Error("ledger lease is not available");
+              const operation = AbortSignal.any([deadline, guard.signal]);
+              operation.throwIfAborted();
+              const recoveryDb = connect(settings.secrets.DATABASE_URL);
+              try {
+                await recoveryDb.transaction(async (tx) => {
+                  if (!tx.signal) throw new Error("ledger recovery signal is not available");
+                  const signal = AbortSignal.any([operation, tx.signal]);
+                  const allowed = await tx.query<{ id: string }>(
+                    "SELECT siljang_ledger_private.lock_ledger_recovery_orders($1,$2,$3,$4,$5,$6,$7,$8::jsonb) AS id",
+                    [
+                      row.shopId,
+                      row.linkId,
+                      row.eventId,
+                      row.leaseUntil,
+                      keyVersion,
+                      checkpointKeyVersion,
+                      targetKey,
+                      JSON.stringify(rows),
+                    ],
+                  );
+                  signal.throwIfAborted();
+                  await restore(new Set(allowed.rows.map(({ id }) => id)), signal);
+                });
+              } finally {
+                await recoveryDb.close();
+              }
+            },
+          },
         );
       } catch (error) {
         if (error instanceof LedgerConflictError)
@@ -175,7 +206,7 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
           ownershipToken: setup.ownershipToken,
           sheetHash,
           keyVersion,
-          targetKey: await ledgerRowDigest(key, ["ledger-target", row.file, row.tab]),
+          targetKey,
         },
       };
     },

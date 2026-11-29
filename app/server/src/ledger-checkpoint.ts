@@ -23,8 +23,9 @@ export interface LedgerCheckpointContext {
   readonly orderId: string;
 }
 const HASH = /^[A-Za-z0-9_-]{43}$/;
+const CHECKPOINT_KEY_VERSION_DOMAIN = ["ledger-key-version-v1"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-function orderId(row: readonly LedgerCell[]): string | null {
+export function ledgerSnapshotOrderId(row: readonly LedgerCell[]): string | null {
   const id = row[13];
   if (typeof id !== "string" || !/^[0-9a-f]{32}$/i.test(id)) return null;
   return `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`.toLowerCase();
@@ -40,6 +41,10 @@ async function signer(secret: Secret) {
   return async (value: unknown) =>
     toBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(JSON.stringify(value)))));
 }
+/** 장부 행 서명과 구분되는 비교 기준의 키 버전이다. */
+export async function ledgerCheckpointKeyVersion(secret: Secret): Promise<string> {
+  return (await signer(secret))(CHECKPOINT_KEY_VERSION_DOMAIN);
+}
 function keyOf(row: readonly LedgerCell[]): string | null {
   return typeof row[13] === "string" && row[13] ? `id:${row[13]}` : row[0] ? `number:${String(row[0])}` : null;
 }
@@ -50,13 +55,13 @@ async function hashedRows(
 ): Promise<LedgerCheckpointRow[]> {
   const entries = rows.flatMap((row) => {
     const key = keyOf(row);
-    return key === null || orderId(row) === null ? [] : [{ key, row }];
+    return key === null || ledgerSnapshotOrderId(row) === null ? [] : [{ key, row }];
   });
   return Promise.all(
     entries.map(async ({ key, row }) => ({
       key: await sign(["ledger-key-v1", scope, key]),
       digest: await sign(["ledger-row-v1", row]),
-      orderId: orderId(row),
+      orderId: ledgerSnapshotOrderId(row),
     })),
   );
 }
@@ -110,10 +115,10 @@ export async function buildLedgerCheckpoint(
   const scope = await sign(["ledger-scope-v1", context.file, context.tab, context.eventId, context.orderId]);
   return {
     scope,
-    keyVersion: await sign(["ledger-key-version-v1"]),
+    keyVersion: await sign(CHECKPOINT_KEY_VERSION_DOMAIN),
     sentDigest: await sign(["ledger-row-v1", sent]),
     rows: await hashedRows(sign, before, scope),
-    unidentifiedRows: before.some((row) => keyOf(row) !== null && orderId(row) === null),
+    unidentifiedRows: before.some((row) => keyOf(row) !== null && ledgerSnapshotOrderId(row) === null),
     conflicted: false,
     affectedOrderIds: [],
   };
@@ -128,7 +133,8 @@ export async function compareLedgerCheckpoint(
 ): Promise<{ changed: boolean; affectedOrderIds: string[]; rows: LedgerCheckpointRow[] }> {
   if (!valid(checkpoint)) throw new Error("invalid ledger checkpoint");
   const sign = await signer(secret);
-  if (checkpoint.keyVersion !== (await sign(["ledger-key-version-v1"]))) throw new Error("ledger key version changed");
+  if (checkpoint.keyVersion !== (await sign(CHECKPOINT_KEY_VERSION_DOMAIN)))
+    throw new Error("ledger key version changed");
   if (
     checkpoint.scope !== (await sign(["ledger-scope-v1", context.file, context.tab, context.eventId, context.orderId]))
   )
@@ -149,7 +155,8 @@ export async function compareLedgerCheckpoint(
       group[side].push(row);
       groups.set(row.key, group);
     }
-  let changed = checkpoint.unidentifiedRows || current.some((row) => keyOf(row) !== null && orderId(row) === null);
+  let changed =
+    checkpoint.unidentifiedRows || current.some((row) => keyOf(row) !== null && ledgerSnapshotOrderId(row) === null);
   const affected = new Set<string>();
   for (const group of groups.values()) {
     const before = group.before.map((r) => r.digest).sort(),

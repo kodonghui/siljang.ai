@@ -44,9 +44,16 @@ const prior = (order: string, id: string) => [
   id.replaceAll("-", ""),
 ];
 
+const allowRecovery: NonNullable<NonNullable<Parameters<typeof writeLedgerSheet>[1]>["recoveryGuard"]> = async (
+  rows,
+  _version,
+  restore,
+) => restore(new Set(rows.map(({ orderId }) => orderId)), new AbortController().signal);
+
 const withDigest = async () => ({
   ...input,
   expectedDigest: await ledgerRowDigest(input.hashKey, prior("ABC123", orderId)),
+  saveCheckpoint: async () => {},
 });
 
 it("다른 주문이 대상 위치로 이동해 덮였으면 원래 값을 빈 행에 되살리고 알린다", async () => {
@@ -80,10 +87,10 @@ it("다른 주문이 대상 위치로 이동해 덮였으면 원래 값을 빈 �
       );
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
-  await expect(writeLedgerSheet(await withDigest(), { fetch: send })).rejects.toThrow();
+  await expect(writeLedgerSheet(await withDigest(), { fetch: send, recoveryGuard: allowRecovery })).rejects.toThrow();
   expect(rows).toContainEqual(beforeOther);
   expect(writes).toBe(2);
-  expect(reads).toBe(5);
+  expect(reads).toBe(6);
 });
 it("우리 열 5000행을 넘으면 어떠한 쓰기도 하지 않는다", async () => {
   let writes = 0;
@@ -279,7 +286,7 @@ it("밀려 덮인 행의 수식은 계산값이나 일반 문자열로 바꾸지
     }
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
-  await expect(writeLedgerSheet(await withDigest(), { fetch: send })).rejects.toThrow();
+  await expect(writeLedgerSheet(await withDigest(), { fetch: send, recoveryGuard: allowRecovery })).rejects.toThrow();
   expect(writes).toBe(2);
 });
 it("스냅숏 뒤 같은 주문 행이 수정되면 쓰기 직전 다시 확인해 멈춘다", async () => {
@@ -444,7 +451,7 @@ it("다른 주문이 덮였으면 충돌 알림에 피해 주문 ID도 담는다
   };
   let failure: unknown;
   try {
-    await writeLedgerSheet(await withDigest(), { fetch: send });
+    await writeLedgerSheet(await withDigest(), { fetch: send, recoveryGuard: allowRecovery });
   } catch (error) {
     failure = error;
   }
@@ -512,7 +519,7 @@ it("복구 전 충돌 서명을 남겨 복구 직후 중단해도 영향 주문�
       checkpoint = value;
     },
   };
-  await expect(writeLedgerSheet(initial, { fetch: send })).rejects.toThrow();
+  await expect(writeLedgerSheet(initial, { fetch: send, recoveryGuard: allowRecovery })).rejects.toThrow();
   await expect(writeLedgerSheet({ ...initial, uncertain: true, checkpoint }, { fetch: send })).rejects.toMatchObject({
     affectedOrderIds: [otherId],
   });
@@ -680,4 +687,81 @@ it("확인 뒤 행이 사라지면 자동으로 새 행을 추가하지 않는�
     name: "LedgerConflictError",
   });
   expect(writes).toBe(0);
+});
+
+it("복구 직전에 삭제된 주문과 식별할 수 없는 행을 전송하지 않는다", async () => {
+  const oldTarget = prior("ABC123", orderId);
+  const purged = prior("XYZ789", otherId);
+  const liveId = crypto.randomUUID();
+  const live = prior("LIVE12", liveId);
+  const unknown = prior("OLD123", "");
+  const sent = [...input.values, eventId.replaceAll("-", ""), orderId.replaceAll("-", "")];
+  const restored: unknown[][] = [];
+  const recoveryGuard: typeof allowRecovery = async (rows, version, send) => {
+    expect(version).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(rows).toEqual([
+      { orderId: otherId, eventId: purged[12], digest: await ledgerRowDigest(input.hashKey, purged) },
+      { orderId: liveId, eventId: live[12], digest: await ledgerRowDigest(input.hashKey, live) },
+    ]);
+    await send(new Set([liveId]), new AbortController().signal);
+  };
+  let wrote = false;
+  const send: typeof fetch = async (raw, init) => {
+    if (init?.method === "POST") {
+      wrote = true;
+      const request = JSON.parse(String(init.body)).requests[0];
+      if (request.appendCells) restored.push(...request.appendCells.rows);
+      return Response.json({ spreadsheetId: file, replies: [{}] });
+    }
+    const url = decodeURIComponent(String(raw));
+    if (/!A(?:49[0-9]{2}|5000):N/.test(url)) return Response.json({ values: [] });
+    if (url.includes("!A:A")) return Response.json({ values: [["header"], ["ABC123"]] });
+    if (url.includes("!A2:N2")) return Response.json({ values: [oldTarget] });
+    if (restored.length) return Response.json({ values: [["header"], sent, live] });
+    return Response.json({ values: [["header"], ...(wrote ? [sent] : [oldTarget, purged, live, unknown])] });
+  };
+  const options = { fetch: send, recoveryGuard };
+  await expect(writeLedgerSheet(await withDigest(), options)).rejects.toMatchObject({
+    name: "LedgerConflictError",
+    affectedOrderIds: [otherId, liveId],
+  });
+  expect(restored).toHaveLength(1);
+  expect(JSON.stringify(restored)).toContain("LIVE12");
+});
+
+it.each(["duplicate-before", "present-after", "reappeared"])("복구로 중복을 다시 만들지 않는다 (%s)", async (state) => {
+  const target = prior("ABC123", orderId);
+  const victim = prior("XYZ789", otherId);
+  const oldDuplicate = [...victim];
+  oldDuplicate[1] = "다른 값";
+  const sent = [...input.values, eventId.replaceAll("-", ""), orderId.replaceAll("-", "")];
+  let posts = 0;
+  let postWriteReads = 0;
+  const send: typeof fetch = async (raw, init) => {
+    if (init?.method === "POST") {
+      posts++;
+      return Response.json({ spreadsheetId: file, replies: [{}] });
+    }
+    const url = decodeURIComponent(String(raw));
+    if (/!A(?:49[0-9]{2}|5000):N/.test(url)) return Response.json({ values: [] });
+    if (url.includes("!A2:N2")) return Response.json({ values: [target] });
+    if (!posts)
+      return Response.json({
+        values: [["header"], target, victim, ...(state === "reappeared" ? [] : [oldDuplicate])],
+      });
+    postWriteReads++;
+    return Response.json({
+      values: [
+        ["header"],
+        sent,
+        ...(state === "present-after" || (state === "reappeared" && postWriteReads > 1) ? [victim] : []),
+      ],
+    });
+  };
+  const signed = { ...(await withDigest()), saveCheckpoint: async () => {} };
+  await expect(writeLedgerSheet(signed, { fetch: send, recoveryGuard: allowRecovery })).rejects.toMatchObject({
+    name: "LedgerConflictError",
+    affectedOrderIds: [otherId],
+  });
+  expect(posts).toBe(1);
 });

@@ -32,3 +32,21 @@ it("잠금 재확인이 거절되면 외부 요청을 시작하지 않는다", a
   await expect(guarded("https://example.test")).rejects.toThrow();
   expect(send).not.toHaveBeenCalled();
 });
+
+it("재확인 도중 보조 잠금의 연결이 끊기면 전송을 시작하지 않는다", async () => {
+  const recovery = new AbortController();
+  const send = vi.fn(async () => new Response());
+  const guarded = guardedLedgerFetch(
+    {
+      signal: new AbortController().signal,
+      revalidate: async () => {
+        recovery.abort();
+        return true;
+      },
+    },
+    AbortSignal.timeout(10000),
+    send,
+  );
+  await expect(guarded("https://example.test", { signal: recovery.signal })).rejects.toThrow();
+  expect(send).not.toHaveBeenCalled();
+});

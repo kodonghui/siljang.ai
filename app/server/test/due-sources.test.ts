@@ -58,8 +58,13 @@ describe("찾는 곳과 05 인덱스", () => {
 
     it(`${name}: 잡기는 찾기와 같은 조건에 가게·행 ID와 FOR UPDATE SKIP LOCKED`, () => {
       const where = (FIND_SHAPE.exec(s.find) as RegExpExecArray)[3] as string;
+      const claimCondition = where.replaceAll("$1", "$3");
+      const conditionWithShopLock =
+        name === "ledger_write" || name === "ledger_audit"
+          ? claimCondition.replace("s.ledger_write_enabled)", "s.ledger_write_enabled FOR SHARE OF s SKIP LOCKED)")
+          : claimCondition;
       expect(s.claim).toBe(
-        `SELECT t.id FROM ${s.table} t WHERE t.shop_id = $1 AND t.id = $2 AND ${where.replaceAll("$1", "$3")} AND t.${s.dueColumn} <= $3 FOR UPDATE SKIP LOCKED`,
+        `SELECT t.id FROM ${s.table} t WHERE t.shop_id = $1 AND t.id = $2 AND ${conditionWithShopLock} AND t.${s.dueColumn} <= $3 FOR UPDATE SKIP LOCKED`,
       );
     });
   }

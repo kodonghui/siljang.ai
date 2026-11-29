@@ -1,6 +1,6 @@
 # app: 서버와 웹 (11단계 원본)
 
-스테이징 운영자 합성 자료와 데이터 만들기 기능은 427번에 기록합니다.
+스테이징 운영자 합성 자료와 데이터 만들기 기능은 427번에 기록합니다. 장부 쓰기 후속 수정은 429번에 기록합니다.
 
 스테이징 배포의 자동 이행과 복구 절차는 424번에 기록합니다.
 
@@ -3857,3 +3857,9 @@ GitHub의 **Settings → Environments → staging**에서 실장님이 `STAGING_
 허용 목록에 있는 확장은 `btree_gist`입니다. 지원 루틴은 회수·검사에서 제외하고 이행 로그에 표시합니다. 확장의 타입·연산자·연산자 클래스도 권한 회수 대상에서 제외합니다. 테이블·뷰·시퀀스는 확장 소속과 관계없이 회수합니다. 허용 목록 밖 확장이나 그 구성 객체가 `public`에 있으면 중단합니다. 새 Supabase 프로젝트를 초기화할 때는 0001 전에 `btree_gist`를 `extensions` 스키마에 설치하고, 초기 스키마 적용 시 그 스키마가 검색 경로에 있는지 확인합니다. [Supabase의 확장 배치 안내](https://supabase.com/kb/troubleshooting/cant-change-the-default-privileges-of-supabase_admin-in-the-public-schema-448af9)
 
 `public`에 `CREATE` 권한이 있는 일반 역할은 `postgres`와 이행 실행자만 허용합니다. 허용된 생성자의 전역·public 기본 ACL에서 역할 상속까지 확인합니다. PostgreSQL의 전역 `PUBLIC EXECUTE`는 스키마별 회수로 상쇄할 수 없어 루틴의 이 기본 권한만 전역에서 회수합니다.
+
+### 429. TASK-157 장부 쓰기 후속 수정
+
+장부 복구에서는 현재 실행의 비교 기준과 마지막 정상 쓰기의 행 HMAC이 모두 일치하는 같은 가게 주문만 복구할 수 있습니다. 삭제 대상과 삭제된 주문, 쓰기 전 중복된 행이나 복구 직전에 다시 나타난 행은 제외합니다. 예약 쓰기와 사후 확인은 연결 변경과 같이 가게 행부터 잠급니다. 구글 요청에 주문 잠금 트랜잭션의 중단 신호를 연결합니다. 복구용 스냅숏은 실행 메모리에 두고 데이터베이스에는 비교에 필요한 HMAC과 키 버전을 보관합니다. 충돌 처리에서는 영향 주문을 먼저 잠그고, 주문별 확인은 연결 해제로 보류한 이벤트도 다시 예약합니다. 정상 쓰기가 끝나면 같은 장부 연결의 열 한도 할 일을 닫습니다.
+
+0061과 런타임 실행 권한은 Worker보다 먼저 적용합니다. 장부 쓰기 스위치의 기본값은 꺼짐입니다. 합성 PostgreSQL과 모의 구글 응답으로 `npm test -w server -- test/ledger-review5.test.ts test/ledger-race-repro.test.ts test/ledger-guarded-fetch.test.ts test/ledger-overflow-switch.test.ts test/ledger-service-role.test.ts`를 실행했습니다. 실제 스테이징과 구글은 미확인입니다.

@@ -66,6 +66,32 @@ it.skipIf(!TEST_DATABASE_URL)(
           ])
         ).rowCount,
       ).toBe(1);
+      await db.db.query("UPDATE shops SET ledger_write_enabled=true WHERE id=$1", [shop.shopId]);
+      expect(
+        (
+          await db.db.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
+            shop.shopId,
+            write,
+            lease,
+          ])
+        ).rowCount,
+      ).toBe(1);
+      expect(
+        (
+          await db.db.query<{ ok: boolean }>(
+            "SELECT siljang_ledger_private.finish_ledger_write($1,$2,$3,'written',now(),NULL) AS ok",
+            [shop.shopId, write, lease],
+          )
+        ).rows[0]?.ok,
+      ).toBe(true);
+      expect(
+        (
+          await db.db.query("SELECT id FROM owner_tasks WHERE shop_id=$1 AND event_key=$2 AND closed_at IS NOT NULL", [
+            shop.shopId,
+            `task:ledger_columns:${link}`,
+          ])
+        ).rowCount,
+      ).toBe(1);
     } finally {
       await db.close();
     }

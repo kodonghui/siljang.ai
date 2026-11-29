@@ -180,6 +180,7 @@
     - 무료 프로젝트 수 한도와 활동이 적을 때 멈추는 조건을 공식 문서로 확인한다.
     - 1분 Cron이 DB를 부르는지 확인한다.
     - 마이그레이션은 `tools/db-migrate.sh`로 적용한다. Data API를 끄고 서버 전용 역할을 만든다(TASK-174와 같은 절차).
+    - 운영 데이터베이스에 0060을 적용하기 전에 읽기 전용 조회 `SELECT 'role' AS kind, rolname::text AS name FROM pg_catalog.pg_roles WHERE NOT rolsuper AND rolname NOT IN ('postgres', current_user, 'pg_database_owner') AND pg_catalog.has_schema_privilege(oid, 'public', 'CREATE') UNION ALL SELECT 'extension', e.extname::text FROM pg_catalog.pg_extension e WHERE e.extname <> 'btree_gist' AND (e.extnamespace = 'public'::regnamespace OR EXISTS (SELECT 1 FROM pg_catalog.pg_depend d CROSS JOIN LATERAL pg_catalog.pg_identify_object(d.classid, d.objid, d.objsubid) m WHERE d.refclassid = 'pg_extension'::regclass AND d.refobjid = e.oid AND d.deptype = 'e' AND m.schema = 'public'))`로 허용 목록 밖 역할·확장을 확인한다. 결과가 있으면 0060은 `42501`로 중단한다.
   - 설정은 스테이징과 같게 한다: Hyperdrive, Queues와 DLQ, Cron, 서울 Placement, IMAGES, ratelimits. 더하기 전에 계정 단위 무료 한도(Cron Trigger 수, Hyperdrive 설정 수, 하루 요청 수 등)를 대시보드와 공식 문서로 확인한다.
   - 비밀 값은 `wrangler secret put --env production`으로 넣는다.
   - 되돌리기: `wrangler rollback`을 한 번 해 보고, DB 마이그레이션 되돌리기 절차를 문서로 남긴다.

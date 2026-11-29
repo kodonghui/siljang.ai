@@ -1,6 +1,8 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { buildLedgerCheckpoint } from "../src/ledger-checkpoint";
-import { Secret } from "../src/settings";
+import { ledgerWriteJob } from "../src/ledger-write-job";
+import { createServices } from "../src/services";
+import { readSettings, Secret } from "../src/settings";
 import { TEST_DATABASE_URL } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
 import { createLedgerShop as createShop } from "./support/ledger-shop";
@@ -449,3 +451,50 @@ it.skipIf(!TEST_DATABASE_URL)(
   },
   30000,
 );
+
+it("중단된 쓰기의 비교 기준 버전과 정상 쓰기 행의 서명 버전을 구분한다", async () => {
+  const settings = readSettings({
+    APP_ENV: "development",
+    REQUEST_HASH_KEY: "synthetic-hash-key-for-ledger-checkpoint",
+    GOOGLE_CLIENT_ID: "test-client",
+    GOOGLE_CLIENT_SECRET: "test-secret",
+    GOOGLE_LEDGER_REDIRECT_URIS: "https://test.example/callback",
+  });
+  const key = settings.secrets.REQUEST_HASH_KEY;
+  if (!key) throw new Error("missing test key");
+  const context = {
+    file: "synthetic_sheet_1234567890",
+    tab: "장부",
+    eventId: crypto.randomUUID(),
+    orderId: crypto.randomUUID(),
+  };
+  const checkpoint = await buildLedgerCheckpoint(key, context, [], []);
+  const job = ledgerWriteJob(settings, createServices({}, settings));
+  const row = {
+    ...context,
+    shopId: crypto.randomUUID(),
+    linkId: crypto.randomUUID(),
+    uncertain: true,
+    auditing: false,
+    values: [],
+  };
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(Response.json({ error: "invalid_grant" }, { status: 400 }));
+  try {
+    const now = new Date();
+    const context = { job: "ledger_write" as const, now, leaseUntil: new Date(now.getTime() + 120000) };
+    const guard = { signal: new AbortController().signal, revalidate: async () => true };
+    const run = (checkpoint: Awaited<ReturnType<typeof buildLedgerCheckpoint>>) =>
+      job.act(
+        { row: { ...row, checkpoint }, credential: new Secret("synthetic-refresh"), credentialError: false },
+        context,
+        guard,
+      );
+    await expect(run(checkpoint)).resolves.toMatchObject({ status: "auth_lost" });
+    await expect(run({ ...checkpoint, keyVersion: "Z".repeat(43) })).resolves.toMatchObject({ status: "conflict" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    fetch.mockRestore();
+  }
+});
