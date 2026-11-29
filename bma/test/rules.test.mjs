@@ -32,6 +32,8 @@ test("서울 날짜 기준 주문 마감, 휴무, 가득 찬 날과 픽업 시�
 test("지원하는 번호 표기의 정규화", () => {
   assert.equal(normalizePhone("＋８２ １０ ００００ １２３４"), "01000001234");
   assert.equal(normalizePhone("02-000-1234"), "020001234");
+  assert.equal(normalizePhone("0502-000-1234"), "05020001234");
+  assert.equal(normalizePhone("1588-0000"), "15880000");
   assert.equal(normalizePhone("someone@example.com"), null);
   assert.equal(normalizePhone("010-0000-1234 010-0000-5678"), null);
 });
@@ -62,4 +64,24 @@ test("가예약은 30분 경계에서 만료되고 재지정으로 연장할 수
   now = new Date("2026-12-01T03:30:00Z");
   assert.equal((await tools.create_order_request(input)).code, "HOLD_EXPIRED");
   assert.equal((await tools.create_order_request({ ...input, as_of: "2026-12-01" })).code, "INVALID_TOKEN");
+});
+
+test("시연 가예약은 실제 발급일이 같을 때 같고 실제 서울 자정에 만료", async () => {
+  let now = new Date("2026-11-29T00:00:00Z");
+  const tools = createTools(createTokens(fixture), () => now);
+  const as_of = "2026-12-01";
+  const pickup = { date: "2026-12-04", time: "15:00", as_of };
+  const hold = await tools.hold_slot(pickup);
+  const claims = await createTokens(fixture).read(hold.token, ["hold"]);
+  const input = {
+    hold_token: hold.token, as_of, name: "손님", contact: "010-0000-1234", size: "1호", flavor: "바닐라",
+    lettering: null, excluded_ingredients: null,
+  };
+  assert.equal(claims.iat, "2026-11-29");
+  now = new Date("2026-11-29T14:59:59.999Z");
+  assert.deepEqual(await tools.hold_slot(pickup), hold);
+  assert.equal((await tools.create_order_request(input)).status, "pending_owner");
+  now = new Date("2026-11-29T15:00:00Z");
+  assert.equal((await tools.create_order_request(input)).code, "HOLD_EXPIRED");
+  assert.notEqual((await tools.hold_slot(pickup)).token, hold.token);
 });

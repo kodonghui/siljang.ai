@@ -118,11 +118,19 @@ test("지원 전화번호의 정규화와 표시자를 본 앱의 마스킹과 �
   const cryptoFixture = () => ({
     valueHashes: async () => [], valueHash: async () => "fixture", seal: async () => "fixture",
   });
-  for (const contact of ["010-0000-1234", "＋８２ １０ ００００ １２３４", "02-000-1234", "070-0000-1234"]) {
+  for (const contact of [
+    "010-0000-1234", "＋８２ １０ ００００ １２３４", "02-000-1234", "070-0000-1234",
+    "0502-000-1234", "0508-0000-1234", "1588-0000", "010-12-34", "+1-202-555-0100",
+    "공일공-공공공공-일이삼사",
+  ]) {
     const detected = messageNumbers(contact);
     assert.equal(detected.length, 1);
     assert.equal(detected[0].kind, "phone");
     assert.equal(normalizePhone(contact), detected[0].digits);
     assert.equal(await maskMessageText(db, cryptoFixture, "consultation", contact), maskedPhone);
+  }
+  for (const other of ["0501-000-1234", "0509-0000-1234", "15880000", "0101234"]) {
+    assert.notEqual(messageNumbers(other)[0]?.kind, "phone");
+    assert.equal(normalizePhone(other), null);
   }
 });
