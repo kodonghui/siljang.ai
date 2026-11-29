@@ -3809,3 +3809,9 @@ DB 필수 전체 서버 시험 3,863개와 웹 시험 1,878개가 통과했습�
 재료 제외는 손님이 요청한 이름을 현재 가격표에 등록된 맛·추가 옵션 이름 또는 일반 재료 이름과 대조합니다. 가게별 전체 레시피와 섭취 가능 판정은 제공 범위 밖입니다. 건강 신호가 있는 자유 입력 필드는 저장하지 않고 전용 단계를 안내합니다. 디자인 메모는 현재 수신의 마스킹된 원문과 일치하는 일부만 저장합니다. 모델에는 메모 유무, 구조화한 주문 항목과 제외 재료 이름만 전달합니다. [식품안전나라의 식품 알레르기 자료](https://www.foodsafetykorea.go.kr/portal/board/boardDetail.do?bbs_no=bbs109&menu_no=2873&ntctxt_no=1090492)
 
 로컬에서는 `npm exec -w server -- vitest run test/kakao-ai-conversation.test.ts test/kakao-http-contract.test.ts test/quotes.test.ts`로 수신·견적 계약을 확인합니다. PostgreSQL 시험용 데이터베이스와 모의 모델·발신 어댑터를 사용합니다. 새 이행은 없습니다. Worker 배포 전에 `tools/staging-login-callback-grants.sql`의 `siljang_runtime` 권한을 적용해야 날짜·견적 쓰기가 작동합니다. 실제 모델과 스테이징은 미확인입니다.
+
+### 428. Supabase 공개 역할의 public 객체 권한 회수
+
+이행 0060은 `anon`·`authenticated`·`service_role`의 public 테이블·열·시퀀스·루틴 권한과 postgres 기본 권한을 회수합니다. 기존 루틴의 `PUBLIC` 실행 권한으로 접근하던 앱 역할에는 같은 실행 권한을 명시합니다. PostgreSQL 16.15·17.11에서 적용·재적용 뒤 세 역할의 유효 권한 0개와 `siljang_runtime`·`siljang_purge`·`siljang_deploy` 유효 권한 변화 0개를 확인했습니다.
+
+앱 데이터 접근은 Hyperdrive 또는 PostgreSQL 연결을 사용하며 공개 키 `SUPABASE_PUBLISHABLE_KEY`는 운영자 인증·등록용 Supabase Auth에만 씁니다. 사진 저장소는 별도 S3 자격 증명을 사용합니다. 스테이징 적용은 [배포 전 자동 적용 PR #314](https://github.com/kodonghui/siljang.ai/pull/314) 경로에서 이행 원장으로 확인합니다.

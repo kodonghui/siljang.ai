@@ -3,10 +3,15 @@ BEGIN;
 
 CREATE ROLE anon;
 CREATE ROLE authenticated;
-CREATE ROLE service_role;
-CREATE ROLE siljang_runtime;
-CREATE ROLE siljang_purge;
+CREATE ROLE service_role BYPASSRLS;
+CREATE ROLE siljang_runtime NOINHERIT;
+CREATE ROLE siljang_purge NOINHERIT;
 CREATE ROLE siljang_deploy;
+
+\set runtime_role siljang_runtime
+\set purge_role siljang_purge
+\ir ../staging-login-callback-grants.sql
+\ir ../staging-purge-grants.sql
 
 -- Supabase의 public 기본 권한과 0049보다 먼저 만들어진 일반 함수의 PUBLIC 실행 권한을 재현한다.
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
@@ -24,6 +29,10 @@ GRANT EXECUTE ON ALL ROUTINES IN SCHEMA public TO anon, authenticated, service_r
 CREATE TABLE public.acl_probe (id bigint GENERATED ALWAYS AS IDENTITY, secret text);
 CREATE FUNCTION public.acl_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1';
 CREATE PROCEDURE public.acl_probe_proc() LANGUAGE sql AS 'SELECT 1';
+CREATE FUNCTION public.acl_probe_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER
+  SET search_path = pg_catalog AS 'SELECT 1';
+REVOKE EXECUTE ON FUNCTION public.acl_probe_definer() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.acl_probe_definer() TO siljang_runtime;
 CREATE SCHEMA acl_other;
 CREATE FUNCTION acl_other.acl_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1';
 REVOKE SELECT ON public.acl_probe FROM authenticated;
