@@ -36,7 +36,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("continue-on-error:", deploy)
         self.assertIn("test_staging_db_update.py --integration", (ROOT / ".github/workflows/db.yml").read_text())
 
-    def run_cli(self, url="", event="push", ref="refs/heads/main"):
+    def run_cli(self, url="", event="push", ref="refs/heads/main", *, missing=None):
         with tempfile.TemporaryDirectory() as folder:
             mock = Path(folder) / "psql"
             mock.write_text(
@@ -56,14 +56,25 @@ class WorkflowTests(unittest.TestCase):
                 "STAGING_DB_ADMIN_URL": url, "STAGING_DB_PROJECT_REF": PROJECT,
                 "STAGING_DB_SSL_ROOT_CERT": "public fixture",
             }
+            if missing:
+                del env[missing]
             result = subprocess.run([sys.executable, "-I", str(RUNNER)], env=env, capture_output=True, text=True)
             return result, called.exists()
 
     def test_missing_secret_fails_without_psql(self):
-        result, called = self.run_cli()
+        result, called = self.run_cli(missing="STAGING_DB_ADMIN_URL")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("STAGING_DB_ADMIN_URL", result.stderr)
         self.assertFalse(called)
+
+    def test_missing_public_staging_settings_fail_without_psql(self):
+        for setting in ("STAGING_DB_PROJECT_REF", "STAGING_DB_SSL_ROOT_CERT"):
+            with self.subTest(setting=setting):
+                result, called = self.run_cli(URL, missing=setting)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(setting, result.stderr)
+                self.assertFalse(called)
+                self.assertNotIn(URL, result.stdout + result.stderr)
 
     def test_invalid_target_and_event_fail_before_connecting(self):
         targets = [
@@ -108,6 +119,7 @@ class PostgresTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             copy = Path(folder)
             self.pg = {name: os.environ[name] for name in ("PATH", "PGHOST", "PGPORT", "PGUSER")}
+            self.assertEqual(self.pg["PGHOST"], "127.0.0.1")
 
             migrations = copy / "db/migrations"
             migrations.mkdir(parents=True)
@@ -130,9 +142,9 @@ class PostgresTests(unittest.TestCase):
 
             source = commit()
             database = "staging_migration_fixture"
-            self.run_psql("-c", f"CREATE DATABASE {database} TEMPLATE template0")
             self.run_psql("-c", "CREATE ROLE siljang_staging_fixture LOGIN NOINHERIT")
             self.addCleanup(self.run_psql, "-c", "DROP ROLE siljang_staging_fixture")
+            self.run_psql("-c", f"CREATE DATABASE {database} TEMPLATE template0")
             self.addCleanup(self.run_psql, "-c", f"DROP DATABASE {database}")
 
             self.run_psql("--single-transaction", *(item for file in files[:51] for item in ("-f", str(file))),
