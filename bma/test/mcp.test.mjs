@@ -4,7 +4,7 @@ import worker from "../src/worker.mjs";
 
 const url = process.env.BMA_TEST_URL ?? "http://localhost:8787/mcp";
 const protocol = "2025-11-25";
-const env = { BMA_HMAC_KEY: "BMA public deterministic test fixture only" };
+const env = { BMA_HMAC_KEY: "BMA public deterministic test fixture only", BMA_LOCAL_RATE_LIMITER: "1" };
 const as_of = "2026-12-01";
 const names = [
   "get_shop_info", "get_quote", "check_date", "hold_slot",
@@ -16,13 +16,13 @@ const nextTestIp = (() => {
   return () => `192.0.2.${octet++}`;
 })();
 
-function post(body, ip = nextTestIp()) {
+function post(body, ip = nextTestIp(), version = protocol) {
   return new Request(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
-      "MCP-Protocol-Version": protocol,
+      "MCP-Protocol-Version": version,
       "CF-Connecting-IP": ip,
     },
     body: JSON.stringify(body),
@@ -92,6 +92,7 @@ const scenarios = {
     const hold = await client.call("hold_slot", pickup);
     assert.equal(hold.expires_at, "2026-11-30T15:30:00.000Z");
     assert.match(hold.message, /시연 가상 시계\(as_of\) 기준 30분/);
+    assert.match(hold.message, /실제 시간으로는 만료되지/);
     assert.equal(Object.hasOwn(hold, "iat"), false);
     const base = { hold_token: hold.token, ...selection, as_of };
     const missing = await client.call("create_order_request", base);
@@ -206,6 +207,19 @@ test("POST 한 건에 JSON-RPC 배열을 거절", async () => {
   assert.equal((await response.json()).error.code, -32600);
 });
 
+test("미지원 MCP 버전은 도구명·인자 검사보다 먼저 동일하게 거절", async () => {
+  for (const params of [
+    { name: "unknown", arguments: {} },
+    { name: "get_quote", arguments: [] },
+    { name: "get_quote", arguments: selection },
+  ]) {
+    const body = { jsonrpc: "2.0", id: 1, method: "tools/call", params };
+    const response = await sendRpc(post(body, nextTestIp(), "2000-01-01"));
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, -32000);
+  }
+});
+
 test("IP별 60회 제한과 Cloudflare 바인딩 우선 적용", async () => {
   const ip = nextTestIp();
   // 분이 바뀌면 허용 횟수가 초기화되므로 고정 시계 대체는 별도 단위 시험에서 검증합니다.
@@ -238,5 +252,12 @@ test("HTTP 경로, 출처, 메서드, 본문 크기와 설정 오류", async () 
   if (!process.env.BMA_TEST_URL) {
     const response = await worker.fetch(new Request(url, { method: "POST" }), {});
     assert.equal(response.status, 503);
+    const missingBinding = await worker.fetch(post(ping), { BMA_HMAC_KEY: env.BMA_HMAC_KEY });
+    assert.equal(missingBinding.status, 503);
+    assert.equal((await missingBinding.json()).error.code, -32000);
+    const publicRequest = new Request("https://worker.example/mcp", post(ping));
+    assert.equal((await worker.fetch(publicRequest, env)).status, 503);
+    const explicitLocal = await worker.fetch(post(ping), env);
+    assert.equal(explicitLocal.status, 200);
   }
 });

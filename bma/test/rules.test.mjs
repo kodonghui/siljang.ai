@@ -80,7 +80,7 @@ test("가예약은 30분 경계에서 만료되고 재지정으로 연장할 수
   assert.equal((await tools.create_order_request({ ...input, as_of: "2026-12-01" })).code, "INVALID_TOKEN");
 });
 
-test("시연 가예약은 실제 발급일이 같을 때 같고 실제 서울 자정에 만료", async () => {
+test("시연 가예약과 주문은 실제 서울 자정 전후 같고 실제 시간으로 만료되지 않음", async () => {
   let now = new Date("2026-11-29T00:00:00Z");
   const tools = createTools(createTokens(fixture), () => now);
   const as_of = "2026-12-01";
@@ -91,11 +91,15 @@ test("시연 가예약은 실제 발급일이 같을 때 같고 실제 서울 �
     hold_token: hold.token, as_of, name: "손님", contact: "010-0000-1234", size: "1호", flavor: "바닐라",
     lettering: null, excluded_ingredients: null,
   };
-  assert.equal(claims.iat, "2026-11-29");
+  assert.equal(Object.hasOwn(claims, "iat"), false);
   now = new Date("2026-11-29T14:59:59.999Z");
   assert.deepEqual(await tools.hold_slot(pickup), hold);
-  assert.equal((await tools.create_order_request(input)).status, "pending_owner");
+  const order = await tools.create_order_request(input);
+  assert.equal(order.status, "pending_owner");
   now = new Date("2026-11-29T15:00:00Z");
-  assert.equal((await tools.create_order_request(input)).code, "HOLD_EXPIRED");
-  assert.notEqual((await tools.hold_slot(pickup)).token, hold.token);
+  assert.deepEqual(await tools.hold_slot(pickup), hold);
+  assert.deepEqual(await tools.create_order_request(input), order);
+  now = new Date("2027-01-01T00:00:00Z");
+  assert.deepEqual(await tools.hold_slot(pickup), hold);
+  assert.deepEqual(await tools.create_order_request(input), order);
 });
