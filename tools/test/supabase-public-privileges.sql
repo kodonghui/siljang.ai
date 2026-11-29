@@ -7,6 +7,9 @@ CREATE ROLE service_role BYPASSRLS;
 CREATE ROLE siljang_runtime NOINHERIT;
 CREATE ROLE siljang_purge NOINHERIT;
 CREATE ROLE siljang_deploy;
+CREATE ROLE acl_unexpected_creator;
+CREATE ROLE acl_inherited_grantee;
+GRANT acl_inherited_grantee TO authenticated;
 
 \set runtime_role siljang_runtime
 \set purge_role siljang_purge
@@ -35,6 +38,7 @@ REVOKE EXECUTE ON FUNCTION public.acl_probe_definer() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.acl_probe_definer() TO siljang_runtime;
 CREATE SCHEMA acl_other;
 CREATE FUNCTION acl_other.acl_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA acl_other GRANT SELECT ON TABLES TO anon;
 REVOKE SELECT ON public.acl_probe FROM authenticated;
 GRANT SELECT (id) ON public.acl_probe TO authenticated;
 GRANT SELECT (id) ON public.acl_probe TO siljang_runtime;
@@ -42,6 +46,15 @@ GRANT USAGE ON SEQUENCE public.acl_probe_id_seq TO siljang_purge;
 GRANT UPDATE ON public.acl_probe TO siljang_deploy;
 
 -- 역할별 객체·열·권한 조합을 비교한다. 서버 버전의 테이블 권한 목록을 사용한다.
+CREATE TEMP VIEW acl_probe_extensions AS
+SELECT classid, objid FROM pg_depend
+WHERE deptype = 'e' AND refclassid = 'pg_extension'::regclass;
+
+CREATE TEMP TABLE acl_probe_extension_before AS
+SELECT f.oid, has_function_privilege('anon', f.oid, 'EXECUTE') AS executable
+FROM pg_proc f JOIN acl_probe_extensions e ON e.classid = 'pg_proc'::regclass AND e.objid = f.oid
+WHERE f.pronamespace = 'public'::regnamespace;
+
 CREATE TEMP VIEW acl_probe_effective AS
 WITH roles AS (
   SELECT oid, rolname FROM pg_roles
@@ -49,6 +62,7 @@ WITH roles AS (
 ), relations AS (
   SELECT oid, relname, relkind, relowner FROM pg_class
   WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+    AND NOT EXISTS (SELECT FROM acl_probe_extensions e WHERE e.classid = 'pg_class'::regclass AND e.objid = pg_class.oid)
 )
 SELECT r.rolname, c.relname::text AS object_name, ''::text AS column_name, a.privilege_type
 FROM roles r CROSS JOIN relations c
@@ -64,7 +78,8 @@ WHERE c.relkind <> 'S' AND a.attnum > 0 AND NOT a.attisdropped
 UNION ALL
 SELECT r.rolname, f.oid::regprocedure::text, '', 'EXECUTE'
 FROM roles r CROSS JOIN pg_proc f
-WHERE f.pronamespace = 'public'::regnamespace AND has_function_privilege(r.oid, f.oid, 'EXECUTE');
+WHERE f.pronamespace = 'public'::regnamespace AND has_function_privilege(r.oid, f.oid, 'EXECUTE')
+  AND NOT EXISTS (SELECT FROM acl_probe_extensions e WHERE e.classid = 'pg_proc'::regclass AND e.objid = f.oid);
 
 CREATE TEMP TABLE acl_probe_app_before AS
 SELECT * FROM acl_probe_effective WHERE rolname LIKE 'siljang_%';
@@ -80,13 +95,68 @@ BEGIN
   ) THEN
     RAISE EXCEPTION '앱 역할 유효 권한이 바뀜';
   END IF;
+  IF NOT EXISTS (SELECT FROM acl_probe_extension_before WHERE executable) OR EXISTS (
+    SELECT FROM acl_probe_extension_before
+    WHERE executable IS DISTINCT FROM has_function_privilege('anon', oid, 'EXECUTE')
+  ) THEN
+    RAISE EXCEPTION '확장 구성 루틴의 기존 권한이 바뀜';
+  END IF;
   IF NOT has_function_privilege('anon', 'acl_other.acl_probe()', 'EXECUTE') THEN
     RAISE EXCEPTION '기존 비공개 스키마 함수 권한이 바뀜';
   END IF;
 END $test$;
 
+-- CREATE 권한은 직접 부여와 역할 상속까지 검사한다.
+SAVEPOINT unexpected_creator;
+GRANT CREATE ON SCHEMA public TO acl_inherited_grantee;
+GRANT acl_inherited_grantee TO acl_unexpected_creator;
+\set ON_ERROR_STOP off
+\ir ../../db/migrations/0060_revoke_supabase_public_privileges.sql
+\set migration_sqlstate :SQLSTATE
+\set ON_ERROR_STOP on
+ROLLBACK TO unexpected_creator;
+SELECT :'migration_sqlstate' = '42501' AS expected_rejection \gset
+\if :expected_rejection
+\else
+DO $$ BEGIN RAISE EXCEPTION '허용 목록 밖 역할의 public CREATE를 허용함'; END $$;
+\endif
+
+-- 다른 스키마를 대상으로 한 전역 ACL을 묵시적으로 바꾸거나 상속 권한을 놓치지 않는다.
+SAVEPOINT inherited_default;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT SELECT ON TABLES TO acl_inherited_grantee;
+\set ON_ERROR_STOP off
+\ir ../../db/migrations/0060_revoke_supabase_public_privileges.sql
+\set migration_sqlstate :SQLSTATE
+\set ON_ERROR_STOP on
+ROLLBACK TO inherited_default;
+SELECT :'migration_sqlstate' = '42501' AS expected_rejection \gset
+\if :expected_rejection
+\else
+DO $$ BEGIN RAISE EXCEPTION '상속되는 전역 기본 권한을 놓침'; END $$;
+\endif
+
+SAVEPOINT pre_interim;
 \ir ../../db/migrations/0060_revoke_supabase_public_privileges.sql
 SELECT pg_temp.assert_acl_probe();
+ROLLBACK TO pre_interim;
+
+-- 스테이징에 먼저 적용한 anon·authenticated 테이블·시퀀스 권한 회수를 재현한다.
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated;
+\ir ../../db/migrations/0060_revoke_supabase_public_privileges.sql
+SELECT pg_temp.assert_acl_probe();
+
+CREATE TABLE acl_other.acl_future (id integer);
+CREATE FUNCTION acl_other.acl_future() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+DO $test$
+BEGIN
+  IF NOT has_table_privilege('anon', 'acl_other.acl_future', 'SELECT')
+    OR has_function_privilege('anon', 'acl_other.acl_future()', 'EXECUTE') THEN
+    RAISE EXCEPTION '다른 스키마의 기본 ACL이 기대와 다름';
+  END IF;
+END $test$;
 
 CREATE TABLE public.acl_future (id bigint GENERATED ALWAYS AS IDENTITY);
 CREATE FUNCTION public.acl_future() RETURNS integer LANGUAGE sql AS 'SELECT 1';
@@ -95,4 +165,4 @@ SELECT pg_temp.assert_acl_probe();
 \ir ../../db/migrations/0060_revoke_supabase_public_privileges.sql
 SELECT pg_temp.assert_acl_probe();
 ROLLBACK;
-\echo '0060 적용·재적용 통과 · Supabase 역할 유효 권한 0 · 앱 역할 유효 권한 변화 0'
+\echo '0060 적용·재적용 통과 · Supabase 역할의 public 앱 객체 유효 권한 0 · 앱 역할 유효 권한 변화 0'
