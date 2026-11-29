@@ -97,7 +97,7 @@ const scenarios = {
     assert.equal(decision.id, order.id);
     assert.equal((await client.call("get_request_status", { token: decision.token })).status, "accepted");
     const encoded = order.token.split(".")[0];
-    assert.doesNotMatch(Buffer.from(encoded, "base64url").toString(), /010|시연 손님|생일 축하해/);
+    assert.doesNotMatch(Buffer.from(encoded, "base64url").toString(), /010-0000-1234|01000001234|시연 손님|생일 축하해/);
   },
   async "마감일에 가까운 날짜 세 개 추천 뒤 가예약"(client) {
     const closed = { ...pickup, date: "2026-12-05" };

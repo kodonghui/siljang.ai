@@ -25,6 +25,7 @@ test("서울 날짜 기준 주문 마감, 휴무, 가득 찬 날과 픽업 시�
   const boundary = (time) => assessPickup({ date: "2026-12-04", time: "15:00" }, dateTime("2026-12-03", time));
   assert.equal(boundary("17:59").status, "open");
   assert.equal(boundary("18:00").status, "closed");
+  assert.deepEqual(assessPickup({ date: "2099-12-31", time: "15:00" }, dateTime("2099-12-31", "00:00")).alternatives, []);
   assert.equal(shop.calendar.daily_capacity, 3);
 });
 

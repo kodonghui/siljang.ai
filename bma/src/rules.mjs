@@ -2,6 +2,7 @@ import { calendarDate, isoWeekday, shiftDate } from "../../app/server/src/calend
 import { shopLocalToUtc, toShopLocal } from "../../app/server/src/time.ts";
 
 const zone = "Asia/Seoul";
+export const datePattern = /^20\d{2}-\d{2}-\d{2}$/;
 export const shop = {
   shop_name: "온도 케이크",
   description: "시연용 주문 제작 케이크 가게입니다.",
@@ -36,7 +37,7 @@ export const shop = {
 
 export function validDate(date) {
   try {
-    return /^20\d{2}-\d{2}-\d{2}$/.test(date) && calendarDate(date, "/date") === date;
+    return calendarDate(date, "/date") === date;
   } catch {
     return false;
   }
@@ -74,7 +75,7 @@ export function assessPickup({ date, time }, now) {
   const today = toShopLocal(now, zone).date;
   const last = shiftDate(today, 59);
   const statusOf = (day) => {
-    if (day < today || day > last) return "outside_window";
+    if (day < today || day > last || !datePattern.test(day)) return "outside_window";
     if (calendar.closed_weekdays.includes(isoWeekday(day))) return "day_off";
     const cutoff = dateTime(shiftDate(day, -calendar.cutoff_days), calendar.cutoff_time);
     const held = calendar.demo_full_dates.includes(day) ? calendar.daily_capacity : 0;
@@ -98,7 +99,7 @@ export function assessPickup({ date, time }, now) {
   return { date, time, available: status === "open", status, alternatives, message: pickupMessages[status] };
 }
 
-/** SPEC-021의 휴대전화와 서울 전화번호 규칙을 주문의 단일 연락처 필드에 적용합니다. */
+/** SPEC-021의 국내 전화번호 규칙을 주문의 단일 연락처 필드에 적용합니다. */
 export function normalizePhone(value) {
   const input = value.normalize("NFKC").trim();
   if (!/^\+?\d+(?:[\p{Zs}\-‐‑‒–—−]+\d+)*$/u.test(input)) return null;

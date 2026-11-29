@@ -1,9 +1,9 @@
 import * as z from "zod";
 import { containsHealthInformation, inferredHandoff } from "../../app/server/src/kakao-consultation-guard.ts";
-import { assessPickup, dateTime, maskedPhone, normalizePhone, quoteSelection, shop, validDate } from "./rules.mjs";
+import { assessPickup, datePattern, dateTime, maskedPhone, normalizePhone, quoteSelection, shop, validDate } from "./rules.mjs";
 import { tokenMaxLength } from "./tokens.mjs";
 
-const date = z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(validDate);
+const date = z.string().regex(datePattern).refine(validDate);
 const asOf = date.optional().describe("시연 기준일. 지정 시 해당 날짜의 서울 시각 00:00을 사용합니다.");
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const label = z.string().max(40);
