@@ -2,6 +2,8 @@ import type { AiTurnOutput } from "./ai-turn-output";
 import { closedDayNoticeTrace, type PickupAvailability, readPickupAvailability } from "./booking-capacity";
 import {
   missingOrderFields,
+  ORDER_FIELD_LABELS,
+  type OrderField,
   readConsultationDraft,
   screenConsultationPatch,
   updateConsultationDraft,
@@ -24,6 +26,8 @@ interface TurnText {
   readonly trace?: string;
   readonly author?: "ai";
   readonly askWithoutDraft?: true;
+  readonly askedFields?: readonly OrderField[];
+  readonly overlongRuleFallback?: string;
   readonly outcome?: "handed_over" | "answered";
 }
 export type ConsultationDecision =
@@ -38,6 +42,7 @@ const HANDOFF_REASONS = new Set<KakaoHandoffReason>([
   "customer_request",
   "pre_receipt_issue",
 ]);
+const MAX_RULE_REPLY_LENGTH = 900;
 const QUOTE_ACCEPTANCE = /^(?:네[, ]*)?(?:이 금액으로 (?:주문할게요|진행해\s?주세요)|(?:견적|금액) 확인했어요)[.! ]*$/u;
 
 function requestedDay(output: AiTurnOutput): string | undefined {
@@ -99,7 +104,7 @@ async function readShopClause(db: ShopDb, input: ConsultationTurnInput, aiCallId
   }
   await recordConsultationTool(db, input, aiCallId, "read_clause", undefined, "ok", clause.id);
   const text = `가게 운영규정 (버전 ${clause.version})\n${clause.title}\n${clause.condition_text}\n${clause.effect_text}`;
-  return [...text].length <= 850 && !text.includes("\0") ? text : undefined;
+  return text.includes("\0") ? undefined : text;
 }
 
 /** 도구 인자는 값 대신 종류만 기록하고 미리보기 중 만든 초안은 롤백한다. */
@@ -179,11 +184,17 @@ export async function prepareConsultationDecision(
   if (!("text" in decision) || decision.outcome === "handed_over" || decision.text === KAKAO_CONSULTATION_TEXT.fixed)
     return decision;
   const draft = await readConsultationDraft(db, input.consultationId);
-  if (draft === undefined && !decision.askWithoutDraft) return decision;
-  const fields = missingOrderFields(draft).filter((field) => !decision.text.includes(field));
-  if (fields.length === 0) return decision;
-  const question = `${fields.join(", ")}을 알려 주세요.`;
-  return { ...decision, text: [decision.text, question].filter(Boolean).join("\n") };
+  const fields =
+    draft === undefined && !decision.askWithoutDraft
+      ? []
+      : missingOrderFields(draft).filter((field) => !decision.askedFields?.includes(field));
+  const question = fields.length ? `${fields.map((field) => ORDER_FIELD_LABELS[field]).join(", ")}을 알려 주세요.` : "";
+  const text = [decision.text, question].filter(Boolean).join("\n");
+  if (decision.overlongRuleFallback !== undefined && [...text].length > MAX_RULE_REPLY_LENGTH) {
+    const handoff = await escalate(db, input, "cannot_answer");
+    return { ...handoff, text: decision.overlongRuleFallback };
+  }
+  return { ...decision, text };
 }
 
 async function decideConsultation(
@@ -205,14 +216,21 @@ async function decideConsultation(
   const pricing = selectedQuote || question === "quote";
   const screened = await screenConsultationPatch(db, output.draft_patch, input.sourceText);
   const saved = await updateConsultationDraft(db, { ...input, timeZone: zone }, screened.patch, order, selectedQuote);
+  const correction =
+    saved.invalid === "날짜"
+      ? { text: "픽업 날짜를 다시 알려 주세요.", askedFields: ["pickup_day"] as const }
+      : saved.invalid === "시간"
+        ? { text: "픽업 시간을 다시 알려 주세요.", askedFields: ["pickup_time"] as const }
+        : saved.invalid === "옵션"
+          ? { text: "크기·맛·디자인 옵션을 다시 알려 주세요.", askedFields: ["size", "flavor"] as const }
+          : undefined;
   const draftConfirmation =
-    saved.invalid !== undefined
-      ? `픽업 ${saved.invalid === "옵션" ? "크기·맛·디자인 옵션" : saved.invalid}을 다시 알려 주세요.`
-      : Object.keys(screened.patch).length === 0
-        ? undefined
-        : screened.patch.lettering !== undefined
-          ? "문구를 확인했어요."
-          : "주문서 초안 내용을 확인했어요.";
+    correction?.text ??
+    (Object.keys(screened.patch).length === 0
+      ? undefined
+      : screened.patch.lettering !== undefined
+        ? "문구를 확인했어요."
+        : "주문서 초안 내용을 확인했어요.");
   const allergyNotice = screened.healthBlocked ? "알레르기 정보는 주문의 전용 단계에서 알려 주세요." : undefined;
   const withDraftNote = (text: string) => [text, draftConfirmation, allergyNotice].filter(Boolean).join("\n");
 
@@ -225,18 +243,25 @@ async function decideConsultation(
   }
   if (question === "rule") {
     const clause = await readShopClause(db, input, aiCallId);
-    if (clause !== undefined) return { text: withDraftNote(clause) };
+    if (clause !== undefined)
+      return {
+        text: withDraftNote(clause),
+        overlongRuleFallback: withDraftNote(KAKAO_CONSULTATION_TEXT.handoff),
+        ...(correction === undefined ? {} : { askedFields: correction.askedFields }),
+      };
     const handoff = await escalate(db, input, "cannot_answer");
     return { ...handoff, text: withDraftNote(handoff.text) };
   }
   if (saved.invalid !== undefined) {
     if (saved.invalid === "옵션" && output.quote_request !== undefined) return escalate(db, input, "cannot_answer");
-    return { text: withDraftNote("") };
+    return { text: withDraftNote(""), ...(correction === undefined ? {} : { askedFields: correction.askedFields }) };
   }
   if (allergyNotice !== undefined) return { text: withDraftNote("") };
-  if (reason === "closed_day" && day === undefined) return { text: "확인할 픽업 날짜를 알려 주세요." };
+  if (reason === "closed_day" && day === undefined)
+    return { text: "확인할 픽업 날짜를 알려 주세요.", askedFields: ["pickup_day"] };
   const pickupDay = order && reason !== "closed_day" ? saved.draft?.pickup_day : day;
-  if (question === "day" && pickupDay == null) return { text: "확인할 픽업 날짜를 알려 주세요." };
+  if (question === "day" && pickupDay == null)
+    return { text: "확인할 픽업 날짜를 알려 주세요.", askedFields: ["pickup_day"] };
   const availability = pickupDay == null ? undefined : await readPickupAvailability(db, pickupDay, input.now);
   if (availability !== undefined) {
     await recordConsultationTool(db, input, aiCallId, "check_day", availability.day, "ok");
@@ -259,12 +284,13 @@ async function decideConsultation(
   }
 
   const draft = saved.draft;
-  if (
-    draft === undefined ||
-    (draft.size_option_id === null && selection?.size === undefined) ||
-    (draft.flavor_option_id === null && selection?.flavor === undefined)
-  )
-    return { text: "견적을 계산할 케이크 크기와 맛을 알려 주세요." };
+  const quoteFields: OrderField[] = [];
+  if (draft?.size_option_id == null && selection?.size === undefined) quoteFields.push("size");
+  if (draft?.flavor_option_id == null && selection?.flavor === undefined) quoteFields.push("flavor");
+  if (draft === undefined || quoteFields.length > 0) {
+    const fields = quoteFields.map((field) => ORDER_FIELD_LABELS[field]).join("와 ");
+    return { text: `견적을 계산할 케이크 ${fields} 정보를 알려 주세요.`, askedFields: quoteFields };
+  }
   const prior = (
     await db.run<{
       id: string;

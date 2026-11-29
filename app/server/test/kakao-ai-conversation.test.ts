@@ -761,6 +761,66 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       expect(payload).not.toContain(value);
   });
 
+  it("규정 본문이 크기를 언급해도 초안에서 비어 있는 크기를 묻는다", async () => {
+    await isolated.db.query(
+      `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+       VALUES($1,$2,'custom',1,'케이크 크기 변경 규정','변경을 원할 때','사장님께 알려 주세요.')`,
+      [shop.shopId, shop.operatingRulesId],
+    );
+    await send(newUuid(), "문구는 축하해로 써 주세요. 케이크 크기 변경 규정도 알려 주세요.");
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({ reply: "확인", draft_patch: { lettering: "축하해" } }),
+    );
+    expect(body).toContain("케이크 크기 변경 규정");
+    expect(body).toContain("픽업 날짜, 픽업 시간, 크기, 맛, 빼야 할 재료(없으면 없음)");
+  });
+
+  it("건강 진술로 판정한 레터링은 응원 어미가 있어도 원문을 모델에 보내지 않는다", async () => {
+    const ai = model();
+    await send(newUuid(), "다음 상담을 이어갈게요.");
+    const job = required(jobs[0]);
+    const healthLettering = "저는 당뇨 환자예요, 파이팅";
+    await isolated.db.query(
+      `INSERT INTO order_drafts(shop_id,consultation_id,lettering)
+       SELECT $1,consultation_id,$3 FROM messages WHERE shop_id=$1 AND id=$2`,
+      [shop.shopId, job.messageId, healthLettering],
+    );
+    await consume(job, ai);
+    const payload = JSON.stringify(required(ai.call.mock.calls[0])[0].messages);
+    expect(payload).not.toContain(healthLettering);
+    expect(payload).toContain("letteringPresent");
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.lettering FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([{ lettering: healthLettering }]);
+  });
+
+  it.each([false, true])("900자 조문은 후속 질문까지 합친 길이로 발신을 판단한다(초안 %s)", async (draft) => {
+    const prefix = "가게 운영규정 (버전 1)\n합성 규정\n합성 조건\n";
+    const effect = "가".repeat(900 - [...prefix].length);
+    await isolated.db.query(
+      `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+       VALUES($1,$2,'custom',1,'합성 규정','합성 조건',$3)`,
+      [shop.shopId, shop.operatingRulesId, effect],
+    );
+    await send(newUuid(), "합성 규정 알려 주세요.");
+    const job = required(jobs[0]);
+    if (draft)
+      await isolated.db.query(
+        `INSERT INTO order_drafts(shop_id,consultation_id)
+       SELECT $1,consultation_id FROM messages WHERE shop_id=$1 AND id=$2`,
+        [shop.shopId, job.messageId],
+      );
+    const body = JSON.parse(await sentText(job, model()));
+    const text = body.template.outputs[0]?.simpleText.text;
+    expect(text).toBe(draft ? "사장님 확인 뒤 답드릴게요." : prefix + effect);
+  });
+
   function paymentCardModel() {
     const ai = model();
     const original = required(ai.call.getMockImplementation());

@@ -228,13 +228,23 @@ export async function updateConsultationDraft(
   return saved === undefined ? {} : { draft: saved };
 }
 
-export function missingOrderFields(draft: Draft | undefined): string[] {
+export const ORDER_FIELD_LABELS = {
+  pickup_day: "픽업 날짜",
+  pickup_time: "픽업 시간",
+  size: "크기",
+  flavor: "맛",
+  lettering: "문구(없으면 없음)",
+  excluded_ingredients: "빼야 할 재료(없으면 없음)",
+} as const;
+export type OrderField = keyof typeof ORDER_FIELD_LABELS;
+
+export function missingOrderFields(draft: Draft | undefined): OrderField[] {
   return [
-    ...(draft?.pickup_day ? [] : ["픽업 날짜"]),
-    ...(draft?.pickup_time ? [] : ["픽업 시간"]),
-    ...(draft?.size_option_id ? [] : ["크기"]),
-    ...(draft?.flavor_option_id ? [] : ["맛"]),
-    ...(draft?.lettering != null ? [] : ["문구(없으면 없음)"]),
-    ...(draft?.excluded_ingredients != null ? [] : ["빼야 할 재료(없으면 없음)"]),
+    ...(draft?.pickup_day ? [] : (["pickup_day"] as const)),
+    ...(draft?.pickup_time ? [] : (["pickup_time"] as const)),
+    ...(draft?.size_option_id ? [] : (["size"] as const)),
+    ...(draft?.flavor_option_id ? [] : (["flavor"] as const)),
+    ...(draft?.lettering != null ? [] : (["lettering"] as const)),
+    ...(draft?.excluded_ingredients != null ? [] : (["excluded_ingredients"] as const)),
   ];
 }

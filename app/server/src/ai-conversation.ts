@@ -1,7 +1,7 @@
 /** AI 입력은 이 상담의 마스킹 글·허용한 초안·유효 견적만 읽는다. 원래 값/알레르기/주문자 정보는 조회하지 않는다. */
 import type { AiMessage } from "./ai-model";
 import { handoffSourceMatch } from "./handoff-source";
-import { containsHealthInformation, displayGreeting } from "./kakao-consultation-guard";
+import { containsHealthInformation } from "./kakao-consultation-guard";
 import { ingredientNames, recognizedIngredients } from "./kakao-consultation-ingredients";
 import { maskMessageText } from "./message-masking";
 import type { Services } from "./services";
@@ -86,7 +86,7 @@ export async function readAiConversation(
         ? null
         : await recognizedIngredients(db, ingredientNames(fields.excluded_ingredients));
     const lettering = fields.lettering;
-    const allowedLettering = lettering === null || !containsHealthInformation(lettering) || displayGreeting(lettering);
+    const hideLettering = lettering !== null && containsHealthInformation(lettering);
     const safe = {
       pickupDay: fields.pickup_day,
       pickupTime: fields.pickup_time,
@@ -95,7 +95,7 @@ export async function readAiConversation(
       design: await safeText(fields.design_name),
       designOption: await safeText(fields.design_option_name),
       extras: await Promise.all(fields.extra_names.map((name) => mask(name))),
-      lettering: allowedLettering ? await safeText(lettering) : null,
+      ...(hideLettering ? { letteringPresent: true } : { lettering: await safeText(lettering) }),
       designNotesPresent: fields.has_design_notes,
       excludedIngredients: excluded === null ? null : await Promise.all(excluded.map((name) => mask(name))),
       courierPickup: fields.courier_pickup,
