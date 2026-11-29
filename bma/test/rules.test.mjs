@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { assessPickup, quoteSelection, normalizePhone, shop, dateTime } from "../src/rules.mjs";
+import { createTokens } from "../src/tokens.mjs";
+import { createTools } from "../src/tools.mjs";
+
+const fixture = "BMA public deterministic test fixture only";
+
+test("가격표 선택과 조합 규칙", () => {
+  const base = { size: "1호", flavor: "바닐라", options: [], lettering: null };
+  assert.deepEqual(quoteSelection(base), { amount: 38000 });
+  assert.deepEqual(quoteSelection({ ...base, options: ["딸기 추가", "딸기 추가"] }), { amount: 43000 });
+  assert.deepEqual(quoteSelection({ ...base, flavor: "없는 맛" }), { code: "OUTSIDE_PRICE_LIST" });
+  assert.deepEqual(quoteSelection({ ...base, flavor: "말차", options: ["초코 장식"] }), { code: "COMBINATION_EXCLUDED" });
+});
+
+test("서울 날짜 기준 주문 마감, 휴무, 가득 찬 날과 픽업 시간대", () => {
+  const now = dateTime("2026-12-01", "00:00");
+  const find = (date, time = "15:00") => assessPickup({ date, time }, now);
+  assert.equal(find("2026-12-07").status, "day_off");
+  assert.equal(find("2026-12-06").status, "closed");
+  assert.equal(find("2026-12-04", "14:00").status, "outside_pickup_hours");
+  assert.equal(find("2026-12-04", "14:00").alternatives[0].date, "2026-12-04");
+  assert.equal(find("2027-02-01").status, "outside_window");
+  const boundary = (time) => assessPickup({ date: "2026-12-04", time: "15:00" }, dateTime("2026-12-03", time));
+  assert.equal(boundary("17:59").status, "open");
+  assert.equal(boundary("18:00").status, "closed");
+  assert.equal(shop.calendar.daily_capacity, 3);
+});
+
+test("지원하는 번호 표기의 정규화", () => {
+  assert.equal(normalizePhone("＋８２ １０ ００００ １２３４"), "01000001234");
+  assert.equal(normalizePhone("02-000-1234"), "020001234");
+  assert.equal(normalizePhone("someone@example.com"), null);
+  assert.equal(normalizePhone("010-0000-1234 010-0000-5678"), null);
+});
+
+test("서명 토큰은 짝이 다른 키, 수정된 본문과 잘못된 종류를 거절", async () => {
+  const tokens = createTokens(fixture);
+  const scope = { date: "2026-12-04", time: "15:00", issued_at: "2026-11-30T15:00:00.000Z", clock: "demo" };
+  const hold = await tokens.issue("hold", scope);
+  assert.deepEqual(await tokens.issue("hold", scope), hold);
+  assert.equal((await tokens.read(hold.token, ["hold"])).id, hold.id);
+  assert.equal(await tokens.read(hold.token, ["order"]), null);
+  assert.equal(await createTokens(fixture + " other").read(hold.token, ["hold"]), null);
+  const [body, signature] = hold.token.split(".");
+  const changed = (body[0] === "A" ? "B" : "A") + body.slice(1);
+  assert.equal(await tokens.read(`${changed}.${signature}`, ["hold"]), null);
+});
+
+test("가예약은 30분 경계에서 만료되고 재지정으로 연장할 수 없음", async () => {
+  let now = new Date("2026-12-01T03:00:00Z");
+  const tools = createTools(createTokens(fixture), () => now);
+  const hold = await tools.hold_slot({ date: "2026-12-04", time: "15:00" });
+  const input = {
+    hold_token: hold.token, name: "손님", contact: "010-0000-1234", size: "1호", flavor: "바닐라",
+    lettering: null, excluded_ingredients: null, options: [],
+  };
+  now = new Date("2026-12-01T03:29:59.999Z");
+  assert.equal((await tools.create_order_request(input)).status, "pending_owner");
+  now = new Date("2026-12-01T03:30:00Z");
+  assert.equal((await tools.create_order_request(input)).code, "HOLD_EXPIRED");
+  assert.equal((await tools.create_order_request({ ...input, as_of: "2026-12-01" })).code, "INVALID_TOKEN");
+});
