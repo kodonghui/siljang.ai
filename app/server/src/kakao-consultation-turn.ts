@@ -1,6 +1,6 @@
 import type { AiTurnOutput } from "./ai-turn-output";
 import { closedDayNoticeTrace, type PickupAvailability, readPickupAvailability } from "./booking-capacity";
-import { missingOrderFields, updateConsultationDraft } from "./kakao-consultation-draft";
+import { missingOrderFields, screenConsultationPatch, updateConsultationDraft } from "./kakao-consultation-draft";
 import { consultationQuestion, inferredHandoff } from "./kakao-consultation-guard";
 import { KAKAO_CONSULTATION_TEXT, kakaoQuoteText } from "./kakao-consultation-message";
 import { type KakaoHandoffReason, recordKakaoHandoff } from "./kakao-handoff";
@@ -17,6 +17,7 @@ export interface ConsultationTurnInput {
 interface TurnText {
   readonly text: string;
   readonly trace?: string;
+  readonly author?: "ai";
   readonly outcome?: "handed_over" | "answered";
 }
 export type ConsultationDecision =
@@ -92,7 +93,7 @@ async function readShopClause(db: ShopDb, input: ConsultationTurnInput, aiCallId
   }
   await recordConsultationTool(db, input, aiCallId, "read_clause", undefined, "ok", clause.id);
   const text = `가게 운영규정 (버전 ${clause.version})\n${clause.title}\n${clause.condition_text}\n${clause.effect_text}`;
-  return [...text].length <= 1000 && !text.includes("\0") ? text : undefined;
+  return [...text].length <= 900 && !text.includes("\0") ? text : undefined;
 }
 
 /** 도구 인자는 값 대신 종류만 기록하고 미리보기 중 만든 초안은 롤백한다. */
@@ -107,6 +108,8 @@ export async function readConsultationTool(
   if (availability !== undefined) await recordConsultationTool(db, input, aiCallId, "check_day", day, "ok");
   const selection = quoteSelection(output);
   if (selection === undefined || Object.keys(selection).length === 0) return { availability };
+  const screened = await screenConsultationPatch(db, output.draft_patch, input.sourceText);
+  if (screened.unknownIngredient || screened.healthBlocked) return { availability };
   let quote: unknown;
   const discard = new Error("discard quote preview draft");
   try {
@@ -114,7 +117,7 @@ export async function readConsultationTool(
       const saved = await updateConsultationDraft(
         tx,
         { ...input, timeZone: await timeZone(tx) },
-        output.draft_patch ?? {},
+        screened.patch,
         false,
         true,
       );
@@ -167,44 +170,48 @@ export async function prepareConsultationDecision(
   aiCallId: string,
 ): Promise<ConsultationDecision> {
   const reason = inferredHandoff(input.sourceText) ?? output.handoff?.reason;
-  if (reason !== undefined && reason !== "closed_day") {
-    return escalate(
-      db,
-      input,
-      HANDOFF_REASONS.has(reason as KakaoHandoffReason) ? (reason as KakaoHandoffReason) : "cannot_answer",
-    );
-  }
-  const order = output.card?.kind === "order_request";
-  const question = output.card === undefined ? consultationQuestion(input.sourceText) : undefined;
-  if (question === "rule") {
-    const clause = await readShopClause(db, input, aiCallId);
-    return clause === undefined ? escalate(db, input, "cannot_answer") : { text: clause };
-  }
-  if (
-    question === undefined &&
-    !order &&
-    output.draft_patch === undefined &&
-    output.quote_request === undefined &&
-    reason === undefined
-  )
+  const question = consultationQuestion(input.sourceText);
+  if (reason === undefined && question !== "rule" && output.card !== undefined && output.card.kind !== "order_request")
     return { next: "model_reply" };
+
+  const order = reason === undefined && question !== "rule" && output.card?.kind === "order_request";
   const zone = await timeZone(db);
   const day = requestedDay(output);
-  if (reason === "closed_day" && day === undefined) return { text: "확인할 픽업 날짜를 알려 주세요." };
-  const selection = order ? undefined : quoteSelection(output);
+  const selection = order || reason !== undefined || question === "rule" ? undefined : quoteSelection(output);
   const selectedQuote = selection !== undefined && Object.keys(selection).length > 0;
   const pricing = selectedQuote || question === "quote";
-  const saved = await updateConsultationDraft(
-    db,
-    { ...input, timeZone: zone },
-    output.draft_patch ?? {},
-    order,
-    selectedQuote,
-  );
+  const screened = await screenConsultationPatch(db, output.draft_patch, input.sourceText);
+  const saved = await updateConsultationDraft(db, { ...input, timeZone: zone }, screened.patch, order, selectedQuote);
+  const draftConfirmation =
+    saved.invalid !== undefined
+      ? `픽업 ${saved.invalid === "옵션" ? "크기·맛·디자인 옵션" : saved.invalid}을 다시 알려 주세요.`
+      : Object.keys(screened.patch).length === 0
+        ? undefined
+        : screened.patch.lettering !== undefined
+          ? "문구를 확인했어요."
+          : "주문서 초안 내용을 확인했어요.";
+  const allergyNotice = screened.healthBlocked ? "알레르기 정보는 주문의 전용 단계에서 알려 주세요." : undefined;
+  const withDraftNote = (text: string) => [text, draftConfirmation, allergyNotice].filter(Boolean).join("\n");
+
+  if (screened.unknownIngredient || (reason !== undefined && reason !== "closed_day")) {
+    const handoffReason = HANDOFF_REASONS.has(reason as KakaoHandoffReason)
+      ? (reason as KakaoHandoffReason)
+      : "cannot_answer";
+    const handoff = await escalate(db, input, handoffReason);
+    return { ...handoff, text: withDraftNote(handoff.text) };
+  }
+  if (question === "rule") {
+    const clause = await readShopClause(db, input, aiCallId);
+    if (clause !== undefined) return { text: withDraftNote(clause) };
+    const handoff = await escalate(db, input, "cannot_answer");
+    return { ...handoff, text: withDraftNote(handoff.text) };
+  }
   if (saved.invalid !== undefined) {
     if (saved.invalid === "옵션" && output.quote_request !== undefined) return escalate(db, input, "cannot_answer");
-    return { text: `픽업 ${saved.invalid === "옵션" ? "크기·맛·디자인 옵션" : saved.invalid}을 다시 알려 주세요.` };
+    return { text: withDraftNote("") };
   }
+  if (allergyNotice !== undefined) return { text: withDraftNote("") };
+  if (reason === "closed_day" && day === undefined) return { text: "확인할 픽업 날짜를 알려 주세요." };
   const pickupDay = order && reason !== "closed_day" ? saved.draft?.pickup_day : day;
   if (question === "day" && pickupDay == null) return { text: "확인할 픽업 날짜를 알려 주세요." };
   const availability = pickupDay == null ? undefined : await readPickupAvailability(db, pickupDay, input.now);
@@ -222,7 +229,16 @@ export async function prepareConsultationDecision(
   }
   const missing = order ? missingOrderFields(saved.draft) : [];
   if (missing.length > 0) return { text: `${missing.join(", ")}을 알려 주세요.` };
-  if (!order && !pricing) return availability === undefined ? { next: "model_reply" } : { text: dayText(availability) };
+  if (!order && !pricing) {
+    if (availability !== undefined) return { text: dayText(availability) };
+    if (output.reply === KAKAO_CONSULTATION_TEXT.fixed) return { text: KAKAO_CONSULTATION_TEXT.fixed, author: "ai" };
+    const fields = saved.draft === undefined ? [] : missingOrderFields(saved.draft);
+    const answer = [
+      draftConfirmation ?? "질문을 확인했어요.",
+      ...(fields.length ? [`${fields.join(", ")}을 알려 주세요.`] : []),
+    ].join("\n");
+    return { text: answer, author: "ai" };
+  }
 
   const draft = saved.draft;
   if (

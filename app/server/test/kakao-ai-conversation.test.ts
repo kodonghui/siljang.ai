@@ -468,7 +468,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
 
   it("다른 디자인 견적의 분류가 초안 주문 종류를 덮어쓰지 않는다", async () => {
     const user = newUuid();
-    await send(user, "11/30 오후 3시에 1호 생크림 기본 디자인으로 주문할게요.");
+    await send(user, "11/30 오후 3시에 1호 생크림 기본 디자인으로 주문할게요. 문구와 뺄 재료는 없어요.");
     await sentText(
       required(jobs[0]),
       consultationModel({
@@ -570,6 +570,111 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const codes = logs.map((line) => JSON.parse(line).code);
     expect(codes).toContain("ai_output_rejected");
     expect(codes).not.toContain("answered");
+  });
+
+  it("저장한 일반 초안의 미입력 항목을 서버 순서로 묻는다", async () => {
+    const user = newUuid();
+    await send(user, "문구는 생일 축하해로 해 주세요.");
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({ reply: "다 됐어요.", draft_patch: { lettering: "생일 축하해" } }),
+    );
+    expect(body).toContain("문구를 확인했어요.");
+    expect(body).toContain("픽업 날짜, 픽업 시간, 크기, 맛, 빼야 할 재료(없으면 없음)");
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "빼야 할 재료는 없어요.");
+    const next = await sentText(
+      required(jobs[1]),
+      consultationModel({ reply: "확인", draft_patch: { excluded_ingredients: "없음" } }),
+    );
+    expect(next).toContain("픽업 날짜, 픽업 시간, 크기, 맛");
+    expect(next).not.toContain("빼야 할 재료");
+    expect(next).not.toContain("문구(없으면 없음)");
+  });
+
+  it("환불 규정과 레터링을 한 번에 요청하면 둘 다 처리한다", async () => {
+    await isolated.db.query(
+      `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+       VALUES($1,$2,'staged_refund',1,'환불 규정','제작 시작 전','결제 금액을 돌려드려요.')`,
+      [shop.shopId, shop.operatingRulesId],
+    );
+    await send(newUuid(), "문구는 축하해로 해 주세요. 환불 규정도 알려 주세요.");
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "합성 답", draft_patch: { lettering: "축하해" } }));
+    expect(body).toContain("문구를 확인했어요.");
+    expect(body).toContain("결제 금액을 돌려드려요.");
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.lettering FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([{ lettering: "축하해" }]);
+  });
+
+  it.each([
+    ["문구는 임신 축하해로 해 주세요.", false],
+    ["문구는 「임신 축하해」로 해 주세요. 법적으로 환불받을 수 있나요?", true],
+  ])("레터링 문구와 안전 전달을 따로 판단한다(%s)", async (utterance, handoff) => {
+    await send(newUuid(), utterance);
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "확인", draft_patch: { lettering: "임신 축하해" } }));
+    expect(body).toContain("문구를 확인했어요.");
+    expect(body.includes("사장님 확인")).toBe(handoff);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.lettering FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([{ lettering: "임신 축하해" }]);
+  });
+
+  it("우유를 마시면 두드러기가 난다는 말을 디자인 메모에 저장하지 않는다", async () => {
+    await send(newUuid(), "우유만 마시면 두드러기가 나요.");
+    const job = required(jobs[0]);
+    const body = await sentText(
+      job,
+      consultationModel({ reply: "확인", draft_patch: { design_notes: "우유만 마시면 두드러기가 나요" } }),
+    );
+    expect(body).toContain("알레르기 정보는 주문의 전용 단계");
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.design_notes FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["호두", true],
+    ["합성과일칩", true],
+    ["아는 분이 못 먹는 재료", false],
+  ])("확인 가능한 재료만 초안의 제외 목록에 저장한다(%s)", async (ingredient, allowed) => {
+    await isolated.db.query(
+      `INSERT INTO price_options(shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position)
+       VALUES($1,$2,'extra','합성과일칩','fixed',1000,true,4)`,
+      [shop.shopId, shop.priceListId],
+    );
+    await send(newUuid(), `${ingredient} 빼 주세요.`);
+    const job = required(jobs[0]);
+    const body = await sentText(
+      job,
+      consultationModel({ reply: "확인", draft_patch: { excluded_ingredients: ingredient } }),
+    );
+    expect(body.includes("사장님 확인")).toBe(!allowed);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.excluded_ingredients FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual(allowed ? [{ excluded_ingredients: ingredient }] : []);
   });
 
   function paymentCardModel() {

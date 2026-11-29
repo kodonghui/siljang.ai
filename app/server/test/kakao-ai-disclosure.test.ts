@@ -544,11 +544,12 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
         (await isolated.db.query<{ body: string }>("SELECT body FROM notifications WHERE id=$1", [notice.id])).rows[0],
       ).body;
       const confirmedText = `${body}\n주문 내용\n크기 1호\n맛 생크림`;
+      const followUp = "\n픽업 날짜, 픽업 시간, 크기, 맛, 빼야 할 재료(없으면 없음)을 알려 주세요.";
       const replies = [
         "질문을 확인했어요.",
         "이 가게 주문 상담만 도와드려요",
-        "문구를 확인했어요.",
-        "주문서 초안 내용을 확인했어요.",
+        `문구를 확인했어요.${followUp}`,
+        `주문서 초안 내용을 확인했어요.${followUp}`,
       ];
       const outputs = [
         { reply: "합성 첫 답이에요." },

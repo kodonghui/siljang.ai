@@ -1,6 +1,11 @@
 import { hasAiPlaceholders } from "./ai-conversation";
 import type { AiTurnOutput } from "./ai-turn-output";
-import { containsHealthInformation, explicitIngredientExclusion } from "./kakao-consultation-guard";
+import {
+  consultationIntent,
+  containsHealthInformation,
+  explicitCelebrationLettering,
+  explicitIngredientExclusion,
+} from "./kakao-consultation-guard";
 import { messageNumbers } from "./message-masking";
 import type { ShopDb } from "./shop-scope";
 import { shopLocalToUtc, toShopLocal } from "./time";
@@ -31,24 +36,121 @@ interface Selection {
   price_list_id: string;
 }
 
-export function safeDraftPatch(patch: Patch | undefined, sourceText: string): boolean {
-  if (patch === undefined) return true;
-  if (
-    containsHealthInformation(sourceText) &&
-    (patch.design_notes !== undefined ||
-      (patch.excluded_ingredients !== undefined && !explicitIngredientExclusion(sourceText)))
-  )
-    return false;
+export function safeDraftPatch(patch: Patch | undefined): boolean {
   return Object.values(patch ?? {})
     .flat()
     .every(
       (value) =>
         typeof value !== "string" ||
-        (!containsHealthInformation(value) &&
-          !hasAiPlaceholders(value) &&
-          !value.includes("\0") &&
-          messageNumbers(value).length === 0),
+        (!hasAiPlaceholders(value) && !value.includes("\0") && messageNumbers(value).length === 0),
     );
+}
+
+// 식품안전나라 식품 알레르기 예방하기 자료와 주문에서 쓰는 재료 이름. 섭취 가능 여부는 판정하지 않는다.
+const COMMON_INGREDIENTS = new Set([
+  "달걀",
+  "계란",
+  "난류",
+  "메추리알",
+  "우유",
+  "유제품",
+  "메밀",
+  "밀",
+  "밀가루",
+  "대두",
+  "콩",
+  "땅콩",
+  "견과류",
+  "잣",
+  "호두",
+  "아몬드",
+  "캐슈넛",
+  "피스타치오",
+  "게",
+  "새우",
+  "오징어",
+  "고등어",
+  "조개류",
+  "굴",
+  "홍합",
+  "전복",
+  "복숭아",
+  "토마토",
+  "닭고기",
+  "돼지고기",
+  "쇠고기",
+  "소고기",
+  "아황산류",
+]);
+const ingredientNames = (text: string) =>
+  text
+    .normalize("NFKC")
+    .split(/[,·/\n]+/u)
+    .map((name) => name.trim())
+    .filter(Boolean);
+
+function explicitlyNamesIngredient(text: string, ingredient: string): boolean {
+  const literal = ingredient.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `(?:^|[^\\p{L}\\p{N}])${literal}(?:은|는|을|를|도|만|이|가|과|와|랑)?(?=$|[^\\p{L}\\p{N}])`,
+    "u",
+  ).test(text);
+}
+
+export async function screenConsultationPatch(db: ShopDb, draftPatch: Patch | undefined, source: string) {
+  const patch = { ...draftPatch };
+  const intent = consultationIntent(source);
+  const health = containsHealthInformation(intent);
+  let healthBlocked = false;
+  for (const field of ["lettering", "design_notes", "colors", "excluded_ingredients"] as const) {
+    const value = patch[field];
+    if (typeof value !== "string") continue;
+    const isCelebration = field === "lettering" && explicitCelebrationLettering(source, value);
+    if (
+      !isCelebration &&
+      (containsHealthInformation(value) || (health && (field === "design_notes" || field === "colors")))
+    ) {
+      delete patch[field];
+      healthBlocked = true;
+    }
+  }
+  const names = patch.excluded_ingredients;
+  if (typeof names !== "string") return { patch, healthBlocked, unknownIngredient: false };
+
+  if (!names.trim() || names.trim() === "없음") {
+    if (!/없/u.test(intent)) delete patch.excluded_ingredients;
+    return { patch, healthBlocked, unknownIngredient: false };
+  }
+  const proposed = [...new Set(ingredientNames(names))];
+  const directAnswer = ingredientNames(intent.replace(/[.!?]+$/u, ""));
+  const listedByCustomer =
+    proposed.length > 0 &&
+    proposed.every(
+      (name) =>
+        directAnswer.includes(name) || (explicitIngredientExclusion(intent) && explicitlyNamesIngredient(intent, name)),
+    );
+  const shopNames = proposed.filter((name) => !COMMON_INGREDIENTS.has(name));
+  const matches =
+    shopNames.length === 0
+      ? []
+      : (
+          await db.run<{ name: string }>(
+            `SELECT DISTINCT p.name FROM price_options p JOIN price_lists l ON l.shop_id=$1 AND l.id=p.price_list_id
+       WHERE p.shop_id=$1 AND l.superseded_at IS NULL AND p.option_group IN ('flavor','extra') AND p.name=ANY($2::text[])`,
+            [shopNames],
+          )
+        ).rows;
+  const canonical = proposed.join(", ");
+  if (
+    listedByCustomer &&
+    [...canonical].length <= 200 &&
+    shopNames.every((name) => matches.some((row) => row.name === name))
+  ) {
+    patch.excluded_ingredients = canonical;
+    return { patch, healthBlocked, unknownIngredient: false };
+  }
+  delete patch.excluded_ingredients;
+  return { patch, healthBlocked: healthBlocked || health, unknownIngredient: !health || listedByCustomer };
 }
 
 export async function readConsultationDraft(db: ShopDb, consultationId: string): Promise<Draft | undefined> {
@@ -71,6 +173,7 @@ export async function updateConsultationDraft(
   openDraft = false,
 ): Promise<{ draft?: Draft; invalid?: "날짜" | "시간" | "옵션" }> {
   let draft = await readConsultationDraft(db, input.consultationId);
+  if (!rebase && !openDraft && Object.keys(patch).length === 0) return draft === undefined ? {} : { draft };
   const day = (patch.pickup_day as string | undefined) ?? draft?.pickup_day ?? null;
   const time =
     (patch.pickup_time as string | undefined) ?? (day === draft?.pickup_day ? (draft?.pickup_time ?? null) : null);
