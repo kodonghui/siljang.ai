@@ -256,6 +256,83 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     return String(required(callback.mock.calls[0])[1]?.body);
   }
 
+  it.each([false, true])("견적 도구의 초안 제안을 최종 견적까지 보존한다(도구 연속 호출 %s)", async (repeatTool) => {
+    const selection = { size: "1호", flavor: "생크림" };
+    const ai = consultationModel({ reply: "견적 요청", quote_request: selection });
+    const invoke = required(ai.call.getMockImplementation());
+    const toolOutputs: AiTurnOutput[] = [
+      {
+        reply: "",
+        quote_request: selection,
+        draft_patch: { pickup_day: "2026-11-30", ...selection },
+      },
+    ];
+    if (repeatTool) toolOutputs.push({ reply: "", quote_request: selection, draft_patch: { pickup_time: "15:00" } });
+    for (const output of toolOutputs) {
+      ai.call.mockImplementationOnce(async (input) => {
+        const result = await invoke(input);
+        return result.ok ? { ...result, output } : result;
+      });
+    }
+    await send(newUuid(), `11/30${repeatTool ? " 오후 3시" : ""} 1호 생크림은 얼마예요?`);
+    const job = required(jobs[0]);
+    expect(await sentText(job, ai)).toContain("35,000원");
+    expect(ai.call).toHaveBeenCalledTimes(toolOutputs.length + 1);
+    if (repeatTool) expect(JSON.stringify(required(ai.call.mock.calls[2])[0].messages.at(-1))).toContain("35000");
+    expect(
+      (
+        await isolated.db.query(
+          `SELECT d.pickup_day::text,d.pickup_time::text,q.amount FROM order_drafts d
+           JOIN quotes q ON q.draft_id=d.id JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1`,
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([{ pickup_day: "2026-11-30", pickup_time: repeatTool ? "15:00:00" : null, amount: 35000 }]);
+  });
+
+  it("필수 항목과 금액을 확인하면 미지정 디자인·색으로도 주문 카드를 보인다", async () => {
+    const user = newUuid();
+    const ai = consultationModel({
+      reply: "주문 요청",
+      draft_patch: {
+        pickup_day: "2026-11-30",
+        pickup_time: "15:00",
+        size: "1호",
+        flavor: "생크림",
+        lettering: "없음",
+        excluded_ingredients: "없음",
+      },
+      card: { kind: "order_request" },
+    });
+    await send(user, "11/30 오후 3시 1호 생크림 주문할게요. 문구와 뺄 재료는 없어요.", true);
+    const job = required(jobs[0]);
+    expect(await sentText(job, ai)).toContain("35,000원");
+    await isolated.db.query(
+      `UPDATE order_drafts d SET allergy_consent='declined',allergy_consent_version='allergy-v1',
+        allergy_consent_at=$2,customer_name='합성 주문자',customer_phone='010-0000-0000'
+       FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [job.messageId, now],
+    );
+    await isolated.db.query(
+      `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+       VALUES($1,$2,'pre_production_cancel',1,'제작 전 취소','시작 전','수수료를 빼고 환불')`,
+      [shop.shopId, shop.operatingRulesId],
+    );
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "이 금액으로 주문할게요.", true);
+    const body = await sentText(
+      required(jobs[1]),
+      consultationModel({ reply: "주문 요청", card: { kind: "order_request" } }),
+    );
+    expect(body).toContain("규정에 동의하고 주문 요청");
+    expect(body).toContain("제작 전 취소");
+    expect(body).toContain("디자인 미지정");
+    expect(body).toContain("색 미지정");
+    expect(
+      (await isolated.db.query("SELECT count(*)::int AS n FROM orders WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ n: 1 }]);
+  });
+
   it.each(["price", "kind", "expiry"])("현재 견적 재계산까지 주문 버튼을 보이지 않는다(%s)", async (change) => {
     const user = newUuid();
     const draft_patch = {

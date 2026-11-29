@@ -255,6 +255,13 @@ export async function runKakaoAiTurn(
               : {}),
           };
     const handoff = output.handoff !== undefined;
+    if (pendingTool?.draft_patch !== undefined && (output.card === undefined || output.card.kind === "order_request")) {
+      const latest = output.draft_patch;
+      const patch = { ...pendingTool.draft_patch, ...latest };
+      if (latest?.design !== undefined && latest.design_option === undefined) delete patch.design_option;
+      if (latest?.design_option !== undefined && latest.design === undefined) delete patch.design;
+      output = { ...output, draft_patch: patch };
+    }
     if (!handoff && output.quote_request !== undefined && output.reply === "" && output.card === undefined) {
       if (attempt.attempt >= MAX_CALLS) {
         await markAiCallUnused(db, aiCallId, claim.consultation_id, "call_limit");
@@ -285,12 +292,7 @@ export async function runKakaoAiTurn(
       output.quote_request === undefined &&
       output.card === undefined
     ) {
-      const patch = { ...pendingTool.draft_patch, ...output.draft_patch };
-      output = {
-        ...output,
-        quote_request: pendingTool.quote_request,
-        ...(Object.keys(patch).length ? { draft_patch: patch } : {}),
-      };
+      output = { ...output, quote_request: pendingTool.quote_request };
     }
     if (
       handoff ||
