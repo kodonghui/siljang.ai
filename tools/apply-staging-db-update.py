@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Apply the committed staging SQL without logging connection parameters or raw psql output."""
+import importlib.util
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from urllib.parse import unquote, urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+CHECK_ERRORS = {
+    "migration_executor_must_be_postgres",
+    "migration_ledger_missing",
+    "migration_ledger_unknown_file",
+    "migration_ledger_not_prefix",
+    "migration_baseline_missing",
+    "migration_hash_mismatch",
+    "runtime_role_not_limited",
+    "access_log_privilege_drift",
+    "access_log_column_drift",
+    "migration_schema_incomplete",
+    "migration_verification_failed",
+}
+
+
+def staging_connection(url, project_ref):
+    if not re.fullmatch(r"[a-z0-9]{20}", project_ref):
+        raise ValueError("staging 환경의 STAGING_DB_PROJECT_REF에 siljang-dev 프로젝트 참조가 필요합니다.")
+    try:
+        uri = urlsplit(url)
+        password = unquote(uri.password or "", errors="strict")
+        if (
+            not re.search(r"[\x00-\x20\x7f]", url)
+            and uri.scheme in {"postgres", "postgresql"}
+            and uri.username == f"postgres.{project_ref}"
+            and password and "\x00" not in password
+            and re.fullmatch(r"aws-[0-9]+-ap-northeast-2\.pooler\.supabase\.com", uri.hostname or "")
+            and uri.port == 5432
+            and uri.path == "/postgres"
+            and uri.query in {"", "sslmode=require", "sslmode=verify-full"}
+            and not uri.fragment
+        ):
+            return {
+                "PGHOST": uri.hostname, "PGPORT": "5432", "PGDATABASE": "postgres",
+                "PGUSER": uri.username, "PGPASSWORD": password,
+                "PGSSLMODE": "verify-full", "PGCONNECT_TIMEOUT": "10",
+            }
+    except ValueError:
+        pass
+    raise ValueError("STAGING_DB_ADMIN_URL은 서울 siljang-dev 스테이징 프로젝트의 Session pooler 연결이어야 합니다.")
+
+
+def apply(root, source, role, pg):
+    spec = importlib.util.spec_from_file_location("staging_sql", ROOT / "tools/build-staging-db-update.py")
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    try:
+        sql = generator.build(root, source, role, None, psql_transaction=True)
+    except (ValueError, OSError):
+        raise ValueError("staging_update_source_invalid") from None
+    result = subprocess.run(
+        ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=terse",
+         "--single-transaction", "-f", "-"],
+        input=sql, capture_output=True, encoding="utf-8", errors="replace",
+        env={"PATH": os.environ["PATH"], "LC_ALL": "C", **pg}, check=False,
+    )
+    if result.returncode:
+        # Server errors may contain statement text, credentials or row data.
+        match = re.search(r"^psql:[^\n]+: ERROR:  ([a-z_]+)\s*$", result.stderr, re.MULTILINE)
+        reason = match[1] if match and match[1] in CHECK_ERRORS else "migration_sql_failed"
+        raise ValueError(f"psql 실패 ({result.returncode}): {reason}")
+
+    pending = []
+    count = None
+    for line in result.stdout.splitlines():
+        if match := re.fullmatch(r"pending\|([0-9]{4}_[a-z0-9_-]+\.sql)", line):
+            pending.append(match[1])
+        if match := re.fullmatch(r"verified\|([0-9]+)", line):
+            count = int(match[1])
+    if count is None:
+        raise ValueError("migration_verification_result_missing")
+    return pending, count
+
+
+def main():
+    url = os.environ.pop("STAGING_DB_ADMIN_URL", "")
+    if (
+        os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("GITHUB_REF") != "refs/heads/main"
+        or os.environ.get("GITHUB_EVENT_NAME") not in {"push", "workflow_dispatch"}
+    ):
+        print("스테이징 이행은 GitHub Actions의 main 배포에서만 실행합니다.", file=sys.stderr)
+        return 1
+    if not url.strip():
+        print("staging 환경의 STAGING_DB_ADMIN_URL 비밀 값이 없습니다.", file=sys.stderr)
+        return 1
+    try:
+        pg = staging_connection(url, os.environ.get("STAGING_DB_PROJECT_REF", ""))
+        cert = os.environ.get("STAGING_DB_SSL_ROOT_CERT", "")
+        if not cert.strip():
+            raise ValueError("staging 환경의 STAGING_DB_SSL_ROOT_CERT에 Supabase 공개 CA 인증서가 필요합니다.")
+        with tempfile.TemporaryDirectory(prefix="siljang-staging-") as directory:
+            ca = Path(directory) / "root.crt"
+            ca.write_text(cert, encoding="utf-8")
+            pg["PGSSLROOTCERT"] = str(ca)
+            pending, count = apply(ROOT, os.environ.get("GITHUB_SHA", ""), "siljang_runtime", pg)
+    except ValueError as error:
+        print(f"스테이징 이행 실패: {error}", file=sys.stderr)
+        return 1
+    except OSError:
+        print("스테이징 이행 실패: psql 실행 또는 임시 인증서 준비 오류", file=sys.stderr)
+        return 1
+    for filename in pending:
+        print(f"적용: {filename}")
+    print(f"스테이징 이행 {len(pending)}개 적용, 전체 {count}개 SHA-256 확인")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

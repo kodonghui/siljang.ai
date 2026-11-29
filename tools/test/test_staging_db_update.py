@@ -41,7 +41,7 @@ class WorkflowTests(unittest.TestCase):
             mock = Path(folder) / "psql"
             mock.write_text(
                 "#!/bin/sh\n"
-                "printf 'attempted\\n' > \"$MOCK_CALLED\"\n"
+                "printf 'attempted\\n' > \"${0%/*}/called\"\n"
                 "printf '%s\\n' \"$PGPASSWORD\" \"$PGUSER\" \"$PGHOST\" >&2\n"
                 "printf '%s\\n' \"$PGPASSWORD\" >&1\n"
                 "exit 2\n"
@@ -50,7 +50,7 @@ class WorkflowTests(unittest.TestCase):
             called = Path(folder) / "called"
             # The certificate is public configuration. The mock never opens a connection.
             env = {
-                **os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "MOCK_CALLED": str(called),
+                **os.environ, "PATH": f"{folder}:{os.environ['PATH']}",
                 "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
                 "GITHUB_SHA": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                 "STAGING_DB_ADMIN_URL": url, "STAGING_DB_PROJECT_REF": PROJECT,
@@ -131,9 +131,9 @@ class PostgresTests(unittest.TestCase):
             source = commit()
             database = "staging_migration_fixture"
             self.run_psql("-c", f"CREATE DATABASE {database} TEMPLATE template0")
-            self.addCleanup(self.run_psql, "-c", f"DROP DATABASE {database}")
             self.run_psql("-c", "CREATE ROLE siljang_staging_fixture LOGIN NOINHERIT")
             self.addCleanup(self.run_psql, "-c", "DROP ROLE siljang_staging_fixture")
+            self.addCleanup(self.run_psql, "-c", f"DROP DATABASE {database}")
 
             self.run_psql("--single-transaction", *(item for file in files[:51] for item in ("-f", str(file))),
                           database=database)
@@ -176,6 +176,7 @@ class PostgresTests(unittest.TestCase):
             self.assertEqual(read(schema), original_schema)
             self.assertEqual(read(privilege), "f")
 
+            grants.write_text(original_grants)
             pending, count = runner.apply(copy, source, "siljang_staging_fixture", pg)
             self.assertEqual(pending, [file.name for file in files[51:]])
             self.assertEqual(count, len(files))
