@@ -56,9 +56,9 @@ BEGIN
   END IF;
 
   -- 직접 ACL 외에 열 권한·PUBLIC·역할 상속까지 검사한다.
-  SELECT r.rolname, obj.object_name INTO remaining
+  SELECT r.rolname, obj.object_name, obj.owner INTO remaining
   FROM pg_catalog.pg_roles r CROSS JOIN LATERAL (
-    SELECT c.relname::text AS object_name
+    SELECT c.relname::text AS object_name, c.relowner::regrole AS owner
     FROM pg_catalog.pg_class c
     WHERE c.relnamespace = 'public'::regnamespace
       AND CASE
@@ -69,7 +69,7 @@ BEGIN
         ELSE false
       END
     UNION ALL
-    SELECT p.oid::regprocedure::text
+    SELECT p.oid::regprocedure::text, p.proowner::regrole
     FROM pg_catalog.pg_proc p
     WHERE p.pronamespace = 'public'::regnamespace
       AND pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')
@@ -77,6 +77,7 @@ BEGIN
   WHERE r.rolname IN ('anon', 'authenticated', 'service_role')
   LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION '0060: public 객체 유효 권한이 남음 (역할 %, 객체 %)', remaining.rolname, remaining.object_name;
+    RAISE EXCEPTION '0060: public 객체 유효 권한이 남음 (역할 %, 객체 %, 소유자 %)',
+      remaining.rolname, remaining.object_name, remaining.owner;
   END IF;
 END $supabase_acl$;

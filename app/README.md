@@ -3815,3 +3815,5 @@ DB 필수 전체 서버 시험 3,863개와 웹 시험 1,878개가 통과했습�
 이행 0060은 `anon`·`authenticated`·`service_role`의 public 테이블·열·시퀀스·루틴 권한과 postgres 기본 권한을 회수합니다. 기존 루틴의 `PUBLIC` 실행 권한으로 접근하던 앱 역할에는 같은 실행 권한을 명시합니다. PostgreSQL 16.15·17.11에서 적용·재적용 뒤 세 역할의 유효 권한 0개와 `siljang_runtime`·`siljang_purge`·`siljang_deploy` 유효 권한 변화 0개를 확인했습니다.
 
 앱 데이터 접근은 Hyperdrive 또는 PostgreSQL 연결을 사용하며 공개 키 `SUPABASE_PUBLISHABLE_KEY`는 운영자 인증·등록용 Supabase Auth에만 씁니다. 사진 저장소는 별도 S3 자격 증명을 사용합니다. 스테이징 적용은 [배포 전 자동 적용 PR #314](https://github.com/kodonghui/siljang.ai/pull/314) 경로에서 이행 원장으로 확인합니다.
+
+스테이징 배포 전 `public`의 관리형 확장 객체 소유자를 확인합니다. 별도 플랫폼 관리자 소유 객체의 실행 권한을 postgres가 회수할 수 없으면 0060은 실패하고 트랜잭션을 되돌립니다. 이 경우 [Supabase의 확장 배치 안내](https://supabase.com/kb/troubleshooting/cant-change-the-default-privileges-of-supabase_admin-in-the-public-schema-448af9)에 따라 확장을 `extensions`로 옮길 수 있는지 확인한 뒤 재실행합니다.
