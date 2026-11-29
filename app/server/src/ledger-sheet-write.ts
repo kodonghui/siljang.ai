@@ -102,6 +102,12 @@ export async function auditLedgerSheet(
   }
 }
 
+interface LedgerRecoveryRow {
+  readonly orderId: string;
+  readonly eventId: string;
+  readonly digest: string;
+}
+
 /** 쓰기 전후 우리 열을 비교해 협업 중 사라지거나 바뀐 행을 감지한다. */
 export async function writeLedgerSheet(
   input: {
@@ -129,7 +135,8 @@ export async function writeLedgerSheet(
     readonly fetch?: typeof fetch;
     readonly timeoutMs?: number;
     readonly recoveryGuard?: (
-      orderIds: readonly string[],
+      rows: readonly LedgerRecoveryRow[],
+      checkpointKeyVersion: string,
       restore: (allowed: ReadonlySet<string>, signal: AbortSignal) => Promise<void>,
     ) => Promise<void>;
   } = {},
@@ -192,10 +199,10 @@ export async function writeLedgerSheet(
   const orderId = input.orderId.replaceAll("-", "").toLowerCase();
   const last = ledgerColumnName(input.setup.end - 1);
   type Cell = LedgerCell;
-  async function read(range: string): Promise<Cell[][]> {
+  async function read(range: string, lockSignal?: AbortSignal): Promise<Cell[][]> {
     const url = new URL(`${base}/values/${encodeURIComponent(`${tab}!${range}`)}`);
     url.searchParams.set("valueRenderOption", "FORMULA");
-    const data = await request(url.href, "GET");
+    const data = await request(url.href, "GET", undefined, false, false, lockSignal);
     const rows = data?.values ?? [];
     if (
       !Array.isArray(rows) ||
@@ -214,7 +221,7 @@ export async function writeLedgerSheet(
       const gridUrl = new URL(base);
       gridUrl.searchParams.set("ranges", `${tab}!${range}`);
       gridUrl.searchParams.set("fields", "sheets(data(rowData(values(userEnteredValue))))");
-      const grid = await request(gridUrl.href, "GET");
+      const grid = await request(gridUrl.href, "GET", undefined, false, false, lockSignal);
       const sheets = grid?.sheets;
       if (!Array.isArray(sheets) || sheets.length !== 1) throw new GoogleLedgerUnavailableError();
       const data = sheets[0]?.data;
@@ -233,8 +240,8 @@ export async function writeLedgerSheet(
     }
     return parsed;
   }
-  async function snapshot(): Promise<Cell[][]> {
-    const rows = await read(`${first}:${last}`);
+  async function snapshot(lockSignal?: AbortSignal): Promise<Cell[][]> {
+    const rows = await read(`${first}:${last}`, lockSignal);
     if (rows.length > 5001) throw new LedgerConflictError("ledger row limit");
     return rows.slice(1).map((row) => Array.from({ length: LEDGER_STORAGE_HEADERS.length }, (_, i) => row[i] ?? ""));
   }
@@ -445,19 +452,37 @@ export async function writeLedgerSheet(
           throw new LedgerUncertainError();
         }
       }
-      if (missing.length && options.recoveryGuard) {
+      if (missing.length && checkpoint && options.recoveryGuard) {
+        const beforeCounts = new Map<string, number>();
+        for (const row of before) {
+          const id = ledgerSnapshotOrderId(row);
+          if (id !== null) beforeCounts.set(id, (beforeCounts.get(id) ?? 0) + 1);
+        }
+        const afterIds = new Set(after.map(ledgerSnapshotOrderId));
         const candidates = missing.flatMap((row) => {
           const id = ledgerSnapshotOrderId(row);
-          return id === null ? [] : [{ id, row }];
+          if (id === null || beforeCounts.get(id) !== 1 || afterIds.has(id)) return [];
+          return [{ id, row }];
         });
         try {
-          let sent: Cell[][] = [];
-          const ids = [...new Set(candidates.map(({ id }) => id))];
-          if (ids.length) {
-            await options.recoveryGuard(ids, async (allowed, signal) => {
-              sent = candidates.flatMap(({ id, row }) => (allowed.has(id) ? [row] : []));
+          if (candidates.length) {
+            const rows = await Promise.all(
+              candidates.map(async ({ id, row }) => ({
+                orderId: id,
+                eventId: String(row[12]),
+                digest: await ledgerRowDigest(input.hashKey, row),
+              })),
+            );
+            let sent: Cell[][] = [];
+            await options.recoveryGuard(rows, checkpoint.keyVersion, async (allowed, signal) => {
+              const eligible = candidates.filter(({ id }) => allowed.has(id));
+              if (!eligible.length) return;
+              await ensureAppendFits(eligible.length, signal);
+              const latest = await snapshot(signal);
+              const latestIds = new Set(latest.map(ledgerSnapshotOrderId));
+              const latestNumbers = new Set(latest.map((row) => row[0]));
+              sent = eligible.flatMap(({ id, row }) => (latestIds.has(id) || latestNumbers.has(row[0]) ? [] : [row]));
               if (!sent.length) return;
-              await ensureAppendFits(sent.length, signal);
               await sendWrite(
                 {
                   appendCells: {
@@ -471,17 +496,18 @@ export async function writeLedgerSheet(
                 signal,
               );
             });
-          }
-          if (sent.length) {
-            const restored = indexed((await snapshot()).filter((row) => row[13] !== orderId));
-            if (
-              sent.some(
-                (row) => !restored.get(key(row) ?? "")?.some((value) => JSON.stringify(value) === JSON.stringify(row)),
+            if (sent.length) {
+              const restored = indexed((await snapshot()).filter((row) => row[13] !== orderId));
+              if (
+                sent.some(
+                  (row) =>
+                    !restored.get(key(row) ?? "")?.some((value) => JSON.stringify(value) === JSON.stringify(row)),
+                )
               )
-            )
-              throw new Error("restore mismatch");
-            for (const [id, previous] of observed)
-              if (!sameRows(restored.get(id), previous)) throw new Error("restore changed");
+                throw new Error("restore mismatch");
+              for (const [id, previous] of observed)
+                if (!sameRows(restored.get(id), previous)) throw new Error("restore changed");
+            }
           }
         } catch {
           /* 복원 실패도 할 일로 알린다. */

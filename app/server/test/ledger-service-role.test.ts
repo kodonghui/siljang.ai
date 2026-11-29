@@ -22,7 +22,7 @@ it.skipIf(!TEST_DATABASE_URL)("기본 권한이 새 함수 실행을 허용해�
       "claim_ledger_write(uuid,uuid,timestamptz)",
       "save_ledger_checkpoint(uuid,uuid,timestamptz,uuid,jsonb)",
       "ledger_purged_orders(uuid,uuid,uuid,timestamptz,uuid[])",
-      "lock_ledger_recovery_orders(uuid,uuid,uuid,timestamptz,uuid[])",
+      "lock_ledger_recovery_orders(uuid,uuid,uuid,timestamptz,text,text,text,jsonb)",
       "prepare_ledger_confirmation(uuid,uuid,uuid)",
       "confirm_ledger_order(uuid,uuid,uuid,uuid,text,text,text,text)",
       "guard_ledger_write(uuid,uuid,uuid,timestamptz,text,text)",

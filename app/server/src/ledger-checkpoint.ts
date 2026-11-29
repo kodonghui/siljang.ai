@@ -23,6 +23,7 @@ export interface LedgerCheckpointContext {
   readonly orderId: string;
 }
 const HASH = /^[A-Za-z0-9_-]{43}$/;
+const CHECKPOINT_KEY_VERSION_DOMAIN = ["ledger-key-version-v1"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export function ledgerSnapshotOrderId(row: readonly LedgerCell[]): string | null {
   const id = row[13];
@@ -39,6 +40,10 @@ async function signer(secret: Secret) {
   );
   return async (value: unknown) =>
     toBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(JSON.stringify(value)))));
+}
+/** 장부 행 서명과 구분되는 비교 기준의 키 버전이다. */
+export async function ledgerCheckpointKeyVersion(secret: Secret): Promise<string> {
+  return (await signer(secret))(CHECKPOINT_KEY_VERSION_DOMAIN);
 }
 function keyOf(row: readonly LedgerCell[]): string | null {
   return typeof row[13] === "string" && row[13] ? `id:${row[13]}` : row[0] ? `number:${String(row[0])}` : null;
@@ -110,7 +115,7 @@ export async function buildLedgerCheckpoint(
   const scope = await sign(["ledger-scope-v1", context.file, context.tab, context.eventId, context.orderId]);
   return {
     scope,
-    keyVersion: await sign(["ledger-key-version-v1"]),
+    keyVersion: await sign(CHECKPOINT_KEY_VERSION_DOMAIN),
     sentDigest: await sign(["ledger-row-v1", sent]),
     rows: await hashedRows(sign, before, scope),
     unidentifiedRows: before.some((row) => keyOf(row) !== null && ledgerSnapshotOrderId(row) === null),
@@ -128,7 +133,8 @@ export async function compareLedgerCheckpoint(
 ): Promise<{ changed: boolean; affectedOrderIds: string[]; rows: LedgerCheckpointRow[] }> {
   if (!valid(checkpoint)) throw new Error("invalid ledger checkpoint");
   const sign = await signer(secret);
-  if (checkpoint.keyVersion !== (await sign(["ledger-key-version-v1"]))) throw new Error("ledger key version changed");
+  if (checkpoint.keyVersion !== (await sign(CHECKPOINT_KEY_VERSION_DOMAIN)))
+    throw new Error("ledger key version changed");
   if (
     checkpoint.scope !== (await sign(["ledger-scope-v1", context.file, context.tab, context.eventId, context.orderId]))
   )

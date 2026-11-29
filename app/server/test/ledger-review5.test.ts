@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { Queryable } from "../src/db";
+import { DUE_SOURCES } from "../src/due-sources";
 import { guardedLedgerFetch } from "../src/ledger-guarded-fetch";
 import { purgeOrder } from "../src/purge-order";
 import { createShopScope, shopDb } from "../src/shop-scope";
@@ -411,23 +412,65 @@ it.skipIf(!TEST_DATABASE_URL)(
         lease,
       ]);
       await db.db.query(
-        "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=now()-interval '31 days',finished_at=now()-interval '31 days' WHERE id=$1",
+        "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=now()-interval '1 day',finished_at=now()-interval '1 day' WHERE id=$1",
         [a.orderId],
       );
       const scope = createShopScope(a.shopId, { kind: "job", job: "purge" });
-      const purge = () => deleting.transaction((tx) => purgeOrder(shopDb(scope, tx), a.orderId, new Date()));
+      const purge = (at: Date) => deleting.transaction((tx) => purgeOrder(shopDb(scope, tx), a.orderId, at));
       const locked = roleConnection(sending, role);
-      const getRecoverable = (tx: Queryable, link = a.link) =>
+      const keyVersion = "A".repeat(43),
+        checkpointVersion = "B".repeat(43),
+        target = "C".repeat(43);
+      const eventId = "d".repeat(32),
+        digest = "E".repeat(43),
+        changed = "F".repeat(43);
+      const getRecoverable = (tx: Queryable, hash = digest, link = a.link, version = checkpointVersion) =>
         tx.query<{ id: string }>(
-          "SELECT siljang_ledger_private.lock_ledger_recovery_orders($1,$2,$3,$4,$5::uuid[]) AS id",
-          [a.shopId, link, a.write, lease, [a.orderId, other.orderId, crypto.randomUUID()]],
+          "SELECT siljang_ledger_private.lock_ledger_recovery_orders($1,$2,$3,$4,$5,$6,$7,$8::jsonb) AS id",
+          [
+            a.shopId,
+            link,
+            a.write,
+            lease,
+            keyVersion,
+            version,
+            target,
+            JSON.stringify([
+              { orderId: a.orderId, eventId, digest: hash },
+              { orderId: other.orderId, eventId, digest: hash },
+            ]),
+          ],
         );
-      expect((await getRecoverable(locked, crypto.randomUUID())).rowCount).toBe(0);
+      const checkpoint = (hash: string) =>
+        db.db.query("UPDATE ledger_writes SET checkpoint_hashes=$2::jsonb WHERE id=$1", [
+          a.write,
+          JSON.stringify({ keyVersion: checkpointVersion, rows: [{ orderId: a.orderId, digest: hash }] }),
+        ]);
+      await checkpoint(digest);
+      expect((await getRecoverable(locked)).rowCount).toBe(0);
+      await db.db.query("UPDATE ledger_rows SET sheet_key_version=$2,sheet_hashes=$3::jsonb WHERE id=$1", [
+        a.row,
+        keyVersion,
+        JSON.stringify({ [target]: { [eventId]: digest } }),
+      ]);
+      await checkpoint(changed);
+      // 시트에서 다른 주문 ID를 붙인 행의 HMAC이 실행 중 기준에 있어도, 마지막 정상 쓰기와 다르면 막는다.
+      expect((await getRecoverable(locked, changed)).rowCount).toBe(0);
+      expect((await getRecoverable(locked)).rowCount).toBe(0);
+      await checkpoint(digest);
+      expect((await getRecoverable(locked, digest, crypto.randomUUID())).rowCount).toBe(0);
+      expect((await getRecoverable(locked, digest, a.link, "Z".repeat(43))).rowCount).toBe(0);
       await locked.transaction(async (tx) => {
         expect((await getRecoverable(tx)).rows).toEqual([{ id: a.orderId }]);
-        expect(await purge()).toBe(0);
+        const future = new Date(Date.now() + 31 * 86400000);
+        expect(await purge(future)).toBe(0);
       });
-      expect(await purge()).toBe(1);
+      await db.db.query(
+        "UPDATE orders SET cancelled_at=now()-interval '31 days',finished_at=now()-interval '31 days' WHERE id=$1",
+        [a.orderId],
+      );
+      expect((await getRecoverable(locked)).rowCount).toBe(0);
+      expect(await purge(new Date())).toBe(1);
       expect((await getRecoverable(locked)).rowCount).toBe(0);
     } finally {
       await sending.close();
@@ -439,6 +482,65 @@ it.skipIf(!TEST_DATABASE_URL)(
       } finally {
         await admin.close();
       }
+    }
+  },
+  15000,
+);
+
+it.skipIf(!TEST_DATABASE_URL).each(["ledger_write", "ledger_audit"] as const)(
+  "%s는 연결 변경이 가게를 잠근 동안 쓰기 행을 잡지 않는다",
+  async (source) => {
+    const db = await isolatedTestDb();
+    const changing = db.connect();
+    const cron = db.connect();
+    try {
+      const a = await fixture(db);
+      if (source === "ledger_audit") {
+        await db.db.query(
+          "UPDATE ledger_writes SET status='written',written_at=now(),next_attempt_at=NULL,audit_due_at=now()-interval '1 second',audit_deadline=now()+interval '1 day' WHERE id=$1",
+          [a.write],
+        );
+      }
+      const scope = createShopScope(a.shopId, { kind: "job", job: "ledger_write" });
+      let cronResult: Promise<number> | undefined;
+      try {
+        await changing.transaction(async (tx) => {
+          await tx.query("SELECT id FROM shops WHERE id=$1 FOR UPDATE", [a.shopId]);
+          let checkedSource = () => {};
+          const sourceChecked = new Promise<void>((resolve) => {
+            checkedSource = resolve;
+          });
+          cronResult = cron.transaction(async (cronTx) => {
+            const found = await shopDb(scope, cronTx).run(DUE_SOURCES[source].claim, [a.write, new Date()]);
+            checkedSource();
+            if (found.rowCount) {
+              await cronTx.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
+                a.shopId,
+                a.write,
+                new Date(Date.now() + 120000),
+              ]);
+            }
+            return found.rowCount;
+          });
+          void cronResult.catch(() => {});
+          await Promise.race([sourceChecked, cronResult]);
+          if (source === "ledger_write") {
+            await tx.query("SELECT * FROM unlink_owner_ledger($1,$2,now())", [a.shopId, a.ownerId]);
+          } else {
+            await tx.query(
+              "SELECT * FROM siljang_ledger_private.create_owner_ledger($1,$2,$3,'synthetic_replacement1234567890','장부','{}',$4,now())",
+              [a.shopId, a.ownerId, crypto.randomUUID(), `${a.link}.l`],
+            );
+          }
+        });
+        expect(await cronResult).toBe(0);
+      } finally {
+        await Promise.allSettled([cronResult]);
+      }
+    } finally {
+      await changing.close();
+      await cron.close();
+      await db.close();
     }
   },
   15000,

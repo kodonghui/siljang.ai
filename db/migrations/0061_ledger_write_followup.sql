@@ -1,26 +1,40 @@
--- 복구 POST를 마칠 때까지 개인정보 삭제와 같은 주문 행에서 직렬화한다.
-CREATE FUNCTION siljang_ledger_private.lock_ledger_recovery_orders(p_shop uuid,p_link uuid,p_write uuid,p_lease timestamptz,p_ids uuid[])
+-- 복구 후보는 현재 실행의 스냅숏과 마지막으로 검증된 쓰기 양쪽의 HMAC에 일치해야 한다.
+-- 주문 잠금은 복구 요청 완료까지 유지하고 삭제 대상이나 삭제된 주문은 제외한다.
+CREATE FUNCTION siljang_ledger_private.lock_ledger_recovery_orders(
+  p_shop uuid,p_link uuid,p_write uuid,p_lease timestamptz,
+  p_key_version text,p_checkpoint_key_version text,p_target text,p_rows jsonb
+)
 RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='3s' AS $fn$
   SELECT o.id FROM public.orders o
-  WHERE o.shop_id=p_shop AND o.id=ANY(p_ids) AND o.personal_data_purged_at IS NULL
-    AND pg_catalog.cardinality(p_ids) BETWEEN 1 AND 5000
-    AND p_lease>pg_catalog.statement_timestamp()
+  JOIN public.ledger_rows r ON r.shop_id=o.shop_id AND r.order_id=o.id
+  JOIN pg_catalog.jsonb_to_recordset(CASE WHEN pg_catalog.jsonb_typeof(p_rows)='array'
+    THEN CASE WHEN pg_catalog.jsonb_array_length(p_rows)<=5000 THEN p_rows ELSE '[]'::jsonb END
+    ELSE '[]'::jsonb END) candidate("orderId" uuid,"eventId" text,digest text) ON candidate."orderId"=o.id
+  JOIN public.ledger_writes w ON w.shop_id=o.shop_id AND w.id=p_write
+  JOIN public.ledger_links l ON l.shop_id=o.shop_id AND l.id=p_link
+  JOIN public.shops s ON s.id=o.shop_id
+  WHERE o.shop_id=p_shop AND o.personal_data_purged_at IS NULL
+    AND (o.finished_at IS NULL OR o.finished_at>pg_catalog.statement_timestamp()-interval '30 days')
+    AND s.ledger_write_enabled AND p_lease>pg_catalog.statement_timestamp()
+    AND l.status IN ('linked','auth_lost') AND l.write_lease_id=p_write AND l.write_lease_until=p_lease
+    AND w.status IN ('pending','retrying','alerted') AND w.next_attempt_at=p_lease AND w.write_in_flight
+    AND candidate."eventId" ~ '^[0-9a-f]{32}$' AND candidate.digest ~ '^[A-Za-z0-9_-]{43}$'
+    AND r.confirmed_target_key IS NULL AND r.sheet_key_version=p_key_version
+    AND r.sheet_hashes->p_target->>candidate."eventId"=candidate.digest
+    AND w.checkpoint_hashes->>'keyVersion'=p_checkpoint_key_version
     AND EXISTS (
-      SELECT 1 FROM public.shops s JOIN public.ledger_links l ON l.shop_id=s.id
-      JOIN public.ledger_writes w ON w.shop_id=s.id
-      WHERE s.id=p_shop AND s.ledger_write_enabled AND l.id=p_link AND l.status IN ('linked','auth_lost')
-        AND l.write_lease_id=p_write AND l.write_lease_until=p_lease AND w.id=p_write
-        AND w.status IN ('pending','retrying','alerted') AND w.next_attempt_at=p_lease AND w.write_in_flight
+      SELECT 1 FROM pg_catalog.jsonb_to_recordset(w.checkpoint_hashes->'rows') saved("orderId" uuid,digest text)
+      WHERE saved."orderId"=o.id AND saved.digest=candidate.digest
     )
   ORDER BY o.id FOR SHARE OF o
 $fn$;
-REVOKE ALL ON FUNCTION siljang_ledger_private.lock_ledger_recovery_orders(uuid,uuid,uuid,timestamptz,uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION siljang_ledger_private.lock_ledger_recovery_orders(uuid,uuid,uuid,timestamptz,text,text,text,jsonb) FROM PUBLIC;
 DO $block$
 DECLARE role_name text;
 BEGIN
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=role_name) THEN
-      EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION siljang_ledger_private.lock_ledger_recovery_orders(uuid,uuid,uuid,timestamptz,uuid[]) FROM %I',role_name);
+      EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION siljang_ledger_private.lock_ledger_recovery_orders(uuid,uuid,uuid,timestamptz,text,text,text,jsonb) FROM %I',role_name);
     END IF;
   END LOOP;
 END

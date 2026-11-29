@@ -185,7 +185,7 @@ it.skipIf(!TEST_DATABASE_URL)(
   "기존·신규 가게 모두 기본 꺼짐이고 관리자만 켜며 삭제 보호는 유지한다",
   async () => {
     const { readFileSync } = await import("node:fs"),
-      { createTestRole, roleConnection } = await import("./support/purge-role"),
+      { roleConnection } = await import("./support/purge-role"),
       { testDb } = await import("./support/db");
     const db = await isolatedTestDb({ lastMigration: 57 }),
       role = `switch157_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -232,16 +232,19 @@ it.skipIf(!TEST_DATABASE_URL)(
           )
         ).rows.map((x) => x.ledger_write_enabled),
       ).toEqual([false, false]);
-      await createTestRole(db.db, role, "app");
+      // 0058에서 스위치에 적용되는 앱 권한만 설치한다. 최신 전체 권한은 최신 이행 시험에서 확인한다.
+      await db.db.query(`CREATE ROLE "${role}" NOLOGIN NOINHERIT NOSUPERUSER`);
+      await db.db.query(`GRANT USAGE ON SCHEMA public TO "${role}"`);
+      await db.db.query(`GRANT SELECT ON shops TO "${role}"; GRANT UPDATE (id) ON shops TO "${role}"`);
       const limited = roleConnection(db.connect(), role);
       try {
         await expect(
           limited.query("UPDATE shops SET ledger_write_enabled=true WHERE id=$1", [old.shopId]),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ code: "42501" });
         await db.db.query(`GRANT UPDATE (ledger_write_enabled) ON shops TO "${role}"`);
         await expect(
           limited.query("UPDATE shops SET ledger_write_enabled=true WHERE id=$1", [old.shopId]),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ code: "42501", message: "ledger write switch requires database administrator" });
       } finally {
         await limited.close();
       }

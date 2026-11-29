@@ -175,6 +175,7 @@ export const DUE_SOURCES = {
     claim:
       "SELECT t.id FROM notifications t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'confirming' AND t.requested_at + CASE WHEN t.delivery_checked_at IS NULL THEN interval '1 minute' WHEN t.delivery_checked_at < t.requested_at + interval '5 minutes' THEN interval '5 minutes' ELSE interval '30 minutes' END <= $3 AND t.requested_at <= $3 FOR UPDATE SKIP LOCKED",
   },
+  // 연결 변경과 순서를 맞추기 위해 쓰기 행 전에 가게 행을 공유 잠금으로 잡는다.
   /** 적을 장부 쓰기(처음과 다시 적기 1분·5분·30분·2시간·6시간, 그 뒤 하루 한 번, SPEC-064). */
   ledger_write: {
     table: "ledger_writes",
@@ -182,7 +183,7 @@ export const DUE_SOURCES = {
     index: "ledger_writes_due_idx",
     find: "SELECT t.shop_id, t.id, t.next_attempt_at AS due_at FROM ledger_writes t WHERE t.status IN ('pending', 'retrying', 'alerted') AND EXISTS (SELECT 1 FROM shops s WHERE s.id=t.shop_id AND s.ledger_write_enabled) AND t.next_attempt_at <= $1 ORDER BY t.next_attempt_at, t.id LIMIT $2",
     claim:
-      "SELECT t.id FROM ledger_writes t WHERE t.shop_id = $1 AND t.id = $2 AND t.status IN ('pending', 'retrying', 'alerted') AND EXISTS (SELECT 1 FROM shops s WHERE s.id=t.shop_id AND s.ledger_write_enabled) AND t.next_attempt_at <= $3 FOR UPDATE SKIP LOCKED",
+      "SELECT t.id FROM ledger_writes t WHERE t.shop_id = $1 AND t.id = $2 AND t.status IN ('pending', 'retrying', 'alerted') AND EXISTS (SELECT 1 FROM shops s WHERE s.id=t.shop_id AND s.ledger_write_enabled FOR SHARE OF s SKIP LOCKED) AND t.next_attempt_at <= $3 FOR UPDATE SKIP LOCKED",
   },
   ledger_audit: {
     table: "ledger_writes",
@@ -190,7 +191,7 @@ export const DUE_SOURCES = {
     index: "ledger_writes_audit_due_idx",
     find: "SELECT t.shop_id, t.id, t.audit_due_at AS due_at FROM ledger_writes t WHERE t.status = 'written' AND t.audit_due_at IS NOT NULL AND EXISTS (SELECT 1 FROM shops s WHERE s.id=t.shop_id AND s.ledger_write_enabled) AND t.audit_due_at <= $1 ORDER BY t.audit_due_at, t.id LIMIT $2",
     claim:
-      "SELECT t.id FROM ledger_writes t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'written' AND t.audit_due_at IS NOT NULL AND EXISTS (SELECT 1 FROM shops s WHERE s.id=t.shop_id AND s.ledger_write_enabled) AND t.audit_due_at <= $3 FOR UPDATE SKIP LOCKED",
+      "SELECT t.id FROM ledger_writes t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'written' AND t.audit_due_at IS NOT NULL AND EXISTS (SELECT 1 FROM shops s WHERE s.id=t.shop_id AND s.ledger_write_enabled FOR SHARE OF s SKIP LOCKED) AND t.audit_due_at <= $3 FOR UPDATE SKIP LOCKED",
   },
 } as const satisfies Record<string, DueSource>;
 
