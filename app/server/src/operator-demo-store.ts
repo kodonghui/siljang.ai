@@ -1,6 +1,14 @@
 import { createDayBeforeNotice } from "./day-before-notice";
 import { sqlStateOf } from "./db";
-import { DEMO_BOT_ID, DEMO_CHANNEL_ID, DEMO_SHOP_ID } from "./demo-config";
+import {
+  DEMO_BOT_ID,
+  DEMO_CHANNEL_ID,
+  DEMO_CONTACT_EMAIL,
+  DEMO_KAKAO_ACCOUNT_ID,
+  DEMO_OWNER_ID,
+  DEMO_SHOP_ID,
+  demoResetPrecheckDetail,
+} from "./demo-config";
 import { DUE_SOURCES } from "./due-sources";
 import { eventKeys } from "./event-keys";
 import { ApiError } from "./problem";
@@ -24,11 +32,10 @@ export async function readActive(db: ShopDb, operatorId: string): Promise<boolea
        NOT EXISTS (SELECT 1 FROM shops WHERE id=$1)
        OR EXISTS (
          SELECT 1 FROM shops s JOIN owners o ON o.id=s.owner_id
-         WHERE s.id=$1 AND o.id='de000000-0000-4000-8000-000000000002'
-           AND o.kakao_account_id=-990001 AND s.contact_email='siljang-demo@example.com'
+         WHERE s.id=$1 AND o.id=$5 AND o.kakao_account_id=$6 AND s.contact_email=$7
        ) AS valid_anchor,
        EXISTS (SELECT 1 FROM kakao_channels WHERE shop_id=$1 AND id=$3 AND bot_id=$4 AND status='linked') AS active`,
-    [operatorId, DEMO_CHANNEL_ID, DEMO_BOT_ID],
+    [operatorId, DEMO_CHANNEL_ID, DEMO_BOT_ID, DEMO_OWNER_ID, DEMO_KAKAO_ACCOUNT_ID, DEMO_CONTACT_EMAIL],
   );
   if (!state.operator_enabled) throw new ApiError("unauthenticated");
   if (!state.valid_anchor) throw new ApiError("internal");
@@ -159,10 +166,9 @@ export async function clearFixtures(db: ShopDb, operatorId: string, now: Date) {
        EXISTS (SELECT 1 FROM ledger_writes WHERE shop_id=$1) AS has_ledger_write`,
   );
   if (blocked.has_refund || blocked.has_ledger_write) {
-    const records = [blocked.has_refund ? "환불 기록" : null, blocked.has_ledger_write ? "장부 쓰기 기록" : null]
-      .filter(Boolean)
-      .join(", ");
-    throw new ApiError("demo_reset_blocked", { detail: records });
+    throw new ApiError("demo_reset_blocked", {
+      detail: demoResetPrecheckDetail(blocked.has_refund, blocked.has_ledger_write),
+    });
   }
   try {
     return await changeFixtures(db, operatorId, null, now, true);

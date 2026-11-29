@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
+import { App } from "./App";
 import { OperatorArea } from "./OperatorArea";
 import { OperatorDemoScreen } from "./OperatorDemoScreen";
 
@@ -37,6 +38,19 @@ it("서버가 시연 기능을 열지 않으면 시연 화면을 표시하지 �
   await screen.findByText("찾을 수 없어요");
   expect(screen.queryByRole("button", { name: "시연 자료 만들기" })).toBeNull();
   expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/operator/me"]);
+});
+
+it.each(["/operator/Demo", "/operator%2Fdemo"])("SPA 폴백의 %s에서 시연 화면과 API를 열지 않는다", (path) => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <MemoryRouter initialEntries={[path]}>
+      <App />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByRole("heading", { name: "데이터 만들기" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "시연 자료 만들기" })).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("시연 조회가 성공하면 화면을 열 수 있다", async () => {

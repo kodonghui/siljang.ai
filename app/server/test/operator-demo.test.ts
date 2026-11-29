@@ -22,6 +22,8 @@ describe("운영자 시연 기능 접근", () => {
     const app = createApp({ connect, operatorAccount });
     for (const [method, path] of [
       ["GET", "/api/operator/demo"],
+      ["HEAD", "/api/operator/demo"],
+      ["OPTIONS", "/api/operator/demo"],
       ["POST", "/api/operator/demo/seed"],
       ["POST", "/api/operator/demo/clear"],
       ["POST", "/api/operator/demo/message"],
@@ -49,7 +51,14 @@ describe("운영자 시연 기능 접근", () => {
 import { readdirSync, readFileSync } from "node:fs";
 import { afterAll, beforeAll } from "vitest";
 import type { RequestDb } from "../src/db";
-import { DEMO_SHOP_ID } from "../src/demo-config";
+import {
+  DEMO_BOT_ID,
+  DEMO_CHANNEL_ID,
+  DEMO_CONTACT_EMAIL,
+  DEMO_KAKAO_ACCOUNT_ID,
+  DEMO_OWNER_ID,
+  DEMO_SHOP_ID,
+} from "../src/demo-config";
 import worker from "../src/index";
 import { describeDb, newRequestKey, testDb } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
@@ -60,6 +69,15 @@ import { createShop, snapshotShop } from "./support/shops";
 it("장부 이행 0057·0058 뒤의 다음 번호를 시연 이행에 사용한다", () => {
   const files = readdirSync(new URL("../../../db/migrations/", import.meta.url));
   expect(files.filter((file) => file.endsWith("_operator_demo.sql"))).toEqual(["0059_operator_demo.sql"]);
+});
+
+it("읽기와 0059 잠금 함수가 같은 고정 합성 가게를 확인한다", () => {
+  const migration = readFileSync(new URL("../../../db/migrations/0059_operator_demo.sql", import.meta.url), "utf8");
+  const lock = migration.split("$demo_lock$")[1] ?? "";
+  for (const value of [DEMO_SHOP_ID, DEMO_OWNER_ID, DEMO_CHANNEL_ID, DEMO_BOT_ID, DEMO_CONTACT_EMAIL]) {
+    expect(lock).toContain(`'${value}'`);
+  }
+  expect(lock).toContain(`o.kakao_account_id = ${DEMO_KAKAO_ACCOUNT_ID}\n`);
 });
 
 it.each(disabledEnvs)("%j에서는 CLI가 입력을 읽기 전에 404를 반환한다", (env) => {
@@ -74,11 +92,13 @@ it.each(disabledEnvs)("%j에서는 CLI가 입력을 읽기 전에 404를 반환�
 it.each(disabledEnvs)("%j에서는 운영자 시연 화면을 정적 자산에 앞서 404로 닫는다", async (env) => {
   const fetchAsset = vi.fn(async () => new Response("app"));
   for (const path of ["/operator/demo", "/operator/demo/", "/operator%2Fdemo", "/operator/Demo"]) {
-    const response = await worker.fetch(new Request(`https://demo.example${path}`), {
-      ...env,
-      ASSETS: { fetch: fetchAsset },
-    });
-    expect(response.status, path).toBe(404);
+    for (const method of ["GET", "HEAD", "OPTIONS"]) {
+      const response = await worker.fetch(new Request(`https://demo.example${path}`, { method }), {
+        ...env,
+        ASSETS: { fetch: fetchAsset },
+      });
+      expect(response.status, `${method} ${path}`).toBe(404);
+    }
   }
   expect(fetchAsset).not.toHaveBeenCalled();
 });
@@ -315,7 +335,10 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(problem.detail).toBe(detail);
       const replay = await post("clear", {}, key);
       expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
-      expect(await replay.json()).toMatchObject({ code: problem.code, title: problem.title });
+      expect(replay.status).toBe(409);
+      const replayedProblem = (await replay.json()) as typeof problem;
+      expect(replayedProblem).toMatchObject({ code: problem.code, title: problem.title });
+      expect(replayedProblem.detail).toBe(detail);
       expect(await getState()).toEqual(before);
       expect((await isolated.db.query(`SELECT id FROM ${table} WHERE shop_id=$1`, [DEMO_SHOP_ID])).rowCount).toBe(1);
     } finally {
