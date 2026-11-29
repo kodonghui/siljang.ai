@@ -1,5 +1,7 @@
 # app: 서버와 웹 (11단계 원본)
 
+스테이징 배포의 자동 이행과 복구 절차는 424번에 기록합니다.
+
 AI 상담 답과 최신 견적을 확인하는 주문 요청 준비는 426번에 기록합니다.
 
 TASK108의 내 주문 표시·공통 전송과 검사 근거는 기록392입니다.
@@ -3793,6 +3795,14 @@ DB 필수 전체 서버 시험 3,863개와 웹 시험 1,878개가 통과했습�
 구글 파일 선택 빌드에는 공개 설정 이름 `VITE_LEDGER_PICKER_CLIENT_ID`, `VITE_LEDGER_PICKER_APP_ID`(Cloud 프로젝트 번호), `VITE_LEDGER_PICKER_API_KEY`가 필요합니다. 세 값은 같은 구글 Cloud 프로젝트에 속해야 하며 웹 OAuth의 허용 출처, Google Picker API·Drive API 사용 설정과 공개 키의 앱 출처·`https://docs.google.com/*` 허용 및 API 제한을 실장님이 확인합니다. 스테이징 웹 빌드는 같은 이름의 GitHub Actions 변수에서 읽고, 값이 없으면 연결 버튼을 비활성화합니다. 브라우저의 임시 토큰은 Picker 호출에만 쓰고 저장하지 않습니다. [구글 공식 설정 안내](https://developers.google.com/workspace/drive/picker/guides/web-picker)
 
 재리뷰에서 파일 선택 오류로 화면이 잠기지 않게 하고, 서명된 기존 열을 다시 쓰기 전 같은 구글 토큰으로 파일의 편집 권한을 확인합니다. 응답 유실과 구글 장애에는 구글 시트에 열이 이미 생겼을 수 있다고 알립니다. 이행 0001~0056 번호의 연속성과 0050~0056 파일의 내용이 비어 있지 않음을 확인했습니다.
+
+### 424. 스테이징 배포 전 데이터베이스 이행 자동 적용
+
+`main`의 `app` 워크플로는 서울 Supabase `siljang-dev`의 원장과 저장소 이행 파일을 대조합니다. 적용하지 않은 파일을 순서대로 실행하고, 서버 역할 권한을 다시 적용한 뒤 전체 파일 수와 SHA-256을 한 트랜잭션 안에서 검증합니다. 커밋에 성공해야 Worker를 배포합니다. PR에서는 합성 PostgreSQL 16·17로 실행될 파일과 해시 검증 결과를 확인합니다.
+
+GitHub의 **Settings → Environments → staging**에서 실장님이 `STAGING_DB_ADMIN_URL`을 환경 비밀 값으로 등록합니다. `siljang-dev`의 서울 Session pooler(IPv4, 5432)와 `postgres` 역할을 사용합니다. 같은 환경 변수에 `STAGING_DB_PROJECT_REF`는 `siljang-dev`의 프로젝트 참조를, `STAGING_DB_SSL_ROOT_CERT`는 Supabase **Database Settings → SSL Configuration**에서 내려받은 공개 CA 인증서(PEM)를 등록합니다. 환경 변수의 프로젝트 참조와 URL의 사용자 접미사를 코드에 고정한 프로젝트 참조와 대조하고, CA로 TLS 서버를 인증합니다. 연결한 뒤 이행 원장과 `siljang.environment` 표지를 확인합니다. 표지가 다른 환경을 가리키면 배포를 중단하고, 표지가 없으면 경고와 함께 고정 프로젝트 참조·원장 검사를 사용합니다. [Supabase의 psql 연결 안내](https://supabase.com/docs/guides/database/psql)
+
+실패하면 Actions의 이행 단계에 표시된 오류 코드를 봅니다. 설정·연결 오류는 스테이징 설정을 바로잡은 뒤 `main`의 `app` 워크플로를 다시 실행합니다. 해시 불일치나 원장 누락은 배포를 멈춘 상태에서 기존 커밋과 적용 기록을 대조합니다. 이미 적용된 파일을 고치거나 원장 해시를 덮어쓰지 않습니다. SQL·권한·검증 오류가 나면 트랜잭션이 롤백됩니다. 이행이 커밋된 뒤 Worker 배포에 실패했다면 원인을 고쳐 재실행합니다. 재실행은 커밋된 이행을 건너뛰고 권한과 해시를 다시 확인합니다. 기존 `recover_dashboard_conflict` 입력은 대시보드 충돌을 실제로 확인했을 때 사용합니다.
 
 ### 425. 스테이징 시연 준비
 

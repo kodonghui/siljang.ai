@@ -73,6 +73,13 @@ jobs:
       - name: 마이그레이션한 데이터베이스에서 05 규칙 테스트
         run: bash tools/db-rule-tests.sh "$PG dbname=migrated" 2>&1 | tee ci-logs/rule-tests.log
 
+      - name: 스테이징 이행 예정 목록·해시·롤백 검증 (합성)
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGUSER: postgres
+        run: python3 -I tools/test/test_staging_db_update.py --integration 2>&1 | tee ci-logs/staging-migrations.log
+
       - name: 05 검사 전부(check_erd.py)
         run: python3 -B research/cake-erd-2026-11/check_erd.py . --db "$PG" 2>&1 | tee ci-logs/check-erd.log
 
