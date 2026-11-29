@@ -47,10 +47,6 @@ export function dateTime(date, time) {
   return shopLocalToUtc(date, time, zone);
 }
 
-export function todayInSeoul(instant) {
-  return toShopLocal(instant, zone).date;
-}
-
 /** 본 앱 quotes.ts의 고정가 분기. 가격표에서 선택하고 중복을 제거한 뒤 조합 규칙을 적용합니다. */
 export function quoteSelection(selection) {
   const { sizes, flavors, options, lettering, exclusions, surcharges } = shop.menu;
@@ -76,7 +72,7 @@ const pickupMessages = {
 /** 본 앱 calendar.ts와 booking-capacity.ts의 날짜 판정에 합성 수용량과 픽업 시간대를 적용합니다. */
 export function assessPickup({ date, time }, now) {
   const calendar = shop.calendar;
-  const today = todayInSeoul(now);
+  const today = toShopLocal(now, zone).date;
   const last = shiftDate(today, 59);
   const statusOf = (day) => {
     if (day < today || day > last || !datePattern.test(day)) return "outside_window";

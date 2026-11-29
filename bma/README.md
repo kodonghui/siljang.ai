@@ -65,13 +65,13 @@ flowchart TB
 | `escalate_to_owner` | `question`, 선택 `as_of` | `id`, `token`, `status`, `reason`, `requested_at`, `message`, `example_owner_reply` |
 | `get_request_status` | `token`, 선택 `simulate_owner_decision` (`accept` 또는 `reject`) | `id`, `token`, `kind`, `status`, `message`, 서명된 주문 또는 전달 요약 |
 
-`date`·`as_of`는 `YYYY-MM-DD`(2000~2099년) 형식의 실제 달력 일자이며, `time`은 `HH:MM`입니다. `as_of`를 지정하면 서울 시각 자정으로 고정합니다. 같은 기준일을 가예약과 주문 요청 양쪽에 넘깁니다. `expires_at`은 시연 가상 시계의 30분 만료이며, 발급 토큰은 실제 서울 발급일 자정부터 24시간 이내에만 사용할 수 있습니다. 같은 실제 서울 발급일과 같은 입력이면 같은 토큰이 발급됩니다. `as_of`를 생략한 가예약은 실제 발급 시각에서 30분 뒤 만료됩니다. 픽업 날짜 추천은 요청 날짜에서 앞뒤 14일 이내이며, 거리가 같으면 빠른 날짜가 먼저입니다.
+`date`·`as_of`는 `YYYY-MM-DD`(2000~2099년) 형식의 실제 달력 일자이며, `time`은 `HH:MM`입니다. `as_of`를 지정하면 서울 시각 자정으로 고정합니다. 같은 기준일을 가예약과 주문 요청 양쪽에 넘깁니다. `expires_at`은 시연 가상 시계에서 30분 뒤를 나타냅니다. 시연 토큰은 합성 가게에서만 쓰이며 실제 자리를 확보하지 않고, 실제 시간에 따른 만료도 없습니다. 같은 서명 키와 `as_of`, 같은 입력이면 실제 실행 시각과 상관없이 같은 토큰과 ID를 발급합니다. `as_of`를 생략한 가예약은 실제 발급 시각에서 30분 뒤 만료됩니다. 픽업 날짜 추천은 요청 날짜에서 앞뒤 14일 이내이며, 거리가 같으면 빠른 날짜가 먼저입니다.
 
 주문에서 레터링과 제외할 재료가 없으면 각 필드에 `null`을 보냅니다. 연락처는 본 앱의 번호 분류를 따라 휴대전화, 지역번호, 0502~0508, 구분자가 있는 대표번호와 `+`로 시작하는 국제번호 등을 지원합니다. 길이 제한은 이름 60자, 연락처와 가격표 항목 40자, 레터링 30자, 제외 재료 100자, 전달 질문 500자, 토큰 2,048자입니다. 질문에는 공백 이외의 문자가 하나 이상 있어야 합니다. 옵션은 최대 8개이며 MCP 본문은 최대 16 KiB입니다.
 
 도구 오류는 `isError: true`와 함께 `code`, 한국어 `message`를 반환합니다. 가능한 코드는 `INVALID_INPUT`, `INVALID_CONTACT`, `OUTSIDE_PRICE_LIST`, `COMBINATION_EXCLUDED`, `SLOT_UNAVAILABLE`, `INVALID_TOKEN`, `HOLD_EXPIRED`, `DECISION_FINAL`, `INTERNAL_ERROR`입니다. `SLOT_UNAVAILABLE`에는 날짜 판정 `status`와 `alternatives`도 들어갑니다.
 
-미등록 도구나 객체가 아닌 `arguments`는 JSON-RPC `-32602`를 반환합니다. POST 한 건에는 JSON-RPC 메시지 하나를 보내며, 배열은 HTTP 400과 `-32600`으로 거절됩니다.
+미등록 도구나 객체가 아닌 `arguments`는 JSON-RPC `-32602`를 반환합니다. 초기화 때 버전을 협상하고 이후 미지원 MCP 버전은 도구명과 인자 검사에 앞서 HTTP 400으로 거절합니다. POST 한 건에는 JSON-RPC 메시지 하나를 보내며, 배열은 HTTP 400과 `-32600`으로 거절됩니다.
 
 ### 시연 입력
 
@@ -129,7 +129,7 @@ ID는 정규화한 입력의 키 기반 해시에서 만들고, 토큰은 HMAC�
 
 ### 반복 실행 호출 한도
 
-같은 `CF-Connecting-IP`의 POST를 60초당 60회로 제한합니다. 한도를 넘으면 HTTP 429, JSON-RPC 오류 `-32029`, `Retry-After: 60`을 받습니다. 원격에서는 `BMA_RATE_LIMITER` 바인딩이 Cloudflare 위치별로 한도를 적용합니다. 바인딩이 없는 로컬 환경에서는 프로세스 메모리에서 제한합니다. [Cloudflare Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
+같은 `CF-Connecting-IP`의 POST를 60초당 60회로 제한합니다. 한도를 넘으면 HTTP 429, JSON-RPC 오류 `-32029`, `Retry-After: 60`을 받습니다. 직접 유입의 IP 헤더는 Cloudflare 엣지가 설정합니다. 로컬 또는 같은 Cloudflare 존의 Worker를 거친 요청에서는 헤더 값이 달라질 수 있으며, 헤더가 없으면 호출이 별도의 공용 한도를 사용합니다. `BMA_RATE_LIMITER`의 한도는 Cloudflare 위치마다 적용되는 근삿값입니다. 바인딩이 없으면 HTTP 503으로 거절합니다. 바인딩을 쓰지 않는 로컬 시험은 루프백 주소에서만 `BMA_LOCAL_RATE_LIMITER=1`을 명시해 프로세스 메모리 한도를 사용할 수 있습니다. [Cloudflare IP 헤더](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip), [Cloudflare Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
 
 새 MCP 초기화를 매번 포함하면 레터링 11회, 마감일 6회, 알레르기 5회로 한 세트에 22회입니다. 같은 IP에서 3세트를 한꺼번에 실행하면 66회여서 한도를 넘습니다. 한 분에 2세트(44회)씩 실행하면 3세트는 2개 분 구간, 30세트(660회)는 15개 분 구간에 진행할 수 있습니다. 이 계산은 추가 호출이 없고 같은 IP의 다른 사용자가 한도를 공유하지 않는 경우입니다.
 

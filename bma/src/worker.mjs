@@ -1,12 +1,15 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { CallToolRequestSchema, isJSONRPCRequest, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolRequestSchema, isInitializeRequest, isJSONRPCRequest, ListToolsRequestSchema, SUPPORTED_PROTOCOL_VERSIONS,
+} from "@modelcontextprotocol/sdk/types.js";
 import { createMemoryRateLimiter } from "./rate-limit.mjs";
 import { createTokens } from "./tokens.mjs";
 import { createTools, error, listedTools, specs } from "./tools.mjs";
 
 const maxBodyBytes = 16 * 1024;
 const localLimiter = createMemoryRateLimiter();
+const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const transportError = (status, code, message, headers = {}, id = null) => Response.json(
   { jsonrpc: "2.0", error: { code, message }, id }, { status, headers: { "Cache-Control": "no-store", ...headers } },
 );
@@ -45,7 +48,9 @@ export default {
     const secret = env?.BMA_HMAC_KEY;
     if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32)
       return transportError(503, -32000, "서명 설정을 확인해 주세요.");
-    const limiter = env.BMA_RATE_LIMITER ?? localLimiter;
+    const useLocalLimiter = env.BMA_LOCAL_RATE_LIMITER === "1" && loopbackHosts.has(url.hostname);
+    const limiter = env.BMA_RATE_LIMITER ?? (useLocalLimiter ? localLimiter : null);
+    if (!limiter) return transportError(503, -32000, "호출 한도 설정을 확인해 주세요.");
     const key = request.headers.get("CF-Connecting-IP") || "unknown";
     try {
       if (!(await limiter.limit({ key })).success)
@@ -70,6 +75,9 @@ export default {
     }
     if (Array.isArray(parsedBody))
       return transportError(400, -32600, "POST 요청에는 JSON-RPC 메시지 하나를 보내 주세요.");
+    const version = request.headers.get("MCP-Protocol-Version");
+    if (version !== null && !isInitializeRequest(parsedBody) && !SUPPORTED_PROTOCOL_VERSIONS.includes(version))
+      return transportError(400, -32000, "지원되는 MCP 프로토콜 버전을 사용해 주세요.");
     if (isJSONRPCRequest(parsedBody) && parsedBody.method === "tools/call") {
       const call = CallToolRequestSchema.safeParse(parsedBody);
       if (!call.success || !Object.hasOwn(specs, call.data.params.name))

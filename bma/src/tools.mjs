@@ -1,6 +1,6 @@
 import * as z from "zod";
 import { containsHealthInformation, inferredHandoff } from "../../app/server/src/kakao-consultation-guard.ts";
-import { assessPickup, datePattern, dateTime, maskedPhone, normalizePhone, quoteSelection, shop, todayInSeoul, validDate } from "./rules.mjs";
+import { assessPickup, datePattern, dateTime, maskedPhone, normalizePhone, quoteSelection, shop, validDate } from "./rules.mjs";
 import { tokenMaxLength } from "./tokens.mjs";
 
 const dateNote = "YYYY-MM-DD(2000~2099년) 형식의 실제 달력 일자";
@@ -27,7 +27,7 @@ export const specs = {
     schema: pickup,
   },
   hold_slot: {
-    description: "가능한 픽업 날짜와 시각에 30분 유효한 가예약 토큰을 발급합니다. as_of 가예약은 시연 가상 시계를 쓰며 실제 서울 발급일이 끝나면 만료됩니다.",
+    description: "가능한 픽업 날짜와 시각에 시연 가예약 토큰을 발급합니다. as_of가 없으면 실제 발급 시각부터 30분 뒤 만료됩니다. as_of를 지정하면 시연 가상 시계에서 30분을 표시하며 실제 시간으로는 만료되지 않아요. 토큰은 합성 가게 시연에서만 쓰이며 실제 자리를 확보하지 않아요.",
     schema: pickup,
   },
   create_order_request: {
@@ -109,28 +109,22 @@ export function createTools(tokens, clock = () => new Date()) {
       return assessPickup(input, now(input.as_of));
     },
     async hold_slot(input) {
-      const realNow = clock();
-      const issued = input.as_of ? dateTime(input.as_of, "00:00") : realNow;
+      const issued = now(input.as_of);
       const slot = assessPickup(input, issued);
       if (!slot.available) return error("SLOT_UNAVAILABLE", { status: slot.status, alternatives: slot.alternatives });
       const issuedAt = issued.toISOString();
       const { date, time } = slot;
-      const lifetime = input.as_of
-        ? { clock: "demo", iat: todayInSeoul(realNow) }
-        : { clock: "live" };
-      const signed = await tokens.issue("hold", { date, time, issued_at: issuedAt, ...lifetime });
+      const signed = await tokens.issue("hold", { date, time, issued_at: issuedAt, clock: input.as_of ? "demo" : "live" });
       const message = input.as_of
-        ? "시연 가상 시계(as_of) 기준 30분 동안 가예약했어요. 실제 서울 시각으로 토큰 발급일이 끝나면 만료돼요."
+        ? "시연 가상 시계(as_of) 기준 30분 동안 가예약했어요. 이 시연 토큰은 실제 시간으로는 만료되지 않아요."
         : "30분 동안 시연 가예약했어요.";
       return { ...signed, date, time, status: "held", expires_at: holdTime(issuedAt), message };
     },
     async create_order_request(input) {
       const hold = await tokens.read(input.hold_token, ["hold"]);
-      const realNow = clock();
-      const nowDate = input.as_of ? dateTime(input.as_of, "00:00") : realNow;
+      const nowDate = now(input.as_of);
       if (!hold || (hold.clock === "demo" ? nowDate.toISOString() !== hold.issued_at || !input.as_of : input.as_of))
         return error("INVALID_TOKEN");
-      if (hold.clock === "demo" && hold.iat !== todayInSeoul(realNow)) return error("HOLD_EXPIRED");
       const elapsed = nowDate.getTime() - Date.parse(hold.issued_at);
       if (elapsed < 0 || elapsed >= shop.hold_minutes * 60_000)
         return error("HOLD_EXPIRED");
