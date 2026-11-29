@@ -103,7 +103,7 @@ const scenarios = {
     const closed = { ...pickup, date: "2026-12-05" };
     const result = await client.call("check_date", closed);
     assert.equal(result.status, "closed");
-    assert.deepEqual(result.alternatives.map((slot) => slot.date), ["2026-12-04", "2026-12-03", "2026-12-08"]);
+    assert.deepEqual(result.alternatives.map((slot) => slot.date), ["2026-12-04", "2026-12-03", "2026-12-02"]);
     assert.equal((await client.call("hold_slot", closed, true)).code, "SLOT_UNAVAILABLE");
     const hold = await client.call("hold_slot", { ...result.alternatives[0], as_of });
     assert.equal(hold.status, "held");

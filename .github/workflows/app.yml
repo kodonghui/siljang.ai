@@ -60,7 +60,9 @@ jobs:
         with:
           node-version-file: app/.nvmrc
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: |
+            app/package-lock.json
+            bma/package-lock.json
 
       - name: 키 검사기 자체 시험
         run: node ../tools/check-no-keys.mjs --self-test
@@ -113,6 +115,14 @@ jobs:
 
       - name: 빌드(웹 Vite, 서버 wrangler --dry-run)
         run: npm run build 2>&1 | tee ci-logs/build.log
+
+      - name: 공모전 MCP 계약·본 앱 규칙 대조·Worker 번들 시험
+        working-directory: bma
+        run: |
+          npm ci --no-audit --no-fund 2>&1 | tee ../app/ci-logs/bma-install.log
+          npm test 2>&1 | tee ../app/ci-logs/bma-test.log
+          npm run test:parity 2>&1 | tee ../app/ci-logs/bma-parity.log
+          npm run build 2>&1 | tee ../app/ci-logs/bma-build.log
 
       - name: 로그 키 검사(설치·린트·타입 검사·마이그레이션·시험·빌드 로그)
         if: ${{ !cancelled() }}
