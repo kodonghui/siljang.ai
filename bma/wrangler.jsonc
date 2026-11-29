@@ -3,5 +3,8 @@
   "name": "siljang-bma",
   "main": "src/worker.mjs",
   "compatibility_date": "2026-11-05",
-  "observability": { "enabled": false }
+  "observability": { "enabled": false },
+  "ratelimits": [
+    { "name": "BMA_RATE_LIMITER", "namespace_id": "31960", "simple": { "limit": 60, "period": 60 } }
+  ]
 }

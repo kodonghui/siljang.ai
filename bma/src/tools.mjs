@@ -1,10 +1,11 @@
 import * as z from "zod";
 import { containsHealthInformation, inferredHandoff } from "../../app/server/src/kakao-consultation-guard.ts";
-import { assessPickup, datePattern, dateTime, maskedPhone, normalizePhone, quoteSelection, shop, validDate } from "./rules.mjs";
+import { assessPickup, datePattern, dateTime, maskedPhone, normalizePhone, quoteSelection, shop, todayInSeoul, validDate } from "./rules.mjs";
 import { tokenMaxLength } from "./tokens.mjs";
 
-const date = z.string().regex(datePattern).refine(validDate);
-const asOf = date.optional().describe("시연 기준일. 지정 시 해당 날짜의 서울 시각 00:00을 사용합니다.");
+const dateNote = "YYYY-MM-DD(2000~2099년) 형식의 실제 달력 일자";
+const date = z.string().regex(datePattern).refine(validDate).describe(dateNote);
+const asOf = date.optional().describe(`${dateNote}. 지정 시 해당 날짜의 서울 시각 00:00을 사용합니다.`);
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const label = z.string().max(40);
 const options = z.array(label).max(8);
@@ -26,13 +27,14 @@ export const specs = {
     schema: pickup,
   },
   hold_slot: {
-    description: "가능한 픽업 날짜와 시각에 30분 유효한 시연 가예약 토큰을 발급합니다.",
+    description: "가능한 픽업 날짜와 시각에 30분 유효한 가예약 토큰을 발급합니다. as_of 가예약은 시연 가상 시계를 쓰며 실제 서울 발급일이 끝나면 만료됩니다.",
     schema: pickup,
   },
   create_order_request: {
     description: "가예약과 필수 정보로 주문 요청을 만듭니다. 레터링과 제외 재료가 없으면 각 필드에 null을 넣으세요. 빠진 필드는 missing_fields로 돌려줍니다.",
     schema: z.strictObject({
-      hold_token: token, name: z.string().max(60).optional(), contact: label.optional(),
+      hold_token: token, name: z.string().max(60).optional(),
+      contact: label.optional().describe("본 앱 전화번호 범위의 번호 한 개. 국제번호는 +로 시작하세요."),
       size: label.optional(), flavor: label.optional(), options: options.optional(),
       lettering: lettering.optional(), excluded_ingredients: z.string().max(100).nullable().optional(),
       as_of: asOf,
@@ -40,10 +42,10 @@ export const specs = {
   },
   escalate_to_owner: {
     description: "건강·법률·가격표 밖 질문을 시연용 사장님 전달 토큰과 예시 답변으로 처리합니다.",
-    schema: z.strictObject({ question: z.string().min(1).max(500).refine((value) => Boolean(value.trim())), as_of: asOf }),
+    schema: z.strictObject({ question: z.string().min(1).max(500).regex(/\S/), as_of: asOf }),
   },
   get_request_status: {
-    description: "주문 또는 전달 상태를 조회합니다. 시연에서 사장님의 수락이나 거절을 적용한 새 토큰을 받을 수 있습니다.",
+    description: "조회 결과는 제출한 토큰에 담긴 상태입니다. 시연 결정은 새 토큰에만 반영되며 요청 ID 전체의 상태는 바뀌지 않습니다.",
     schema: z.strictObject({ token, simulate_owner_decision: z.enum(["accept", "reject"]).optional() }),
   },
 };
@@ -61,7 +63,7 @@ const errors = {
   SLOT_UNAVAILABLE: "해당 날짜와 시간에는 가예약할 수 없어요.",
   INVALID_TOKEN: "유효한 토큰과 시연 기준일을 확인해 주세요.",
   HOLD_EXPIRED: "가예약이 만료됐어요. 날짜와 시간을 다시 확인해 주세요.",
-  DECISION_FINAL: "이미 결정된 요청이에요.",
+  DECISION_FINAL: "제출한 토큰에 이미 결정이 담겨 있어요. 시연 결정은 이 토큰의 상태에만 적용돼요.",
   INTERNAL_ERROR: "요청을 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.",
 };
 
@@ -107,19 +109,28 @@ export function createTools(tokens, clock = () => new Date()) {
       return assessPickup(input, now(input.as_of));
     },
     async hold_slot(input) {
-      const issued = now(input.as_of);
+      const realNow = clock();
+      const issued = input.as_of ? dateTime(input.as_of, "00:00") : realNow;
       const slot = assessPickup(input, issued);
       if (!slot.available) return error("SLOT_UNAVAILABLE", { status: slot.status, alternatives: slot.alternatives });
       const issuedAt = issued.toISOString();
       const { date, time } = slot;
-      const signed = await tokens.issue("hold", { date, time, issued_at: issuedAt, clock: input.as_of ? "demo" : "live" });
-      return { ...signed, date, time, status: "held", expires_at: holdTime(issuedAt), message: "시연에서 30분 동안 가예약했어요." };
+      const lifetime = input.as_of
+        ? { clock: "demo", iat: todayInSeoul(realNow) }
+        : { clock: "live" };
+      const signed = await tokens.issue("hold", { date, time, issued_at: issuedAt, ...lifetime });
+      const message = input.as_of
+        ? "시연 가상 시계(as_of) 기준 30분 동안 가예약했어요. 실제 서울 시각으로 토큰 발급일이 끝나면 만료돼요."
+        : "30분 동안 시연 가예약했어요.";
+      return { ...signed, date, time, status: "held", expires_at: holdTime(issuedAt), message };
     },
     async create_order_request(input) {
       const hold = await tokens.read(input.hold_token, ["hold"]);
-      const nowDate = now(input.as_of);
+      const realNow = clock();
+      const nowDate = input.as_of ? dateTime(input.as_of, "00:00") : realNow;
       if (!hold || (hold.clock === "demo" ? nowDate.toISOString() !== hold.issued_at || !input.as_of : input.as_of))
         return error("INVALID_TOKEN");
+      if (hold.clock === "demo" && hold.iat !== todayInSeoul(realNow)) return error("HOLD_EXPIRED");
       const elapsed = nowDate.getTime() - Date.parse(hold.issued_at);
       if (elapsed < 0 || elapsed >= shop.hold_minutes * 60_000)
         return error("HOLD_EXPIRED");

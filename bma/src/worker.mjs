@@ -1,12 +1,14 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, isJSONRPCRequest, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { createMemoryRateLimiter } from "./rate-limit.mjs";
 import { createTokens } from "./tokens.mjs";
 import { createTools, error, listedTools, specs } from "./tools.mjs";
 
 const maxBodyBytes = 16 * 1024;
-const transportError = (status, code, message, headers = {}) => Response.json(
-  { jsonrpc: "2.0", error: { code, message }, id: null }, { status, headers },
+const localLimiter = createMemoryRateLimiter();
+const transportError = (status, code, message, headers = {}, id = null) => Response.json(
+  { jsonrpc: "2.0", error: { code, message }, id }, { status, headers: { "Cache-Control": "no-store", ...headers } },
 );
 
 async function bodyText(request) {
@@ -43,6 +45,14 @@ export default {
     const secret = env?.BMA_HMAC_KEY;
     if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32)
       return transportError(503, -32000, "서명 설정을 확인해 주세요.");
+    const limiter = env.BMA_RATE_LIMITER ?? localLimiter;
+    const key = request.headers.get("CF-Connecting-IP") || "unknown";
+    try {
+      if (!(await limiter.limit({ key })).success)
+        return transportError(429, -32029, "분당 호출 한도를 넘었어요. 1분 뒤 다시 시도해 주세요.", { "Retry-After": "60" });
+    } catch {
+      return transportError(503, -32000, "호출 한도를 확인할 수 없어요. 잠시 뒤 다시 시도해 주세요.");
+    }
     if (Number(request.headers.get("Content-Length")) > maxBodyBytes)
       return transportError(413, -32600, "요청 본문이 너무 커요.");
     let text;
@@ -58,6 +68,13 @@ export default {
     } catch {
       return transportError(400, -32700, "JSON 요청 형식을 확인해 주세요.");
     }
+    if (Array.isArray(parsedBody))
+      return transportError(400, -32600, "POST 요청에는 JSON-RPC 메시지 하나를 보내 주세요.");
+    if (isJSONRPCRequest(parsedBody) && parsedBody.method === "tools/call") {
+      const call = CallToolRequestSchema.safeParse(parsedBody);
+      if (!call.success || !Object.hasOwn(specs, call.data.params.name))
+        return transportError(200, -32602, "등록된 도구 이름과 인자 객체를 확인해 주세요.", {}, parsedBody.id);
+    }
 
     const tools = createTools(createTokens(secret));
     const server = new Server({ name: "siljang-bma", version: "1.0.0" }, { capabilities: { tools: {} } });
@@ -66,8 +83,8 @@ export default {
       const { name } = params;
       let output;
       try {
-        const input = Object.hasOwn(specs, name) ? specs[name].schema.safeParse(params.arguments ?? {}) : null;
-        output = input?.success ? await tools[name](input.data) : error("INVALID_INPUT");
+        const input = specs[name].schema.safeParse(params.arguments ?? {});
+        output = input.success ? await tools[name](input.data) : error("INVALID_INPUT");
       } catch {
         output = error("INTERNAL_ERROR");
       }

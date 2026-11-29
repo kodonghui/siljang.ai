@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createMemoryRateLimiter } from "../src/rate-limit.mjs";
 import { assessPickup, quoteSelection, normalizePhone, shop, dateTime } from "../src/rules.mjs";
 import { createTokens } from "../src/tokens.mjs";
 import { createTools } from "../src/tools.mjs";
 
 const fixture = "BMA public deterministic test fixture only";
+
+test("메모리 호출 한도는 같은 IP의 첫 요청부터 60초 뒤 초기화", async () => {
+  let now = 0;
+  const limiter = createMemoryRateLimiter(() => now);
+  const key = "192.0.2.1";
+  for (let count = 0; count < 60; count += 1)
+    assert.equal((await limiter.limit({ key })).success, true);
+  now = 59_999;
+  assert.equal((await limiter.limit({ key })).success, false);
+  assert.equal((await limiter.limit({ key: "192.0.2.2" })).success, true);
+  now = 60_000;
+  assert.equal((await limiter.limit({ key })).success, true);
+});
 
 test("가격표 선택과 조합 규칙", () => {
   const base = { size: "1호", flavor: "바닐라", options: [], lettering: null };

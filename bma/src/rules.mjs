@@ -47,6 +47,10 @@ export function dateTime(date, time) {
   return shopLocalToUtc(date, time, zone);
 }
 
+export function todayInSeoul(instant) {
+  return toShopLocal(instant, zone).date;
+}
+
 /** 본 앱 quotes.ts의 고정가 분기. 가격표에서 선택하고 중복을 제거한 뒤 조합 규칙을 적용합니다. */
 export function quoteSelection(selection) {
   const { sizes, flavors, options, lettering, exclusions, surcharges } = shop.menu;
@@ -72,7 +76,7 @@ const pickupMessages = {
 /** 본 앱 calendar.ts와 booking-capacity.ts의 날짜 판정에 합성 수용량과 픽업 시간대를 적용합니다. */
 export function assessPickup({ date, time }, now) {
   const calendar = shop.calendar;
-  const today = toShopLocal(now, zone).date;
+  const today = todayInSeoul(now);
   const last = shiftDate(today, 59);
   const statusOf = (day) => {
     if (day < today || day > last || !datePattern.test(day)) return "outside_window";
@@ -99,13 +103,55 @@ export function assessPickup({ date, time }, now) {
   return { date, time, available: status === "open", status, alternatives, message: pickupMessages[status] };
 }
 
-/** SPEC-021의 국내 전화번호 규칙을 주문의 단일 연락처 필드에 적용합니다. */
+// message-masking.ts의 단일 번호 검출 범위에 맞춥니다.
+const hangulDigits = {
+  공: "0", 영: "0", 일: "1", 이: "2", 삼: "3", 사: "4",
+  오: "5", 육: "6", 륙: "6", 칠: "7", 팔: "8", 구: "9",
+};
+const decimalDigit = /^\p{Nd}$/u;
+const singleNumber = /^[+＋]?[\p{Nd}공영일이삼사오육륙칠팔구](?:[\s\p{Cf}\-‐‑‒–—−－]*[\p{Nd}공영일이삼사오육륙칠팔구])*$/u;
+const separator = /[-‐‑‒–—−－\s\p{Cf}]/u;
+const hangulDigit = /[공영일이삼사오육륙칠팔구]/u;
+
+function digitOf(char) {
+  if (Object.hasOwn(hangulDigits, char)) return hangulDigits[char];
+  if (!decimalDigit.test(char)) return "";
+  const point = char.codePointAt(0);
+  let first = point;
+  while (decimalDigit.test(String.fromCodePoint(first - 1))) first -= 1;
+  return String((point - first) % 10);
+}
+
+function isResidentNumber(digits) {
+  if (!/^\d{6}[1-8]\d{6}$/.test(digits)) return false;
+  const century = /[1256]/.test(digits[6]) ? "19" : "20";
+  const date = `${century}${digits.slice(0, 2)}-${digits.slice(2, 4)}-${digits.slice(4, 6)}`;
+  return validDate(date);
+}
+
+function isCardNumber(digits) {
+  if (digits.length < 13 || digits.length > 19) return false;
+  let sum = 0;
+  for (let index = digits.length - 1, double = false; index >= 0; index -= 1, double = !double) {
+    const digit = Number(digits[index]);
+    sum += double ? (digit > 4 ? digit * 2 - 9 : digit * 2) : digit;
+  }
+  return sum % 10 === 0;
+}
+
+/** 본 앱의 번호 분류 가운데 연락처 단일 값에 해당하는 규칙입니다. */
 export function normalizePhone(value) {
-  const input = value.normalize("NFKC").trim();
-  if (!/^\+?\d+(?:[\p{Zs}\-‐‑‒–—−]+\d+)*$/u.test(input)) return null;
-  const digits = input.replace(/\D/g, "");
+  const input = value.trim();
+  if (!singleNumber.test(input)) return null;
+  const digits = [...input].map(digitOf).join("");
+  if (isResidentNumber(digits) || isCardNumber(digits)) return null;
   const local = /^82(?:1[016789]|2|[3-6][1-5]|70)/.test(digits) ? `0${digits.slice(2)}` : digits;
-  return /^(?:010\d{8}|01[16789]\d{7,8}|02\d{7,8}|0(?:[3-6][1-5]|70|80)\d{7,8})$/.test(local) ? local : null;
+  if (/^(?:010\d{8}|01[16789]\d{7,8}|02\d{7,8}|0(?:[3-6][1-5]|70|80)\d{7,8}|050[2-8]\d{7,8})$/.test(local))
+    return local;
+  if (/^01[016789]\d{4,5}$/.test(local) && (separator.test(input) || hangulDigit.test(input))) return local;
+  if (/^1[568]\d{6}$/.test(local) && separator.test(input)) return local;
+  if (/^[+＋]/.test(input) && /^[1-9]\d{8,14}$/.test(digits)) return digits;
+  return null;
 }
 
 export const maskedPhone = "[전화번호1]";
