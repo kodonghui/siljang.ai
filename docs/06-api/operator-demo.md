@@ -21,7 +21,7 @@
 
 ## 배포 설정과 CLI
 
-장부 이행 0057·0058 이후 시연 이행 0059를 스테이징에 적용합니다. `tools/staging-operator-demo-grants.sql`을 지정 역할 `siljang_runtime`에 적용하면 세 기본 API 역할의 유효 권한을 검사합니다. 이후 스테이징의 `ENABLE_OPERATOR_DEMO`를 켭니다. 0059 이행 또는 별도 권한이 빠지면 시연 내부 조회와 명령이 500을 반환합니다. 활성화 전에 이행과 권한 적용 여부를 확인합니다.
+스테이징 배포는 장부 이행 0057·0058에 이어 시연 이행 0059를 자동 적용합니다. 0059 적용을 확인한 뒤 `tools/staging-operator-demo-grants.sql`을 지정 역할 `siljang_runtime`에 수동으로 적용합니다. 이 스크립트는 세 기본 API 역할의 유효 권한을 검사합니다. 권한까지 적용한 뒤 스테이징의 `ENABLE_OPERATOR_DEMO`를 켭니다. 이행이나 권한 적용 전에 기능을 켜면 시연 내부 조회와 명령이 500을 반환합니다.
 
 `app/`에서 `APP_ENV=staging ENABLE_OPERATOR_DEMO=true npm run seed:demo` 또는 같은 설정의 `npm run clear:demo`를 사용할 수 있습니다. 명령은 기존 운영자 세션 쿠키를 표준 입력에서 읽고 고정 스테이징 주소만 사용합니다. 세션 값을 인수, 파일, 표준 출력에 기록하지 않습니다. 운영 설정에서 실행하면 표준 입력을 열기 전에 404로 종료합니다. 화면 버튼도 같은 API를 호출합니다.
 
