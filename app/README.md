@@ -3791,3 +3791,7 @@ DB 필수 전체 서버 시험 3,863개와 웹 시험 1,878개가 통과했습�
 구글 파일 선택 빌드에는 공개 설정 이름 `VITE_LEDGER_PICKER_CLIENT_ID`, `VITE_LEDGER_PICKER_APP_ID`(Cloud 프로젝트 번호), `VITE_LEDGER_PICKER_API_KEY`가 필요합니다. 세 값은 같은 구글 Cloud 프로젝트에 속해야 하며 웹 OAuth의 허용 출처, Google Picker API·Drive API 사용 설정과 공개 키의 앱 출처·`https://docs.google.com/*` 허용 및 API 제한을 실장님이 확인합니다. 스테이징 웹 빌드는 같은 이름의 GitHub Actions 변수에서 읽고, 값이 없으면 연결 버튼을 비활성화합니다. 브라우저의 임시 토큰은 Picker 호출에만 쓰고 저장하지 않습니다. [구글 공식 설정 안내](https://developers.google.com/workspace/drive/picker/guides/web-picker)
 
 재리뷰에서 파일 선택 오류로 화면이 잠기지 않게 하고, 서명된 기존 열을 다시 쓰기 전 같은 구글 토큰으로 파일의 편집 권한을 확인합니다. 응답 유실과 구글 장애에는 구글 시트에 열이 이미 생겼을 수 있다고 알립니다. 이행 0001~0056 번호의 연속성과 0050~0056 파일의 내용이 비어 있지 않음을 확인했습니다.
+
+### 424. 스테이징 시연 준비
+
+합성 데이터 넣기(TASK-185)와 운영자 데이터 만들기 화면(TASK-186)은 구현할 작업입니다. 시연은 스테이징에서 진행합니다. 핵심 흐름과 부가 흐름의 작업 순서는 [WBS README](../docs/10-wbs/README.md#11-시연까지-남은-작업-순서)에 기록했습니다.

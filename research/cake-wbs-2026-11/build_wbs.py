@@ -121,6 +121,7 @@ SKILL_LISTS = {"API-070": api_ops.MESSAGE_OUTCOMES, "API-071": api_ops.CARD_OUTC
 OUTCOME_SPEC = {k: re.findall(r"SPEC-\d{3}", v["spec"])[0] for k, v in api_catalog.SKILL_OUTCOMES.items()}
 OPEN = OrderedDict((q["id"], q) for q in api_catalog.OPEN_QUESTIONS)
 DECS = {d["id"] for d in api_catalog.DECISIONS}
+RECORD_DECS = set(re.findall(r"^\| (DEC-\d+) \|", (REPO / "docs/records/decisions.md").read_text(encoding="utf-8"), re.M))
 
 SCR = OrderedDict()
 
@@ -191,6 +192,13 @@ ACTIVE = OrderedDict((k, v) for k, v in T.items() if v.get("status", "active") =
 for k, v in T.items():
     if v.get("status", "active") not in ("active", "removed"):
         problems.append("%s: status는 active나 removed" % k)
+
+for tid, reason in W.DEFERRED_FOR_DEMO.items():
+    if tid not in ACTIVE or not reason.strip():
+        problems.append("%s: 시연에서 미룬 작업이나 사유가 없음" % tid)
+for tid, prs in W.MERGED_PRS.items():
+    if tid not in ACTIVE or not prs or tuple(sorted(set(prs))) != prs or any(pr < 1 for pr in prs):
+        problems.append("%s: 병합 PR 표시의 작업 또는 PR 번호가 올바르지 않음" % tid)
 
 
 def g(t, key):
@@ -295,7 +303,7 @@ for a, codes in SKILL_LISTS.items():
 check("출처·닿는 ID가 원본에 있음")
 for tid, t in ACTIVE.items():
     for s in g(t, "src") + g(t, "rules"):
-        ok = ((s in SPECS) or (s in REQS and not REQS[s]["excluded"]) or (s in OPEN) or (s in DECS)
+        ok = ((s in SPECS) or (s in REQS and not REQS[s]["excluded"]) or (s in OPEN) or (s in DECS) or (s in RECORD_DECS)
               or (s in ARULES) or (s in GRULES) or (s in TBL_NAME) or (s in SCR) or (s in API) or (s in FLOWS))
         if s in REQS and REQS[s]["excluded"]:
             problems.append("%s: 제외된 %s를 출처로 씀" % (tid, s))
@@ -581,8 +589,13 @@ else:
 
 def done_lines(tid, t):
     out = []
+    if tid in W.DEFERRED_FOR_DEMO:
+        out.append("미룸(시연 범위 결정 2026-11-29) · " + W.DEFERRED_FOR_DEMO[tid])
     if t.get("finished"):
         out.append("끝남: %s" % t["finished"])
+    if tid in W.MERGED_PRS:
+        links = "·".join("[#%d](https://github.com/kodonghui/siljang.ai/pull/%d)" % (pr, pr) for pr in W.MERGED_PRS[tid])
+        out.append("구현됨(%s)" % links)
     if (t.get("done") or "").strip():
         out.append(t["done"].strip())
     for s, nums in AC_OF.get(tid, {}).items():
@@ -648,9 +661,11 @@ for t in ACTIVE.values():
 st_total = sum(len(STATES.get(s, [])) for s in SCR)
 st_drawn = sum(len(DRAWN.get(s, [])) for s in SCR)
 counts = ("작업 %d개 · 크기 합 %s일 · 반복 %d개 · 동희님 %d개 · Claude %d개 · SPEC %d개 · 수락 기준 %d개 · API %d개 · "
-          "화면 %d개(상태 %d개, 09에서 그린 %d개, 그리지 않은 %d개) · 테이블 %d개 · 앱 규칙 %d개 · 공통 규칙 %d개 · 열린 질문 %d개 · 끝난 작업 %d개"
+          "화면 %d개(상태 %d개, 09에서 그린 %d개, 그리지 않은 %d개) · 테이블 %d개 · 앱 규칙 %d개 · 공통 규칙 %d개 · 열린 질문 %d개 · "
+          "미룸 %d개 · 구현됨 %d개 · 끝난 작업 %d개"
           % (n_act, fmt_size(tot), len(ITER), by_owner["동희님"], by_owner["Claude"], len(SPECS), sum(AC_N.values()),
              len(API), len(SCR), st_total, st_drawn, st_total - st_drawn, len(TBL_NAME), len(ARULES), len(GRULES), len(OPEN),
+             len(W.DEFERRED_FOR_DEMO), len(W.MERGED_PRS),
              sum(1 for t in ACTIVE.values() if t.get("finished"))))
 
 L = []
@@ -661,9 +676,10 @@ L.append("")
 L.append(counts + ".")
 L.append("")
 L.append("읽는 법과 나눈 방식은 [README](README.md)에 있습니다. '닿는 것'은 만드는 API, 쓰고 읽는 테이블, 만드는 화면입니다. "
-         "'끝난 조건'의 첫 줄은 손으로 쓴 조건이고, 수락 기준·응답 코드·스킬 결과·화면 상태·응답 행·규칙 줄은 원본에서 생성합니다. "
+         "'끝난 조건'에는 상태 표시, 손으로 쓴 조건, 원본에서 생성한 수락 기준·응답 코드·스킬 결과·화면 상태·응답 행·규칙이 들어갑니다. "
          "화면 작업의 앞선 작업에는 그 화면이 부르는 API를 만드는 작업이 자동으로 들어갑니다. "
-         "끝난 작업은 끝난 조건 맨 앞에 '끝남'과 끝난 날·증거가 붙습니다.")
+         "'구현됨'에는 제목에 작업 ID가 있는 병합 PR을, '끝남'에는 끝난 날과 끝난 조건을 확인한 증거를 표시합니다. "
+         "같은 작업에 여러 표시가 붙을 수 있습니다.")
 L.append("")
 L.append("| 반복 | 이름 | 작업 | 크기 합(일) | 동희님 | Claude |")
 L.append("| --- | --- | --- | --- | --- | --- |")
@@ -767,6 +783,7 @@ L.append("")
 text = "\n".join(L)
 
 check("생성 파일이 원본과 같음")
+check("시연 범위와 병합 PR 표시는 현재 작업을 참조함")
 stale = []
 if WRITE:
     OUT.parent.mkdir(parents=True, exist_ok=True)
