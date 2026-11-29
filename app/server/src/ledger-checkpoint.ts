@@ -24,7 +24,7 @@ export interface LedgerCheckpointContext {
 }
 const HASH = /^[A-Za-z0-9_-]{43}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-function orderId(row: readonly LedgerCell[]): string | null {
+export function ledgerSnapshotOrderId(row: readonly LedgerCell[]): string | null {
   const id = row[13];
   if (typeof id !== "string" || !/^[0-9a-f]{32}$/i.test(id)) return null;
   return `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`.toLowerCase();
@@ -50,13 +50,13 @@ async function hashedRows(
 ): Promise<LedgerCheckpointRow[]> {
   const entries = rows.flatMap((row) => {
     const key = keyOf(row);
-    return key === null || orderId(row) === null ? [] : [{ key, row }];
+    return key === null || ledgerSnapshotOrderId(row) === null ? [] : [{ key, row }];
   });
   return Promise.all(
     entries.map(async ({ key, row }) => ({
       key: await sign(["ledger-key-v1", scope, key]),
       digest: await sign(["ledger-row-v1", row]),
-      orderId: orderId(row),
+      orderId: ledgerSnapshotOrderId(row),
     })),
   );
 }
@@ -113,7 +113,7 @@ export async function buildLedgerCheckpoint(
     keyVersion: await sign(["ledger-key-version-v1"]),
     sentDigest: await sign(["ledger-row-v1", sent]),
     rows: await hashedRows(sign, before, scope),
-    unidentifiedRows: before.some((row) => keyOf(row) !== null && orderId(row) === null),
+    unidentifiedRows: before.some((row) => keyOf(row) !== null && ledgerSnapshotOrderId(row) === null),
     conflicted: false,
     affectedOrderIds: [],
   };
@@ -149,7 +149,8 @@ export async function compareLedgerCheckpoint(
       group[side].push(row);
       groups.set(row.key, group);
     }
-  let changed = checkpoint.unidentifiedRows || current.some((row) => keyOf(row) !== null && orderId(row) === null);
+  let changed =
+    checkpoint.unidentifiedRows || current.some((row) => keyOf(row) !== null && ledgerSnapshotOrderId(row) === null);
   const affected = new Set<string>();
   for (const group of groups.values()) {
     const before = group.before.map((r) => r.digest).sort(),

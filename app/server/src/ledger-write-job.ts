@@ -158,7 +158,29 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
               verifiedDigest = digest;
             },
           },
-          { fetch: bounded },
+          {
+            fetch: bounded,
+            recoveryGuard: async (ids, restore) => {
+              if (!row.leaseUntil) throw new Error("ledger lease is not available");
+              const operation = AbortSignal.any([deadline, guard.signal]);
+              operation.throwIfAborted();
+              const recoveryDb = connect(settings.secrets.DATABASE_URL);
+              try {
+                await recoveryDb.transaction(async (tx) => {
+                  if (!tx.signal) throw new Error("ledger recovery signal is not available");
+                  const signal = AbortSignal.any([operation, tx.signal]);
+                  const allowed = await tx.query<{ id: string }>(
+                    "SELECT siljang_ledger_private.lock_ledger_recovery_orders($1,$2,$3,$4,$5::uuid[]) AS id",
+                    [row.shopId, row.linkId, row.eventId, row.leaseUntil, ids],
+                  );
+                  signal.throwIfAborted();
+                  await restore(new Set(allowed.rows.map(({ id }) => id)), signal);
+                });
+              } finally {
+                await recoveryDb.close();
+              }
+            },
+          },
         );
       } catch (error) {
         if (error instanceof LedgerConflictError)

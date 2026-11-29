@@ -8,9 +8,10 @@ export function guardedLedgerFetch(
     deadline.throwIfAborted();
     guard.signal.throwIfAborted();
     if (!(await guard.revalidate())) throw new Error("ledger guard expired");
-    guard.signal.throwIfAborted();
     const signals = [deadline, guard.signal];
     if (init?.signal) signals.push(init.signal);
-    return send(request, { ...init, signal: AbortSignal.any(signals) });
+    const signal = AbortSignal.any(signals);
+    signal.throwIfAborted();
+    return send(request, { ...init, signal });
   };
 }

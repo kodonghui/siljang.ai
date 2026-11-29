@@ -5,6 +5,7 @@ import {
   compareLedgerCheckpoint,
   type LedgerCell,
   type LedgerCheckpoint,
+  ledgerSnapshotOrderId,
 } from "./ledger-checkpoint";
 import { GoogleLedgerUnavailableError } from "./ledger-google-auth";
 import { LEDGER_HEADERS, LEDGER_STORAGE_HEADERS, ledgerColumnName } from "./ledger-sheet-columns";
@@ -124,7 +125,14 @@ export async function writeLedgerSheet(
     readonly purgedOrders?: (ids: readonly string[]) => Promise<ReadonlySet<string>>;
     readonly verifiedDigest?: (digest: string) => void;
   },
-  options: { readonly fetch?: typeof fetch; readonly timeoutMs?: number } = {},
+  options: {
+    readonly fetch?: typeof fetch;
+    readonly timeoutMs?: number;
+    readonly recoveryGuard?: (
+      orderIds: readonly string[],
+      restore: (allowed: ReadonlySet<string>, signal: AbortSignal) => Promise<void>,
+    ) => Promise<void>;
+  } = {},
 ): Promise<void> {
   if (
     !/^[A-Za-z0-9_-]{20,100}$/.test(input.file) ||
@@ -151,11 +159,13 @@ export async function writeLedgerSheet(
     body?: string,
     allowMissing = false,
     sizeLimitConflict = false,
+    lockSignal?: AbortSignal,
   ): Promise<Record<string, unknown> | null> {
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? 5000);
     const response = await send(url, {
       method,
       redirect: "manual",
-      signal: AbortSignal.timeout(options.timeoutMs ?? 5000),
+      signal: lockSignal ? AbortSignal.any([timeout, lockSignal]) : timeout,
       headers: {
         Authorization: `Bearer ${input.access.reveal()}`,
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -228,13 +238,13 @@ export async function writeLedgerSheet(
     if (rows.length > 5001) throw new LedgerConflictError("ledger row limit");
     return rows.slice(1).map((row) => Array.from({ length: LEDGER_STORAGE_HEADERS.length }, (_, i) => row[i] ?? ""));
   }
-  async function ensureAppendFits(count: number): Promise<void> {
+  async function ensureAppendFits(count: number, lockSignal?: AbortSignal): Promise<void> {
     const lastColumn = ledgerColumnName(input.setup.sheetColumnCount - 1);
     if (count < 1 || count > 4999) throw new LedgerConflictError("ledger row limit");
     if (input.setup.sheetRowCount !== undefined && input.setup.sheetRowCount < 5001 - count) return;
     const url = new URL(`${base}/values/${encodeURIComponent(`${tab}!A${5001 - count}:${lastColumn}`)}`);
     url.searchParams.set("valueRenderOption", "FORMULA");
-    const data = await request(url.href, "GET", undefined, false, true);
+    const data = await request(url.href, "GET", undefined, false, true, lockSignal);
     const rows = data?.values ?? [];
     if (!Array.isArray(rows)) throw new GoogleLedgerUnavailableError();
     if (rows.some((row) => !Array.isArray(row) || row.some((cell: unknown) => cell !== "" && cell !== null)))
@@ -273,10 +283,17 @@ export async function writeLedgerSheet(
       JSON.stringify(right.map((row) => JSON.stringify(row)).sort())
     );
   }
-  async function sendWrite(write: unknown): Promise<void> {
+  async function sendWrite(write: unknown, lockSignal?: AbortSignal): Promise<void> {
     let result: Record<string, unknown> | null;
     try {
-      result = await request(`${base}:batchUpdate`, "POST", JSON.stringify({ requests: [write] }));
+      result = await request(
+        `${base}:batchUpdate`,
+        "POST",
+        JSON.stringify({ requests: [write] }),
+        false,
+        false,
+        lockSignal,
+      );
     } catch (error) {
       if (error instanceof LedgerDefiniteError) throw error;
       throw new LedgerUncertainError();
@@ -309,11 +326,8 @@ export async function writeLedgerSheet(
       try {
         const ids = new Set(saved.rows.flatMap((row) => (row.orderId ? [row.orderId] : [])));
         for (const row of current) {
-          const id = row[13];
-          if (typeof id === "string" && /^[0-9a-f]{32}$/i.test(id))
-            ids.add(
-              `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`.toLowerCase(),
-            );
+          const id = ledgerSnapshotOrderId(row);
+          if (id !== null) ids.add(id);
         }
         const ignored = input.purgedOrders ? await input.purgedOrders([...ids]) : new Set<string>();
         comparison = await compareLedgerCheckpoint(input.hashKey, context, saved, current, alreadySent, ignored);
@@ -388,11 +402,8 @@ export async function writeLedgerSheet(
     const missing: Cell[][] = [];
     const affected = new Set<string>();
     const markAffected = (row: Cell[]) => {
-      const id = row[13];
-      if (typeof id === "string" && /^[0-9a-f]{32}$/i.test(id))
-        affected.add(
-          `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`.toLowerCase(),
-        );
+      const id = ledgerSnapshotOrderId(row);
+      if (id !== null) affected.add(id);
     };
     let changed = false;
     for (const [id, oldRows] of prior) {
@@ -434,27 +445,44 @@ export async function writeLedgerSheet(
           throw new LedgerUncertainError();
         }
       }
-      if (missing.length) {
+      if (missing.length && options.recoveryGuard) {
+        const candidates = missing.flatMap((row) => {
+          const id = ledgerSnapshotOrderId(row);
+          return id === null ? [] : [{ id, row }];
+        });
         try {
-          await ensureAppendFits(missing.length);
-          await sendWrite({
-            appendCells: {
-              sheetId: input.setup.sheetId,
-              rows: missing.map((row) => ({
-                values: [...Array.from({ length: input.setup.start }, () => ({})), ...cells(row)],
-              })),
-              fields: "userEnteredValue",
-            },
-          });
-          const restored = indexed((await snapshot()).filter((row) => row[13] !== orderId));
-          if (
-            missing.some(
-              (row) => !restored.get(key(row) ?? "")?.some((value) => JSON.stringify(value) === JSON.stringify(row)),
+          let sent: Cell[][] = [];
+          const ids = [...new Set(candidates.map(({ id }) => id))];
+          if (ids.length) {
+            await options.recoveryGuard(ids, async (allowed, signal) => {
+              sent = candidates.flatMap(({ id, row }) => (allowed.has(id) ? [row] : []));
+              if (!sent.length) return;
+              await ensureAppendFits(sent.length, signal);
+              await sendWrite(
+                {
+                  appendCells: {
+                    sheetId: input.setup.sheetId,
+                    rows: sent.map((row) => ({
+                      values: [...Array.from({ length: input.setup.start }, () => ({})), ...cells(row)],
+                    })),
+                    fields: "userEnteredValue",
+                  },
+                },
+                signal,
+              );
+            });
+          }
+          if (sent.length) {
+            const restored = indexed((await snapshot()).filter((row) => row[13] !== orderId));
+            if (
+              sent.some(
+                (row) => !restored.get(key(row) ?? "")?.some((value) => JSON.stringify(value) === JSON.stringify(row)),
+              )
             )
-          )
-            throw new Error("restore mismatch");
-          for (const [id, previous] of observed)
-            if (!sameRows(restored.get(id), previous)) throw new Error("restore changed");
+              throw new Error("restore mismatch");
+            for (const [id, previous] of observed)
+              if (!sameRows(restored.get(id), previous)) throw new Error("restore changed");
+          }
         } catch {
           /* 복원 실패도 할 일로 알린다. */
         }

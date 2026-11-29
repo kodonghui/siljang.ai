@@ -1,10 +1,12 @@
 import { expect, it } from "vitest";
+import type { Queryable } from "../src/db";
 import { guardedLedgerFetch } from "../src/ledger-guarded-fetch";
 import { purgeOrder } from "../src/purge-order";
 import { createShopScope, shopDb } from "../src/shop-scope";
-import { TEST_DATABASE_URL } from "./support/db";
+import { TEST_DATABASE_URL, testDb } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
 import { createLedgerShop as createShop } from "./support/ledger-shop";
+import { createTestRole, roleConnection } from "./support/purge-role";
 
 async function fixture(db: Awaited<ReturnType<typeof isolatedTestDb>>) {
   const shop = await createShop(db.db, "재리뷰 다섯"),
@@ -240,3 +242,204 @@ it.skipIf(!TEST_DATABASE_URL)("주문별 확인만 할 일을 닫고 해당 시�
     await db.close();
   }
 });
+
+it.skipIf(!TEST_DATABASE_URL).each(["conflict", "duplicate"])(
+  "재연결 후 주문별 %s 확인이 연결 해제로 밀린 같은 주문의 이벤트도 예약한다",
+  async (kind) => {
+    const db = await isolatedTestDb();
+    try {
+      const a = await fixture(db);
+      const lease = new Date(Date.now() + 120000);
+      const queued = crypto.randomUUID();
+      await db.db.query(
+        "INSERT INTO ledger_writes(id,shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at,last_error_kind) VALUES($1,$2,$3,$4,'changed',now(),now()+interval '1 minute','unavailable')",
+        [queued, a.shopId, a.row, `queued:${queued}`],
+      );
+      await db.db.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
+        a.shopId,
+        a.write,
+        lease,
+      ]);
+      await db.db.query("SELECT siljang_ledger_private.finish_ledger_write($1,$2,$3,$4,now(),NULL)", [
+        a.shopId,
+        a.write,
+        lease,
+        kind,
+      ]);
+      await db.db.query("SELECT * FROM unlink_owner_ledger($1,$2,now())", [a.shopId, a.ownerId]);
+      const next = crypto.randomUUID();
+      await db.db.query("SELECT * FROM siljang_ledger_private.create_owner_ledger($1,$2,$3,$4,'장부','{}',$5,now())", [
+        a.shopId,
+        a.ownerId,
+        next,
+        "synthetic_sheet_1234567890",
+        `${a.link}.u`,
+      ]);
+      const {
+        rows: [task],
+      } = await db.db.query<{ id: string }>(
+        "SELECT id FROM owner_tasks WHERE shop_id=$1 AND event_key=$2 AND closed_at IS NULL",
+        [a.shopId, `task:ledger_${kind}:${a.orderId}`],
+      );
+      expect(task).toBeDefined();
+      expect(
+        (await db.db.query("SELECT id FROM ledger_writes WHERE shop_id=$1 AND status='unlinked'", [a.shopId])).rowCount,
+      ).toBe(2);
+      const result = await db.db.query<{ ok: boolean }>(
+        "SELECT siljang_ledger_private.confirm_ledger_order($1,$2,$3,$4,$5,$6,$7,$8) AS ok",
+        [a.shopId, a.ownerId, task?.id, next, "A".repeat(43), "c".repeat(32), "B".repeat(43), "C".repeat(43)],
+      );
+      expect(result.rows[0]?.ok).toBe(true);
+      const first = await db.db.query<{ expected_hash: string; confirmed_target_key: string }>(
+        "SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)",
+        [a.shopId, a.write, lease],
+      );
+      expect(first.rows[0]).toMatchObject({ expected_hash: "B".repeat(43), confirmed_target_key: "A".repeat(43) });
+      await db.db.query("SELECT siljang_ledger_private.finish_ledger_write($1,$2,$3,'written',now(),NULL)", [
+        a.shopId,
+        a.write,
+        lease,
+      ]);
+      expect(
+        (
+          await db.db.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
+            a.shopId,
+            queued,
+            lease,
+          ])
+        ).rowCount,
+      ).toBe(1);
+    } finally {
+      await db.close();
+    }
+  },
+);
+
+it.skipIf(!TEST_DATABASE_URL)(
+  "영향 주문의 삭제와 충돌 기록이 같은 쓰기 행을 두고 교착하지 않는다",
+  async () => {
+    const db = await isolatedTestDb();
+    const deleting = db.connect();
+    const finishing = db.connect();
+    try {
+      const a = await fixture(db);
+      const affectedId = crypto.randomUUID();
+      const draft = crypto.randomUUID();
+      await db.db.transaction(async (tx) => {
+        await tx.query(
+          "INSERT INTO order_drafts SELECT (jsonb_populate_record(NULL::order_drafts,to_jsonb(d)||jsonb_build_object('id',$2::uuid))).* FROM order_drafts d WHERE id=$1",
+          [a.draftId, draft],
+        );
+        await tx.query(
+          "INSERT INTO orders SELECT (jsonb_populate_record(NULL::orders,to_jsonb(o)||jsonb_build_object('id',$2::uuid,'order_no','OTHER12','draft_id',$3::uuid))).* FROM orders o WHERE id=$1",
+          [a.orderId, affectedId, draft],
+        );
+        await tx.query(
+          "INSERT INTO order_details SELECT (jsonb_populate_record(NULL::order_details,to_jsonb(d)||jsonb_build_object('id',$3::uuid,'order_id',$2::uuid))).* FROM order_details d WHERE order_id=$1 AND version=1",
+          [a.orderId, affectedId, crypto.randomUUID()],
+        );
+      });
+      await db.db.query(
+        "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=now()-interval '31 days',finished_at=now()-interval '31 days' WHERE id=$1",
+        [affectedId],
+      );
+      const lease = new Date(Date.now() + 120000);
+      await db.db.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
+        a.shopId,
+        a.write,
+        lease,
+      ]);
+      await db.db.query("UPDATE ledger_writes SET checkpoint_hashes='{}' WHERE id=$1", [a.write]);
+      const scope = createShopScope(a.shopId, { kind: "job", job: "purge" });
+      let finish: Promise<unknown> | undefined;
+      try {
+        await deleting.transaction(async (tx) => {
+          const deletingPid = (await tx.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]?.pid;
+          await tx.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [affectedId]);
+          let finishPid: number | undefined;
+          finish = finishing.transaction(async (finishTx) => {
+            finishPid = (await finishTx.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]?.pid;
+            const result = await finishTx.query<{ ok: boolean }>(
+              "SELECT siljang_ledger_private.finish_ledger_write($1,$2,$3,'conflict',now(),$4::jsonb) AS ok",
+              [a.shopId, a.write, lease, JSON.stringify({ affectedOrderIds: [affectedId] })],
+            );
+            expect(result.rows[0]?.ok).toBe(true);
+          });
+          void finish.catch(() => {});
+          await expect
+            .poll(
+              async () => {
+                if (!finishPid) return [];
+                return (
+                  await db.db.query<{ blockers: number[] }>("SELECT pg_blocking_pids($1) AS blockers", [finishPid])
+                ).rows[0]?.blockers;
+              },
+              { timeout: 2000, interval: 10 },
+            )
+            .toContain(deletingPid);
+          expect(await purgeOrder(shopDb(scope, tx), affectedId, new Date())).toBe(1);
+        });
+        await finish;
+        expect((await db.db.query("SELECT id FROM owner_tasks WHERE order_id=$1", [affectedId])).rowCount).toBe(0);
+      } finally {
+        await Promise.allSettled([finish]);
+      }
+    } finally {
+      await deleting.close();
+      await finishing.close();
+      await db.close();
+    }
+  },
+  15000,
+);
+
+it.skipIf(!TEST_DATABASE_URL)(
+  "복구 중인 주문의 삭제는 잠금이 풀린 뒤 실행되고 이후 복구에서 제외된다",
+  async () => {
+    const db = await isolatedTestDb();
+    const sending = db.connect();
+    const deleting = db.connect();
+    const role = `ledger_recover_${crypto.randomUUID().replaceAll("-", "")}`;
+    try {
+      const a = await fixture(db);
+      const other = await createShop(db.db, "다른 가게");
+      await createTestRole(db.db, role, "app");
+      const lease = new Date(Date.now() + 120000);
+      await db.db.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
+        a.shopId,
+        a.write,
+        lease,
+      ]);
+      await db.db.query(
+        "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=now()-interval '31 days',finished_at=now()-interval '31 days' WHERE id=$1",
+        [a.orderId],
+      );
+      const scope = createShopScope(a.shopId, { kind: "job", job: "purge" });
+      const purge = () => deleting.transaction((tx) => purgeOrder(shopDb(scope, tx), a.orderId, new Date()));
+      const locked = roleConnection(sending, role);
+      const getRecoverable = (tx: Queryable, link = a.link) =>
+        tx.query<{ id: string }>(
+          "SELECT siljang_ledger_private.lock_ledger_recovery_orders($1,$2,$3,$4,$5::uuid[]) AS id",
+          [a.shopId, link, a.write, lease, [a.orderId, other.orderId, crypto.randomUUID()]],
+        );
+      expect((await getRecoverable(locked, crypto.randomUUID())).rowCount).toBe(0);
+      await locked.transaction(async (tx) => {
+        expect((await getRecoverable(tx)).rows).toEqual([{ id: a.orderId }]);
+        expect(await purge()).toBe(0);
+      });
+      expect(await purge()).toBe(1);
+      expect((await getRecoverable(locked)).rowCount).toBe(0);
+    } finally {
+      await sending.close();
+      await deleting.close();
+      await db.close();
+      const admin = testDb();
+      try {
+        await admin.query(`DROP ROLE IF EXISTS "${role}"`);
+      } finally {
+        await admin.close();
+      }
+    }
+  },
+  15000,
+);
