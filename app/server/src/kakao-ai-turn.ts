@@ -311,7 +311,7 @@ export async function runKakaoAiTurn(
   const callId = aiCallId;
   const deadline = new Error("consultation turn deadline");
   return db
-    .transaction(async (tx) => {
+    .transaction<KakaoAiTurnResult>(async (tx) => {
       await tx.found("SELECT id FROM customers WHERE shop_id = $1 AND id = $2 FOR UPDATE", [claim.customer_id]);
       const c = await tx.found<{ status: string; turn_trace_id: string | null }>(
         "SELECT status, turn_trace_id FROM consultations WHERE shop_id = $1 AND id = $2 AND customer_id = $3 FOR UPDATE",
@@ -405,7 +405,7 @@ export async function runKakaoAiTurn(
           outcome: ("outcome" in decision ? decision.outcome : undefined) ?? "answered",
           ...(card === undefined ? {} : { card }),
           ...(unavailable?.contents === undefined ? {} : { contents: unavailable.contents }),
-          ...(deferredCard ? { deferredCard: true } : {}),
+          ...(deferredCard ? { deferredCard: true as const } : {}),
         },
       } as const;
     })
