@@ -1177,7 +1177,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       (await isolated.db.query("SELECT consultation_id FROM messages WHERE id=$1", [job.messageId])).rows[0],
     );
     await isolated.db.query(
-      "INSERT INTO order_drafts (shop_id,consultation_id,design_notes) VALUES ($1,$2,'연락처 010-0000-5678')",
+      "INSERT INTO order_drafts (shop_id,consultation_id,lettering) VALUES ($1,$2,'연락처 010-0000-5678')",
       [shop.shopId, row.consultation_id],
     );
     const fields = fieldCrypto(required(readSettings(env).fieldKeys));
