@@ -3800,7 +3800,7 @@ DB 필수 전체 서버 시험 3,863개와 웹 시험 1,878개가 통과했습�
 
 `main`의 `app` 워크플로는 서울 Supabase `siljang-dev`의 원장과 저장소 이행 파일을 대조합니다. 적용하지 않은 파일을 순서대로 실행하고, 서버 역할 권한을 다시 적용한 뒤 전체 파일 수와 SHA-256을 한 트랜잭션 안에서 검증합니다. 커밋에 성공해야 Worker를 배포합니다. PR에서는 합성 PostgreSQL 16·17로 실행될 파일과 해시 검증 결과를 확인합니다.
 
-GitHub의 **Settings → Environments → staging**에서 실장님이 `STAGING_DB_ADMIN_URL`을 환경 비밀 값으로 등록합니다. `siljang-dev`의 서울 Session pooler(IPv4, 5432)와 `postgres` 역할을 사용합니다. 같은 환경 변수에 `STAGING_DB_PROJECT_REF`는 `siljang-dev`의 프로젝트 참조를, `STAGING_DB_SSL_ROOT_CERT`는 Supabase **Database Settings → SSL Configuration**에서 내려받은 공개 CA 인증서(PEM)를 등록합니다. 프로젝트 참조는 연결 대상 확인에, CA는 TLS 서버 인증에 사용합니다. [Supabase의 psql 연결 안내](https://supabase.com/docs/guides/database/psql)
+GitHub의 **Settings → Environments → staging**에서 실장님이 `STAGING_DB_ADMIN_URL`을 환경 비밀 값으로 등록합니다. `siljang-dev`의 서울 Session pooler(IPv4, 5432)와 `postgres` 역할을 사용합니다. 같은 환경 변수에 `STAGING_DB_PROJECT_REF`는 `siljang-dev`의 프로젝트 참조를, `STAGING_DB_SSL_ROOT_CERT`는 Supabase **Database Settings → SSL Configuration**에서 내려받은 공개 CA 인증서(PEM)를 등록합니다. 환경 변수의 프로젝트 참조와 URL의 사용자 접미사를 코드에 고정한 프로젝트 참조와 대조하고, CA로 TLS 서버를 인증합니다. 연결한 뒤 이행 원장과 `siljang.environment` 표지를 확인합니다. 표지가 다른 환경을 가리키면 배포를 중단하고, 표지가 없으면 경고와 함께 고정 프로젝트 참조·원장 검사를 사용합니다. [Supabase의 psql 연결 안내](https://supabase.com/docs/guides/database/psql)
 
 실패하면 Actions의 이행 단계에 표시된 오류 코드를 봅니다. 설정·연결 오류는 스테이징 설정을 바로잡은 뒤 `main`의 `app` 워크플로를 다시 실행합니다. 해시 불일치나 원장 누락은 배포를 멈춘 상태에서 기존 커밋과 적용 기록을 대조합니다. 이미 적용된 파일을 고치거나 원장 해시를 덮어쓰지 않습니다. SQL·권한·검증 오류가 나면 트랜잭션이 롤백됩니다. 이행이 커밋된 뒤 Worker 배포에 실패했다면 원인을 고쳐 재실행합니다. 재실행은 커밋된 이행을 건너뛰고 권한과 해시를 다시 확인합니다. 기존 `recover_dashboard_conflict` 입력은 대시보드 충돌을 실제로 확인했을 때 사용합니다.
 

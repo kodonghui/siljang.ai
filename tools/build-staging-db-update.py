@@ -66,6 +66,11 @@ def build(root, source, role, cleanup, *, psql_transaction=False):
         f"IF has_table_privilege({literal(role)}, 'public.access_logs', 'SELECT,UPDATE,TRUNCATE') OR has_any_column_privilege({literal(role)}, 'public.access_logs', 'UPDATE') THEN RAISE EXCEPTION 'access_log_privilege_drift'; END IF;",
         f"IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.access_logs'::regclass AND attnum > 0 AND NOT attisdropped AND attname <> 'accessed_at' AND has_column_privilege({literal(role)}, 'public.access_logs', attname, 'SELECT')) THEN RAISE EXCEPTION 'access_log_column_drift'; END IF;",
     ]
+    if psql_transaction:
+        sql.append(
+            "IF coalesce(nullif(pg_catalog.current_setting('siljang.environment', true), ''), 'staging') <> 'staging' "
+            "THEN RAISE EXCEPTION 'migration_environment_mismatch'; END IF;"
+        )
     # 기존 파일 검증을 모두 마친 뒤에만 DDL을 시작한다.
     for i, (name, digest, _) in enumerate(records, 1):
         sql.append(f"IF EXISTS (SELECT 1 FROM siljang_deploy.migrations WHERE filename = {literal(name)} AND sha256 IS DISTINCT FROM {literal(digest)}) THEN RAISE EXCEPTION 'migration_hash_mismatch'; END IF;")
@@ -74,6 +79,7 @@ def build(root, source, role, cleanup, *, psql_transaction=False):
     if psql_transaction:
         sql.extend([
             f"END;\n{delimiter};",
+            "SELECT 'environment|staging' WHERE pg_catalog.current_setting('siljang.environment', true) = 'staging';",
             f"SELECT 'pending|' || name FROM unnest({names}) AS pending(name)",
             "WHERE NOT EXISTS (SELECT 1 FROM siljang_deploy.migrations WHERE filename = name) ORDER BY name;",
             f"DO {delimiter}\nBEGIN",

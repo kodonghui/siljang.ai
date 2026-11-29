@@ -10,7 +10,9 @@ import tempfile
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+STAGING_PROJECT_REF = "pxkqjwoeyttclcvccxcf"
 CHECK_ERRORS = {
+    "migration_environment_mismatch",
     "migration_executor_must_be_postgres",
     "migration_ledger_missing",
     "migration_ledger_unknown_file",
@@ -26,15 +28,15 @@ CHECK_ERRORS = {
 
 
 def staging_connection(url, project_ref):
-    if not re.fullmatch(r"[a-z0-9]{20}", project_ref):
-        raise ValueError("staging 환경의 STAGING_DB_PROJECT_REF에 siljang-dev 프로젝트 참조가 필요합니다.")
+    if project_ref != STAGING_PROJECT_REF:
+        raise ValueError("staging 환경의 STAGING_DB_PROJECT_REF가 등록된 siljang-dev 프로젝트 참조와 일치해야 합니다.")
     try:
         uri = urlsplit(url)
         password = unquote(uri.password or "", errors="strict")
         if (
             not re.search(r"[\x00-\x20\x7f]", url)
             and uri.scheme in {"postgres", "postgresql"}
-            and uri.username == f"postgres.{project_ref}"
+            and uri.username == f"postgres.{STAGING_PROJECT_REF}"
             and password and "\x00" not in password
             and re.fullmatch(r"aws-[0-9]+-ap-northeast-2\.pooler\.supabase\.com", uri.hostname or "")
             and uri.port == 5432
@@ -74,14 +76,17 @@ def apply(root, source, role, pg):
 
     pending = []
     count = None
+    staging_marker_present = False
     for line in result.stdout.splitlines():
         if match := re.fullmatch(r"pending\|([0-9]{4}_[a-z0-9_-]+\.sql)", line):
             pending.append(match[1])
         if match := re.fullmatch(r"verified\|([0-9]+)", line):
             count = int(match[1])
+        if line == "environment|staging":
+            staging_marker_present = True
     if count is None:
         raise ValueError("migration_verification_result_missing")
-    return pending, count
+    return pending, count, staging_marker_present
 
 
 def main():
@@ -105,13 +110,15 @@ def main():
             ca = Path(directory) / "root.crt"
             ca.write_text(cert, encoding="utf-8")
             pg["PGSSLROOTCERT"] = str(ca)
-            pending, count = apply(ROOT, os.environ.get("GITHUB_SHA", ""), "siljang_runtime", pg)
+            pending, count, staging_marker_present = apply(ROOT, os.environ.get("GITHUB_SHA", ""), "siljang_runtime", pg)
     except ValueError as error:
         print(f"스테이징 이행 실패: {error}", file=sys.stderr)
         return 1
     except OSError:
         print("스테이징 이행 실패: psql 실행 또는 임시 인증서 준비 오류", file=sys.stderr)
         return 1
+    if not staging_marker_present:
+        print("::warning::데이터베이스에 siljang.environment 표지가 없어 고정된 siljang-dev 프로젝트 참조와 이행 원장으로 확인했습니다.")
     for filename in pending:
         print(f"적용: {filename}")
     print(f"스테이징 이행 {len(pending)}개 적용, 전체 {count}개 SHA-256 확인")

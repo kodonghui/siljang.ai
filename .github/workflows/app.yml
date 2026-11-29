@@ -220,14 +220,16 @@ jobs:
       - name: PostgreSQL 17 클라이언트 설치
         working-directory: .
         run: |
-          key=$(mktemp)
-          trap 'rm -f "$key"' EXIT
+          key_dir=$(mktemp -d)
+          trap 'rm -rf "$key_dir"' EXIT
           curl --fail --silent --show-error --max-time 20 \
-            https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$key"
-          fingerprint=$(gpg --batch --with-colons --show-keys "$key" | awk -F: '$1 == "fpr" {print $10; exit}')
-          test "$fingerprint" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
-          sudo install -m 644 "$key" /usr/share/keyrings/siljang-pgdg.asc
-          printf '%s\n' 'deb [signed-by=/usr/share/keyrings/siljang-pgdg.asc] https://apt.postgresql.org/pub/repos/apt/ noble-pgdg main' |
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$key_dir/download.asc"
+          fingerprint=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+          gpg --batch --homedir "$key_dir" --import "$key_dir/download.asc"
+          gpg --batch --homedir "$key_dir" --export "$fingerprint" > "$key_dir/pgdg.gpg"
+          test -s "$key_dir/pgdg.gpg"
+          sudo install -m 644 "$key_dir/pgdg.gpg" /usr/share/keyrings/siljang-pgdg.gpg
+          printf '%s\n' 'deb [signed-by=/usr/share/keyrings/siljang-pgdg.gpg] https://apt.postgresql.org/pub/repos/apt/ noble-pgdg main' |
             sudo tee /etc/apt/sources.list.d/siljang-pgdg.list >/dev/null
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends postgresql-client-17

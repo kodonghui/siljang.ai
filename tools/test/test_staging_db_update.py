@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / "tools/apply-staging-db-update.py"
-PROJECT = "abcdefghijklmnopqrst"
+PROJECT = "pxkqjwoeyttclcvccxcf"
 PASSWORD = "fixture%40password"
 URL = f"postgresql://postgres.{PROJECT}:{PASSWORD}@aws-0-ap-northeast-2.pooler.supabase.com:5432/postgres"
 
@@ -36,7 +36,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("continue-on-error:", deploy)
         self.assertIn("test_staging_db_update.py --integration", (ROOT / ".github/workflows/db.yml").read_text())
 
-    def run_cli(self, url="", event="push", ref="refs/heads/main", *, missing=None):
+    def run_cli(self, url="", event="push", ref="refs/heads/main", *, missing=None, project_ref=PROJECT):
         with tempfile.TemporaryDirectory() as folder:
             mock = Path(folder) / "psql"
             mock.write_text(
@@ -53,7 +53,7 @@ class WorkflowTests(unittest.TestCase):
                 **os.environ, "PATH": f"{folder}:{os.environ['PATH']}",
                 "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
                 "GITHUB_SHA": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-                "STAGING_DB_ADMIN_URL": url, "STAGING_DB_PROJECT_REF": PROJECT,
+                "STAGING_DB_ADMIN_URL": url, "STAGING_DB_PROJECT_REF": project_ref,
                 "STAGING_DB_SSL_ROOT_CERT": "public fixture",
             }
             if missing:
@@ -75,6 +75,23 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn(setting, result.stderr)
                 self.assertFalse(called)
                 self.assertNotIn(URL, result.stdout + result.stderr)
+
+    def test_matching_non_staging_reference_and_url_are_rejected(self):
+        other_project = "zyxwvutsrqponmlkjihg"
+        other_url = URL.replace(PROJECT, other_project)
+        result, called = self.run_cli(other_url, project_ref=other_project)
+        self.assertFalse(called)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("STAGING_DB_PROJECT_REF", result.stderr)
+        self.assertNotIn(other_url, result.stdout + result.stderr)
+
+    def test_apt_keyring_uses_only_the_exported_pin(self):
+        workflow = (ROOT / ".github/workflows/app.yml").read_text()
+        install = workflow.split("- name: PostgreSQL 17 클라이언트 설치", 1)[1].split("- name:", 1)[0]
+        self.assertIn("fingerprint=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8", install)
+        self.assertIn('--export "$fingerprint" > "$key_dir/pgdg.gpg"', install)
+        self.assertIn('sudo install -m 644 "$key_dir/pgdg.gpg" /usr/share/keyrings/siljang-pgdg.gpg', install)
+        self.assertIn("signed-by=/usr/share/keyrings/siljang-pgdg.gpg", install)
 
     def test_invalid_target_and_event_fail_before_connecting(self):
         targets = [
@@ -169,6 +186,13 @@ class PostgresTests(unittest.TestCase):
             privilege = "SELECT has_table_privilege('siljang_staging_fixture', 'owner_sessions', 'UPDATE')"
             self.assertEqual(read(privilege), "f")
 
+            self.run_psql("-c", f"ALTER DATABASE {database} SET siljang.environment = 'production'")
+            with self.assertRaisesRegex(ValueError, "migration_environment_mismatch"):
+                runner.apply(copy, source, "siljang_staging_fixture", pg)
+            self.assertEqual(read(ledger), original_rows)
+            self.assertEqual(read(privilege), "f")
+            self.run_psql("-c", f"ALTER DATABASE {database} RESET siljang.environment")
+
             read("UPDATE siljang_deploy.migrations SET sha256 = repeat('0', 64) WHERE filename LIKE '0001_%'")
             with self.assertRaisesRegex(ValueError, "migration_hash_mismatch"):
                 runner.apply(copy, source, "siljang_staging_fixture", pg)
@@ -189,7 +213,8 @@ class PostgresTests(unittest.TestCase):
             self.assertEqual(read(privilege), "f")
 
             grants.write_text(original_grants)
-            pending, count = runner.apply(copy, source, "siljang_staging_fixture", pg)
+            pending, count, staging_marker_present = runner.apply(copy, source, "siljang_staging_fixture", pg)
+            self.assertFalse(staging_marker_present)
             self.assertEqual(pending, [file.name for file in files[51:]])
             self.assertEqual(count, len(files))
             self.assertTrue(read(ledger).startswith(original_rows + "\n"))
@@ -197,7 +222,8 @@ class PostgresTests(unittest.TestCase):
             self.assertEqual(read("SELECT filename || '|' || sha256 FROM siljang_deploy.migrations ORDER BY filename").splitlines(),
                              [f"{file.name}|{hashlib.sha256(file.read_bytes()).hexdigest()}" for file in files])
             applied_rows = read(ledger)
-            self.assertEqual(runner.apply(copy, source, "siljang_staging_fixture", pg), ([], len(files)))
+            self.run_psql("-c", f"ALTER DATABASE {database} SET siljang.environment = 'staging'")
+            self.assertEqual(runner.apply(copy, source, "siljang_staging_fixture", pg), ([], len(files), True))
             self.assertEqual(read(ledger), applied_rows)
             print(f"합성 스테이징 예정·적용 {len(pending)}개 ({', '.join(pending)}) / 해시 검증 {count}개 / 재실행 0개")
 
