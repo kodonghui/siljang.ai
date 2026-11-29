@@ -16,6 +16,12 @@ GRANT acl_inherited_grantee TO authenticated;
 \ir ../staging-login-callback-grants.sql
 \ir ../staging-purge-grants.sql
 
+-- staging-operator-demo-grants.sql의 권한을 같은 롤백 트랜잭션에서 재현한다.
+GRANT EXECUTE ON FUNCTION public.operator_demo_lock(uuid),
+  public.operator_demo_fixtures(uuid,text,timestamptz,boolean) TO siljang_runtime;
+GRANT SELECT, INSERT ON public.operator_demo_deposits TO siljang_runtime;
+GRANT SELECT (finished_at) ON public.orders TO siljang_runtime;
+
 -- Supabase의 public 기본 권한과 0049보다 먼저 만들어진 일반 함수의 PUBLIC 실행 권한을 재현한다.
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
   GRANT ALL ON TABLES TO anon, authenticated, service_role;

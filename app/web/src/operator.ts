@@ -9,6 +9,7 @@ export const OPERATOR_SESSION_API = "/operator/session";
 export const OPERATOR_ME_API = "/operator/me";
 
 const OPERATOR_SCREENS = [
+  { path: "/operator/demo", screen: "operator-demo", title: "데이터 만들기", top: false },
   { path: OPERATOR_HOME, screen: "SCR-047", title: "영업 신고 확인 목록", top: true },
   { path: "/operator/alerts", screen: "SCR-049", title: "운영자 알림", top: true },
   { path: "/operator/shops/:shopId", screen: "SCR-048", title: "영업 신고 확인", top: false },

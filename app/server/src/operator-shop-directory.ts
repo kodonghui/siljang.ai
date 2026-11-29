@@ -1,5 +1,6 @@
 /** 인증된 운영자의 등록 목록·중복 표시만 읽는다. 날 연결/임의 SQL은 처리기에 주지 않는다(TASK-034). */
 import type { Queryable } from "./db";
+import { DEMO_SHOP_ID } from "./demo-config";
 import type { IdentityChangeListInput } from "./identity-change-input";
 import type { IdentityReviewRow } from "./identity-change-view";
 import type { ReviewListInput } from "./license-review-input";
@@ -44,9 +45,9 @@ export function operatorShopDirectory(db: Queryable, scope: OperatorScope | Shop
           EXISTS(SELECT 1 FROM shops d WHERE d.business_reg_no=s.business_reg_no AND d.id<>s.id) AS duplicate,
           concat(s.id,':',s.xmin::text,':',coalesce((SELECT concat(p.id,':',p.xmin::text) FROM payment_accounts p WHERE p.shop_id=s.id AND p.retired_at IS NULL),'-'),':',coalesce((SELECT concat(i.id,':',i.xmin::text) FROM shop_identity_changes i WHERE i.shop_id=s.id AND i.status='pending'),'-')) AS revision_state,
           concat(s.license_reviewed_by,':',extract(epoch FROM s.license_reviewed_at)) AS review_marker
-         FROM shops s WHERE s.license_status=$1 AND ($2::timestamptz IS NULL OR (s.created_at,s.id)>($2::timestamptz,$3::uuid))
+         FROM shops s WHERE s.license_status=$1 AND s.id<>$5 AND ($2::timestamptz IS NULL OR (s.created_at,s.id)>($2::timestamptz,$3::uuid))
          ORDER BY s.created_at,s.id LIMIT $4`,
-          [input.status, input.after?.at ?? null, input.after?.id ?? null, input.limit + 1],
+          [input.status, input.after?.at ?? null, input.after?.id ?? null, input.limit + 1, DEMO_SHOP_ID],
         )
       ).rows;
     },

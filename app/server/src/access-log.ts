@@ -17,6 +17,7 @@
  * - 고치기·지우기·비우기는 데이터베이스 트리거(access_logs_guard)가 막고, 2년 지난 행 지우기는 지우기 작업(SPEC-065, TASK-158).
  */
 import type { Logger } from "./app";
+import { DEMO_API, DEMO_API_ID } from "./demo-config";
 import { errorFields } from "./error-name";
 import type { Actor } from "./request-key";
 import { isUuid, type ShopDb } from "./shop-scope";
@@ -189,7 +190,12 @@ export function accessRow(ctx: AccessContext, entry: AccessEntry): AccessRow {
   if ((actor.kind !== "owner" && actor.kind !== "operator") || !isUuid(actor.id)) {
     throw new AccessLogError("actor_invalid");
   }
-  if (!/^API-[0-9]{3}$/.test(ctx.api) || !ACCESS_LOG_APIS.has(ctx.api)) throw new AccessLogError("api_invalid");
+  const demo =
+    ctx.api === DEMO_API_ID &&
+    actor.kind === "operator" &&
+    /^\/(seed|clear|message|deposit|job)$/.test(ctx.path.slice(DEMO_API.length)) &&
+    ctx.path.startsWith(DEMO_API);
+  if (!ACCESS_LOG_APIS.has(ctx.api) && !demo) throw new AccessLogError("api_invalid");
   const path = ctx.path;
   if (path.length < 1 || charLength(path) > 300 || !path.startsWith("/") || /[?#]/.test(path)) {
     throw new AccessLogError("path_invalid");

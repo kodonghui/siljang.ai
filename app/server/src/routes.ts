@@ -31,7 +31,7 @@ import { type OperatorShopDirectory, operatorShopDirectory } from "./operator-sh
 import { isOwnerScope, type OwnerScope } from "./owner-scope";
 import { type OwnerShopDb, ownerShopDb } from "./owner-shop-db";
 import { ApiError } from "./problem";
-import { type CommandResult, runCommand, type StoredResult } from "./request-key";
+import { type Actor, type CommandResult, runCommand, type StoredResult } from "./request-key";
 import type { Services } from "./services";
 import {
   actorOf,
@@ -193,6 +193,13 @@ export interface OperatorRouteDecl {
   readonly handler: (r: OperatorRequest) => Promise<Response>;
 }
 
+interface OperatorDemoRouteDecl {
+  readonly kind: "operator-demo";
+  readonly method: "GET" | "POST";
+  readonly path: string;
+  readonly handler: (c: Context<HonoEnv>, operator: OperatorScope) => Promise<Response>;
+}
+
 export interface OpenRouteDecl {
   readonly kind: "open";
   readonly method: Method;
@@ -202,7 +209,13 @@ export interface OpenRouteDecl {
   readonly handler: (c: Context<HonoEnv>) => Response | Promise<Response>;
 }
 
-export type RouteDecl = ShopRouteDecl | AccessRouteDecl | OwnerRouteDecl | OperatorRouteDecl | OpenRouteDecl;
+export type RouteDecl =
+  | ShopRouteDecl
+  | AccessRouteDecl
+  | OwnerRouteDecl
+  | OperatorRouteDecl
+  | OperatorDemoRouteDecl
+  | OpenRouteDecl;
 
 export function shopRoute(
   method: Method,
@@ -236,6 +249,15 @@ export function ownerRoute(
   handler: (r: OwnerRequest) => Promise<Response>,
 ): OwnerRouteDecl {
   return { kind: "owner", method, path, handler };
+}
+
+/** 내부 시연 경로는 기존 운영자 해석기 사용 후 고정 가게의 명령을 연다. */
+export function operatorDemoRoute(
+  method: OperatorDemoRouteDecl["method"],
+  path: "/operator/demo" | `/operator/demo/${string}`,
+  handler: OperatorDemoRouteDecl["handler"],
+): OperatorDemoRouteDecl {
+  return { kind: "operator-demo", method, path, handler };
 }
 
 export function operatorRoute(
@@ -288,7 +310,7 @@ const CLOSED: ScopeResolvers = {
   public: () => Promise.reject(new ApiError("not_found")),
 };
 
-function shopRequest(c: Context<HonoEnv>, scope: ShopScope): ShopRequest {
+export function shopRequest(c: Context<HonoEnv>, scope: ShopScope): ShopRequest {
   const db = shopRequestDb(scope, c.get("db"));
   const headers = { "cache-control": "no-store" };
   return {
@@ -326,6 +348,14 @@ function shopRequest(c: Context<HonoEnv>, scope: ShopScope): ShopRequest {
       }
     },
   };
+}
+
+export function startRouteAccessLog(c: Context<HonoEnv>, actor: Actor, api: string): AccessRecorder {
+  return AccessRecorder.start(
+    { actor, api, url: c.req.url, headers: c.req.raw.headers },
+    c.get("log"),
+    c.get("traceId"),
+  );
 }
 
 function accessRequest(c: Context<HonoEnv>, scope: ShopScope, api: string, recorder: AccessRecorder): AccessRequest {
@@ -448,13 +478,15 @@ export function mountRoutes(
       });
       continue;
     }
-    if (route.kind === "operator") {
+    if (route.kind === "operator" || route.kind === "operator-demo") {
       app.on(route.method, route.path, async (c) => {
         const operator = await operatorResolver(c);
         if (!isOperatorScope(operator)) {
           throw new ForgedScopeError("operator scope did not come from createOperatorScope");
         }
-        return route.handler(operatorRequest(c, operator));
+        return route.kind === "operator-demo"
+          ? route.handler(c, operator)
+          : route.handler(operatorRequest(c, operator));
       });
       continue;
     }
@@ -467,11 +499,7 @@ export function mountRoutes(
           throw new ForgedScopeError("scope did not come from createShopScope for this route");
         }
         // 접속지 헤더가 없거나 틀리면 아무것도 읽기 전에 닫힌다(500, access-log.ts).
-        const recorder = AccessRecorder.start(
-          { actor: actorOf(scope), api: decl.access, url: c.req.url, headers: c.req.raw.headers },
-          c.get("log"),
-          c.get("traceId"),
-        );
+        const recorder = startRouteAccessLog(c, actorOf(scope), decl.access);
         const res = await decl.handler(accessRequest(c, scope, decl.access, recorder));
         recorder.assertLogged(res.status);
         return res;

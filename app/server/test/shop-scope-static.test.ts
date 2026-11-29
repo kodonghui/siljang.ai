@@ -52,6 +52,7 @@ const SCOPE_MAKERS: Record<string, string> = {
   "owner-shop-db.ts": "인증된 사장님 소유 확인 또는 자기 계정의 새 등록 뒤 가게 범위를 만듦(TASK-032)",
   "shop-scope.ts": "정의",
   "owner-login.ts": "살아 있는 사장님 세션과 그 계정의 가게만으로 범위를 만듦(TASK-020)",
+  "operator-demo.ts": "2단계 인증 운영자의 고정 합성 가게 범위만 생성",
   "kakao-skill-auth.ts": "정규 봇 ID로 찾은 연결의 스킬 키를 확인한 뒤 그 가게 범위만 만듦(06 DEC-08)",
   "kakao-callback-queue.ts": "내부 큐 또는 만료 찾기의 가게·메시지 ID로 한 수신 행을 처리하는 작업 범위만 만듦",
   "job-runner.ts":
@@ -73,7 +74,7 @@ const CROSS_SHOP_SHAPES: readonly RegExp[] = [
 
 const OPERATOR_DIRECTORY_SQL = [
   "SELECT i.*,i.xmin::text AS identity_version,s.name AS shop_name,s.license_status,s.time_zone, s.business_name AS current_business_name,s.representative_name AS current_representative_name,s.business_reg_no AS current_business_reg_no, p.id AS account_id,p.xmin::text AS account_version,p.bank_name,p.holder_name,p.account_last4,o.display_name AS reviewer_name, to_char(i.requested_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS cursor_at FROM shop_identity_changes i JOIN shops s ON s.id=i.shop_id LEFT JOIN payment_accounts p ON p.shop_id=i.shop_id AND p.retired_at IS NULL LEFT JOIN operators o ON o.id=i.reviewed_by WHERE i.status=$1 AND ($2::timestamptz IS NULL OR (i.requested_at,i.id)>($2::timestamptz,$3::uuid)) ORDER BY i.requested_at,i.id LIMIT $4",
-  "SELECT s.id,s.name,s.business_name,s.representative_name,s.business_reg_no,s.food_license_no,s.food_business_type,s.license_status,s.created_at,s.time_zone, to_char(s.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS cursor_at, EXISTS(SELECT 1 FROM shops d WHERE d.business_reg_no=s.business_reg_no AND d.id<>s.id) AS duplicate, concat(s.id,':',s.xmin::text,':',coalesce((SELECT concat(p.id,':',p.xmin::text) FROM payment_accounts p WHERE p.shop_id=s.id AND p.retired_at IS NULL),'-'),':',coalesce((SELECT concat(i.id,':',i.xmin::text) FROM shop_identity_changes i WHERE i.shop_id=s.id AND i.status='pending'),'-')) AS revision_state, concat(s.license_reviewed_by,':',extract(epoch FROM s.license_reviewed_at)) AS review_marker FROM shops s WHERE s.license_status=$1 AND ($2::timestamptz IS NULL OR (s.created_at,s.id)>($2::timestamptz,$3::uuid)) ORDER BY s.created_at,s.id LIMIT $4",
+  "SELECT s.id,s.name,s.business_name,s.representative_name,s.business_reg_no,s.food_license_no,s.food_business_type,s.license_status,s.created_at,s.time_zone, to_char(s.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS cursor_at, EXISTS(SELECT 1 FROM shops d WHERE d.business_reg_no=s.business_reg_no AND d.id<>s.id) AS duplicate, concat(s.id,':',s.xmin::text,':',coalesce((SELECT concat(p.id,':',p.xmin::text) FROM payment_accounts p WHERE p.shop_id=s.id AND p.retired_at IS NULL),'-'),':',coalesce((SELECT concat(i.id,':',i.xmin::text) FROM shop_identity_changes i WHERE i.shop_id=s.id AND i.status='pending'),'-')) AS revision_state, concat(s.license_reviewed_by,':',extract(epoch FROM s.license_reviewed_at)) AS review_marker FROM shops s WHERE s.license_status=$1 AND s.id<>$5 AND ($2::timestamptz IS NULL OR (s.created_at,s.id)>($2::timestamptz,$3::uuid)) ORDER BY s.created_at,s.id LIMIT $4",
   'SELECT d.id AS "shopId",d.name,d.license_status AS "licenseStatus" FROM shops d JOIN shops s ON s.business_reg_no=d.business_reg_no WHERE s.id=$1 AND d.id<>s.id ORDER BY d.created_at,d.id LIMIT 20',
 ];
 
@@ -134,6 +135,12 @@ function allowedCrossShop(file: string, sql: string): boolean {
   }
   // TASK-076/134: 여러 가게에서 고르는 값은 상담/확정 주문의 ID·시각뿐이다. 하위 질의도 같은 후보 가게다.
   if (file === CROSS_SHOP_FILE) {
+    // 오직 후보 행의 가게에서 쓰기 허용 여부만 확인하는 두 SQL을 허용한다.
+    const ledgerFinds = [
+      "SELECT t.shop_id, t.id, t.next_attempt_at AS due_at FROM ledger_writes t WHERE t.status IN ('pending', 'retrying', 'alerted') AND EXISTS (SELECT 1 FROM shops s WHERE s.id=t.shop_id AND s.ledger_write_enabled) AND t.next_attempt_at <= $1 ORDER BY t.next_attempt_at, t.id LIMIT $2",
+      "SELECT t.shop_id, t.id, t.audit_due_at AS due_at FROM ledger_writes t WHERE t.status = 'written' AND t.audit_due_at IS NOT NULL AND EXISTS (SELECT 1 FROM shops s WHERE s.id=t.shop_id AND s.ledger_write_enabled) AND t.audit_due_at <= $1 ORDER BY t.audit_due_at, t.id LIMIT $2",
+    ];
+    if (ledgerFinds.includes(sql)) return true;
     const found = FIND_SHAPE.exec(sql);
     const consultation = found?.[2] === "consultations";
     const dayBefore = found?.[2] === "orders" && found[1] === "confirmed_at";
@@ -206,7 +213,7 @@ function shopSql(text: string): string[] {
 
 describe("05와 같은 가게 테이블 목록", () => {
   it("shop_id 열을 가진 테이블이 SHOP_TABLES와 같음(05 E1)", () => {
-    expect(tables.length).toBe(62);
+    expect(tables.length).toBe(63);
     const withShopId = tables.filter((t) => /^\s+shop_id\s/m.test(t.body)).map((t) => t.name);
     expect([...SHOP_TABLES].sort()).toEqual(withShopId.sort());
   });
@@ -323,6 +330,20 @@ describe("서버 코드의 SQL(정적 검사)", () => {
         find.replace("WHERE t.status", "WHERE t.id IN (SELECT o.id FROM orders o) AND t.status"),
       ),
     ).toBe(false);
+  });
+
+  it("장부 찾기는 후보 가게의 허용 여부만 읽고 다른 가게·원문·추가 출력은 막음", () => {
+    for (const find of [DUE_SOURCES.ledger_write.find, DUE_SOURCES.ledger_audit.find]) {
+      expect(allowedCrossShop(CROSS_SHOP_FILE, find)).toBe(true);
+      for (const bad of [
+        find.replace("t.shop_id, t.id,", "t.shop_id, t.id, t.event_key,"),
+        find.replace("s.id=t.shop_id", "s.id<>t.shop_id"),
+        find.replace("SELECT 1 FROM shops", "SELECT s.contact_phone FROM shops"),
+        find.replace("AND s.ledger_write_enabled", "OR s.ledger_write_enabled"),
+      ])
+        expect(allowedCrossShop(CROSS_SHOP_FILE, bad)).toBe(false);
+      expect(allowedCrossShop("job-runner.ts", find)).toBe(false);
+    }
   });
 
   it("문의 끊김 찾기는 후보 가게의 메타데이터만 읽고 다른 가게·원문·추가 출력은 막음", () => {

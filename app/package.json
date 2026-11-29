@@ -16,6 +16,8 @@
     "typecheck": "npm run typecheck -w web && npm run typecheck -w server",
     "test": "npm run test -w server && npm run test -w web",
     "build": "npm run build -w web && npm run build -w server",
+    "seed:demo": "node ../tools/operator-demo.mjs seed",
+    "clear:demo": "node ../tools/operator-demo.mjs clear",
     "check:keys": "node ../tools/check-no-keys.mjs --repo"
   },
   "devDependencies": {

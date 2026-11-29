@@ -2,7 +2,7 @@
 
 <!-- build_wbs.py가 research/cake-wbs-2026-11/wbs_rows.py에서 생성. 손으로 고치지 않음 -->
 
-작업 186개 · 크기 합 253.5일 · 반복 10개 · 동희님 17개 · Claude 169개 · SPEC 79개 · 수락 기준 333개 · API 83개 · 화면 50개(상태 367개, 09에서 그린 161개, 그리지 않은 206개) · 테이블 62개 · 앱 규칙 40개 · 공통 규칙 10개 · 열린 질문 1개 · 미룸 16개 · 구현됨 98개 · 끝난 작업 36개.
+작업 186개 · 크기 합 253.5일 · 반복 10개 · 동희님 17개 · Claude 169개 · SPEC 79개 · 수락 기준 333개 · API 84개 · 화면 50개(상태 368개, 09에서 그린 161개, 그리지 않은 207개) · 테이블 63개 · 앱 규칙 40개 · 공통 규칙 10개 · 열린 질문 1개 · 미룸 16개 · 구현됨 98개 · 끝난 작업 36개.
 
 읽는 법과 나눈 방식은 [README](README.md)에 있습니다. '닿는 것'은 만드는 API, 쓰고 읽는 테이블, 만드는 화면입니다. '끝난 조건'에는 상태 표시, 손으로 쓴 조건, 원본에서 생성한 수락 기준·응답 코드·스킬 결과·화면 상태·응답 행·규칙이 들어갑니다. 화면 작업의 앞선 작업에는 그 화면이 부르는 API를 만드는 작업이 자동으로 들어갑니다. '구현됨'에는 제목에 작업 ID가 있는 병합 PR을, '끝남'에는 끝난 날과 끝난 조건을 확인한 증거를 표시합니다. 같은 작업에 여러 표시가 붙을 수 있습니다.
 
@@ -113,7 +113,7 @@
 | TASK-062 | SCR-002 가게 개인정보 처리방침 화면 | SPEC-010, SPEC-011, SPEC-018 | SCR-002 | TASK-029, TASK-044 | Claude | 0.5일 | 구현됨([#217](https://github.com/kodonghui/siljang.ai/pull/217)·[#273](https://github.com/kodonghui/siljang.ai/pull/273))<br/>SCR-002 상태 4개를 360·1280에서 그려 page-check 통과(누르는 곳 44px), 09에서 그린 2개(normal·error)와 그리지 않은 2개(loading·rate-limited)는 08 와이어프레임과 09 토큰으로, 08 응답 행 4개마다 정한 상태로 보임 |
 | TASK-184 | 개인정보 처리방침 재발행(지금 만들면 나올 글이 최신 버전과 다르면 새 버전) | SPEC-010, A39 | TBL-003, TBL-004, TBL-005, TBL-006, TBL-010, TBL-013, TBL-015, TBL-051 | TASK-044, TASK-037 | Claude | 1일 | 구현됨([#184](https://github.com/kodonghui/siljang.ai/pull/184)·[#188](https://github.com/kodonghui/siljang.ai/pull/188)·[#223](https://github.com/kodonghui/siljang.ai/pull/223))<br/>지금 만들면 나올 처리방침 글과 국외 이전 다섯 항목을 최신 버전과 견주는 함수 하나를 두고, 다르면 새 버전을 만듦(값 목록이 아니라 글 비교라 전자우편주소나 고정 문장이 바뀌어도 잡음). 가게 정보 바꾸기(TASK-037, API-010)는 저장할 때 이 함수를 부르고, 모델 회사·서버 회사 설정이나 고정 문장이 바뀐 배포 뒤에는 처리방침 주소(API-039)와 AI 상담 고지가 새 값이 든 버전을 쓰게 함. 방법(쓰기 전에 가게 잠금 안에서 견주기, 배포 단계 일괄 재발행 등)은 고른 것과 이유를 app/README에 적음. 이전 버전과 상담에 남은 고지 버전(05 A39)은 고치지 않음(04 SPEC-010, 개인정보 보호법 제30조②)<br/>SPEC-010 수락 기준 #5~#9: 자동 시험 통과<br/>05 앱 규칙(A39)을 지키는지 보는 서버 시험 |
 | TASK-185 | 스테이징 시연용 합성 데이터 넣기 | DEC-31, A1 | 없음 | TASK-032, TASK-038, TASK-039, TASK-041, TASK-174 | Claude | 2일 | 스테이징에서 합성 표시가 붙은 가게·가격표·운영규정·영업 캘린더·손님·주문을 한 명령으로 넣음. 두 번 실행해도 대상 데이터의 식별자·내용·건수가 같고 시연용 가게 밖의 데이터는 그대로임. 로컬 합성 환경에서 재실행·가게 격리·운영 대상 거부를 자동 시험하고 스테이징에서 같은 명령을 두 번 실행해 결과를 기록함. 시연에 쓰는 연락처는 가상으로 고정하고 실제 발신을 막음 |
-| TASK-186 | 스테이징 운영자 데이터 만들기 화면 | DEC-31, DEC-27, A1 | 없음 | TASK-185, TASK-021, TASK-023, TASK-028, TASK-031 | Claude | 3일 | 비밀번호·2단계 인증을 거친 운영자가 합성 가게를 선택해 손님 카카오 메시지 수신과 들어온 입금을 모의하고, 서버에 미리 등록한 자동 작업을 지금 실행할 수 있음. 실제 카카오·금융 서비스에 연결하지 않으며 시스템 시각을 바꾸지 않음. 조작에 따른 가게별 데이터 변화와 실패 안내를 스테이징에서 확인하고 로그에 개인정보가 없는지 검사함. 다른 가게·권한 없는 요청과 등록하지 않은 작업을 거부하고 운영 빌드에는 화면·메뉴·서버 경로가 없음을 자동 시험함 |
+| TASK-186 | 스테이징 운영자 데이터 만들기 화면 | DEC-31, DEC-27, A1 | 없음 | TASK-185, TASK-021, TASK-023, TASK-028, TASK-031 | Claude | 3일 | 비밀번호·2단계 인증을 거친 운영자가 합성 가게를 선택해 손님 카카오 메시지 수신과 들어온 입금을 모의하고, 서버에 미리 등록한 자동 작업을 지금 실행할 수 있음. 실제 카카오·금융 서비스에 연결하지 않으며 시스템 시각을 바꾸지 않음. 조작에 따른 가게별 데이터 변화와 실패 안내를 스테이징에서 확인하고 로그에 개인정보가 없는지 검사함. 다른 가게·권한 없는 요청과 등록하지 않은 작업을 거부하고 하나의 빌드에서 시연 기능은 기본으로 닫힘. 운영 설정에서 시연 화면·서버 경로는 404를 반환하고 메뉴에 시연 링크가 표시되지 않음을 자동 시험함 |
 
 ## 반복 3. AI 상담과 주문 요청
 
@@ -145,7 +145,7 @@ AI 상담과 주문 요청입니다. 끝나면 손님이 가게 채널에서 AI 
 | TASK-084 | 기본 디자인 주문의 가예약과 결제 안내로 진행 | SPEC-030, A3 | API-071, TBL-003, TBL-023, TBL-027, TBL-031, TBL-034 | TASK-083 | Claude | 2일 | SPEC-030 수락 기준 #1: 자동 시험 통과<br/>API-071 응답(200·401·422·default)마다 통과하는 시험<br/>05 앱 규칙(A3)을 지키는지 보는 서버 시험 |
 | TASK-085 | SCR-003 가게 채널 상담 카카오 응답 | SPEC-013, SPEC-014, SPEC-017, SPEC-018, SPEC-019, SPEC-020, SPEC-022, SPEC-025, SPEC-026, SPEC-027, SPEC-049, SPEC-056, SPEC-057, SPEC-008 | SCR-003 | TASK-028 | Claude | 2일 | 구현됨([#276](https://github.com/kodonghui/siljang.ai/pull/276))<br/>SCR-003 상태 10개마다 스킬 응답이 08 정의와 같음(카카오 응답 형식: 출력 3개 이하, 카드 설명 400자 이하), 09에서 그린 3개(normal·empty·error)와 그리지 않은 7개(loading·permission·stale·handed-over·fixed-answer·rate-limited·link-test)는 08 와이어프레임과 09 토큰으로, 08 응답 행 29개마다 정한 상태로 보임 |
 | TASK-086 | SCR-004 주문 요청 카드 카카오 응답 | SPEC-028, SPEC-029, SPEC-030, SPEC-069, SPEC-072, SPEC-075 | SCR-004 | TASK-028 | Claude | 1일 | 구현됨([#277](https://github.com/kodonghui/siljang.ai/pull/277))<br/>SCR-004 상태 9개마다 스킬 응답이 08 정의와 같음(카카오 응답 형식: 출력 3개 이하, 카드 설명 400자 이하), 09에서 그린 5개(normal·allergy·orderer·expired·error)와 그리지 않은 4개(done·stale·day-full·permission)는 08 와이어프레임과 09 토큰으로, 08 응답 행 29개마다 정한 상태로 보임 |
-| TASK-087 | SCR-016 할 일 목록 화면 | SPEC-067, SPEC-024, SPEC-037 | SCR-016 | TASK-182, TASK-072, TASK-020 | Claude | 1일 | 구현됨([#257](https://github.com/kodonghui/siljang.ai/pull/257)·[#263](https://github.com/kodonghui/siljang.ai/pull/263))<br/>SCR-016 상태 7개를 360·1280에서 그려 page-check 통과(누르는 곳 44px), 09에서 그린 4개(normal·empty·error·not-sent)와 그리지 않은 3개(loading·permission·stale)는 08 와이어프레임과 09 토큰으로, 08 응답 행 13개마다 정한 상태로 보임 |
+| TASK-087 | SCR-016 할 일 목록 화면 | SPEC-067, SPEC-024, SPEC-037 | SCR-016 | TASK-182, TASK-072, TASK-020 | Claude | 1일 | 구현됨([#257](https://github.com/kodonghui/siljang.ai/pull/257)·[#263](https://github.com/kodonghui/siljang.ai/pull/263))<br/>SCR-016 상태 8개를 360·1280에서 그려 page-check 통과(누르는 곳 44px), 09에서 그린 4개(normal·empty·error·not-sent)와 그리지 않은 4개(loading·submitting·permission·stale)는 08 와이어프레임과 09 토큰으로, 08 응답 행 13개마다 정한 상태로 보임(API-084의 행은 TASK-157) |
 | TASK-088 | SCR-017 에스컬레이션 건 화면 | SPEC-022, SPEC-023, SPEC-056, SPEC-079 | SCR-017 | TASK-182, TASK-073, TASK-074 | Claude | 2일 | SCR-017 상태 7개를 360·1280에서 그려 page-check 통과(누르는 곳 44px), 09에서 그린 2개(normal·error)와 그리지 않은 5개(loading·permission·stale·submitting·done)는 08 와이어프레임과 09 토큰으로, 08 응답 행 20개마다 정한 상태로 보임(API-083의 행은 TASK-155) |
 | TASK-089 | SCR-018 상담 대화 화면 | SPEC-021, SPEC-019, SPEC-065, SPEC-068 | SCR-018 | TASK-182, TASK-077 | Claude | 1일 | 구현됨([#278](https://github.com/kodonghui/siljang.ai/pull/278)·[#279](https://github.com/kodonghui/siljang.ai/pull/279))<br/>SCR-018 상태 6개를 360·1280에서 그려 page-check 통과(누르는 곳 44px), 09에서 그린 3개(normal·empty·error)와 그리지 않은 3개(loading·permission·stale)는 08 와이어프레임과 09 토큰으로, 08 응답 행 7개마다 정한 상태로 보임 |
 | TASK-090 | SCR-019 사장님 알림 화면 | SPEC-067, SPEC-003, SPEC-024, SPEC-006 | SCR-019 | TASK-029 | Claude | 0.5일 | 끝남: 2026-11-19, SCR-019 카카오 응답 4상태의 모의 시험 13개 통과. app/README.md<br/>구현됨([#103](https://github.com/kodonghui/siljang.ai/pull/103))<br/>SCR-019 상태 4개마다 스킬 응답이 08 정의와 같음(카카오 응답 형식: 출력 3개 이하, 카드 설명 400자 이하), 09에서 그린 3개(normal·not-sent·error)와 그리지 않은 1개(stale)는 08 와이어프레임과 09 토큰으로 |
@@ -167,7 +167,7 @@ AI 상담과 주문 요청입니다. 끝나면 손님이 가게 채널에서 AI 
 | TASK-099 | 결제 기한 연장 | SPEC-038 | API-047, TBL-023, TBL-031, TBL-034, TBL-050 | TASK-098 | Claude | 1일 | SPEC-038 수락 기준 #1~#4: 자동 시험 통과<br/>API-047 응답(200·401·404·409·422·default)마다 통과하는 시험 |
 | TASK-100 | 결제 없어 취소 | SPEC-039 | API-047, TBL-023, TBL-031, TBL-044, TBL-047, TBL-050 | TASK-098 | Claude | 1일 | SPEC-039 수락 기준 #1: 자동 시험 통과<br/>API-047 응답(200·401·404·409·422·default)마다 통과하는 시험 |
 | TASK-101 | 잘못 누른 결제 확인 취소 | SPEC-070, A17 | API-059, TBL-023, TBL-025, TBL-031, TBL-032, TBL-033, TBL-034, TBL-035, TBL-044, TBL-047, TBL-050 | TASK-097 | Claude | 1일 | SPEC-070 수락 기준 #1~#2: 자동 시험 통과<br/>API-059 응답(200·401·404·409·422·default)마다 통과하는 시험<br/>05 앱 규칙(A17)을 지키는지 보는 서버 시험 |
-| TASK-102 | 결제로 확인하지 않은 들어온 입금 남기기 | SPEC-071 | API-059, TBL-031, TBL-033, TBL-042, TBL-050 | TASK-095 | Claude | 1일 | SPEC-071 수락 기준 #1~#5: 자동 시험 통과<br/>API-059 응답(200·401·404·409·422·default)마다 통과하는 시험 |
+| TASK-102 | 결제로 확인하지 않은 들어온 입금 남기기 | SPEC-071 | API-059, TBL-031, TBL-033, TBL-042, TBL-050, TBL-063 | TASK-095 | Claude | 1일 | SPEC-071 수락 기준 #1~#5: 자동 시험 통과<br/>API-059 응답(200·401·404·409·422·default)마다 통과하는 시험 |
 | TASK-103 | 손님이 새 금액 확인하기 | SPEC-076, A32 | API-070, API-071, API-073, TBL-022, TBL-023, TBL-024, TBL-025, TBL-026, TBL-031, TBL-034, TBL-043, TBL-047 | TASK-092 | Claude | 2일 | SPEC-076 수락 기준 #1~#4: 자동 시험 통과<br/>API-070 응답(200·401·422·default)마다 통과하는 시험<br/>API-071 응답(200·401·422·default)마다 통과하는 시험, 스킬 결과 amount_confirmed·amount_declined<br/>API-073 응답(200·401·422·default)마다 통과하는 시험<br/>05 앱 규칙(A32)을 지키는지 보는 서버 시험 |
 | TASK-104 | 손님에게 먼저 보내는 안내와 다음 대화 때 전하기 | SPEC-066, A12, A20 | API-073, TBL-004, TBL-016, TBL-018, TBL-031, TBL-043, TBL-044 | TASK-043, TASK-023 | Claude | 2일 | 구현됨([#280](https://github.com/kodonghui/siljang.ai/pull/280)·[#282](https://github.com/kodonghui/siljang.ai/pull/282))<br/>SPEC-066 수락 기준 #1~#5: 자동 시험 통과<br/>API-073 응답(200·401·422·default)마다 통과하는 시험, 스킬 결과 notice_shown·notice_gone<br/>05 앱 규칙(A12·A20)을 지키는지 보는 서버 시험 |
 | TASK-105 | 내 주문 보기와 본인 확인 | SPEC-040 | API-070, API-071, TBL-010, TBL-012, TBL-016, TBL-023, TBL-024, TBL-026, TBL-027, TBL-032, TBL-033, TBL-049 | TASK-083 | Claude | 2일 | SPEC-040 수락 기준 #1~#4: 자동 시험 통과<br/>API-070 응답(200·401·422·default)마다 통과하는 시험<br/>API-071 응답(200·401·422·default)마다 통과하는 시험 |
@@ -243,7 +243,7 @@ AI 상담과 주문 요청입니다. 끝나면 손님이 가게 채널에서 AI 
 | ID | 작업 | 출처 | 닿는 것 | 앞선 작업 | 맡은 이 | 크기 | 끝난 조건 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | TASK-156 | 고를 기능 켜기(장부 연결, 완성 사진 보내기) | SPEC-009 | API-033, API-034, API-035, API-036, TBL-003, TBL-045, TBL-047 | TASK-014, TASK-037 | Claude | 2일 | 구현됨([#312](https://github.com/kodonghui/siljang.ai/pull/312))<br/>SPEC-009 수락 기준 #1~#2: 자동 시험 통과<br/>API-033 응답(200·401·404·default)마다 통과하는 시험<br/>API-034 응답(200·401·404·422·default)마다 통과하는 시험<br/>API-035 응답(200·401·404·409·422·503·default)마다 통과하는 시험<br/>API-036 응답(200·401·404·409·422·default)마다 통과하는 시험 |
-| TASK-157 | 장부 쓰기와 다시 적기 | SPEC-064, A14 | TBL-023, TBL-026, TBL-042, TBL-043, TBL-045, TBL-046, TBL-047 | TASK-156, TASK-023 | Claude | 3일 | SPEC-064 수락 기준 #1~#3: 자동 시험 통과<br/>05 앱 규칙(A14)을 지키는지 보는 서버 시험 |
+| TASK-157 | 장부 쓰기와 다시 적기 | SPEC-064, A14 | API-084, TBL-023, TBL-026, TBL-042, TBL-043, TBL-045, TBL-046, TBL-047, SCR-016 | TASK-156, TASK-023 | Claude | 3일 | SPEC-064 수락 기준 #1~#3: 자동 시험 통과<br/>API-084 응답(200·401·404·409·422·503·default)마다 통과하는 시험<br/>SCR-016 응답 행 가운데 API-084의 9개마다 정한 상태로 보임(상태 그리기는 TASK-087)<br/>05 앱 규칙(A14)을 지키는지 보는 서버 시험 |
 | TASK-158 | 지난 기록 지우기(하루 한 번 03:00) | SPEC-065, A16, A22 | TBL-016, TBL-017, TBL-018, TBL-019, TBL-020, TBL-021, TBL-022, TBL-023, TBL-024, TBL-025, TBL-026, TBL-027, TBL-028, TBL-029, TBL-030, TBL-031, TBL-033, TBL-042, TBL-043, TBL-044, TBL-049, TBL-050, TBL-051, TBL-052, TBL-053, TBL-054, TBL-055, TBL-056, TBL-062 | TASK-023 | Claude | 3일 | 구현됨([#130](https://github.com/kodonghui/siljang.ai/pull/130))<br/>올리고 1시간 안에 쓰지 않은 사진 파일(TASK-022가 둔 저장소의 임시 위치 tmp/ 아래)을 저장소에서 지움<br/>SPEC-065 수락 기준 #1~#12: 자동 시험 통과<br/>05 앱 규칙(A16·A22)을 지키는지 보는 서버 시험 |
 | TASK-159 | 운영자의 가게 기록 보기와 원래 값·보관 기록 열기 | SPEC-073, A24 | API-074, API-075, API-076, API-077, TBL-003, TBL-017, TBL-018, TBL-019, TBL-023, TBL-026, TBL-033, TBL-052, TBL-053, TBL-062 | TASK-021, TASK-024, TASK-025 | Claude | 2일 | 구현됨([#301](https://github.com/kodonghui/siljang.ai/pull/301)·[#302](https://github.com/kodonghui/siljang.ai/pull/302)·[#306](https://github.com/kodonghui/siljang.ai/pull/306))<br/>SPEC-073 수락 기준 #1~#6: 자동 시험 통과<br/>API-074 응답(200·401·404·422·default)마다 통과하는 시험<br/>API-075 응답(200·401·404·422·default)마다 통과하는 시험<br/>API-076 응답(200·401·404·default)마다 통과하는 시험<br/>API-077 응답(200·401·404·409·422·default)마다 통과하는 시험<br/>05 앱 규칙(A24)을 지키는지 보는 서버 시험 |
 | TASK-160 | SCR-042 장부 연결 화면 | SPEC-009, SPEC-064 | SCR-042 | TASK-182, TASK-156 | Claude | 1일 | SCR-042 상태 9개를 360·1280에서 그려 page-check 통과(누르는 곳 44px), 09에서 그린 3개(normal·empty·error)와 그리지 않은 6개(loading·permission·stale·submitting·reconnect·done)는 08 와이어프레임과 09 토큰으로, 08 응답 행 34개마다 정한 상태로 보임 |
@@ -260,7 +260,7 @@ AI 상담과 주문 요청입니다. 끝나면 손님이 가게 채널에서 AI 
 | TASK-164 | 스테이징 부하 시험: 동시 상담 20개에서 스킬 응답 P99 4초 | REQ-130, SPEC-017 | TBL-003, TBL-004, TBL-016, TBL-017, TBL-018, TBL-027, TBL-048, TBL-051 | TASK-016, TASK-069, TASK-063 | Claude | 1일 | 미룸(시연 범위 결정 2026-11-29) · 동시 상담 부하와 응답 시간은 출시 준비 때 측정합니다.<br/>SPEC-017 수락 기준 #5: 자동 시험 통과 |
 | TASK-165 | 하루 한 번 백업과 복구 시험 | REQ-149 | 없음 | TASK-016 | Claude | 1일 | 구현됨([#303](https://github.com/kodonghui/siljang.ai/pull/303)·[#304](https://github.com/kodonghui/siljang.ai/pull/304)·[#307](https://github.com/kodonghui/siljang.ai/pull/307))<br/>무료 MVP는 GitHub Actions에서 하루 한 번 public 스키마의 주문·동의·결제 기록을 pg_dump하고 공개 키로 암호화한 artifact를 7일 보관. 개인 키는 Aside Vault에 보관. CI PostgreSQL 복구 시험의 걸린 시간·잃은 기록 0을 기록. 실제 정기 실행·복호화 키 보관 확인은 별도 기록. Supabase Pro 매일 백업과 새 프로젝트 복구는 출시 검토로 미룸(2026-11-22 최종 지시 4-3) |
 | TASK-166 | 출시 전 보안 점검: 비밀 값·암호화·가게 나누기·접속기록 | REQ-134, REQ-135 | 없음 | TASK-019, TASK-025, TASK-024, TASK-159 | Claude | 1일 | 미룸(시연 범위 결정 2026-11-29) · 정식 출시 전 보안 점검과 운영 설정 확인은 출시 준비 때 진행합니다.<br/>점검표(키가 저장소·로그·대화 기록에 없음, 교차 가게 시험, 암호화, 접속기록)의 항목마다 결과를 남기고 고칠 것은 작업으로 올림. 앞 키 버전의 봉투를 지금 버전으로 다시 감싸는 도구(값은 그대로, masked_values.value_hmac도 지금 버전으로 다시 셈, 앞 봉투가 그대로일 때만 씀)를 두고 앱 README 33의 키 바꾸기 차례를 스테이징에서 한 번 해 봄(2026-11-16 TASK-025에서 옮김). 접속기록의 점검 주기와 방법(누가 얼마마다 무엇을 보는지)을 내부 관리계획 초안에 적고 동희님 확인을 받음(「개인정보의 안전성 확보조치 기준」 제8조②, 05 A24, 2026-11-16 TASK-024에서 옮김). Supabase Auth 한도와 검증 시도 훅 설정 확인: 운영 프로젝트의 Authentication > Rate Limits에서 토큰 요청(/auth/v1/token) 한도를 낮출지 보고 결과를 남기고, MFA·비밀번호 검증 시도 훅(Teams·Enterprise 요금제)을 쓸지는 동희님 확인 결과대로 함. 스테이징 Worker를 거친 운영자 로그인 한 번(앱 README 85·88, 2026-11-19 TASK-021 독립 보안 검토 후속에서 더함) |
-| TASK-167 | 운영 계정과 키 만들기: 우리 서비스 채널(사장님 알림), 디벨로퍼스 운영 앱, AI 회사·구글 운영 키 | DEC-21, DEC-20, DEC-30, REQ-267 | 없음 | TASK-002, TASK-184 | 동희님 | 1일 | 미룸(시연 범위 결정 2026-11-29) · 운영 계정·카카오 채널·운영 키와 휴대폰 확인은 출시 준비 때 진행합니다.<br/>휴대폰(Android Chrome·iOS Safari)에서 PWA를 홈 화면에 추가하고 설치 아이콘으로 다시 열어 주소창 없이 열리는 화면 사진을 기기·브라우저 버전과 함께 남김(TASK-176에서 이관). 임시 케이크 설치 아이콘을 출시 전에 확인함. 출시 검토에서 K-10의 카카오 Event API 발신 권한과 실제 발신을 확인하고 스킬 요청 형식을 기록함. 사장님 알림을 켜기 전에 MVP 동안 쌓인 pending 알림의 생성 시각과 대상 상태를 확인하고, 발신할 필요가 없는 오래된 합성 시험 알림은 할 일을 닫지 않은 채 cannot_send로 제외하여 과거 알림이 한꺼번에 발신되지 않음을 확인함. 휴대폰 카카오톡에서 K-07·K-08의 보안 이미지 플러그인 사진 단계를 해 보고 보안 이미지 값의 모양과 받기 결과를 기록함. 운영 키는 배포 환경의 비밀 저장소에만 두고, 만든 것 목록과 날짜를 기록에 남김(키 값은 적지 않음). 계좌번호 암호화 키(FIELD_KEY_CURRENT·FIELD_KEY_V1, 앱 README 32)는 운영 Worker의 비밀 값으로 넣고 사본을 저장소 밖 비밀 저장소에 둠(키를 잃으면 계좌번호를 되살릴 수 없음, 05 E20) |
+| TASK-167 | 운영 계정과 키 만들기: 우리 서비스 채널(사장님 알림), 디벨로퍼스 운영 앱, AI 회사·구글 운영 키 | DEC-21, DEC-20, DEC-30, REQ-267 | 없음 | TASK-002, TASK-184 | 동희님 | 1일 | 미룸(시연 범위 결정 2026-11-29) · 운영 계정·카카오 채널·운영 키와 휴대폰 확인은 출시 준비 때 진행합니다.<br/>장부 출시는 사용자님의 2026-11-23 Orca 항목 16에 따라 Workers Paid 전제이며, Free 스테이징에서 큰 장부가 CPU 한도에 걸릴 수 있음을 확인함. 실사용자 가게에 장부 쓰기를 켜기 전 남은 P1을 0건으로 고치고 동시 편집 경합 위험이 남는다고 사용자님께 한 줄로 알림. 휴대폰(Android Chrome·iOS Safari)에서 PWA를 홈 화면에 추가하고 설치 아이콘으로 다시 열어 주소창 없이 열리는 화면 사진을 기기·브라우저 버전과 함께 남김(TASK-176에서 이관). 임시 케이크 설치 아이콘을 출시 전에 확인함. 출시 검토에서 K-10의 카카오 Event API 발신 권한과 실제 발신을 확인하고 스킬 요청 형식을 기록함. 사장님 알림을 켜기 전에 MVP 동안 쌓인 pending 알림의 생성 시각과 대상 상태를 확인하고, 발신할 필요가 없는 오래된 합성 시험 알림은 할 일을 닫지 않은 채 cannot_send로 제외하여 과거 알림이 한꺼번에 발신되지 않음을 확인함. 휴대폰 카카오톡에서 K-07·K-08의 보안 이미지 플러그인 사진 단계를 해 보고 보안 이미지 값의 모양과 받기 결과를 기록함. 운영 키는 배포 환경의 비밀 저장소에만 두고, 만든 것 목록과 날짜를 기록에 남김(키 값은 적지 않음). 계좌번호 암호화 키(FIELD_KEY_CURRENT·FIELD_KEY_V1, 앱 README 32)는 운영 Worker의 비밀 값으로 넣고 사본을 저장소 밖 비밀 저장소에 둠(키를 잃으면 계좌번호를 되살릴 수 없음, 05 E20) |
 | TASK-168 | 운영 배포와 되돌리기 절차 | REQ-148 | 없음 | TASK-167, TASK-165, TASK-164, TASK-163, TASK-166 | Claude | 1일 | 미룸(시연 범위 결정 2026-11-29) · 운영 환경 배포와 되돌리기 시험은 출시 준비 때 진행합니다.<br/>운영 주소에서 스모크 시험이 지나고 되돌리기를 한 번 해 봄 |
 | TASK-169 | 12단계 시험 계획(TC ID)과 브라우저 에이전트가 걸을 플로우 | FL-001, FL-002, FL-003, FL-004, FL-005, FL-006, FL-007, FL-008, FL-009, FL-010, FL-011, FL-012, FL-013, FL-014 | 없음 | TASK-168 | Claude | 2일 | 미룸(시연 범위 결정 2026-11-29) · 12단계 공식 시험 계획은 출시 준비 때 작성합니다.<br/>플로우 14개와 수락 기준 333개에서 TC를 만들고, 브라우저 에이전트가 걸을 플로우와 보는 곳을 12단계 문서 초안에 둠 |
 | TASK-175 | 운영 Supabase 프로젝트를 Pro로 올리기(매일 백업 7일, 추천안 기준) | REQ-149 | 없음 | TASK-170 | 동희님 | 0.5일 | 미룸(시연 범위 결정 2026-11-29) · 일일 백업을 위한 유료 운영 프로젝트 전환은 출시 준비 때 검토합니다.<br/>운영 프로젝트(서울)가 Pro이고 대시보드의 백업 목록에 매일 백업이 보이는 화면 사진을 기록에 남김. 복구 시험(TASK-165)은 이 프로젝트를 새 프로젝트로 복구해 봄(유료 플랜과 물리 백업이 있어야 됨) |
@@ -366,7 +366,7 @@ AI 상담과 주문 요청입니다. 끝나면 손님이 가게 채널에서 AI 
 | API | 연산 | 응답 | 만드는 작업 | 함께 고치는 작업 | 부르는 화면 작업 |
 | --- | --- | --- | --- | --- | --- |
 | API-001 | `POST /owner/session` | 200·401·422·429·503·default | TASK-020 | 없음 | TASK-030 |
-| API-002 | `GET /owner/me` | 200·401·default | TASK-020 | 없음 | TASK-087 |
+| API-002 | `GET /owner/me` | 200·401·default | TASK-020 | 없음 | TASK-087, TASK-157 |
 | API-003 | `DELETE /owner/session` | 204·default | TASK-020 | 없음 | TASK-047 |
 | API-004 | `POST /operator/session` | 200·401·422·429·503·default | TASK-021 | 없음 | TASK-031 |
 | API-005 | `GET /operator/me` | 200·401·default | TASK-021 | 없음 | TASK-058 |
@@ -404,7 +404,7 @@ AI 상담과 주문 요청입니다. 끝나면 손님이 가게 채널에서 AI 
 | API-037 | `GET /owner/booking-link` | 200·401·404·default | TASK-044 | 없음 | TASK-055 |
 | API-038 | `GET /public/shops/{slug}` | 200·404·429·default | TASK-045 | 없음 | TASK-061 |
 | API-039 | `GET /public/shops/{slug}/privacy-policy` | 200·404·429·default | TASK-044 | 없음 | TASK-062 |
-| API-040 | `GET /owner/tasks` | 200·401·404·422·default | TASK-072 | 없음 | TASK-087 |
+| API-040 | `GET /owner/tasks` | 200·401·404·422·default | TASK-072 | 없음 | TASK-087, TASK-157 |
 | API-041 | `GET /owner/handoffs/{handoffId}` | 200·401·404·default | TASK-073 | TASK-074 | TASK-088, TASK-155 |
 | API-042 | `POST /owner/handoffs/{handoffId}/answer` | 200·401·404·409·422·default | TASK-074 | TASK-083 | TASK-088, TASK-155 |
 | API-043 | `GET /owner/consultations/{consultationId}/messages` | 200·401·404·422·default | TASK-077 | 없음 | TASK-089 |
@@ -448,6 +448,7 @@ AI 상담과 주문 요청입니다. 끝나면 손님이 가게 채널에서 AI 
 | API-081 | `GET /operator/identity-changes` | 200·401·422·default | TASK-036 | 없음 | TASK-058 |
 | API-082 | `POST /operator/identity-changes/{changeId}/review` | 200·401·404·409·422·default | TASK-036 | 없음 | TASK-059 |
 | API-083 | `POST /owner/handoffs/{handoffId}/issue-report` | 201·200·401·404·409·422·default | TASK-140 | TASK-143 | TASK-088, TASK-155 |
+| API-084 | `POST /owner/tasks/{taskId}/ledger-confirmation` | 200·401·404·409·422·503·default | TASK-157 | 없음 | TASK-087, TASK-157 |
 
 ## 부록 C. 화면 → 작업과 상태
 
@@ -468,7 +469,7 @@ AI 상담과 주문 요청입니다. 끝나면 손님이 가게 채널에서 AI 
 | SCR-013 | 사진 게시 동의 철회 카드 | 6 | 3 | 3(done·stale·permission) | 29 | TASK-149 |
 | SCR-014 | 사장님 로그인 | 4 | 2 | 2(loading·rate-limited) | 12 | TASK-030 |
 | SCR-015 | 가게 등록 | 5 | 2 | 3(permission·stale·submitting) | 17 | TASK-046 |
-| SCR-016 | 할 일 목록 | 7 | 4 | 3(loading·permission·stale) | 13 | TASK-087 |
+| SCR-016 | 할 일 목록 | 8 | 4 | 4(loading·submitting·permission·stale) | 22 | TASK-087, TASK-157 |
 | SCR-017 | 에스컬레이션 건 | 7 | 2 | 5(loading·permission·stale·submitting·done) | 30 | TASK-088, TASK-155 |
 | SCR-018 | 상담 대화 | 6 | 3 | 3(loading·permission·stale) | 7 | TASK-089 |
 | SCR-019 | 사장님 알림 | 4 | 3 | 1(stale) | 0 | TASK-090 |
@@ -570,6 +571,7 @@ AI 상담과 주문 요청입니다. 끝나면 손님이 가게 채널에서 AI 
 | TBL-060 | `operator_login_failures` | TASK-020, TASK-021 |
 | TBL-061 | `owner_sessions` | TASK-020, TASK-021 |
 | TBL-062 | `masked_value_erasures` | TASK-077, TASK-158, TASK-159 |
+| TBL-063 | `operator_demo_deposits` | TASK-102 |
 
 ## 부록 E. 규칙·열린 질문·SPEC 밖 요구사항 → 작업
 
