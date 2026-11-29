@@ -130,6 +130,7 @@ python3 -B research/cake-erd-2026-11/erd_editor_build.py . --compare --db "host=
 | TBL-060 | `operator_login_failures` | 운영자 로그인 실패 | CTX-007 | 001 | 없음 |
 | TBL-061 | `owner_sessions` | 사장님 세션 | CTX-007 | 001 | 없음 |
 | TBL-062 | `masked_value_erasures` | 삭제한 마스킹 값의 식별 정보 | CTX-001 | 065, 073 | 없음 |
+| TBL-063 | `operator_demo_deposits` | 시연 입금 기록 | CTX-004 | 071 | 없음 |
 <!-- build_erd:tables:end -->
 
 ### 3-3. 컨텍스트별 다이어그램
@@ -144,7 +145,7 @@ flowchart LR
   C0["CTX-001 상담<br/>테이블 16개"]
   C1["CTX-002 가게 규칙<br/>테이블 10개"]
   C2["CTX-003 주문<br/>테이블 6개"]
-  C3["CTX-004 결제·환불<br/>테이블 4개"]
+  C3["CTX-004 결제·환불<br/>테이블 5개"]
   C4["CTX-005 제작·전달<br/>테이블 3개"]
   C5["CTX-006 후기·포트폴리오<br/>테이블 4개"]
   C6["CTX-007 가게 등록·연결<br/>테이블 9개"]
@@ -472,7 +473,7 @@ erDiagram
 
 ### CTX-004 결제·환불
 
-테이블: TBL-015 `payment_accounts`, TBL-031 `payment_requests`, TBL-032 `payments`, TBL-033 `refunds`. 컬럼은 기본 키(PK)·외래 키(FK)와 상태·종류·버전·금액만 보입니다. 다른 컨텍스트의 테이블은 이름만 나옵니다.
+테이블: TBL-015 `payment_accounts`, TBL-031 `payment_requests`, TBL-032 `payments`, TBL-033 `refunds`, TBL-063 `operator_demo_deposits`. 컬럼은 기본 키(PK)·외래 키(FK)와 상태·종류·버전·금액만 보입니다. 다른 컨텍스트의 테이블은 이름만 나옵니다.
 
 ```mermaid
 erDiagram
@@ -508,6 +509,11 @@ erDiagram
     uuid cancelled_order_id FK "취소 환불"
     int amount "정한 환불 금액"
   }
+  operator_demo_deposits {
+    uuid id PK "시연 입금 식별자"
+    uuid payment_request_id FK "같은 가게의 합성 결제 안내"
+    int amount "대조할 시연 금액"
+  }
   shops ||--o{ payment_accounts : "shop_id"
   operators |o--o{ payment_accounts : "holder_checked_by"
   orders ||--o{ payment_requests : "order_id"
@@ -522,6 +528,7 @@ erDiagram
   issue_reports |o--o| refunds : "issue_report_id"
   payment_requests |o--o{ refunds : "payment_request_id"
   orders |o--o| refunds : "cancelled_order_id"
+  payment_requests ||--o{ operator_demo_deposits : "payment_request_id"
 ```
 
 ### CTX-005 제작·전달

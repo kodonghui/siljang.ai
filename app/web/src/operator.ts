@@ -9,6 +9,7 @@ export const OPERATOR_SESSION_API = "/operator/session";
 export const OPERATOR_ME_API = "/operator/me";
 
 const OPERATOR_SCREENS = [
+  { path: "/operator/demo", screen: "operator-demo", title: "데이터 만들기", top: false },
   { path: OPERATOR_HOME, screen: "SCR-047", title: "영업 신고 확인 목록", top: true },
   { path: "/operator/alerts", screen: "SCR-049", title: "운영자 알림", top: true },
   { path: "/operator/shops/:shopId", screen: "SCR-048", title: "영업 신고 확인", top: false },
@@ -48,6 +49,7 @@ export interface OperatorCredentials {
 export interface OperatorIdentity {
   readonly operatorId: string;
   readonly displayName: string;
+  readonly demoEnabled?: true;
 }
 
 async function verifiedOperator(result: Promise<ApiResult<unknown>>): Promise<ApiResult<OperatorIdentity>> {
@@ -65,7 +67,14 @@ async function verifiedOperator(result: Promise<ApiResult<unknown>>): Promise<Ap
     [...data.displayName].length >= 1 &&
     [...data.displayName].length <= 40
   ) {
-    return { ...resolved, data: { operatorId: data.operatorId, displayName: data.displayName } };
+    return {
+      ...resolved,
+      data: {
+        operatorId: data.operatorId,
+        displayName: data.displayName,
+        ...("demoEnabled" in data && data.demoEnabled === true ? { demoEnabled: true as const } : {}),
+      },
+    };
   }
   return INVALID_API_RESPONSE;
 }

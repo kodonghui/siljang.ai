@@ -2,6 +2,7 @@ import { type Context, Hono } from "hono";
 import { getBookingLink } from "./booking-link";
 import { getCalendarDays, getCalendarSettings, setCalendarSettings, updateCalendarDay } from "./calendar";
 import { type DbConnector, pgConnector, type RequestDb, sqlStateOf } from "./db";
+import { DEMO_API, demoEnabled, demoPath } from "./demo-config";
 import { FILE_ROUTE, PUBLIC_FILE_ROUTE, serveFile } from "./file-url";
 import { requestIdentityChange } from "./identity-change-request";
 import { SKILL_WORK_MS } from "./kakao-callback";
@@ -23,6 +24,7 @@ import {
 } from "./operating-rules";
 import { listOperatorAlerts } from "./operator-alerts";
 import { AuthUnavailableError } from "./operator-auth";
+import { mountOperatorDemo } from "./operator-demo";
 import { listIdentityChanges, reviewIdentityChange } from "./operator-identity-change";
 import { getReviewShop, listReviewShops, reviewLicense } from "./operator-license-review";
 import { createOperatorSession, deleteOperatorSession, getOperatorMe, resolveOperatorSession } from "./operator-login";
@@ -72,6 +74,8 @@ import { createUpload } from "./uploads";
 /** Worker의 env. 업무 코드는 이것을 직접 읽지 않고 settings.ts의 readSettings()를 거친다. */
 export type Bindings = {
   readonly APP_ENV?: string;
+  readonly ENABLE_OPERATOR_DEMO?: string;
+  readonly ASSETS?: { fetch(request: Request): Promise<Response> };
   readonly PUBLIC_APP_ORIGIN?: string;
   readonly PRIVACY_TRANSFER_SETTINGS?: string;
   readonly ANTHROPIC_API_KEY?: string;
@@ -309,6 +313,9 @@ export function createApp(options: AppOptions = {}): Hono<HonoEnv> {
   app.use("*", async (c, next) => {
     c.set("traceId", newTraceId());
     c.set("log", appLog);
+    if (demoPath(c.req.path, DEMO_API) && !demoEnabled(c.env ?? {})) {
+      return problemResponse("not_found", c.get("traceId"), pathOf(c.req.url));
+    }
     const settings = readSettings(c.env ?? {});
     c.set("settings", settings);
     c.set("services", createServices(c.env ?? {}, settings, options.services));
@@ -376,6 +383,8 @@ export function createApp(options: AppOptions = {}): Hono<HonoEnv> {
     options.ownerAccount ?? resolveOwnerSession,
     options.operatorAccount ?? resolveOperatorSession,
   );
+
+  mountOperatorDemo(app, options.operatorAccount ?? resolveOperatorSession);
 
   app.notFound((c) => {
     const traceId = c.get("traceId") ?? newTraceId();

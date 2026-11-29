@@ -25040,6 +25040,10 @@ components:
           type: string
           minLength: 1
           maxLength: 40
+        demoEnabled:
+          type: boolean
+          const: true
+          description: 스테이징 시연 화면이 켜진 운영자 조회에만 포함
       additionalProperties: false
     UploadForm:
       type: object

@@ -93,7 +93,8 @@
       "03h9ct9k4zvucdjgd86ko8jy8",
       "03h9ct9kdnh1w0kz49j9gb81f",
       "03h9xkhw9qp2gkzagnsemsnyd",
-      "03hb1q2dmb9zsmkpba7opt572"
+      "03hb1q2dmb9zsmkpba7opt572",
+      "03hboe3wdzqvz2hlxvsv3hw8s"
     ],
     "relationshipIds": [
       "03h7y0179y91t3fbncx4e1mp5",
@@ -230,7 +231,8 @@
       "03h8j8qws1dw85bg330wpceby",
       "03h8mjf5fciu9k53xihhau3d7",
       "03h9ct9qwskzktttmtvnt3yqq",
-      "03h9xki444h2zwa85yry3ketf"
+      "03h9xki444h2zwa85yry3ketf",
+      "03hboe4momxrc1pvpbht4tmuf"
     ],
     "indexIds": [
       "03h7y017apioxvv0yn8m6arb8",
@@ -1850,6 +1852,23 @@
         "ui": {
           "x": 5563,
           "y": 820
+        }
+      },
+      "03hboe3wdzqvz2hlxvsv3hw8s": {
+        "id": "03hboe3wdzqvz2hlxvsv3hw8s",
+        "name": "operator_demo_deposits",
+        "comment": "TBL-063 시연 입금 기록: 합성 결제 안내의 대조 입력",
+        "columnIds": [
+          "03hboe3we59lkq92gjfepv69d",
+          "03hboe3wf1ydlnijnin2inuo9",
+          "03hboe3wfihj3kol7cyc8678g",
+          "03hboe3wg4ajszlvtg6ww5ux1",
+          "03hboe3whc0m51ds1f5vdqp8q"
+        ],
+        "groupId": "03h7y017wfhgli8koxnibs12i",
+        "ui": {
+          "x": 74,
+          "y": 5308
         }
       }
     },
@@ -8114,6 +8133,47 @@
         "comment": "원문 행을 삭제한 시각",
         "dataType": "timestamptz",
         "options": 8
+      },
+      "03hboe3we59lkq92gjfepv69d": {
+        "id": "03hboe3we59lkq92gjfepv69d",
+        "tableId": "03hboe3wdzqvz2hlxvsv3hw8s",
+        "name": "id",
+        "comment": "시연 입금 식별자",
+        "dataType": "uuid",
+        "default": "gen_random_uuid()",
+        "options": 10
+      },
+      "03hboe3wf1ydlnijnin2inuo9": {
+        "id": "03hboe3wf1ydlnijnin2inuo9",
+        "tableId": "03hboe3wdzqvz2hlxvsv3hw8s",
+        "name": "shop_id",
+        "comment": "고정 시연 가게",
+        "dataType": "uuid",
+        "options": 8
+      },
+      "03hboe3wfihj3kol7cyc8678g": {
+        "id": "03hboe3wfihj3kol7cyc8678g",
+        "tableId": "03hboe3wdzqvz2hlxvsv3hw8s",
+        "name": "payment_request_id",
+        "comment": "같은 가게의 합성 결제 안내",
+        "dataType": "uuid",
+        "options": 8
+      },
+      "03hboe3wg4ajszlvtg6ww5ux1": {
+        "id": "03hboe3wg4ajszlvtg6ww5ux1",
+        "tableId": "03hboe3wdzqvz2hlxvsv3hw8s",
+        "name": "amount",
+        "comment": "대조할 시연 금액",
+        "dataType": "integer",
+        "options": 8
+      },
+      "03hboe3whc0m51ds1f5vdqp8q": {
+        "id": "03hboe3whc0m51ds1f5vdqp8q",
+        "tableId": "03hboe3wdzqvz2hlxvsv3hw8s",
+        "name": "received_at",
+        "comment": "시연에서 입금을 입력한 시각",
+        "dataType": "timestamptz",
+        "options": 8
       }
     },
     "relationshipEntities": {
@@ -10808,6 +10868,26 @@
             "03h9xkhwahyqokcoem5t56870"
           ]
         }
+      },
+      "03hboe4momxrc1pvpbht4tmuf": {
+        "id": "03hboe4momxrc1pvpbht4tmuf",
+        "relationshipType": 4,
+        "onDelete": 32,
+        "onUpdate": 1,
+        "start": {
+          "tableId": "03h7y0179cdtx0zvnusbp9xrh",
+          "columnIds": [
+            "03h7y0179cdtx0zvnux35tmsk",
+            "03h7y0179cdtx0zvnuu7mrkh2"
+          ]
+        },
+        "end": {
+          "tableId": "03hboe3wdzqvz2hlxvsv3hw8s",
+          "columnIds": [
+            "03hboe3wf1ydlnijnin2inuo9",
+            "03hboe3wfihj3kol7cyc8678g"
+          ]
+        }
       }
     },
     "indexEntities": {
@@ -12993,7 +13073,7 @@
     "memoEntities": {
       "03h7y0184s9oftzxoejnroyg3": {
         "id": "03h7y0184s9oftzxoejnroyg3",
-        "value": "이 다이어그램은 db/schema.sql에서 만든 보기입니다(원본은 db/schema.sql, truth: source).\n다이어그램에 없는 것: CHECK 제약 432개와 트리거(claim_kakao_bot, payment_account_license_pending, notification_delivery_revision, 접속기록을 고치지 못하게 막는 access_logs_guard, 받음·미수령 주문과 제작 행의 인도·미수령 시각이 맞는지 트랜잭션 끝에 보는 orders_production_sync_check, 취소 뒤 들어온 입금·더 들어온 금액의 환불 계산값이 결제로 확인하지 않은 몫을 넘지 않는지 보는 refunds_unconfirmed_check, 재제작 주문이 돈을 낸 원래 주문을 가리키는지 보는 orders_remake_root_check, 재제작 주문에 결제 안내·환불·장부 행을 두지 못하게 막는 remake_money_check, 끝나지 않은 재제작 주문이 있는 원래 주문이 끝나지 않는지 트랜잭션 끝에 보는 orders_remake_finish_check, 한 주문의 잡힌 자리와 확정된 자리가 함께 있는 것이 차액을 기다리는 날짜 변경뿐인지 보는 slot_holds_pair_check, 취소 환불의 취소한 주문이 그 주문이나 그 재제작 주문인지 보는 refunds_cancelled_check, 주문 확정 뒤 상태인 주문을 확정한 결제가 결제 확인을 취소한 것이 아닌지 트랜잭션 끝에 보는 confirmed_payment_live_check, 운영자를 막거나 2단계 인증·Supabase 사용자를 바꾸면 그 운영자의 열린 세션을 끝내는 operators_end_sessions, close_license_on_hold_tasks, review_shop_license, review_shop_identity, resubmit_shop_license, refresh_pending_day_before_notice, read_prepared_issue_card, read_prepared_consent_withdrawal_card, read_operator_order, read_operator_record_list, read_operator_consultation, read_operator_messages, read_operator_original, purge_expired_masked_value_erasures)는 db/schema.sql에만 있습니다. 부분·식 인덱스, EXCLUDE, 지연 외래 키 설정은 다이어그램 대신 DDL의 after 스크립트에 그대로 있습니다.\n설명: docs/05-erd/README.md. 바꾸는 법: db/schema.sql과 새 마이그레이션을 먼저 고치고, 같은 변경을 이 다이어그램에 더합니다.",
+        "value": "이 다이어그램은 db/schema.sql에서 만든 보기입니다(원본은 db/schema.sql, truth: source).\n다이어그램에 없는 것: CHECK 제약 434개와 트리거(claim_kakao_bot, payment_account_license_pending, notification_delivery_revision, 접속기록을 고치지 못하게 막는 access_logs_guard, 받음·미수령 주문과 제작 행의 인도·미수령 시각이 맞는지 트랜잭션 끝에 보는 orders_production_sync_check, 취소 뒤 들어온 입금·더 들어온 금액의 환불 계산값이 결제로 확인하지 않은 몫을 넘지 않는지 보는 refunds_unconfirmed_check, 재제작 주문이 돈을 낸 원래 주문을 가리키는지 보는 orders_remake_root_check, 재제작 주문에 결제 안내·환불·장부 행을 두지 못하게 막는 remake_money_check, 끝나지 않은 재제작 주문이 있는 원래 주문이 끝나지 않는지 트랜잭션 끝에 보는 orders_remake_finish_check, 한 주문의 잡힌 자리와 확정된 자리가 함께 있는 것이 차액을 기다리는 날짜 변경뿐인지 보는 slot_holds_pair_check, 취소 환불의 취소한 주문이 그 주문이나 그 재제작 주문인지 보는 refunds_cancelled_check, 주문 확정 뒤 상태인 주문을 확정한 결제가 결제 확인을 취소한 것이 아닌지 트랜잭션 끝에 보는 confirmed_payment_live_check, 운영자를 막거나 2단계 인증·Supabase 사용자를 바꾸면 그 운영자의 열린 세션을 끝내는 operators_end_sessions, close_license_on_hold_tasks, review_shop_license, review_shop_identity, resubmit_shop_license, refresh_pending_day_before_notice, read_prepared_issue_card, read_prepared_consent_withdrawal_card, read_operator_order, read_operator_record_list, read_operator_consultation, read_operator_messages, read_operator_original, purge_expired_masked_value_erasures, read_owner_ledger, unlink_owner_ledger)는 db/schema.sql에만 있습니다. 부분·식 인덱스, EXCLUDE, 지연 외래 키 설정은 다이어그램 대신 DDL의 after 스크립트에 그대로 있습니다.\n설명: docs/05-erd/README.md. 바꾸는 법: db/schema.sql과 새 마이그레이션을 먼저 고치고, 같은 변경을 이 다이어그램에 더합니다.",
         "ui": {
           "x": 50,
           "y": 50,

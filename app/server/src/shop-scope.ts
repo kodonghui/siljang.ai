@@ -277,3 +277,12 @@ class ScopedRequestDb extends ScopedDb implements ShopRequestDb {
 export function shopRequestDb(scope: ShopScope, db: RequestDb): ShopRequestDb {
   return new ScopedRequestDb(scope, db);
 }
+
+/** 이미 연 명령 트랜잭션에서 카카오 공통 수신 처리기를 사용한다. */
+export function shopTransactionDb(scope: ShopScope, tx: Queryable): ShopRequestDb {
+  return new (class extends ScopedDb implements ShopRequestDb {
+    transaction<T>(fn: (part: ShopDb) => Promise<T>): Promise<T> {
+      return fn(this);
+    }
+  })(scope, tx, true);
+}

@@ -24,6 +24,7 @@ import { ACCESS_LOG_APIS, type AccessEntry, AccessRecorder } from "./access-log"
 import type { HonoEnv, Logger } from "./app";
 import { readJsonBody } from "./body";
 import type { Queryable } from "./db";
+import { demoEnabled } from "./demo-config";
 import type { AuthorizedKakaoSkill } from "./kakao-skill-auth";
 import { type OperatorAlertDirectory, operatorAlertDirectory } from "./operator-alert-directory";
 import { isOperatorScope, type OperatorScope } from "./operator-scope";
@@ -176,6 +177,7 @@ export interface OwnerRouteDecl {
 
 /** 운영자 범위 경로의 처리기가 받는 것. 데이터베이스 연결이 없다(가게 기록은 가게 범위 경로로만). */
 export interface OperatorRequest {
+  readonly demoEnabled?: boolean;
   readonly operator: OperatorScope;
   readonly shops: OperatorShopDirectory;
   readonly alerts: OperatorAlertDirectory;
@@ -288,7 +290,7 @@ const CLOSED: ScopeResolvers = {
   public: () => Promise.reject(new ApiError("not_found")),
 };
 
-function shopRequest(c: Context<HonoEnv>, scope: ShopScope): ShopRequest {
+export function shopRequest(c: Context<HonoEnv>, scope: ShopScope): ShopRequest {
   const db = shopRequestDb(scope, c.get("db"));
   const headers = { "cache-control": "no-store" };
   return {
@@ -380,6 +382,7 @@ function operatorRequest(c: Context<HonoEnv>, operator: OperatorScope): Operator
   const headers = { "cache-control": "no-store" };
   return {
     operator,
+    demoEnabled: demoEnabled(c.env ?? {}),
     shops: operatorShopDirectory(c.get("db"), operator),
     alerts: operatorAlertDirectory(c.get("db"), operator),
     req: c.req,

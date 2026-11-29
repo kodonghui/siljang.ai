@@ -52,6 +52,7 @@ const SCOPE_MAKERS: Record<string, string> = {
   "owner-shop-db.ts": "인증된 사장님 소유 확인 또는 자기 계정의 새 등록 뒤 가게 범위를 만듦(TASK-032)",
   "shop-scope.ts": "정의",
   "owner-login.ts": "살아 있는 사장님 세션과 그 계정의 가게만으로 범위를 만듦(TASK-020)",
+  "operator-demo.ts": "2단계 인증 운영자의 고정 합성 가게 범위만 생성",
   "kakao-skill-auth.ts": "정규 봇 ID로 찾은 연결의 스킬 키를 확인한 뒤 그 가게 범위만 만듦(06 DEC-08)",
   "kakao-callback-queue.ts": "내부 큐 또는 만료 찾기의 가게·메시지 ID로 한 수신 행을 처리하는 작업 범위만 만듦",
   "job-runner.ts":
@@ -206,7 +207,7 @@ function shopSql(text: string): string[] {
 
 describe("05와 같은 가게 테이블 목록", () => {
   it("shop_id 열을 가진 테이블이 SHOP_TABLES와 같음(05 E1)", () => {
-    expect(tables.length).toBe(62);
+    expect(tables.length).toBe(63);
     const withShopId = tables.filter((t) => /^\s+shop_id\s/m.test(t.body)).map((t) => t.name);
     expect([...SHOP_TABLES].sort()).toEqual(withShopId.sort());
   });

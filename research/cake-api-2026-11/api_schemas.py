@@ -208,10 +208,11 @@ S["OperatorSessionInput"] = obj({
     "otp": string(6, 6, r"^[0-9]{6}$", desc="2단계 인증 번호"),
 }, ["email", "password", "otp"])
 
-S["Operator"] = all_required({
+S["Operator"] = obj({
     "operatorId": UUID,
     "displayName": string(1, 40),
-})
+    "demoEnabled": {"type": "boolean", "const": True, "description": "스테이징 시연 화면이 켜진 운영자 조회에만 포함"},
+}, ["operatorId", "displayName"])
 
 # ── 파일 ────────────────────────────────────────────────────────────────────
 S["UploadForm"] = obj({

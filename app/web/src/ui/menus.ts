@@ -85,6 +85,7 @@ export const SCREEN_SECTION: Readonly<Record<string, string>> = {
   "SCR-048": "SCR-047",
   "SCR-049": "SCR-049",
   "SCR-050": "SCR-047",
+  "operator-demo": "SCR-047",
 };
 
 /** 그 화면이 속한 메뉴 항목. 메뉴가 없는 화면이거나 그 메뉴의 화면이 아니면 오류(화면 작업의 잘못) */

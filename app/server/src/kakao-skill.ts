@@ -32,7 +32,7 @@ interface PreparedCallback {
   readonly envelope: string;
 }
 
-async function handleSkill(r: ShopRequest, kind: SkillKind): Promise<Response> {
+export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = false): Promise<Response> {
   const request = r.kakaoSkill;
   if (request === undefined || request.scope !== r.scope) {
     throw new ForgedScopeError("missing authorized Kakao skill scope");
@@ -45,7 +45,7 @@ async function handleSkill(r: ShopRequest, kind: SkillKind): Promise<Response> {
       ? parseKakaoCardPress(request.payload)
       : null;
   try {
-    const trial = await receiveKakaoChannelCheck(r, kind);
+    const trial = simulation ? null : await receiveKakaoChannelCheck(r, kind);
     if (trial !== null) return trial;
     if (cardPress !== null) return receiveKakaoConfirmCard(r, cardPress);
     if (kind === "review" && request.status === "linked") {
@@ -63,16 +63,18 @@ async function handleSkill(r: ShopRequest, kind: SkillKind): Promise<Response> {
     if (kind !== "message" || request.status !== "linked") {
       return kakaoReply(r, "not_accepting", { contactPhone: await kakaoContactPhone(r.db) });
     }
-    if (isKakaoPhotoUtterance(request.payload.utterance)) return await receiveKakaoReferencePhoto(r);
-    const queue = r.services.kakaoCallbackQueue;
-    const disclosurePolicy = await readKakaoInboundDisclosurePolicy(r.db, request, r.services, (error) => {
-      r.log("warn", {
-        event: "kakao_disclosure_policy_failed",
-        traceId: r.traceId,
-        code: "policy_unavailable",
-        ...errorFields(error),
-      });
-    });
+    if (!simulation && isKakaoPhotoUtterance(request.payload.utterance)) return await receiveKakaoReferencePhoto(r);
+    const queue = simulation ? undefined : r.services.kakaoCallbackQueue;
+    const disclosurePolicy = simulation
+      ? undefined
+      : await readKakaoInboundDisclosurePolicy(r.db, request, r.services, (error) => {
+          r.log("warn", {
+            event: "kakao_disclosure_policy_failed",
+            traceId: r.traceId,
+            code: "policy_unavailable",
+            ...errorFields(error),
+          });
+        });
     const callback = kakaoCallback(request.payload.callbackUrl, request.receivedAt);
     if (messageKind === "text") {
       const ackUntil = request.receivedAt.getTime() + SKILL_WORK_MS;
@@ -138,7 +140,7 @@ async function handleSkill(r: ShopRequest, kind: SkillKind): Promise<Response> {
             );
             if (envelope !== null) return { receipt, envelope };
           }
-          const outcome = kakaoAiFailureOutcome(r.services.aiConfigured ? "unavailable" : "key_missing");
+          const outcome = kakaoAiFailureOutcome(!simulation && r.services.aiConfigured ? "unavailable" : "key_missing");
           return replyKakaoHandoffInTransaction(
             tx,
             receipt,
@@ -153,7 +155,7 @@ async function handleSkill(r: ShopRequest, kind: SkillKind): Promise<Response> {
       if (prepared instanceof Response) return prepared;
       if (queue === undefined) throw new Error("missing prepared callback queue");
       // 큐 발행 실패의 즉시 안내. 본문 마스킹/AI 업무 처리 전에는 모델을 호출하지 않는다.
-      const outcome = kakaoAiFailureOutcome(r.services.aiConfigured ? "unavailable" : "key_missing");
+      const outcome = kakaoAiFailureOutcome(!simulation && r.services.aiConfigured ? "unavailable" : "key_missing");
       const publication = await publishStoredKakaoCallback(
         r.db,
         queue,

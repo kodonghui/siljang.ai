@@ -66,6 +66,7 @@ export const SHOP_TABLES = [
   "messages",
   "notifications",
   "operating_rules",
+  "operator_demo_deposits",
   "ops_events",
   "order_detail_extras",
   "order_details",
