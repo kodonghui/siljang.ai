@@ -238,6 +238,8 @@ export async function readConsultationTool(
   const availability = day === undefined ? undefined : await readPickupAvailability(db, day, input.now);
   if (availability !== undefined) await recordConsultationTool(db, input, aiCallId, "check_day", day, "ok");
   const context = await namedQuoteOptions(db, input.sourceText);
+  if (context.missingSize !== undefined || context.missingFlavor !== undefined)
+    return { availability, missingQuoteFields: true };
   const current = await readConsultationDraft(db, input.consultationId);
   const { patch, selection } = quoteInputs(context, output, current);
   const isQuote = consultationQuestion(input.sourceText) === "quote";
@@ -419,6 +421,8 @@ async function decideConsultation(
   const selection = order || reason !== undefined || ruleQuestion || photoQuestion ? undefined : inputs.selection;
   const selectedQuote = selection !== undefined && Object.keys(selection).length > 0;
   const pricing = selectedQuote || question === "quote";
+  const availabilityBeforeSave = day === undefined ? undefined : await readPickupAvailability(db, day, input.now);
+  if (availabilityBeforeSave !== undefined && availabilityBeforeSave.status !== "open") delete patch.pickup_day;
   const screened = await screenConsultationPatch(db, patch, input.sourceText);
   const saved = await updateConsultationDraft(db, { ...input, timeZone: zone }, screened.patch, order, selectedQuote);
   const correction =
@@ -472,7 +476,12 @@ async function decideConsultation(
   const pickupDay = order && reason !== "closed_day" ? saved.draft?.pickup_day : day;
   if (question === "day" && pickupDay == null && !sameDayPolicy)
     return { text: "확인할 픽업 날짜를 알려 주세요.", askedFields: ["pickup_day"] };
-  const availability = pickupDay == null ? undefined : await readPickupAvailability(db, pickupDay, input.now);
+  const availability =
+    pickupDay == null
+      ? undefined
+      : pickupDay === day
+        ? availabilityBeforeSave
+        : await readPickupAvailability(db, pickupDay, input.now);
   if (availability !== undefined) {
     await recordConsultationTool(db, input, aiCallId, "check_day", availability.day, "ok");
     if (availability.status !== "open" && !sameDayPolicy) {
