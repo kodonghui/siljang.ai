@@ -3889,3 +3889,8 @@ Wrangler의 스테이징 환경에 `PUBLIC_APP_ORIGIN`과 `PRIVACY_TRANSFER_SETT
 ### 433. AI 응답 머리 대기 예산
 
 SDK 준비부터 응답 머리까지 10초, 전체 20초를 적용합니다. 기존 `connect_timeout`은 헤더가 늦은 경우도 포함합니다. Anthropic은 [구조화 출력의 첫 스키마 컴파일](https://platform.claude.com/docs/en/build-with-claude/structured-outputs#grammar-compilation-and-caching)에 시간이 들 수 있고 OpenAI도 [첫 토큰 지연](https://platform.openai.com/docs/guides/latency-optimization)이 있습니다. 10초는 앱의 예산이며 공급사의 보장 시간이 아닙니다. 콜백 처리에서는 남은 기한에서 발신 예약 6.5초를 뺀 값이 전체 20초보다 짧으면 그 값을 씁니다. HTTP Worker에는 연결이 유지되는 동안 고정 실행 시간 제한이 없고 큐 소비자는 15분입니다. [Cloudflare 제한](https://developers.cloudflare.com/workers/platform/limits/)
+
+
+### 434. AI 상담의 날짜·레터링·도구 반복·주문 마감
+
+주문 가능 문의의 명시된 이번 주 요일과 크기는 서버에서 확인해 초안과 날짜 판정에 반영합니다. 빈 레터링은 버리고, 근거가 없는 질문은 사장님께 전달합니다. 같은 도구·인자를 연속 요청하면 서버 계산 결과 또는 부족한 항목을 안내하며 다른 요청에는 8회 한도를 유지합니다. 당일 주문 질문은 영업 캘린더의 주문 마감과 휴무·자리 확인 필요성을 안내합니다. 실제 모델과 스테이징 재시험은 하지 않았습니다.

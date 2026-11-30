@@ -63,6 +63,11 @@ export function consultationQuestion(text: string): "quote" | "day" | "rule" | u
   if (/운영\s*규정|조문|규정|정책|환불\s*(?:조건|기준|되|가능)|(?:취소|변경)\s*(?:수수료|기한|마감)/u.test(intent))
     return "rule";
   if (/얼마|가격|견적|비용|금액/u.test(intent) && !/이 금액으로/u.test(intent)) return "quote";
-  if (/받을 수 있|픽업.*(?:가능|되나|돼)|자리.*(?:있|남)|마감됐|영업하|휴무|가능 여부/u.test(intent)) return "day";
+  if (
+    /받을 수 있|픽업.*(?:가능|되나|돼)|주문.*(?:가능|되나|될까|돼)|자리.*(?:있|남)|마감됐|영업하|휴무|가능 여부/u.test(
+      intent,
+    )
+  )
+    return "day";
   return undefined;
 }

@@ -277,6 +277,19 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     },
   );
 
+  it("2호 생크림 견적의 반복 도구 요청에서 실제 가격표로 계산한다 (SPEC-020)", async () => {
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호','fixed',45000,true,4)",
+      [shop.shopId, shop.priceListId],
+    );
+    const ai = consultationModel({ reply: "", quote_request: { size: "2호", flavor: "생크림" } });
+    await send(newUuid(), "그럼 생크림 케이크 2호로 하면 얼마예요?");
+    const body = await sentText(required(jobs[0]), ai);
+    expect(ai.call).toHaveBeenCalledTimes(2);
+    expect(body).toContain("45,000원");
+    expect(body).not.toContain("사장님 확인");
+  });
+
   it("당일 주문 문의는 가게 마감 규칙을 안내한다 (SPEC-020)", async () => {
     await isolated.db.query(
       "UPDATE business_calendars SET order_cutoff_days=0, order_cutoff_time='18:00' WHERE shop_id=$1",
@@ -297,10 +310,37 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const job = required(jobs[0]);
     await consume(job, ai);
     expect(ai.call).toHaveBeenCalledTimes(2);
-    const calls = await isolated.db.query("SELECT attempt FROM ai_calls WHERE trace_id=$1 ORDER BY attempt", [
-      job.messageId,
+    const calls = await isolated.db.query(
+      "SELECT attempt,call_kind,fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt",
+      [job.messageId],
+    );
+    expect(calls.rows).toEqual([
+      { attempt: 1, call_kind: "first", fallback_reason: null },
+      { attempt: 2, call_kind: "after_tool", fallback_reason: null },
     ]);
-    expect(calls.rows.map((row) => row.attempt)).toEqual([1, 2]);
+  });
+
+  it("서로 다른 도구 요청은 기존 여덟 번 한도를 지킨다 (SPEC-020)", async () => {
+    const ai = model();
+    const invoke = required(ai.call.getMockImplementation());
+    let call = 0;
+    ai.call.mockImplementation(async (input) => {
+      const result = await invoke(input);
+      call += 1;
+      return result.ok
+        ? { ...result, output: { reply: "", quote_request: { pickup_day: `2026-12-0${call}` } } }
+        : result;
+    });
+    await send(newUuid(), "12월에 받을 수 있나요?");
+    const job = required(jobs[0]);
+    const body = await sentText(job, ai);
+    expect(ai.call).toHaveBeenCalledTimes(8);
+    expect(body).toContain("사장님 확인");
+    const calls = await isolated.db.query(
+      "SELECT attempt,call_kind,fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt",
+      [job.messageId],
+    );
+    expect(calls.rows.at(-1)).toEqual({ attempt: 8, call_kind: "after_tool", fallback_reason: "call_limit" });
   });
 
   async function sentText(job: KakaoCallbackJob, ai: ReturnType<typeof model>) {

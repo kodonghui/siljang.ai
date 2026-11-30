@@ -59,6 +59,14 @@ const SYSTEM_PROMPT = [
   "금액·가능 날짜·완료·확정을 임의로 말하지 마세요. 알레르기 답·이름·연락처를 묻거나 초안에 쓰지 마세요.",
 ].join(" ");
 
+function toolSignature(output: AiTurnOutput): string {
+  return JSON.stringify([output.quote_request, output.draft_patch ?? {}], (_key, value: unknown) =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+      : value,
+  );
+}
+
 async function currentReply(
   db: ShopDb,
   messageId: string,
@@ -212,6 +220,7 @@ export async function runKakaoAiTurn(
   let emptyHandoff = false;
   let rejectedAfterRewrite = false;
   let pendingTool: AiTurnOutput | undefined;
+  let pendingToolSignature: string | undefined;
   for (;;) {
     if (left() <= SEND_RESERVE_MS) return { kind: "failure", failure: "timeout" };
     const model = services.aiModel({ totalTimeoutMs: Math.min(AI_TOTAL_TIMEOUT_MS, left() - SEND_RESERVE_MS) });
@@ -268,6 +277,9 @@ export async function runKakaoAiTurn(
       output = { ...output, draft_patch: patch };
     }
     if (!handoff && output.quote_request !== undefined && output.reply === "" && output.card === undefined) {
+      const signature = toolSignature(output);
+      if (signature === pendingToolSignature) break;
+      pendingToolSignature = signature;
       if (attempt.attempt >= MAX_CALLS) {
         await markAiCallUnused(db, aiCallId, claim.consultation_id, "call_limit");
         return { kind: "failure", failure: "limit_reached" };
