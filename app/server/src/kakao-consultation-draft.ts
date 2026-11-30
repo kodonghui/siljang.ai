@@ -118,7 +118,7 @@ export async function updateConsultationDraft(
   patch: Patch,
   rebase: boolean,
   openDraft = false,
-): Promise<{ draft?: Draft; invalid?: "날짜" | "시간" | "옵션" }> {
+): Promise<{ draft?: Draft; invalid?: "날짜" | "시간" | "옵션"; changed?: boolean }> {
   let draft = await readConsultationDraft(db, input.consultationId);
   if (!rebase && !openDraft && Object.keys(patch).length === 0) return draft === undefined ? {} : { draft };
   const day = (patch.pickup_day as string | undefined) ?? draft?.pickup_day ?? null;
@@ -188,6 +188,7 @@ export async function updateConsultationDraft(
     priceId = price.id;
   }
 
+  const previous = draft;
   const revisionIncrease = draft === undefined ? 0 : 1;
   if (draft === undefined) {
     await db.run("INSERT INTO order_drafts (shop_id,consultation_id,created_at,updated_at) VALUES ($1,$2,$3,$3)", [
@@ -229,7 +230,27 @@ export async function updateConsultationDraft(
       [draft.id, priceId, extras],
     );
   const saved = await readConsultationDraft(db, input.consultationId);
-  return saved === undefined ? {} : { draft: saved };
+  if (saved === undefined) return {};
+  const content = (value: Draft | undefined) =>
+    value === undefined
+      ? [null, null, null, null, null, null, null, null, null, null, false]
+      : [
+          value.pickup_day,
+          value.pickup_time,
+          value.size_option_id,
+          value.flavor_option_id,
+          value.design_option_id,
+          value.design_id,
+          value.lettering,
+          value.colors,
+          value.design_notes,
+          value.excluded_ingredients,
+          value.courier_pickup,
+        ];
+  const changed =
+    JSON.stringify(content(previous)) !== JSON.stringify(content(saved)) ||
+    JSON.stringify(oldExtras) !== JSON.stringify(extras);
+  return { draft: saved, changed };
 }
 
 export const ORDER_FIELD_LABELS = {

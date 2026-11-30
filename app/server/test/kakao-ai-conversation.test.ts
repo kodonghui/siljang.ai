@@ -378,17 +378,145 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).toContain("주차 공간이 없습니다.");
   });
 
-  it.each(["그럼 생크림 케이크 2호로 하면 얼마예요?", "캐릭터 케이크 가격은 보통 어떻게 되나요?"])(
+  it.each(["캐릭터 케이크 가격은 보통 어떻게 되나요?"])(
     "반복된 빈 견적 도구 요청을 서버 계산으로 끝낸다: %s (SPEC-020)",
     async (question) => {
       const ai = consultationModel({ reply: "", quote_request: { extras: [] } });
       await send(newUuid(), question);
       const body = await sentText(required(jobs[0]), ai);
-      expect(ai.call.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(ai.call).toHaveBeenCalledTimes(1);
       expect(body).toContain("크기와 맛");
       expect(body).not.toContain("사장님 확인");
     },
   );
+
+  it("말한 크기와 맛을 빠뜨리고 다른 견적 요청을 반복해도 가격과 초안을 보존한다", async () => {
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호','fixed',45000,true,4)",
+      [shop.shopId, shop.priceListId],
+    );
+    const ai = model();
+    const invoke = required(ai.call.getMockImplementation());
+    let count = 0;
+    ai.call.mockImplementation(async (input) => {
+      const result = await invoke(input);
+      count++;
+      return result.ok
+        ? { ...result, output: { reply: "", quote_request: count === 1 ? { extras: [] } : { size: "2호" } } }
+        : result;
+    });
+    await send(newUuid(), "그럼 생크림 케이크 2호로 하면 얼마예요?");
+    const body = await sentText(required(jobs[0]), ai);
+    expect(body).toContain("45,000원");
+    expect(ai.call).toHaveBeenCalledTimes(3);
+    const draft = await isolated.db.query(
+      "SELECT size_option_id,flavor_option_id FROM order_drafts WHERE shop_id=$1 AND consultation_id=(SELECT consultation_id FROM messages WHERE id=$2)",
+      [shop.shopId, required(jobs[0]).messageId],
+    );
+    expect(required(draft.rows[0]).size_option_id).toBeTruthy();
+    expect(required(draft.rows[0]).flavor_option_id).toBeTruthy();
+  });
+
+  it.each([
+    "생크림 빼고 2호 얼마예요?",
+    "생크림 없이 2호 얼마예요?",
+    "생크림 대신 2호 얼마예요?",
+    "생크림 말고 2호 얼마예요?",
+    "생크림 아닌 2호 얼마예요?",
+  ])("부정한 맛은 모델이 제안해도 초안과 견적에 넣지 않는다: %s", async (question) => {
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호','fixed',45000,true,4)",
+      [shop.shopId, shop.priceListId],
+    );
+    await send(newUuid(), question);
+    const job = required(jobs[0]);
+    const body = await sentText(
+      job,
+      consultationModel({
+        reply: "",
+        draft_patch: { flavor: "생크림" },
+        quote_request: { size: "2호", flavor: "생크림" },
+      }),
+    );
+    const result = await isolated.db.query(
+      "SELECT flavor_option_id FROM order_drafts WHERE shop_id=$1 AND consultation_id=(SELECT consultation_id FROM messages WHERE id=$2)",
+      [shop.shopId, job.messageId],
+    );
+    expect(result.rows[0]?.flavor_option_id ?? null).toBeNull();
+    expect(body).not.toContain("45,000원");
+  });
+
+  it.each(["2호랑 3호 중 뭐가 나아요?", "초코면 얼마예요?"])(
+    "비교와 가정은 기존 초안을 바꾸지 않는다: %s",
+    async (question) => {
+      await isolated.db.query(
+        "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호','fixed',45000,true,4),($1,$2,'size','3호','fixed',55000,true,5),($1,$2,'flavor','초코','fixed',2000,true,6)",
+        [shop.shopId, shop.priceListId],
+      );
+      await send(newUuid(), question);
+      const job = required(jobs[0]);
+      await isolated.db.query(
+        `INSERT INTO order_drafts (shop_id,consultation_id,price_list_id,size_option_id,flavor_option_id)
+        SELECT $1,(SELECT consultation_id FROM messages WHERE id=$2),$3,
+          (SELECT id FROM price_options WHERE shop_id=$1 AND price_list_id=$3 AND name='1호'),
+          (SELECT id FROM price_options WHERE shop_id=$1 AND price_list_id=$3 AND name='생크림')`,
+        [shop.shopId, job.messageId, shop.priceListId],
+      );
+      const proposed = question.startsWith("초코") ? { flavor: "초코" } : { size: "2호" };
+      await sentText(
+        job,
+        consultationModel({ reply: "", draft_patch: { ...proposed, lettering: "축하" }, quote_request: proposed }),
+      );
+      const result = await isolated.db.query(
+        `SELECT s.name AS size, f.name AS flavor, d.lettering FROM order_drafts d
+        JOIN price_options s ON s.id=d.size_option_id JOIN price_options f ON f.id=d.flavor_option_id
+        WHERE d.shop_id=$1 AND d.consultation_id=(SELECT consultation_id FROM messages WHERE id=$2)`,
+        [shop.shopId, job.messageId],
+      );
+      expect(result.rows).toEqual([{ size: "1호", flavor: "생크림", lettering: null }]);
+    },
+  );
+
+  it("명시 이름으로 모델이 제안한 맛을 덮어쓰지 않는다", async () => {
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'flavor','초코','fixed',2000,true,4)",
+      [shop.shopId, shop.priceListId],
+    );
+    await send(newUuid(), "생크림 1호 얼마예요?");
+    const job = required(jobs[0]);
+    await sentText(
+      job,
+      consultationModel({
+        reply: "견적",
+        draft_patch: { flavor: "초코" },
+        quote_request: { size: "1호", flavor: "초코" },
+      }),
+    );
+    const result = await isolated.db.query(
+      `SELECT f.name FROM order_drafts d JOIN price_options f ON f.id=d.flavor_option_id
+      WHERE d.shop_id=$1 AND d.consultation_id=(SELECT consultation_id FROM messages WHERE id=$2)`,
+      [shop.shopId, job.messageId],
+    );
+    expect(result.rows).toEqual([{ name: "초코" }]);
+  });
+
+  it("기존 초안의 맛을 부정하면 그 맛으로 견적 내지 않는다", async () => {
+    await send(newUuid(), "생크림 빼고 1호 얼마예요?");
+    const job = required(jobs[0]);
+    await isolated.db.query(
+      `INSERT INTO order_drafts (shop_id,consultation_id,price_list_id,size_option_id,flavor_option_id)
+      SELECT $1,(SELECT consultation_id FROM messages WHERE id=$2),$3,
+        (SELECT id FROM price_options WHERE shop_id=$1 AND price_list_id=$3 AND name='1호'),
+        (SELECT id FROM price_options WHERE shop_id=$1 AND price_list_id=$3 AND name='생크림')`,
+      [shop.shopId, job.messageId, shop.priceListId],
+    );
+    const body = await sentText(
+      job,
+      consultationModel({ reply: "", quote_request: { size: "1호", flavor: "생크림" } }),
+    );
+    expect(body).toContain("맛");
+    expect(body).not.toContain("35,000원");
+  });
 
   it("2호 생크림 견적의 반복 도구 요청에서 실제 가격표로 계산한다 (SPEC-020)", async () => {
     await isolated.db.query(
@@ -409,10 +537,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       [shop.shopId],
     );
     await send(newUuid(), "내일 당일 주문도 되나요?");
-    const body = await sentText(
-      required(jobs[0]),
-      consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }),
-    );
+    const body = await sentText(required(jobs[0]), consultationModel({ reply: "", draft_patch: { extras: [] } }));
+    expect(body).not.toContain("주문서 초안 내용을 확인했어요.");
     expect(body).toContain("18:00");
     expect(body).not.toContain("사장님 확인");
   });
