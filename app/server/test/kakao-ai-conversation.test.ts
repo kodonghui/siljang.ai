@@ -279,13 +279,13 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).not.toContain("사장님 확인");
   });
 
-  it("사진을 이미 보낸 뒤 가격을 묻는 말은 견적에 필요한 맛을 묻는다", async () => {
+  it("사진을 이미 보낸 뒤 없는 크기를 물으면 인계한다", async () => {
     await send(newUuid(), "참고 사진 보내드렸는데 2호 얼마예요?");
     const body = await sentText(
       required(jobs[0]),
       consultationModel({ reply: "견적", quote_request: { size: "2호" } }),
     );
-    expect(body).toContain("맛");
+    expect(body).toContain("2호는 사장님께 여쭤볼게요");
     expect(body).not.toContain("참고 사진을 보내 주세요");
   });
 
@@ -568,6 +568,27 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       [job.messageId],
     );
     expect(JSON.stringify(handoff.rows)).toContain("cannot_answer");
+  });
+
+  it("명시한 맛 이름이 가격표에 없으면 선택지를 안내하고 인계한다", async () => {
+    await send(newUuid(), '맛은 "딸기"로 하면 얼마예요?');
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }),
+    );
+    expect(body).toContain("생크림만 있어요. 딸기는 사장님께 여쭤볼게요.");
+  });
+
+  it("내일 주문의 마감이 지났으면 마감과 규칙을 함께 안내한다", async () => {
+    now = new Date("2026-11-23T18:00:00+09:00");
+    await isolated.db.query(
+      "UPDATE business_calendars SET order_cutoff_days=1, order_cutoff_time='18:00' WHERE shop_id=$1",
+      [shop.shopId],
+    );
+    await send(newUuid(), "내일 당일 주문도 되나요?");
+    const body = await sentText(required(jobs[0]), consultationModel({ reply: "" }));
+    expect(body).toContain("마감됐어요");
+    expect(body).toContain("1일 전 18:00");
   });
 
   it("내일 당일 주문의 실제 날짜와 마감을 확인한다", async () => {
