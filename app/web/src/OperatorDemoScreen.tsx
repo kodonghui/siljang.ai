@@ -292,13 +292,13 @@ export function OperatorDemoScreen({
             </p>
             {data.realAiAvailable ? (
               <p>
-                <label>
+                <label className="operator-demo__paid-choice">
                   <input
                     type="checkbox"
                     checked={realAi}
                     disabled={disabled}
                     onChange={(event) => setRealAi(event.target.checked)}
-                  />{" "}
+                  />
                   실제 AI로 보내기(유료)
                 </label>
               </p>
