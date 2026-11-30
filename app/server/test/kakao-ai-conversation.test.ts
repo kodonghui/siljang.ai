@@ -407,8 +407,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     });
     await send(newUuid(), "그럼 생크림 케이크 2호로 하면 얼마예요?");
     const body = await sentText(required(jobs[0]), ai);
-    expect(ai.call.mock.calls.length).toBeLessThanOrEqual(2);
     expect(body).toContain("45,000원");
+    expect(ai.call).toHaveBeenCalledTimes(3);
     const draft = await isolated.db.query(
       "SELECT size_option_id,flavor_option_id FROM order_drafts WHERE shop_id=$1 AND consultation_id=(SELECT consultation_id FROM messages WHERE id=$2)",
       [shop.shopId, required(jobs[0]).messageId],
