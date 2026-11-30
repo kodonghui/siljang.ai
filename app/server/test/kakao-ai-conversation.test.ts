@@ -391,7 +391,10 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   );
 
   it.each(["2호(18cm)", "2호 18cm"])("긴 크기 이름 %s를 손님 크기 토큰으로 채운다", async (name) => {
-    await isolated.db.query("INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size',$3,'fixed',45000,true,4)", [shop.shopId, shop.priceListId, name]);
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size',$3,'fixed',45000,true,4)",
+      [shop.shopId, shop.priceListId, name],
+    );
     await send(newUuid(), "그럼 생크림 케이크 2호로 하면 얼마예요?");
     const body = await sentText(required(jobs[0]), consultationModel({ reply: "", quote_request: { extras: [] } }));
     expect(body).toContain("45,000원");
@@ -399,7 +402,10 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   });
 
   it("같은 크기 토큰의 후보가 둘이면 채우지 않는다", async () => {
-    await isolated.db.query("INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호(18cm)','fixed',45000,true,4),($1,$2,'size','2호 18cm','fixed',50000,true,5)", [shop.shopId, shop.priceListId]);
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호(18cm)','fixed',45000,true,4),($1,$2,'size','2호 18cm','fixed',50000,true,5)",
+      [shop.shopId, shop.priceListId],
+    );
     await send(newUuid(), "그럼 생크림 케이크 2호로 하면 얼마예요?");
     const body = await sentText(required(jobs[0]), consultationModel({ reply: "", quote_request: { extras: [] } }));
     expect(body).not.toContain("45,000원");
@@ -842,8 +848,15 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     });
     await sentText(job, ai);
     expect(ai.call).toHaveBeenCalledTimes(2);
-    expect((await isolated.db.query("SELECT call_kind,fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt", [job.messageId])).rows).toEqual([
-      { call_kind: "first", fallback_reason: "schema_invalid" }, { call_kind: "regenerate", fallback_reason: null },
+    expect(
+      (
+        await isolated.db.query("SELECT call_kind,fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt", [
+          job.messageId,
+        ])
+      ).rows,
+    ).toEqual([
+      { call_kind: "first", fallback_reason: "schema_invalid" },
+      { call_kind: "regenerate", fallback_reason: null },
     ]);
   });
 
