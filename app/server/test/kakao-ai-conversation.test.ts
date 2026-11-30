@@ -237,6 +237,55 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ courier_pickup: true, pickup_time: null }]);
   });
 
+  it("인사와 주문 가능 문의에서 날짜가 없으면 확인할 날짜를 묻는다 (SPEC-020)", async () => {
+    await send(newUuid(), "안녕하세요, 이번 주 토요일에 생일 케이크 1호 주문 가능할까요?");
+    const body = await sentText(required(jobs[0]), consultationModel({ reply: "확인해 볼게요." }));
+    expect(body).toContain("픽업 날짜");
+    expect(body).not.toContain("질문을 확인했어요.");
+  });
+
+  it.each(["캐릭터 케이크를 원하는데 도안 사진을 보내도 되나요?", "가게 앞에 주차할 수 있나요?"])(
+    "빈 레터링 제안은 저장하지 않고 답할 근거가 없으면 인계한다: %s (SPEC-020)",
+    async (question) => {
+      await send(newUuid(), question);
+      const job = required(jobs[0]);
+      const body = await sentText(job, consultationModel({ reply: "확인해 볼게요.", draft_patch: { lettering: "" } }));
+      expect(body).not.toContain("문구를 확인했어요.");
+      expect(body).toContain("사장님 확인");
+      const drafts = await isolated.db.query(
+        "SELECT d.id FROM order_drafts d JOIN messages m ON d.consultation_id=m.consultation_id WHERE m.id=$1",
+        [job.messageId],
+      );
+      expect(drafts.rows).toEqual([]);
+    },
+  );
+
+  it.each(["그럼 생크림 케이크 2호로 하면 얼마예요?", "캐릭터 케이크 가격은 보통 어떻게 되나요?"])(
+    "반복된 빈 견적 도구 요청을 서버 계산으로 끝낸다: %s (SPEC-020)",
+    async (question) => {
+      const ai = consultationModel({ reply: "", quote_request: {} });
+      await send(newUuid(), question);
+      const body = await sentText(required(jobs[0]), ai);
+      expect(ai.call.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(body).toContain("크기와 맛");
+      expect(body).not.toContain("사장님 확인");
+    },
+  );
+
+  it("당일 주문 문의는 가게 마감 규칙을 안내한다 (SPEC-020)", async () => {
+    await isolated.db.query(
+      "UPDATE business_calendars SET order_cutoff_days=0, order_cutoff_time='18:00' WHERE shop_id=$1",
+      [shop.shopId],
+    );
+    await send(newUuid(), "내일 당일 주문도 되나요?");
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }),
+    );
+    expect(body).toContain("18:00");
+    expect(body).not.toContain("사장님 확인");
+  });
+
   it("도구만 요청하는 모의 모델을 여덟 번에서 멈춘다", async () => {
     const ai = consultationModel({ reply: "", quote_request: { pickup_day: "2026-11-30" } });
     await send(newUuid(), "11/30에 받을 수 있나요?");
