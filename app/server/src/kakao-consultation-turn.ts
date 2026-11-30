@@ -206,6 +206,8 @@ async function decideConsultation(
   aiCallId: string,
 ): Promise<ConsultationDecision> {
   const question = consultationQuestion(input.sourceText);
+  const ruleQuestion = question === "rule" || /주차/u.test(input.sourceText);
+  const photoQuestion = /(?:도안|참고|디자인).*사진.{0,12}(?:보내|올려|첨부)/u.test(input.sourceText);
   const sameDayPolicy = /당일\s*주문/u.test(input.sourceText) && question !== "rule" && question !== "quote";
   const zone = await timeZone(db);
   // 상대 날짜와 크기가 손님 글에 명시됐을 때만 모델의 누락을 보완한다.
@@ -221,13 +223,23 @@ async function decideConsultation(
   const canCheckDay = question === "day" && inferredDay !== undefined && inferredDay >= today;
   const reason =
     inferredHandoff(input.sourceText) ??
-    ((sameDayPolicy || canCheckDay || question === "rule") && output.handoff?.reason === "cannot_answer"
+    ((sameDayPolicy || canCheckDay || ruleQuestion || photoQuestion) && output.handoff?.reason === "cannot_answer"
       ? undefined
       : output.handoff?.reason);
-  if (reason === undefined && question !== "rule" && output.card !== undefined && output.card.kind !== "order_request")
+  if (
+    reason === undefined &&
+    !ruleQuestion &&
+    !photoQuestion &&
+    output.card !== undefined &&
+    output.card.kind !== "order_request"
+  )
     return { next: "model_reply" };
   const order =
-    reason === undefined && question !== "rule" && question !== "day" && output.card?.kind === "order_request";
+    reason === undefined &&
+    !ruleQuestion &&
+    !photoQuestion &&
+    question !== "day" &&
+    output.card?.kind === "order_request";
   const patch = {
     ...output.draft_patch,
     ...(question === "day" &&
@@ -239,7 +251,7 @@ async function decideConsultation(
     ...(question === "day" && output.draft_patch?.size === undefined && size !== undefined ? { size } : {}),
   };
   const day = requestedDay(output) ?? (typeof patch.pickup_day === "string" ? patch.pickup_day : undefined);
-  const selection = order || reason !== undefined || question === "rule" ? undefined : quoteSelection(output);
+  const selection = order || reason !== undefined || ruleQuestion || photoQuestion ? undefined : quoteSelection(output);
   const selectedQuote = selection !== undefined && Object.keys(selection).length > 0;
   const pricing = selectedQuote || question === "quote";
   const screened = await screenConsultationPatch(db, patch, input.sourceText);
@@ -269,6 +281,9 @@ async function decideConsultation(
     const handoff = await escalate(db, input, handoffReason);
     return { ...handoff, text: withDraftNote(handoff.text) };
   }
+  if (photoQuestion && reason === undefined) {
+    return { text: "참고 사진을 보내 주세요. 한 상담에 10장까지, 한 장당 20MB까지 받을 수 있어요." };
+  }
   if (sameDayPolicy && reason === undefined) {
     const calendar = await db.found<{ order_cutoff_days: number; order_cutoff_time: string }>(
       "SELECT order_cutoff_days, order_cutoff_time::text FROM business_calendars WHERE shop_id=$1",
@@ -278,7 +293,7 @@ async function decideConsultation(
       text: `주문 마감은 픽업일 ${calendar.order_cutoff_days === 0 ? "당일" : `${calendar.order_cutoff_days}일 전`} ${cutoff}입니다. 해당 날짜의 휴무와 남은 자리도 확인해야 해요.`,
     };
   }
-  if (question === "rule") {
+  if (ruleQuestion) {
     const clause = await readShopClause(db, input, aiCallId);
     if (clause !== undefined)
       return {
