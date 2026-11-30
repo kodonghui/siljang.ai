@@ -117,7 +117,7 @@ function quoteInputs(
   output: AiTurnOutput,
   draft: Awaited<ReturnType<typeof readConsultationDraft>>,
 ) {
-  const patch = { ...output.draft_patch };
+  const patch = { ...(context.comparison ? undefined : output.draft_patch) };
   const proposed = quoteSelection(output);
   const selection = proposed === undefined ? undefined : { ...context.named, ...proposed };
   for (const field of ["size", "flavor"] as const) {
@@ -331,13 +331,16 @@ async function decideConsultation(
   const inputs = quoteInputs(context, output, current);
   const patch = {
     ...inputs.patch,
-    ...(question === "day" &&
+    ...(!context.comparison &&
+    question === "day" &&
     output.draft_patch?.pickup_day === undefined &&
     inferredDay !== undefined &&
     inferredDay >= today
       ? { pickup_day: inferredDay }
       : {}),
-    ...(question === "day" && output.draft_patch?.size === undefined && size !== undefined ? { size } : {}),
+    ...(!context.comparison && question === "day" && output.draft_patch?.size === undefined && size !== undefined
+      ? { size }
+      : {}),
   };
   const day = requestedDay(output) ?? (typeof patch.pickup_day === "string" ? patch.pickup_day : undefined);
   const selection = order || reason !== undefined || ruleQuestion || photoQuestion ? undefined : inputs.selection;

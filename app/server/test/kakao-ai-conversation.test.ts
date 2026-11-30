@@ -463,14 +463,17 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         [shop.shopId, job.messageId, shop.priceListId],
       );
       const proposed = question.startsWith("초코") ? { flavor: "초코" } : { size: "2호" };
-      await sentText(job, consultationModel({ reply: "", draft_patch: proposed, quote_request: proposed }));
+      await sentText(
+        job,
+        consultationModel({ reply: "", draft_patch: { ...proposed, lettering: "축하" }, quote_request: proposed }),
+      );
       const result = await isolated.db.query(
-        `SELECT s.name AS size, f.name AS flavor FROM order_drafts d
+        `SELECT s.name AS size, f.name AS flavor, d.lettering FROM order_drafts d
         JOIN price_options s ON s.id=d.size_option_id JOIN price_options f ON f.id=d.flavor_option_id
         WHERE d.shop_id=$1 AND d.consultation_id=(SELECT consultation_id FROM messages WHERE id=$2)`,
         [shop.shopId, job.messageId],
       );
-      expect(result.rows).toEqual([{ size: "1호", flavor: "생크림" }]);
+      expect(result.rows).toEqual([{ size: "1호", flavor: "생크림", lettering: null }]);
     },
   );
 
