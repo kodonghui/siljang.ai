@@ -96,7 +96,10 @@ async function namedQuoteOptions(db: ShopDb, source: string) {
   const size = select("size"),
     flavor = select("flavor");
   const comparison =
-    /(?:중\s*(?:뭐|어느|무엇)|비교|뭐가\s*나|(?:이면|라면|면)\s*(?:얼마|가격|견적))/u.test(intent) ||
+    /(?:중\s*(?:뭐|어느|무엇)|비교|뭐가\s*나)/u.test(intent) ||
+    matched.some((option) =>
+      /^(?:이면|라면|면)\s*(?:얼마|가격|견적)/u.test(intent.slice(intent.indexOf(option.name) + option.name.length)),
+    ) ||
     ["size", "flavor"].some(
       (group) => matched.filter((option) => option.option_group === group && !excluded.includes(option)).length > 1,
     );
