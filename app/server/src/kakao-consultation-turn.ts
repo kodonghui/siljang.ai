@@ -88,8 +88,8 @@ async function readShopClause(db: ShopDb, input: ConsultationTurnInput, aiCallId
       JOIN rule_clauses c ON c.shop_id=$1 AND c.operating_rules_id=r.id
       WHERE r.shop_id=$1 AND r.superseded_at IS NULL ORDER BY c.position`,
   );
-  const byTitle = rows.rows.filter(
-    (row) => question.includes(row.title) || (/주차/u.test(question) && /주차/u.test(row.title)),
+  const byTitle = rows.rows.filter((row) =>
+    /주차/u.test(question) ? /주차/u.test(row.title) : question.includes(row.title),
   );
   const key = /취소\s*수수료/u.test(question)
     ? "cancellation_fee"
