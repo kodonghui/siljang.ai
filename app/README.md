@@ -6,6 +6,8 @@
 
 AI 상담 답과 최신 견적을 확인하는 주문 요청 준비는 426번에 기록합니다.
 
+스테이징 상담 모델 설정과 프롬프트 캐시 검증은 431번에 기록합니다.
+
 TASK108의 내 주문 표시·공통 전송과 검사 근거는 기록392입니다.
 
 TASK-027 새 평가의 검토17판정은 기록391입니다. 원래44건의 원문/판정 대기로 완료 표시를 하지 않습니다.
@@ -3867,3 +3869,11 @@ GitHub의 **Settings → Environments → staging**에서 실장님이 `STAGING_
 ### 430. 운영자 시연 기능 스테이징 설정
 
 스테이징의 Wrangler 변수로 시연 기능을 켭니다. 운영자 세션 응답의 설정 헤더로 메뉴 링크와 화면을 제어하며, 시연 준비 상태는 읽기 전용 트랜잭션에서 조회합니다. 초기화 범위 밖 기록 때문에 삭제할 수 없으면 시연 자료를 보존하고 화면에 사유를 표시합니다. 실제 배포 전에 시연 이행과 스테이징 역할 권한을 확인해야 합니다. [시연 계약](../docs/06-api/operator-demo.md)
+
+### 431. 스테이징 상담 모델과 프롬프트 캐시
+
+Anthropic 요청의 첫 시스템 블록은 고정 상담 지시입니다. 블록에 기본 5분 `cache_control`을 붙이고 날짜·초안·견적·대화·도구 결과를 그 뒤에 둡니다. 가격은 서버가 가게의 현재 가격표로 계산합니다. OpenAI는 같은 입력 순서로 공급사의 자동 캐시를 사용합니다. Anthropic은 고정 JSON 출력 스키마를 별도로 컴파일해 재사용합니다. [LangChain 프롬프트 캐시](https://docs.langchain.com/oss/javascript/integrations/chat/anthropic#prompt-caching) · [Anthropic 구조화 출력](https://platform.claude.com/docs/en/build-with-claude/structured-outputs#data-handling)
+
+합성 상담의 모의 HTTP 요청에서 첫 블록은 782자였습니다. 이 블록을 로컬 `@anthropic-ai/tokenizer@0.0.4`의 `countTokens`로 세면 약 722토큰입니다. 공급사 문서상 선택 모델의 최소 길이는 512토큰입니다. 실제 모델의 토큰 수와 캐시 적중률은 미확인입니다. 모의 스트림의 캐시 쓰기·읽기 800토큰이 각각 `ai_calls`의 토큰 열과 금액에 반영되는 것을 시험했습니다. [Anthropic 프롬프트 캐시](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-limitations)
+
+스테이징은 `AI_PROVIDER`, `AI_MODEL`, `AI_USD_KRW`, `AI_USD_KRW_DATE`로 설정합니다. `AI_EFFORT`를 생략해 모델 기본값을 사용합니다. GitHub Actions의 스테이징 배포 단계에는 `ANTHROPIC_API_KEY` 전달이 없습니다. Worker 비밀 값 이름은 권한이 있는 환경에서 `npx --no-install wrangler secret list --config server/wrangler.jsonc --env staging`으로 확인할 수 있습니다. 명령은 `app/`에서 실행합니다.
