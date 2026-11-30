@@ -60,11 +60,15 @@ export function explicitIngredientExclusion(text: string): boolean {
 /** 분류에 실패해도 모델의 사실 주장을 그대로 표시하지 않는다. */
 export function consultationQuestion(text: string): "quote" | "day" | "rule" | undefined {
   const intent = consultationIntent(text);
-  if (/운영\s*규정|조문|규정|정책|환불\s*(?:조건|기준|되|가능)|(?:취소|변경)\s*(?:수수료|기한|마감)/u.test(intent))
+  if (
+    /운영\s*규정|조문|규정|정책|환불\s*(?:이|은|도)?\s*(?:조건|기준|되|가능)|(?:취소|변경)\s*(?:수수료|기한|마감)/u.test(
+      intent,
+    )
+  )
     return "rule";
   if (/얼마|가격|견적|비용|금액/u.test(intent) && !/이 금액으로/u.test(intent)) return "quote";
   if (
-    /받을 수 있|픽업.*(?:가능|되나|돼)|주문.*(?:가능|되나|될까|돼)|자리.*(?:있|남)|마감됐|영업하|휴무|가능 여부/u.test(
+    /받을 수 있|픽업.*(?:가능|되나|돼)|주문\s*(?:이|을|은|도)?\s*(?:가능|되나|될까|돼|할 수 있)|자리.*(?:있|남)|마감됐|영업하|휴무|가능 여부/u.test(
       intent,
     )
   )

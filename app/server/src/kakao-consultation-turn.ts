@@ -205,8 +205,8 @@ async function decideConsultation(
   output: AiTurnOutput,
   aiCallId: string,
 ): Promise<ConsultationDecision> {
-  const sameDayPolicy = /당일\s*주문/u.test(input.sourceText);
   const question = consultationQuestion(input.sourceText);
+  const sameDayPolicy = /당일\s*주문/u.test(input.sourceText) && question !== "rule" && question !== "quote";
   const zone = await timeZone(db);
   // 상대 날짜와 크기가 손님 글에 명시됐을 때만 모델의 누락을 보완한다.
   const weekdayMatch = /이번\s*주\s*([월화수목금토일])요일/u.exec(input.sourceText);
@@ -221,7 +221,9 @@ async function decideConsultation(
   const canCheckDay = question === "day" && inferredDay !== undefined && inferredDay >= today;
   const reason =
     inferredHandoff(input.sourceText) ??
-    ((sameDayPolicy || canCheckDay) && output.handoff?.reason === "cannot_answer" ? undefined : output.handoff?.reason);
+    ((sameDayPolicy || canCheckDay || question === "rule") && output.handoff?.reason === "cannot_answer"
+      ? undefined
+      : output.handoff?.reason);
   if (reason === undefined && question !== "rule" && output.card !== undefined && output.card.kind !== "order_request")
     return { next: "model_reply" };
   const order =
