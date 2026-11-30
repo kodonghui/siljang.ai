@@ -63,13 +63,7 @@ export async function screenConsultationPatch(db: ShopDb, draftPatch: Patch | un
   for (const field of ["lettering", "design_notes", "colors", "excluded_ingredients"] as const) {
     const value = patch[field];
     if (typeof value !== "string") continue;
-    if (
-      field === "lettering" &&
-      (!value.trim() ||
-        (value.trim() === "없음"
-          ? !/(?:문구|레터링|글씨).*없/u.test(source)
-          : !source.normalize("NFKC").includes(value.normalize("NFKC"))))
-    ) {
+    if (field === "lettering" && !value.trim()) {
       delete patch[field];
       continue;
     }
