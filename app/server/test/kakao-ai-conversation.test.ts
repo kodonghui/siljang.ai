@@ -237,6 +237,89 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ courier_pickup: true, pickup_time: null }]);
   });
 
+  it("물음표가 있는 인사는 사장님께 인계하지 않는다", async () => {
+    await send(newUuid(), "안녕하세요?");
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "안녕하세요." }));
+    expect(body).not.toContain("사장님 확인");
+    expect(
+      (await isolated.db.query("SELECT id FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([]);
+  });
+
+  it("주문 가능 질문의 주문 카드 제안은 날짜 질문으로 가로채지 않는다", async () => {
+    await send(newUuid(), "이 내용으로 주문할 수 있나요?");
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({
+        reply: "주문 요청",
+        card: { kind: "order_request" },
+        draft_patch: {
+          pickup_day: "2026-11-30",
+          pickup_time: "15:00",
+          size: "1호",
+          flavor: "생크림",
+          lettering: "없음",
+          excluded_ingredients: "없음",
+        },
+      }),
+    );
+    expect(body).toContain("35,000원");
+    expect(body).not.toContain("확인할 픽업 날짜");
+  });
+
+  it("주 번호는 주차 규정 질문이 아니다", async () => {
+    await send(newUuid(), "12월 2주차 토요일에 받을 수 있나요?");
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({ reply: "", draft_patch: { pickup_day: "2026-12-12" } }),
+    );
+    expect(body).toContain("그날 주문을 받을 수 있어요.");
+    expect(body).not.toContain("사장님 확인");
+  });
+
+  it("사진을 이미 보낸 뒤 가격을 묻는 말은 견적으로 답한다", async () => {
+    await send(newUuid(), "참고 사진 보내드렸는데 2호 얼마예요?");
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({ reply: "견적", quote_request: { size: "1호", flavor: "생크림" } }),
+    );
+    expect(body).toContain("35,000원");
+    expect(body).not.toContain("참고 사진을 보내 주세요");
+  });
+
+  it("당일 주문 날짜가 휴무면 가게 마감보다 휴무 판정을 먼저 안내한다", async () => {
+    await isolated.db.query(
+      "UPDATE business_calendars SET closed_weekdays=ARRAY[6]::smallint[], order_cutoff_days=0 WHERE shop_id=$1",
+      [shop.shopId],
+    );
+    await send(newUuid(), "토요일 당일 주문 받을 수 있나요?");
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({ reply: "", draft_patch: { pickup_day: "2026-11-28" } }),
+    );
+    expect(body).toContain("휴무");
+  });
+
+  it("1호점은 케이크 크기로 저장하지 않는다", async () => {
+    await send(newUuid(), "이번 주 토요일 1호점에서 픽업 가능할까요?");
+    const job = required(jobs[0]);
+    await sentText(job, consultationModel({ reply: "확인" }));
+    const result = await isolated.db.query(
+      "SELECT d.size_option_id FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+      [job.messageId],
+    );
+    expect(result.rows).toEqual([{ size_option_id: null }]);
+  });
+
+  it("일요일의 지난 이번 주 토요일은 다음 주로 추정하지 않고 다시 묻는다", async () => {
+    now = new Date("2026-11-29T10:00:00+09:00");
+    await send(newUuid(), "이번 주 토요일에 주문 가능할까요?");
+    const body = await sentText(required(jobs[0]), consultationModel({ reply: "확인" }));
+    expect(body).toContain("픽업 날짜");
+    expect(body).not.toContain("그날 주문을 받을 수 있어요");
+  });
+
   it("인사와 주문 가능 문의의 날짜와 크기를 저장하고 날짜를 판정한다 (SPEC-020)", async () => {
     await send(newUuid(), "안녕하세요, 이번 주 토요일에 생일 케이크 1호 주문 가능할까요?");
     const body = await sentText(required(jobs[0]), consultationModel({ reply: "확인해 볼게요." }));

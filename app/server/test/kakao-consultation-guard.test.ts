@@ -50,3 +50,10 @@ it.each(["캐릭터 케이크를 원하는데 도안 사진을 보내도 되나�
 it("환불 여부 질문을 저장된 규정 조회 대상으로 분류한다", () => {
   expect(consultationQuestion("주문을 취소하면 환불이 되나요?")).toBe("rule");
 });
+
+it.each(["이 내용으로 주문할 수 있나요?", "주문 가능한 맛이 뭐예요?"])(
+  "날짜 없는 주문 질문을 날짜 질문으로 분류하지 않는다: %s",
+  (source) => {
+    expect(consultationQuestion(source)).not.toBe("day");
+  },
+);
