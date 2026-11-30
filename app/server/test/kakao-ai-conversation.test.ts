@@ -682,6 +682,21 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).not.toContain(reply);
   });
 
+  it("환불 질문은 인계 제안이 있어도 현행 조문을 우선 확인한다 (SPEC-020)", async () => {
+    await isolated.db.query(
+      `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+       VALUES($1,$2,'staged_refund',1,'제작 단계별 취소','제작을 시작하기 전','전액을 돌려드려요.')`,
+      [shop.shopId, shop.operatingRulesId],
+    );
+    await send(newUuid(), "주문을 취소하면 환불이 되나요?");
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }),
+    );
+    expect(body).toContain("전액을 돌려드려요.");
+    expect(body).not.toContain("사장님 확인");
+  });
+
   it("규정 질문에는 현재 가게의 저장된 조문만 표시한다", async () => {
     const other = await createShop(isolated.db, "합성 규정 비교 가게");
     for (const [fixture, effect] of [

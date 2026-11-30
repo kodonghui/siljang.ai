@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { screenConsultationPatch } from "../src/kakao-consultation-draft";
-import { inferredHandoff } from "../src/kakao-consultation-guard";
+import { consultationQuestion, inferredHandoff } from "../src/kakao-consultation-guard";
 import type { ShopDb } from "../src/shop-scope";
 
 const normal = [
@@ -46,3 +46,7 @@ it.each(["캐릭터 케이크를 원하는데 도안 사진을 보내도 되나�
     expect(screened.patch).toEqual({});
   },
 );
+
+it("환불 여부 질문을 저장된 규정 조회 대상으로 분류한다", () => {
+  expect(consultationQuestion("주문을 취소하면 환불이 되나요?")).toBe("rule");
+});
