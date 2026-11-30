@@ -268,7 +268,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   it("주차 질문은 현행 주차 조문이 있으면 그대로 안내한다 (SPEC-020)", async () => {
     await isolated.db.query(
       `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
-       VALUES($1,$2,'custom',1,'주차','가게 앞','주차 공간이 없습니다.')`,
+       VALUES($1,$2,'custom',1,'주차 안내','가게 앞','주차 공간이 없습니다.')`,
       [shop.shopId, shop.operatingRulesId],
     );
     await send(newUuid(), "가게 앞에 주차할 수 있나요?");
