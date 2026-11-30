@@ -413,8 +413,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       "SELECT size_option_id,flavor_option_id FROM order_drafts WHERE shop_id=$1 AND consultation_id=(SELECT consultation_id FROM messages WHERE id=$2)",
       [shop.shopId, required(jobs[0]).messageId],
     );
-    expect(draft.rows[0].size_option_id).toBeTruthy();
-    expect(draft.rows[0].flavor_option_id).toBeTruthy();
+    expect(required(draft.rows[0]).size_option_id).toBeTruthy();
+    expect(required(draft.rows[0]).flavor_option_id).toBeTruthy();
   });
 
   it("2호 생크림 견적의 반복 도구 요청에서 실제 가격표로 계산한다 (SPEC-020)", async () => {
@@ -438,7 +438,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     await send(newUuid(), "내일 당일 주문도 되나요?");
     const body = await sentText(
       required(jobs[0]),
-      consultationModel({ reply: "", draft_patch: { pickup_day: "2026-11-24" } }),
+      consultationModel({ reply: "", draft_patch: { extras: [] } }),
     );
     expect(body).not.toContain("주문서 초안 내용을 확인했어요.");
     expect(body).toContain("18:00");
