@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
+import { screenConsultationPatch } from "../src/kakao-consultation-draft";
 import { inferredHandoff } from "../src/kakao-consultation-guard";
+import type { ShopDb } from "../src/shop-scope";
 
 const normal = [
   "문구는 임신 축하해로 해 주세요",
@@ -36,3 +38,11 @@ it("안전 분류의 합성 사례 24개에서 오탐·누락과 알려진 경�
   expect(falsePositives).toEqual(["질환 연구회 창립 케이크로 부탁해요."]);
   expect(falseNegatives).toEqual(["이 케이크가 제 상황에 좀 거시기한데 괜찮을까요"]);
 });
+
+it.each(["캐릭터 케이크를 원하는데 도안 사진을 보내도 되나요?", "가게 앞에 주차할 수 있나요?"])(
+  "손님이 말하지 않은 빈 레터링은 초안에서 제외한다: %s",
+  async (source) => {
+    const screened = await screenConsultationPatch({} as ShopDb, { lettering: "" }, source);
+    expect(screened.patch).toEqual({});
+  },
+);

@@ -237,11 +237,16 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ courier_pickup: true, pickup_time: null }]);
   });
 
-  it("인사와 주문 가능 문의에서 날짜가 없으면 확인할 날짜를 묻는다 (SPEC-020)", async () => {
+  it("인사와 주문 가능 문의의 날짜와 크기를 저장하고 날짜를 판정한다 (SPEC-020)", async () => {
     await send(newUuid(), "안녕하세요, 이번 주 토요일에 생일 케이크 1호 주문 가능할까요?");
     const body = await sentText(required(jobs[0]), consultationModel({ reply: "확인해 볼게요." }));
-    expect(body).toContain("픽업 날짜");
+    expect(body).toContain("그날 주문을 받을 수 있어요.");
     expect(body).not.toContain("질문을 확인했어요.");
+    const saved = await isolated.db.query(
+      "SELECT d.pickup_day::text, p.name AS size FROM order_drafts d JOIN messages m ON d.consultation_id=m.consultation_id JOIN price_options p ON p.id=d.size_option_id WHERE m.id=$1",
+      [required(jobs[0]).messageId],
+    );
+    expect(saved.rows).toEqual([{ pickup_day: "2026-11-28", size: "1호" }]);
   });
 
   it.each(["캐릭터 케이크를 원하는데 도안 사진을 보내도 되나요?", "가게 앞에 주차할 수 있나요?"])(
@@ -263,7 +268,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   it.each(["그럼 생크림 케이크 2호로 하면 얼마예요?", "캐릭터 케이크 가격은 보통 어떻게 되나요?"])(
     "반복된 빈 견적 도구 요청을 서버 계산으로 끝낸다: %s (SPEC-020)",
     async (question) => {
-      const ai = consultationModel({ reply: "", quote_request: {} });
+      const ai = consultationModel({ reply: "", quote_request: { extras: [] } });
       await send(newUuid(), question);
       const body = await sentText(required(jobs[0]), ai);
       expect(ai.call.mock.calls.length).toBeLessThanOrEqual(2);
@@ -286,18 +291,16 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).not.toContain("사장님 확인");
   });
 
-  it("도구만 요청하는 모의 모델을 여덟 번에서 멈춘다", async () => {
+  it("같은 날짜 도구 요청을 반복하면 계산 결과로 끝낸다", async () => {
     const ai = consultationModel({ reply: "", quote_request: { pickup_day: "2026-11-30" } });
     await send(newUuid(), "11/30에 받을 수 있나요?");
     const job = required(jobs[0]);
     await consume(job, ai);
-    expect(ai.call).toHaveBeenCalledTimes(8);
-    const calls = await isolated.db.query(
-      "SELECT attempt,call_kind,fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt",
-      [job.messageId],
-    );
-    expect(calls.rows.map((row) => row.attempt)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    expect(calls.rows.at(-1)).toEqual({ attempt: 8, call_kind: "after_tool", fallback_reason: "call_limit" });
+    expect(ai.call).toHaveBeenCalledTimes(2);
+    const calls = await isolated.db.query("SELECT attempt FROM ai_calls WHERE trace_id=$1 ORDER BY attempt", [
+      job.messageId,
+    ]);
+    expect(calls.rows.map((row) => row.attempt)).toEqual([1, 2]);
   });
 
   async function sentText(job: KakaoCallbackJob, ai: ReturnType<typeof model>) {
