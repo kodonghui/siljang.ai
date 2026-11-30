@@ -1648,6 +1648,7 @@ S["OriginalValue"] = all_required({
 S["OperatorDemoState"] = all_required({
     "seeded": boolean(),
     "shopId": nullable(UUID),
+    "realAiAvailable": boolean(),
     "orders": arr(all_required({
         "orderNo": ORDER_NO,
         "status": enum(ORDER_STATUS),
@@ -1663,4 +1664,35 @@ S["OperatorDemoState"] = all_required({
         "amount": integer(1, 100000000),
         "receivedAt": DT,
     }), hi=20),
+}, optional=["realAiAvailable"])
+
+S["OperatorDemoMessageInput"] = all_required({
+    "guest": integer(0, 3),
+    "utterance": string(1, 500),
+    "realAi": boolean(),
+}, optional=["realAi"])
+S["OperatorDemoAiResult"] = all_required({
+    "status": enum(["pending", "answered", "handed_over", "cost_limit", "not_received", "no_reply"]),
+    "reply": nullable(string(1)),
+    "disclosure": nullable(string(1)),
+    "draft": nullable(all_required({
+        "pickupDay": nullable(DATE),
+        "pickupTime": nullable(string(5, 5)),
+        "size": nullable(string(1)),
+        "flavor": nullable(string(1)),
+        "design": nullable(string(1)),
+        "lettering": nullable(string(1)),
+    })),
+    "handoff": nullable(string(1)),
+    "costKrw": nullable(string(1, pattern=r"^[0-9]+\.[0-9]{2}$")),
+    "calls": integer(0, 8),
+    "unpricedCalls": integer(0, 8),
 })
+S["OperatorDemoMessageState"] = all_required({
+    **S["OperatorDemoState"]["properties"],
+    "replayed": boolean(),
+    "result": {"oneOf": [
+        all_required({"outcome": string(1), "card": ref("SkillTemplateResponse")}),
+        all_required({"ai": ref("OperatorDemoAiResult")}),
+    ]},
+}, optional=["replayed", "result", "realAiAvailable"])

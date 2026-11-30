@@ -1,4 +1,5 @@
 /** SPEC-067: 같은 종류를 1분 창으로 묶고 외부 통신은 임대 트랜잭션 밖에서 한다. */
+import { DEMO_SHOP_ID } from "./demo-config";
 import type { ActOutcome, DueItem, LeaseContext, LeasedHandler } from "./job-runner";
 import {
   type KakaoEventPlan,
@@ -83,6 +84,10 @@ export function createOwnerAlertHandler(options: OwnerAlertOptions): LeasedHandl
         )
       ).rows[0];
       if (!row) return null;
+      if (db.scope.shopId === DEMO_SHOP_ID) {
+        await stop(db, row.id, "cannot_send");
+        return null;
+      }
       if (item.source === "owner_alert_send") {
         if (row.status !== "pending" || row.next_attempt_at === null || row.next_attempt_at > ctx.now) return null;
         if (!row.alert_channel_friend) {

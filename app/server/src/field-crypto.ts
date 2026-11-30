@@ -23,6 +23,7 @@ export const FIELD_PURPOSES = [
   "refunds.refund_account",
   "masked_values.original",
   "messages.kakao_callback",
+  "messages.operator_demo_ai",
   "messages.kakao_photo",
   "consultations.message_cursor",
   "operator.records_cursor",

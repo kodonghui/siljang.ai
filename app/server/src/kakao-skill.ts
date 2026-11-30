@@ -1,5 +1,4 @@
 import { errorFields } from "./error-name";
-import { kakaoAiCostLimit } from "./kakao-ai-cost";
 import { readKakaoInboundDisclosurePolicy } from "./kakao-ai-disclosure";
 import { kakaoCallback, SKILL_WORK_MS } from "./kakao-callback";
 import { publishStoredKakaoCallback, storeKakaoCallback } from "./kakao-callback-store";
@@ -16,12 +15,12 @@ import { receiveKakaoTextReview } from "./kakao-review";
 import {
   type InboundReceipt,
   kakaoContactPhone,
+  prepareKakaoTextReceipt,
   receiveAndHandleKakaoMessage,
   receiveKakaoMessage,
 } from "./kakao-skill-store";
-import { storeMaskedMessageText } from "./message-masking";
 import { type ShopRequest, shopRoute } from "./routes";
-import { ForgedScopeError, withShopSavepoint } from "./shop-scope";
+import { ForgedScopeError } from "./shop-scope";
 
 type SkillKind = "message" | "card" | "review" | "event";
 
@@ -87,44 +86,28 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
           if (receipt.kind === "not_accepting")
             return kakaoReply(r, receipt.kind, { contactPhone: receipt.contactPhone });
           if (receipt.kind === "duplicate") return kakaoReply(r, receipt.kind);
-          let maskingFailed = false;
-          try {
-            await withShopSavepoint(tx, (part) =>
-              storeMaskedMessageText(part, () => r.services.fieldCrypto(), receipt, request.payload.utterance),
-            );
-          } catch (error) {
-            maskingFailed = true;
-            r.log("error", {
-              event: "kakao_message_masking_failed",
-              traceId: r.traceId,
-              ...errorFields(error),
-            });
-            const saved = await tx.run(
-              `UPDATE messages SET body_masked = $3 WHERE shop_id = $1 AND id = $2 AND consultation_id = $4
-                AND direction = 'inbound' AND kind = 'text' AND body_masked IS NULL`,
-              [receipt.messageId, "[보관하지 못한 메시지]", receipt.consultationId],
-            );
-            if (saved.rowCount !== 1) throw new Error("inbound message unavailable after masking failure");
-          }
-          if (receipt.limit !== "ok") return kakaoReply(r, "rate_limited", { silent: receipt.limit === "silent" });
-          if (maskingFailed) {
+          const admission = await prepareKakaoTextReceipt(
+            tx,
+            receipt,
+            request.payload.utterance,
+            r.services,
+            (error) => {
+              r.log("error", {
+                event: "kakao_message_masking_failed",
+                traceId: r.traceId,
+                ...errorFields(error),
+              });
+            },
+          );
+          if (admission === "rate_limited") return kakaoReply(r, admission, { silent: receipt.limit === "silent" });
+          if (admission !== "ok") {
+            const outcome = admission === "ai_cost_limit" ? "ai_cost_limit_reached" : admission;
             return replyKakaoHandoffInTransaction(
               tx,
               receipt,
               r.services.now(),
-              (previous) => kakaoReply(r, "masking_failed", { previous }),
-              "masking_failed",
-              disclosurePolicy,
-              () => r.services.fieldCrypto(),
-            );
-          }
-          if ((await kakaoAiCostLimit(tx, receipt.consultationId, r.services.now())) !== "ok") {
-            return replyKakaoHandoffInTransaction(
-              tx,
-              receipt,
-              r.services.now(),
-              (previous) => kakaoReply(r, "ai_cost_limit_reached", { previous }),
-              "ai_cost_limit",
+              (previous) => kakaoReply(r, outcome, { previous }),
+              admission,
               disclosurePolicy,
               () => r.services.fieldCrypto(),
             );

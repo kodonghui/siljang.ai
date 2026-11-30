@@ -17,7 +17,11 @@ export interface KakaoAiDisclosure {
 
 export type KakaoDisclosurePolicy = Pick<KakaoAiDisclosure, "version" | "text" | "at">;
 
-const disclosureTrace = (consultationId: string) => `ai-disclosure:${consultationId}`;
+export function kakaoDisclosureTrace(consultationId: string, sourceMessageId?: string): string {
+  return sourceMessageId === undefined
+    ? `ai-disclosure:${consultationId}`
+    : `ai-disclosure:${consultationId}:${sourceMessageId}`;
+}
 
 /** 첫 준비 시각을 보존한다. 호출자는 먼저 손님과 상담을 잠근다. */
 async function pendingDisclosure(
@@ -25,7 +29,7 @@ async function pendingDisclosure(
   consultationId: string,
   policy: KakaoDisclosurePolicy,
 ): Promise<{ noticeId: string; at: Date }> {
-  const trace = disclosureTrace(consultationId);
+  const trace = kakaoDisclosureTrace(consultationId);
   const previous = await tx.run<{ id: string; created_at: Date }>(
     "SELECT id,created_at FROM messages WHERE shop_id=$1 AND consultation_id=$2 AND trace_id=$3 AND direction='outbound' AND author='system' FOR UPDATE",
     [consultationId, trace],
@@ -179,6 +183,7 @@ export async function markKakaoAiDisclosure(
   disclosure: KakaoAiDisclosure,
   sentAt: Date,
   delivery: "callback" | "skill_response" = "callback",
+  sourceMessageId?: string,
 ): Promise<void> {
   if (disclosure.consultationId !== claim.consultation_id) throw new Error("AI disclosure scope mismatch");
   const marked = await tx.run(
@@ -188,14 +193,15 @@ export async function markKakaoAiDisclosure(
   );
   if (marked.rowCount === 0) return;
   const saved = await tx.run(
-    "UPDATE messages SET body_masked=$4,delivery=$5,sent_at=$6 WHERE shop_id=$1 AND id=$2 AND consultation_id=$3 AND trace_id=$7 AND direction='outbound' AND author='system'",
+    "UPDATE messages SET body_masked=$4,delivery=$5,sent_at=$6,trace_id=$8 WHERE shop_id=$1 AND id=$2 AND consultation_id=$3 AND trace_id=$7 AND direction='outbound' AND author='system'",
     [
       disclosure.noticeId,
       claim.consultation_id,
       disclosure.text,
       delivery,
       sentAt,
-      disclosureTrace(claim.consultation_id),
+      kakaoDisclosureTrace(claim.consultation_id),
+      kakaoDisclosureTrace(claim.consultation_id, sourceMessageId),
     ],
   );
   if (saved.rowCount !== 1) throw new Error("AI disclosure record unavailable");

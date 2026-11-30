@@ -523,14 +523,26 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
       vi.unstubAllGlobals();
     }
     expect(vendor).toHaveBeenCalledTimes(1);
+    const request = JSON.parse(String(vendor.mock.calls[0]?.[1]?.body));
+    expect(request.system).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining("가게 상담의 마스킹된 글입니다."),
+        cache_control: { type: "ephemeral" },
+      },
+      { type: "text", text: expect.stringContaining("가게의 오늘 날짜:") },
+    ]);
+    expect(request.system[0].text).not.toContain("가게의 오늘 날짜:");
+    expect(request.messages).toEqual([{ role: "user", content: "문구는 생일 축하로 해 주세요" }]);
     expect(callback).toHaveBeenCalledTimes(1);
     const body = JSON.parse(String(callback.mock.calls[0]?.[1]?.body));
     expect(body.template.outputs).toEqual([{ simpleText: { text: LETTERING_REPLY } }]);
-    const calls = await db.query<{ n: number }>(
-      "SELECT count(*)::integer n FROM ai_calls WHERE shop_id=$1 AND consultation_id=$2 AND result='success'",
+    const calls = await db.query<{ n: number; prompt_version: string }>(
+      `SELECT count(*)::integer n, min(prompt_version) AS prompt_version FROM ai_calls
+       WHERE shop_id=$1 AND consultation_id=$2 AND result='success'`,
       [shop.shopId, inbound?.consultation_id],
     );
-    expect(calls.rows[0]?.n).toBe(1);
+    expect(calls.rows).toEqual([{ n: 1, prompt_version: "consultation-2026-11-30-cache" }]);
     const drafts = await db.query<{ lettering: string; revision: number }>(
       "SELECT lettering, revision FROM order_drafts WHERE shop_id=$1 AND consultation_id=$2",
       [shop.shopId, inbound?.consultation_id],

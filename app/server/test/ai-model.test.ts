@@ -41,8 +41,11 @@ const OUTPUT = {
   draft_patch: { size: "1호", flavor: "생크림", extras: ["초"] },
   quote_request: { size: "1호", flavor: "생크림" },
 };
+const STABLE_SYSTEM_PROMPT = "시험 가게의 상담 도우미입니다(합성 시험 글).";
 const MESSAGES = [
-  { role: "system", content: "시험 가게의 상담 도우미입니다(합성 시험 글)." },
+  { role: "system", content: "오늘 날짜: 2026-11-14." },
+  { role: "user", content: "전에 한 질문" },
+  { role: "assistant", content: "전에 한 답" },
   { role: "user", content: "1호 생크림 얼마예요?" },
 ] as const;
 
@@ -136,19 +139,22 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
   async function run(
     provider: AiProvider,
     reply: Reply,
-    opts: { appEnv?: AppEnv; key?: boolean; model?: AiModelOptions } = {},
+    opts: { appEnv?: AppEnv; key?: boolean; model?: AiModelOptions; modelId?: string } = {},
   ): Promise<{ outcome: AiCallOutcome; row: AiCallDbRow; seen: ReturnType<typeof recordingFetch>["seen"] }> {
     const rec = recordingFetch(reply);
-    const model = createAiModel(opts.appEnv ?? "development", settings(provider, opts.key ?? true), {
-      fetch: rec.fetch,
-      ...opts.model,
-    });
+    const config = settings(provider, opts.key ?? true);
+    const model = createAiModel(
+      opts.appEnv ?? "development",
+      { ...config, model: opts.modelId ?? config.model },
+      { fetch: rec.fetch, ...opts.model },
+    );
     const outcome = await model.call({
       db: shopDb,
       consultationId: f.consultationId,
       traceId: `t-${newUuid()}`,
       attempt: FIRST_ATTEMPT,
       promptVersion: "ai1-test-v1",
+      stableSystemPrompt: STABLE_SYSTEM_PROMPT,
       messages: MESSAGES,
     });
     const { rows } = await db.query<AiCallDbRow>("SELECT * FROM ai_calls WHERE id = $1", [outcome.aiCallId]);
@@ -170,6 +176,29 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     expect(outputs[1]).toEqual(outputs[0]);
   });
 
+  it.each([
+    { cacheWrite: 800, cacheRead: 0, usd: "0.000185", krw: "0.27" },
+    { cacheWrite: 0, cacheRead: 800, usd: "0.000093", krw: "0.14" },
+  ])("스테이징 Haiku 캐시 쓰기 $cacheWrite·읽기 $cacheRead 토큰과 금액을 기록함", async (expected) => {
+    const modelId = "claude-haiku-5-5";
+    const usage = { input: 100, output: 150, cacheWrite: expected.cacheWrite, cacheRead: expected.cacheRead };
+    const { outcome, row } = await run(
+      "anthropic",
+      () => sseResponse(anthropicStream(modelId, JSON.stringify(OUTPUT), usage)),
+      { appEnv: "staging", modelId },
+    );
+    expect(outcome.ok).toBe(true);
+    expect(row).toMatchObject({
+      model: modelId,
+      input_tokens: 100,
+      output_tokens: 150,
+      cache_write_tokens: expected.cacheWrite,
+      cache_read_tokens: expected.cacheRead,
+      cost_usd: expected.usd,
+      cost_krw: expected.krw,
+    });
+  });
+
   it("회사마다 요청 모양: 구조화 출력·스트리밍·키 머리, OpenAI는 Responses API에 store: false", async () => {
     const a = await run("anthropic", streamReply("anthropic", outputText("anthropic", OUTPUT)));
     const ab = a.seen[0]?.body ?? {};
@@ -187,6 +216,13 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     expect(ob.store).toBe(false);
     expect(ob.stream).toBe(true);
     expect(ob.max_output_tokens).toBe(4096);
+    expect(ob.input).toMatchObject(
+      [{ role: "system", content: STABLE_SYSTEM_PROMPT }, ...MESSAGES].map(({ role, content }) => ({
+        role: role === "system" ? "developer" : role,
+        content,
+      })),
+    );
+    expect(JSON.stringify(ob)).not.toContain("cache_control");
     const format = (ob.text as { format?: { type?: string; strict?: boolean; schema?: unknown } }).format;
     expect(format?.type).toBe("json_schema");
     expect(format?.strict).toBe(true);

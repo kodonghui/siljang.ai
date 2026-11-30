@@ -168,13 +168,15 @@ export function createServices(env: Bindings, settings: Settings, overrides: Ser
       return fields;
     },
     aiModel(options = {}) {
-      if (ai !== undefined) return ai;
+      if (overrides.aiModel !== undefined) return overrides.aiModel;
+      if (ai !== undefined && options.totalTimeoutMs === undefined) return ai;
       if (settings.ai === null) throw new MissingSettingError("AI_PROVIDER and AI_MODEL are not set");
-      ai = createAiModel(settings.appEnv, settings.ai, {
+      const model = createAiModel(settings.appEnv, settings.ai, {
         ...options,
         ...(overrides.now ? { now: overrides.now } : {}),
       });
-      return ai;
+      if (options.totalTimeoutMs === undefined) ai = model;
+      return model;
     },
     kakaoEvents() {
       if (events !== undefined) return events;

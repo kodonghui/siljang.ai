@@ -1,3 +1,4 @@
+import { DEMO_AI_TRACE, DEMO_SHOP_ID } from "./demo-config";
 import type { FieldCrypto } from "./field-crypto";
 import { kakaoAiCostLimit } from "./kakao-ai-cost";
 import { type KakaoAiDisclosure, markKakaoAiDisclosure } from "./kakao-ai-disclosure";
@@ -128,8 +129,9 @@ export async function claimKakaoCallback(
   db: ShopRequestDb,
   messageId: string,
   now: Date,
-  options: { readonly maxLeaseMs?: number } = {},
+  options: { readonly maxLeaseMs?: number; readonly operatorDemo?: true } = {},
 ): Promise<Claim | "busy" | null> {
+  if (options.operatorDemo && db.scope.shopId !== DEMO_SHOP_ID) return null;
   const leaseMs = options.maxLeaseMs ?? SKILL_CALLBACK_MS;
   if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > SKILL_CALLBACK_MS)
     throw new RangeError("invalid callback lease");
@@ -138,8 +140,9 @@ export async function claimKakaoCallback(
       `SELECT c.customer_id FROM messages m
         JOIN consultations c ON c.shop_id = $1 AND c.id = m.consultation_id
         WHERE m.shop_id = $1 AND m.id = $2 AND m.direction = 'inbound'
-          AND m.kakao_callback_enc IS NOT NULL AND m.kakao_callback_deadline_at > $3`,
-      [messageId, now],
+          AND m.kakao_callback_enc IS NOT NULL AND m.kakao_callback_deadline_at > $3
+          AND (m.trace_id IS NOT DISTINCT FROM $4) = $5`,
+      [messageId, now, DEMO_AI_TRACE, options.operatorDemo === true],
     );
     const customerId = target.rows[0]?.customer_id;
     if (customerId === undefined) return null;
@@ -252,8 +255,10 @@ export async function finishKakaoCallback(
     readonly disclosure?: KakaoAiDisclosure;
     readonly replyIncluded?: boolean;
     readonly callbackClaim?: DeferredKakaoCallbackClaim;
+    readonly operatorDemo?: true;
   } = {},
 ): Promise<void> {
+  const destination = delivery.operatorDemo ? "skill_response" : "callback";
   await db.transaction(async (tx) => {
     await tx.run("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE", [claim.customer_id]);
     const owned = await tx.run(
@@ -274,7 +279,15 @@ export async function finishKakaoCallback(
       return;
     }
     if (sentAt !== null) {
-      if (delivery.disclosure !== undefined) await markKakaoAiDisclosure(tx, claim, delivery.disclosure, sentAt);
+      if (delivery.disclosure !== undefined)
+        await markKakaoAiDisclosure(
+          tx,
+          claim,
+          delivery.disclosure,
+          sentAt,
+          destination,
+          delivery.operatorDemo ? messageId : undefined,
+        );
       await markDeferredKakaoMessages(tx, claim.customer_id, previous, sentAt);
     }
     if (delivery.callbackClaim !== undefined)
@@ -282,11 +295,11 @@ export async function finishKakaoCallback(
     if (preparedReplyId !== undefined) {
       if (sentAt !== null && delivery.replyIncluded !== false) {
         const marked = await tx.run<DeliveredConsultationText>(
-          `UPDATE messages SET delivery = 'callback', sent_at = $4
+          `UPDATE messages SET delivery = $5, sent_at = $4
             WHERE shop_id = $1 AND id = $2 AND consultation_id = $3
               AND direction = 'outbound' AND (author = 'ai' OR (author='system' AND kind IN ('card','photo','text'))) AND delivery = 'deferred' AND sent_at IS NULL
             RETURNING id,consultation_id,trace_id`,
-          [preparedReplyId, claim.consultation_id, sentAt],
+          [preparedReplyId, claim.consultation_id, sentAt, destination],
         );
         if (marked.rows[0] !== undefined) await settleClosedDayReply(tx, marked.rows[0], sentAt);
       }
@@ -296,7 +309,7 @@ export async function finishKakaoCallback(
     await tx.run(
       `INSERT INTO messages (shop_id, consultation_id, direction, author, kind, body_masked, delivery, sent_at)
         VALUES ($1, $2, 'outbound', 'system', 'text', $3, $4, $5)`,
-      [claim.consultation_id, text, replySentAt === null ? "deferred" : "callback", replySentAt],
+      [claim.consultation_id, text, replySentAt === null ? "deferred" : destination, replySentAt],
     );
   });
 }

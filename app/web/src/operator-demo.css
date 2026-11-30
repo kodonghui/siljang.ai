@@ -19,7 +19,7 @@
   justify-items: start;
 }
 
-.operator-demo :is(input, select) {
+.operator-demo :is(input:not([type="checkbox"]), select) {
   box-sizing: border-box;
   font: inherit;
   min-block-size: var(--size-control);
@@ -29,6 +29,17 @@
   border-radius: var(--radius-md);
   color: var(--color-ink);
   background: var(--color-surface);
+}
+
+.operator-demo .operator-demo__paid-choice {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--size-target);
+  cursor: pointer;
+}
+
+.operator-demo__paid-choice input {
+  margin: 0;
 }
 
 .operator-demo :is(summary, a) {

@@ -109,6 +109,7 @@ it("메시지 응답 카드와 대조 금액을 표시하고 삭제를 한 번 �
   vi.stubGlobal("fetch", fetch);
   render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
   fireEvent.change(await screen.findByLabelText("메시지"), { target: { value: "레터링 케이크 문의" } });
+  expect(screen.queryByRole("checkbox", { name: "실제 AI로 보내기(유료)" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
   expect(await screen.findByText("가게에 전달했어요.")).toBeTruthy();
   expect(fetch.mock.calls.find(([url]) => url.endsWith("/message"))?.[1].body).toBe(
@@ -123,29 +124,69 @@ it("메시지 응답 카드와 대조 금액을 표시하고 삭제를 한 번 �
   await waitFor(() => expect(screen.queryByRole("heading", { name: "시연 주문" })).toBeNull());
 });
 
-it("삭제가 차단되면 서버 사유를 표시하고 시연 주문을 유지한다", async () => {
-  const message = "시연 가게에 지우기 범위 밖 기록(장부·보관 기록 등)이 있어 초기화하지 않았어요";
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string) => {
-      if (!url.endsWith("/clear")) return json(seeded);
-      return Response.json(
-        {
-          type: "/problems/demo_reset_blocked",
-          title: message,
-          status: 409,
-          code: "demo_reset_blocked",
-          traceId: "00000000000000000000000000000000",
-          detail: "환불 기록",
+it.each(["환불 기록", "실제 AI 상담의 비용 기록을 보존해야 해서 시연 자료를 초기화할 수 없어요."])(
+  "삭제가 차단되면 사유(%s)를 표시하고 시연 주문을 유지한다",
+  async (detail) => {
+    const message = "시연 가게에 지우기 범위 밖 기록(장부·보관 기록 등)이 있어 초기화하지 않았어요";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (!url.endsWith("/clear")) return json(seeded);
+        return Response.json(
+          {
+            type: "/problems/demo_reset_blocked",
+            title: message,
+            status: 409,
+            code: "demo_reset_blocked",
+            traceId: "00000000000000000000000000000000",
+            detail,
+          },
+          { status: 409, headers: { "content-type": "application/problem+json" } },
+        );
+      }),
+    );
+    render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "시연 자료 지우기" }));
+    fireEvent.click(screen.getByRole("button", { name: "지우기" }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.getByText(detail)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "시연 주문" })).toBeTruthy();
+  },
+);
+
+it("실제 AI는 매 전송마다 선택하며 초안·인계·비용을 표시한다", async () => {
+  const data = { ...seeded, realAiAvailable: true };
+  const fetch = vi.fn(async (url: string, _init: RequestInit) => {
+    if (!url.endsWith("/message")) return json(data);
+    return json({
+      ...data,
+      result: {
+        ai: {
+          status: "handed_over",
+          reply: "사장님께 확인할게요.",
+          disclosure: null,
+          handoff: "ai_failure",
+          draft: { pickupDay: null, pickupTime: null, size: "1호", flavor: "생크림", design: null, lettering: null },
+          costKrw: "0.25",
+          calls: 1,
+          unpricedCalls: 0,
         },
-        { status: 409, headers: { "content-type": "application/problem+json" } },
-      );
-    }),
-  );
+      },
+    });
+  });
+  vi.stubGlobal("fetch", fetch);
   render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "시연 자료 지우기" }));
-  fireEvent.click(screen.getByRole("button", { name: "지우기" }));
-  expect(await screen.findByText(message)).toBeTruthy();
-  expect(screen.getByText("환불 기록")).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "시연 주문" })).toBeTruthy();
+  const choice = await screen.findByRole<HTMLInputElement>("checkbox", { name: "실제 AI로 보내기(유료)" });
+  expect(choice.checked).toBe(false);
+  fireEvent.change(screen.getByLabelText("메시지"), { target: { value: "합성 문의" } });
+  fireEvent.click(choice);
+  fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+  expect(await screen.findByText("사장님께 확인할게요.")).toBeTruthy();
+  expect(screen.getByText("1호 · 생크림")).toBeTruthy();
+  expect(screen.getByText("있음")).toBeTruthy();
+  expect(screen.getByText("1회 · 0.25원")).toBeTruthy();
+  expect(choice.checked).toBe(false);
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith("/message")).map(([, init]) => init.body)).toEqual([
+    JSON.stringify({ guest: 0, utterance: "합성 문의", realAi: true }),
+  ]);
 });

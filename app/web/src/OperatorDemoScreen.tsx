@@ -9,13 +9,14 @@ export const OPERATOR_DEMO_PATH = "/operator/demo";
 
 type DemoCommand =
   | { action: "seed" | "clear"; body: Record<string, never> }
-  | { action: "message"; body: { guest: number; utterance: string } }
+  | { action: "message"; body: { guest: number; utterance: string; realAi?: true } }
   | { action: "deposit"; body: { paymentRequestId: string; amount: number } }
   | { action: "job"; body: { job: "payment_due" | "day_before_notice" } };
 
 interface DemoState {
   readonly seeded: boolean;
   readonly shopId: string | null;
+  readonly realAiAvailable?: boolean;
   readonly orders: readonly {
     orderNo: string;
     status: string;
@@ -27,8 +28,35 @@ interface DemoState {
   }[];
   readonly deposits: readonly { id: string; orderNo: string; amount: number; receivedAt: string }[];
   readonly replayed?: boolean;
-  readonly result?: { outcome: string; card: unknown } | { job: string; changed: number };
+  readonly result?: { outcome: string; card: unknown } | { job: string; changed: number } | { ai: DemoAiResult };
 }
+
+interface DemoAiResult {
+  readonly status: "pending" | "answered" | "handed_over" | "cost_limit" | "not_received" | "no_reply";
+  readonly reply: string | null;
+  readonly disclosure: string | null;
+  readonly handoff: string | null;
+  readonly draft: {
+    pickupDay: string | null;
+    pickupTime: string | null;
+    size: string | null;
+    flavor: string | null;
+    design: string | null;
+    lettering: string | null;
+  } | null;
+  readonly costKrw: string | null;
+  readonly calls: number;
+  readonly unpricedCalls: number;
+}
+
+const AI_STATUS: Record<DemoAiResult["status"], string> = {
+  pending: "실제 AI 답을 준비하고 있어요.",
+  answered: "AI 답을 확인했어요.",
+  handed_over: "사장님 확인으로 전달했어요.",
+  cost_limit: "AI 비용 한도에 도달했어요.",
+  not_received: "같은 메시지이거나 지금은 받을 수 없어요.",
+  no_reply: "저장된 AI 답이 없어요.",
+};
 
 const ORDER_STATUS: Record<string, string> = {
   awaiting_payment: "결제 기다림",
@@ -47,6 +75,60 @@ const money = (amount: number) => `${amount.toLocaleString("ko-KR")}원`;
 
 function readDemo(signal: AbortSignal) {
   return request<DemoState>(OPERATOR_DEMO_PATH, { cache: "no-store", signal });
+}
+
+async function sendDemoCommand(input: DemoCommand, key: string): Promise<ApiResult<DemoState>> {
+  const send = () =>
+    request<DemoState>(`${OPERATOR_DEMO_PATH}/${input.action}`, { method: "POST", body: input.body, key });
+  const deadline = Date.now() + 55_000;
+  let response = await send();
+  while (
+    response.ok &&
+    response.data.result &&
+    "ai" in response.data.result &&
+    response.data.result.ai.status === "pending" &&
+    Date.now() < deadline
+  ) {
+    // 같은 요청 키로 저장된 결과만 읽습니다.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    response = await send();
+  }
+  return response;
+}
+
+function AiResult({ result }: { result: DemoAiResult }) {
+  const draft = result.draft;
+  const cost =
+    result.costKrw !== null
+      ? `${result.costKrw}원`
+      : result.calls > 0 || result.status === "pending" || result.status === "no_reply"
+        ? "미확인"
+        : "0원";
+  return (
+    <section aria-live="polite">
+      <h3>실제 AI 상담 결과</h3>
+      <p role="status">{AI_STATUS[result.status]}</p>
+      {result.disclosure ? <p>{result.disclosure}</p> : null}
+      {result.reply ? <p className="operator-demo__reply">{result.reply}</p> : null}
+      <dl>
+        <dt>초안</dt>
+        <dd>
+          {draft
+            ? [draft.pickupDay, draft.pickupTime, draft.size, draft.flavor, draft.design, draft.lettering]
+                .filter(Boolean)
+                .join(" · ") || "미입력"
+            : "없음"}
+        </dd>
+        <dt>사장님 전달</dt>
+        <dd>{result.handoff ? "있음" : "없음"}</dd>
+        <dt>기록된 비용</dt>
+        <dd>
+          {result.calls}회 · {cost}
+          {result.unpricedCalls > 0 ? ` · 비용 미기록 ${result.unpricedCalls}회` : ""}
+        </dd>
+      </dl>
+    </section>
+  );
 }
 
 export function OperatorDemoLink({ onClick }: { onClick: MouseEventHandler<HTMLAnchorElement> }) {
@@ -87,12 +169,11 @@ export function OperatorDemoScreen({
   const [revision, setRevision] = useState(0);
   const [guest, setGuest] = useState(0);
   const [utterance, setUtterance] = useState("");
+  const [realAi, setRealAi] = useState(false);
   const [paymentRequestId, setPaymentRequestId] = useState("");
   const [amount, setAmount] = useState("35000");
   const [confirmClear, setConfirmClear] = useState(false);
-  const command = useCommand<DemoCommand, DemoState>((input, key) =>
-    request(`${OPERATOR_DEMO_PATH}/${input.action}`, { method: "POST", body: input.body, key }),
-  );
+  const command = useCommand<DemoCommand, DemoState>(sendDemoCommand);
   useEffect(() => {
     const abort = new AbortController();
     void readDemo(abort.signal)
@@ -180,7 +261,9 @@ export function OperatorDemoScreen({
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              command.submit({ action: "message", body: { guest, utterance } });
+              const paid = data.realAiAvailable && realAi;
+              if (command.submit({ action: "message", body: { guest, utterance, ...(paid ? { realAi: true } : {}) } }))
+                setRealAi(false);
             }}
           >
             <p>
@@ -207,10 +290,24 @@ export function OperatorDemoScreen({
                 />
               </label>
             </p>
+            {data.realAiAvailable ? (
+              <p>
+                <label className="operator-demo__paid-choice">
+                  <input
+                    type="checkbox"
+                    checked={realAi}
+                    disabled={disabled}
+                    onChange={(event) => setRealAi(event.target.checked)}
+                  />
+                  실제 AI로 보내기(유료)
+                </label>
+              </p>
+            ) : null}
             <Button type="submit" disabled={disabled || !utterance.trim()}>
               메시지 보내기
             </Button>
           </form>
+          {result && "ai" in result ? <AiResult result={result.ai} /> : null}
           {result && "card" in result ? (
             <section aria-live="polite">
               <h3>응답 카드</h3>
