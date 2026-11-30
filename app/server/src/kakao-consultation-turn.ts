@@ -364,20 +364,6 @@ async function decideConsultation(
     ((sameDayPolicy || canCheckDay || ruleQuestion || photoQuestion) && output.handoff?.reason === "cannot_answer"
       ? undefined
       : output.handoff?.reason);
-  if (
-    reason === undefined &&
-    !ruleQuestion &&
-    !photoQuestion &&
-    output.card !== undefined &&
-    output.card.kind !== "order_request"
-  )
-    return { next: "model_reply" };
-  const order =
-    reason === undefined &&
-    !ruleQuestion &&
-    !photoQuestion &&
-    question !== "day" &&
-    output.card?.kind === "order_request";
   const context = await namedQuoteOptions(db, input.sourceText);
   const missingOption = context.missingSize ?? context.missingFlavor;
   if (missingOption !== undefined && (reason === undefined || reason === "cannot_answer")) {
@@ -393,6 +379,20 @@ async function decideConsultation(
           : `가격표에서 고를 수 있는 선택지는 ${choices.join(", ")}예요. ${name}${topic} 사장님께 여쭤볼게요.`,
     };
   }
+  if (
+    reason === undefined &&
+    !ruleQuestion &&
+    !photoQuestion &&
+    output.card !== undefined &&
+    output.card.kind !== "order_request"
+  )
+    return { next: "model_reply" };
+  const order =
+    reason === undefined &&
+    !ruleQuestion &&
+    !photoQuestion &&
+    question !== "day" &&
+    output.card?.kind === "order_request";
   const current = await readConsultationDraft(db, input.consultationId);
   const inputs = quoteInputs(
     reason === undefined && !ruleQuestion && !photoQuestion ? context : { ...context, named: {} },
