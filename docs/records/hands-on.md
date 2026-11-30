@@ -4,7 +4,7 @@
 
 - Anthropic 상업 약관은 한국의 직접 API 계약 상대방을 Anthropic, PBC로 두고, API 입력과 출력은 상업 약관에 포함된 데이터 처리 계약의 적용을 받습니다. 개인정보 처리방침에서 미국 및 다른 국가로의 이전 안내를 확인했습니다. 상업 API는 미국에 데이터를 저장하며 기본 추론 경로에는 미국·유럽·아시아·호주의 일부 국가가 포함됩니다. 실제 API 키의 워크스페이스 설정은 미확인입니다. 문서 확인일은 2026-11-30입니다. [상업 약관](https://www.anthropic.com/legal/commercial-terms) · [개인정보 처리방침](https://www.anthropic.com/legal/privacy) · [상업 제품 서버 위치](https://privacy.claude.com/en/articles/7996890-where-are-your-servers-located-do-you-host-your-models-on-eu-servers) · [추론 지역 설정](https://platform.claude.com/docs/en/manage-claude/data-residency)
 - 상담 엔진은 Claude Messages API로 HTTPS 요청을 보내 답변과 주문 초안을 생성합니다. 일반 API 입력·출력은 받은 뒤 또는 생성한 뒤 30일 이내 자동 삭제되며, 보유 기간이 다른 기능·별도 계약·이용 정책 집행·법적 의무에 예외가 있습니다. 실장.ai에서의 거부 경로는 처리방침에 표시된 가게 연락처입니다. 거부하는 손님은 AI 상담 대신 가게에 직접 문의할 수 있습니다. 문서 확인일은 2026-11-30입니다. [상업 API 데이터 보관 정책](https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data)
-- 기존 처리방침 파서는 선택한 AI 공급사와 Supabase·Cloudflare 항목을 모두 요구합니다. 스테이징에 Anthropic 한 곳과 인프라 항목 두 건을 넣었습니다. Supabase는 스테이징 프로젝트의 서울 저장 리전과 해외 지원·운영 범위를 적고, Cloudflare는 네트워크 처리 범위와 처리 기간의 기준을 적었습니다. 문서 확인일은 2026-11-30입니다. [Supabase 리전 확인 기록](#2026-11-19--task-170-서울-supabase-개발-프로젝트) · [Supabase 데이터 위치·이전 FAQ](https://supabase.com/legal/privacy-resources/data-residency-and-transfers-faq) · [Cloudflare Workers 지역 제한](https://developers.cloudflare.com/data-localization/how-to/workers/) · [Cloudflare 데이터 처리 계약](https://www.cloudflare.com/cloudflare-customer-dpa/)
+- 기존 처리방침 파서는 선택한 AI 공급사와 Supabase·Cloudflare 항목을 모두 요구합니다. 스테이징에 Anthropic 한 곳과 인프라 항목 두 건을 넣었습니다. Supabase는 스테이징 프로젝트의 서울 저장 리전과 해외 지원·운영 범위를 적었습니다. Supabase FAQ의 사용 정보 항목에 따라 유럽연합(EU) 데이터센터에서 수집·저장하는 사용 로그를 추가했습니다. Cloudflare는 네트워크 처리 범위와 처리 기간의 기준을 적었습니다. 문서 확인일은 2026-11-30입니다. [Supabase 리전 확인 기록](#2026-11-19--task-170-서울-supabase-개발-프로젝트) · [Supabase 데이터 위치·이전 FAQ](https://supabase.com/legal/privacy-resources/data-residency-and-transfers-faq) · [Cloudflare Workers 지역 제한](https://developers.cloudflare.com/data-localization/how-to/workers/) · [Cloudflare 데이터 처리 계약](https://www.cloudflare.com/cloudflare-customer-dpa/)
 
 ## 2026-11-30 · Cloudflare 스테이징 작업 실패 경보
 
@@ -12,7 +12,7 @@
 
 ## 2026-11-30 · 운영 백업 age 키
 
-동희님이 전달한 노트북 Aside 작업 결과를 기록합니다. 운영 백업의 age 개인 키는 노트북 Aside Vault에 생성해 보관했습니다. 공개 수신자만 Vault 밖으로 전달했습니다. 공개 수신자는 `age1d8mwhsk0dk8au0sjssfeepp05ezn97vxhlaf4a3c4s5z6rydmqps50r85h`입니다. 실제 백업 복호화·복구는 미확인입니다. [운영 백업 절차](../../tools/free-backup/README.md)
+동희님이 전달한 노트북 Aside 작업 결과를 기록합니다. 운영 백업의 age 개인 키는 노트북 Aside Vault에 생성해 보관했습니다. 공개 수신자만 Vault 밖으로 전달했습니다. 공개 수신자는 `age1d8mwhsk0dk8au0sjssfeepp05ezn97vxhlaf4a3c4s5z6rydmqps50r85h`입니다. 이 수신자로 암호화한 합성 파일의 Vault 키 복호화 및 실제 백업 복호화·복구는 미확인입니다. [운영 백업 절차](../../tools/free-backup/README.md)
 
 ## 2026-11-30 11:49 KST · 스테이징 상담 모델 설정 점검
 
