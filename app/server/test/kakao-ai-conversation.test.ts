@@ -265,6 +265,21 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(drafts.rows).toEqual([]);
   });
 
+  it("주차 질문은 다른 제목의 조문을 주차 규정으로 인용하지 않는다 (SPEC-020)", async () => {
+    await isolated.db.query(
+      `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+       VALUES($1,$2,'custom',1,'가게','영업 시간','다른 규정입니다.')`,
+      [shop.shopId, shop.operatingRulesId],
+    );
+    await send(newUuid(), "가게 앞에 주차할 수 있나요?");
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }),
+    );
+    expect(body).toContain("사장님 확인");
+    expect(body).not.toContain("다른 규정입니다.");
+  });
+
   it("주차 질문은 현행 주차 조문이 있으면 그대로 안내한다 (SPEC-020)", async () => {
     await isolated.db.query(
       `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
