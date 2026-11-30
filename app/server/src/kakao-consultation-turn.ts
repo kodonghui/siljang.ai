@@ -328,7 +328,11 @@ async function decideConsultation(
     output.card?.kind === "order_request";
   const context = await namedQuoteOptions(db, input.sourceText);
   const current = await readConsultationDraft(db, input.consultationId);
-  const inputs = quoteInputs(context, output, current);
+  const inputs = quoteInputs(
+    reason === undefined && !ruleQuestion && !photoQuestion ? context : { ...context, named: {} },
+    output,
+    current,
+  );
   const patch = {
     ...inputs.patch,
     ...(!context.comparison &&
