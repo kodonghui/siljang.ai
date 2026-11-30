@@ -417,6 +417,63 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(required(draft.rows[0]).flavor_option_id).toBeTruthy();
   });
 
+  it.each([
+    "생크림 빼고 2호 얼마예요?",
+    "생크림 없이 2호 얼마예요?",
+    "생크림 대신 2호 얼마예요?",
+    "생크림 말고 2호 얼마예요?",
+    "생크림 아닌 2호 얼마예요?",
+  ])("부정한 맛은 모델이 제안해도 초안과 견적에 넣지 않는다: %s", async (question) => {
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호','fixed',45000,true,4)",
+      [shop.shopId, shop.priceListId],
+    );
+    await send(newUuid(), question);
+    const job = required(jobs[0]);
+    const body = await sentText(
+      job,
+      consultationModel({
+        reply: "",
+        draft_patch: { flavor: "생크림" },
+        quote_request: { size: "2호", flavor: "생크림" },
+      }),
+    );
+    const result = await isolated.db.query(
+      "SELECT flavor_option_id FROM order_drafts WHERE shop_id=$1 AND consultation_id=(SELECT consultation_id FROM messages WHERE id=$2)",
+      [shop.shopId, job.messageId],
+    );
+    expect(result.rows[0]?.flavor_option_id ?? null).toBeNull();
+    expect(body).not.toContain("45,000원");
+  });
+
+  it.each(["2호랑 3호 중 뭐가 나아요?", "초코면 얼마예요?"])(
+    "비교와 가정은 기존 초안을 바꾸지 않는다: %s",
+    async (question) => {
+      await isolated.db.query(
+        "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호','fixed',45000,true,4),($1,$2,'size','3호','fixed',55000,true,5),($1,$2,'flavor','초코','fixed',2000,true,6)",
+        [shop.shopId, shop.priceListId],
+      );
+      await send(newUuid(), question);
+      const job = required(jobs[0]);
+      await isolated.db.query(
+        `INSERT INTO order_drafts (shop_id,consultation_id,price_list_id,size_option_id,flavor_option_id)
+        SELECT $1,(SELECT consultation_id FROM messages WHERE id=$2),$3,
+          (SELECT id FROM price_options WHERE shop_id=$1 AND price_list_id=$3 AND name='1호'),
+          (SELECT id FROM price_options WHERE shop_id=$1 AND price_list_id=$3 AND name='생크림')`,
+        [shop.shopId, job.messageId, shop.priceListId],
+      );
+      const proposed = question.startsWith("초코") ? { flavor: "초코" } : { size: "2호" };
+      await sentText(job, consultationModel({ reply: "", draft_patch: proposed, quote_request: proposed }));
+      const result = await isolated.db.query(
+        `SELECT s.name AS size, f.name AS flavor FROM order_drafts d
+        JOIN price_options s ON s.id=d.size_option_id JOIN price_options f ON f.id=d.flavor_option_id
+        WHERE d.shop_id=$1 AND d.consultation_id=(SELECT consultation_id FROM messages WHERE id=$2)`,
+        [shop.shopId, job.messageId],
+      );
+      expect(result.rows).toEqual([{ size: "1호", flavor: "생크림" }]);
+    },
+  );
+
   it("2호 생크림 견적의 반복 도구 요청에서 실제 가격표로 계산한다 (SPEC-020)", async () => {
     await isolated.db.query(
       "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호','fixed',45000,true,4)",
