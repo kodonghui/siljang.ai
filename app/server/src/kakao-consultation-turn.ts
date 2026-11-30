@@ -74,7 +74,7 @@ async function namedQuoteOptions(db: ShopDb, source: string) {
   const intent = consultationIntent(source);
   const options = await db.run<{ option_group: string; name: string }>(
     `SELECT o.option_group,o.name FROM price_options o JOIN price_lists p ON p.shop_id=o.shop_id AND p.id=o.price_list_id
-      WHERE o.shop_id=$1 AND p.superseded_at IS NULL AND o.option_group IN ('size','flavor')`,
+      WHERE o.shop_id=$1 AND p.superseded_at IS NULL AND o.option_group IN ('size','flavor') ORDER BY o.position,o.id`,
   );
   const matched = options.rows.flatMap((option) => {
     if (!option.name.trim()) return [];
@@ -107,9 +107,8 @@ async function namedQuoteOptions(db: ShopDb, source: string) {
   const sizeTokens = [...intent.matchAll(/(?:^|[^\d])(\d{1,2}호)(?![\d점선실기])/gu)].map((match) => match[1]);
   const sizeOptions = options.rows.filter((option) => option.option_group === "size");
   const missingSize =
-    consultationQuestion(source) === "quote" &&
     sizeTokens.length === 1 &&
-    !/말고|아닌|제외|대신|비교/u.test(intent) &&
+    !/말고|아니|제외|대신|비교|빼|없이|취소|변경/u.test(intent) &&
     sizeOptions.length > 0 &&
     sizeOptions.every((option) => /^\d+호(?:$|[\s(])/u.test(option.name)) &&
     !sizeOptions.some(
@@ -127,7 +126,7 @@ async function namedQuoteOptions(db: ShopDb, source: string) {
   const missingFlavor =
     flavorName &&
     flavorOptions.length &&
-    !/말고|아닌|제외|대신|비교/u.test(intent) &&
+    !/말고|아니|제외|대신|비교|빼|없이|취소|변경/u.test(intent) &&
     !flavorOptions.some((option) => option.name.includes(flavorName) || flavorName.includes(option.name))
       ? { name: flavorName, choices: flavorOptions.map((option) => option.name) }
       : undefined;
@@ -384,9 +383,14 @@ async function decideConsultation(
   if (missingOption !== undefined && (reason === undefined || reason === "cannot_answer")) {
     const handoff = await escalate(db, input, "cannot_answer");
     const { choices, name } = missingOption;
+    const last = name?.codePointAt(name.length - 1) ?? 0;
+    const topic = last >= 0xac00 && last <= 0xd7a3 && (last - 0xac00) % 28 !== 0 ? "은" : "는";
     return {
       ...handoff,
-      text: `가격표에는 ${choices.join(", ")}${choices.length === 1 ? "만" : "이"} 있어요. ${name}는 사장님께 여쭤볼게요.`,
+      text:
+        choices.length === 1
+          ? `가격표에는 ${choices[0]}만 있어요. ${name}${topic} 사장님께 여쭤볼게요.`
+          : `가격표에서 고를 수 있는 선택지는 ${choices.join(", ")}예요. ${name}${topic} 사장님께 여쭤볼게요.`,
     };
   }
   const current = await readConsultationDraft(db, input.consultationId);
@@ -481,25 +485,28 @@ async function decideConsultation(
       };
     }
   }
-  if (sameDayPolicy && reason === undefined) {
+  if (sameDayPolicy && (reason === undefined || reason === "closed_day")) {
     const calendar = await db.found<{ order_cutoff_days: number; order_cutoff_time: string }>(
       "SELECT order_cutoff_days, order_cutoff_time::text FROM business_calendars WHERE shop_id=$1",
     );
     const cutoff = calendar.order_cutoff_time.slice(0, 5);
+    const policyText = [
+      availability === undefined ? "" : dayText(availability),
+      `주문 마감은 픽업일 ${calendar.order_cutoff_days === 0 ? "당일" : `${calendar.order_cutoff_days}일 전`} ${cutoff}입니다. 해당 날짜의 휴무와 남은 자리도 확인해야 해요.`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const hasOtherChange = Object.entries(screened.patch).some(
+      ([key, value]) => key !== "pickup_day" && !(key === "extras" && Array.isArray(value) && value.length === 0),
+    );
     return {
       ...(availability?.status === "closed" && reason === "closed_day"
         ? { trace: closedDayNoticeTrace(input.messageId, availability.day) }
         : {}),
-      text: withDraftNote(
-        [
-          availability === undefined ? "" : dayText(availability),
-          `주문 마감은 픽업일 ${calendar.order_cutoff_days === 0 ? "당일" : `${calendar.order_cutoff_days}일 전`} ${cutoff}입니다. 해당 날짜의 휴무와 남은 자리도 확인해야 해요.`,
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      ),
+      text: hasOtherChange ? withDraftNote(policyText) : [policyText, allergyNotice].filter(Boolean).join("\n"),
     };
   }
+
   const missing = order ? missingOrderFields(saved.draft) : [];
   if (missing.length > 0) return { text: "", askWithoutDraft: true };
   if (!order && !pricing) {
