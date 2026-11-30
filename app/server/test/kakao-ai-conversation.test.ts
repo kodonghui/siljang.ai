@@ -474,6 +474,47 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     },
   );
 
+  it("명시 이름으로 모델이 제안한 맛을 덮어쓰지 않는다", async () => {
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'flavor','초코','fixed',2000,true,4)",
+      [shop.shopId, shop.priceListId],
+    );
+    await send(newUuid(), "생크림 1호 얼마예요?");
+    const job = required(jobs[0]);
+    await sentText(
+      job,
+      consultationModel({
+        reply: "견적",
+        draft_patch: { flavor: "초코" },
+        quote_request: { size: "1호", flavor: "초코" },
+      }),
+    );
+    const result = await isolated.db.query(
+      `SELECT f.name FROM order_drafts d JOIN price_options f ON f.id=d.flavor_option_id
+      WHERE d.shop_id=$1 AND d.consultation_id=(SELECT consultation_id FROM messages WHERE id=$2)`,
+      [shop.shopId, job.messageId],
+    );
+    expect(result.rows).toEqual([{ name: "초코" }]);
+  });
+
+  it("기존 초안의 맛을 부정하면 그 맛으로 견적 내지 않는다", async () => {
+    await send(newUuid(), "생크림 빼고 1호 얼마예요?");
+    const job = required(jobs[0]);
+    await isolated.db.query(
+      `INSERT INTO order_drafts (shop_id,consultation_id,price_list_id,size_option_id,flavor_option_id)
+      SELECT $1,(SELECT consultation_id FROM messages WHERE id=$2),$3,
+        (SELECT id FROM price_options WHERE shop_id=$1 AND price_list_id=$3 AND name='1호'),
+        (SELECT id FROM price_options WHERE shop_id=$1 AND price_list_id=$3 AND name='생크림')`,
+      [shop.shopId, job.messageId, shop.priceListId],
+    );
+    const body = await sentText(
+      job,
+      consultationModel({ reply: "", quote_request: { size: "1호", flavor: "생크림" } }),
+    );
+    expect(body).toContain("맛");
+    expect(body).not.toContain("35,000원");
+  });
+
   it("2호 생크림 견적의 반복 도구 요청에서 실제 가격표로 계산한다 (SPEC-020)", async () => {
     await isolated.db.query(
       "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호','fixed',45000,true,4)",
