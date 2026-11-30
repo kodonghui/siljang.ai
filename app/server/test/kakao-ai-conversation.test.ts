@@ -249,21 +249,35 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(saved.rows).toEqual([{ pickup_day: "2026-11-28", size: "1호" }]);
   });
 
-  it.each(["캐릭터 케이크를 원하는데 도안 사진을 보내도 되나요?", "가게 앞에 주차할 수 있나요?"])(
-    "빈 레터링 제안은 저장하지 않고 답할 근거가 없으면 인계한다: %s (SPEC-020)",
-    async (question) => {
-      await send(newUuid(), question);
-      const job = required(jobs[0]);
-      const body = await sentText(job, consultationModel({ reply: "확인해 볼게요.", draft_patch: { lettering: "" } }));
-      expect(body).not.toContain("문구를 확인했어요.");
-      expect(body).toContain("사장님 확인");
-      const drafts = await isolated.db.query(
-        "SELECT d.id FROM order_drafts d JOIN messages m ON d.consultation_id=m.consultation_id WHERE m.id=$1",
-        [job.messageId],
-      );
-      expect(drafts.rows).toEqual([]);
-    },
-  );
+  it.each([
+    ["캐릭터 케이크를 원하는데 도안 사진을 보내도 되나요?", "참고 사진을 보내"],
+    ["가게 앞에 주차할 수 있나요?", "사장님 확인"],
+  ])("빈 레터링 제안은 저장하지 않고 확인된 근거로 답한다: %s (SPEC-019·020)", async (question, expected) => {
+    await send(newUuid(), question);
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "확인해 볼게요.", draft_patch: { lettering: "" } }));
+    expect(body).not.toContain("문구를 확인했어요.");
+    expect(body).toContain(expected);
+    const drafts = await isolated.db.query(
+      "SELECT d.id FROM order_drafts d JOIN messages m ON d.consultation_id=m.consultation_id WHERE m.id=$1",
+      [job.messageId],
+    );
+    expect(drafts.rows).toEqual([]);
+  });
+
+  it("주차 질문은 현행 주차 조문이 있으면 그대로 안내한다 (SPEC-020)", async () => {
+    await isolated.db.query(
+      `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+       VALUES($1,$2,'custom',1,'주차','가게 앞','주차 공간이 없습니다.')`,
+      [shop.shopId, shop.operatingRulesId],
+    );
+    await send(newUuid(), "가게 앞에 주차할 수 있나요?");
+    const body = await sentText(
+      required(jobs[0]),
+      consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }),
+    );
+    expect(body).toContain("주차 공간이 없습니다.");
+  });
 
   it.each(["그럼 생크림 케이크 2호로 하면 얼마예요?", "캐릭터 케이크 가격은 보통 어떻게 되나요?"])(
     "반복된 빈 견적 도구 요청을 서버 계산으로 끝낸다: %s (SPEC-020)",
