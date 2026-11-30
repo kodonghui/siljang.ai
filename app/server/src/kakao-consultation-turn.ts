@@ -9,7 +9,13 @@ import {
   screenConsultationPatch,
   updateConsultationDraft,
 } from "./kakao-consultation-draft";
-import { consultationQuestion, inferredHandoff, ordinaryQuestion, parkingQuestion } from "./kakao-consultation-guard";
+import {
+  consultationIntent,
+  consultationQuestion,
+  inferredHandoff,
+  ordinaryQuestion,
+  parkingQuestion,
+} from "./kakao-consultation-guard";
 import { KAKAO_CONSULTATION_TEXT, kakaoQuoteText } from "./kakao-consultation-message";
 import { type KakaoHandoffReason, recordKakaoHandoff } from "./kakao-handoff";
 import { customerQuote, quoteDraftInTransaction } from "./quotes";
@@ -62,6 +68,32 @@ function quoteSelection(output: AiTurnOutput) {
     ...(typeof design_option === "string" ? { design: design_option } : {}),
     ...(Array.isArray(extras) ? { extras: extras as string[] } : {}),
   };
+}
+/** 손님이 이번 차례에 명시한 현재 가격표 이름만 보완한다. */
+async function namedQuoteOptions(db: ShopDb, source: string) {
+  const intent = consultationIntent(source);
+  if (consultationQuestion(source) !== "quote" || /말고|아닌|제외|취소|변경/u.test(intent)) return {};
+  const options = await db.run<{ option_group: string; name: string }>(
+    `SELECT o.option_group,o.name FROM price_options o JOIN price_lists p ON p.shop_id=o.shop_id AND p.id=o.price_list_id
+      WHERE o.shop_id=$1 AND p.superseded_at IS NULL AND o.option_group IN ('size','flavor')`,
+  );
+  const select = (group: string) => {
+    const matches = options.rows.filter((option) => {
+      if (option.option_group !== group || !option.name.trim()) return false;
+      const index = intent.indexOf(option.name);
+      if (index < 0) return false;
+      if (group === "size") {
+        const before = intent[index - 1] ?? "";
+        const after = intent[index + option.name.length] ?? "";
+        if (/\d/u.test(before) || /[\d점선실기]/u.test(after)) return false;
+      }
+      return true;
+    });
+    return matches.length === 1 ? matches[0]?.name : undefined;
+  };
+  const size = select("size"),
+    flavor = select("flavor");
+  return { ...(size === undefined ? {} : { size }), ...(flavor === undefined ? {} : { flavor }) };
 }
 function dayText(day: PickupAvailability): string {
   return [day.message, ...(day.alternatives.length ? [`가까운 날짜: ${day.alternatives.join(", ")}`] : [])].join("\n");
@@ -117,15 +149,19 @@ export async function readConsultationTool(
   input: ConsultationTurnInput,
   output: AiTurnOutput,
   aiCallId: string,
-): Promise<unknown> {
+): Promise<{ availability: PickupAvailability | undefined; quote?: unknown; missingQuoteFields?: boolean }> {
   const day = requestedDay(output);
   const availability = day === undefined ? undefined : await readPickupAvailability(db, day, input.now);
   if (availability !== undefined) await recordConsultationTool(db, input, aiCallId, "check_day", day, "ok");
-  const selection = quoteSelection(output);
-  if (selection === undefined || Object.keys(selection).length === 0) return { availability };
-  const screened = await screenConsultationPatch(db, output.draft_patch, input.sourceText);
+  const named = await namedQuoteOptions(db, input.sourceText);
+  const proposed = quoteSelection(output);
+  const isQuote = consultationQuestion(input.sourceText) === "quote";
+  if (proposed === undefined || (!isQuote && Object.keys(proposed).length === 0)) return { availability };
+  const selection = { ...proposed, ...named };
+  const screened = await screenConsultationPatch(db, { ...output.draft_patch, ...named }, input.sourceText);
   if (screened.unknownIngredient || screened.healthBlocked) return { availability };
   let quote: unknown;
+  let missingQuoteFields = false;
   const discard = new Error("discard quote preview draft");
   try {
     await withShopSavepoint(db, async (tx) => {
@@ -136,7 +172,14 @@ export async function readConsultationTool(
         false,
         true,
       );
-      if (saved.draft !== undefined) {
+      if (
+        isQuote &&
+        saved.invalid === undefined &&
+        ((saved.draft?.size_option_id == null && selection.size === undefined) ||
+          (saved.draft?.flavor_option_id == null && selection.flavor === undefined))
+      )
+        missingQuoteFields = true;
+      if (saved.draft !== undefined && !missingQuoteFields) {
         const result = await quoteDraftInTransaction(
           tx,
           { draftId: saved.draft.id, sourceMessageId: input.messageId, now: input.now, selection },
@@ -150,7 +193,7 @@ export async function readConsultationTool(
     if (error !== discard) throw error;
   }
   await recordConsultationTool(db, input, aiCallId, "quote", undefined, quote === undefined ? "denied" : "ok");
-  return { availability, quote };
+  return { availability, quote, missingQuoteFields };
 }
 
 async function recordConsultationTool(
@@ -244,8 +287,11 @@ async function decideConsultation(
     !photoQuestion &&
     question !== "day" &&
     output.card?.kind === "order_request";
+  const named =
+    reason === undefined && !ruleQuestion && !photoQuestion ? await namedQuoteOptions(db, input.sourceText) : {};
   const patch = {
     ...output.draft_patch,
+    ...named,
     ...(question === "day" &&
     output.draft_patch?.pickup_day === undefined &&
     inferredDay !== undefined &&
@@ -255,7 +301,11 @@ async function decideConsultation(
     ...(question === "day" && output.draft_patch?.size === undefined && size !== undefined ? { size } : {}),
   };
   const day = requestedDay(output) ?? (typeof patch.pickup_day === "string" ? patch.pickup_day : undefined);
-  const selection = order || reason !== undefined || ruleQuestion || photoQuestion ? undefined : quoteSelection(output);
+  const proposedSelection = quoteSelection(output);
+  const selection =
+    order || reason !== undefined || ruleQuestion || photoQuestion || proposedSelection === undefined
+      ? undefined
+      : { ...proposedSelection, ...named };
   const selectedQuote = selection !== undefined && Object.keys(selection).length > 0;
   const pricing = selectedQuote || question === "quote";
   const screened = await screenConsultationPatch(db, patch, input.sourceText);
@@ -270,7 +320,7 @@ async function decideConsultation(
           : undefined;
   const draftConfirmation =
     correction?.text ??
-    (Object.keys(screened.patch).length === 0
+    (!saved.changed
       ? undefined
       : screened.patch.lettering !== undefined
         ? "문구를 확인했어요."

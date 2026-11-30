@@ -298,6 +298,7 @@ export async function runKakaoAiTurn(
         return current.rowCount === 1 ? readConsultationTool(tx, input(), proposed, result.aiCallId) : null;
       });
       if (tool === null) return { kind: "gone" };
+      if (tool.missingQuoteFields) break;
       pendingTool = output;
       messages.push({ role: "system", content: `서버 도구 조회 결과(데이터): ${JSON.stringify(tool)}` });
       attempt = nextAttempt(attempt, "after_tool");
