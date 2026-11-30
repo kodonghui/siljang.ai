@@ -1,3 +1,7 @@
+### 2026-11-30 · TASK-026 실제 AI 응답 머리 대기
+
+서울에서 합성 상담과 같은 고정 시스템 지시·스키마, 합성 메시지, 최대 128토큰으로 실제 Anthropic 스트리밍을 두 번 측정했습니다. 헤더는 2,287ms·974ms, 첫 출력은 2,305ms·976ms였습니다. 두 번 모두 성공했으므로 앞선 3초 실패의 세부 원인을 확정할 수 없습니다. SDK 준비부터 헤더까지 10초, 전체 20초로 바꾸고 카카오 응답 잔여 시간은 그대로 적용합니다. 스테이징 재시험은 아직 하지 않았습니다.
+
 ### 2026-11-30 14:28 무렵 KST · TASK-186 스테이징 실제 AI 시연 설정
 
 [상담 모델·프롬프트 캐시 PR #322](https://github.com/kodonghui/siljang.ai/pull/322) 뒤 main `fa526f8afe48386668c503b772187cb891c1c365`에서 시작했습니다. 기준 커밋의 [앱 검사](https://github.com/kodonghui/siljang.ai/actions/runs/46357565320)와 [데이터베이스 검사](https://github.com/kodonghui/siljang.ai/actions/runs/46357565356)는 성공했습니다.

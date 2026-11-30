@@ -6,7 +6,7 @@
  * - 회사마다 LangChain 채팅 모델(@langchain/anthropic의 ChatAnthropic, @langchain/openai의 ChatOpenAI)을 감싼다(04 AI-1,
  *   동희님 11/11 결정). OpenAI는 Responses API에 store: false(zdrEnabled)로 보낸다(응답을 회사에 두지 않음, REQ-141).
  * - 출력은 06 AiTurnOutput 하나. 회사마다 구조화 출력(JSON 스키마)으로 받고, 받은 뒤 계약 스키마로 다시 확인한다.
- * - 한 번의 호출은 연결 3초(응답 머리를 받기까지), 전체 20초에서 끊는다. 스트리밍으로 받아 머리는 곧 오고 첫 토큰 시각도 잰다.
+ * - 한 번의 호출은 첫 응답 머리 10초(모델 준비 포함), 전체 20초에서 끊는다. 스트리밍으로 받아 머리는 곧 오고 첫 토큰 시각도 잰다.
  *   모델 클라이언트의 자체 다시 하기는 끈다(LangChain·SDK maxRetries 0). 다시 하기는 그래프 층이 retryable을 보고 한다.
  * - 호출마다 ai_calls 한 행(ai-calls.ts): 회사·모델·토큰·금액(ai-prices.ts)·시간·결과. 내용은 남기지 않는다(G6).
  *   토큰 수와 멈춘 사유는 회사 응답의 usage에서 그대로 읽는다(ai-usage.ts). 첫 토큰 시각은 첫 출력 글 조각(추론 제외)이다.
@@ -24,8 +24,13 @@ import { UsageMeter } from "./ai-usage";
 import { type AiSettings, type AppEnv, SettingsError, tracingSwitchInProcess } from "./settings";
 import type { ShopDb } from "./shop-scope";
 
-/** 04 AI-1: 모델 호출 한 번은 연결 3초, 전체 20초에서 끊는다. */
-export const AI_CONNECT_TIMEOUT_MS = 3_000;
+/** 04 AI-1: SDK 준비부터 응답 머리까지 10초, 전체 20초. connect_timeout은 기존 기록 코드다.
+ * Anthropic 구조화 출력은 첫 스키마 컴파일에 시간이 들 수 있다:
+ * https://platform.claude.com/docs/en/build-with-claude/structured-outputs#grammar-compilation-and-caching
+ * OpenAI도 스트리밍 첫 이벤트 전 생성 준비가 필요하다:
+ * https://platform.openai.com/docs/guides/latency-optimization
+ * 두 공급사 모두 10초는 관측값을 고려한 앱의 대기 예산이며 공급사 보장값이 아니다. */
+export const AI_CONNECT_TIMEOUT_MS = 10_000;
 export const AI_TOTAL_TIMEOUT_MS = 20_000;
 /** 출력(추론 포함)의 최대 토큰. AiTurnOutput은 답 600자와 고칠 값 몇 개라 넉넉하다. */
 export const AI_MAX_OUTPUT_TOKENS = 4_096;

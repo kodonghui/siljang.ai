@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { FIRST_ATTEMPT, nextAttempt } from "../src/ai-calls";
 import {
+  AI_CONNECT_TIMEOUT_MS,
   AI_ORIGINS,
+  AI_TOTAL_TIMEOUT_MS,
   type AiCallOutcome,
   type AiModelOptions,
   createAiModel,
@@ -116,6 +118,11 @@ interface AiCallDbRow {
   error_kind: string | null;
   fallback_reason: string | null;
 }
+
+it("응답 머리와 전체 시간 예산은 각각 10초와 20초", () => {
+  expect(AI_CONNECT_TIMEOUT_MS).toBe(10_000);
+  expect(AI_TOTAL_TIMEOUT_MS).toBe(20_000);
+});
 
 describeDb("모델 호출 모듈(TASK-026)", () => {
   const db = testDb();
@@ -344,7 +351,7 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     expect(row).toMatchObject({ result: "limit_reached", error_kind: "stream_rate_limit", cost_krw: null });
   });
 
-  it("연결 3초·전체 20초에서 끊고 result timeout(시험은 짧은 값으로)", async () => {
+  it("응답 머리·전체 시간에서 끊고 result timeout(시험은 짧은 값으로)", async () => {
     for (const provider of PROVIDERS) {
       const connect = await run(provider, (_req, signal) => never(signal), {
         model: { connectTimeoutMs: 30, totalTimeoutMs: 5_000 },
