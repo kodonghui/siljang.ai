@@ -76,17 +76,20 @@ async function namedQuoteOptions(db: ShopDb, source: string) {
     `SELECT o.option_group,o.name FROM price_options o JOIN price_lists p ON p.shop_id=o.shop_id AND p.id=o.price_list_id
       WHERE o.shop_id=$1 AND p.superseded_at IS NULL AND o.option_group IN ('size','flavor')`,
   );
-  const matched = options.rows.filter((option) => {
-    if (!option.name.trim()) return false;
-    const index = intent.indexOf(option.name);
-    if (index < 0) return false;
+  const matched = options.rows.flatMap((option) => {
+    if (!option.name.trim()) return [];
+    const token = option.option_group === "size" ? /^(\d+호)(?!\d)/u.exec(option.name)?.[1] : undefined;
+    const text = intent.includes(option.name) ? option.name : (token ?? option.name);
+    const index = intent.indexOf(text);
+    if (index < 0) return [];
     const before = intent[index - 1] ?? "";
-    const after = intent[index + option.name.length] ?? "";
-    if (option.option_group === "flavor" && /[가-힣a-zA-Z0-9]/u.test(before)) return false;
-    return option.option_group !== "size" || (!/\d/u.test(before) && !/[\d점선실기]/u.test(after));
+    const after = intent[index + text.length] ?? "";
+    if (option.option_group === "flavor" && /[가-힣a-zA-Z0-9]/u.test(before)) return [];
+    if (option.option_group === "size" && (/\d/u.test(before) || /[\d점선실기]/u.test(after))) return [];
+    return [{ ...option, end: index + text.length }];
   });
   const excluded = matched.filter((option) => {
-    const suffix = intent.slice(intent.indexOf(option.name) + option.name.length);
+    const suffix = intent.slice(option.end);
     return /^(?:은|는|이|가|을|를|은요)?\s*(?:빼고|빼줘|없이|대신|말고|아닌|아니|제외|싫)/u.test(suffix);
   });
   const select = (group: string) => {
@@ -97,9 +100,7 @@ async function namedQuoteOptions(db: ShopDb, source: string) {
     flavor = select("flavor");
   const comparison =
     /(?:중\s*(?:뭐|어느|무엇)|비교|뭐가\s*나)/u.test(intent) ||
-    matched.some((option) =>
-      /^(?:이면|라면|면)\s*(?:얼마|가격|견적)/u.test(intent.slice(intent.indexOf(option.name) + option.name.length)),
-    ) ||
+    matched.some((option) => /^(?:이면|라면|면)\s*(?:얼마|가격|견적)/u.test(intent.slice(option.end))) ||
     ["size", "flavor"].some(
       (group) => matched.filter((option) => option.option_group === group && !excluded.includes(option)).length > 1,
     );
@@ -109,9 +110,12 @@ async function namedQuoteOptions(db: ShopDb, source: string) {
         ? { ...(size === undefined ? {} : { size }), ...(flavor === undefined ? {} : { flavor }) }
         : {},
     excluded: new Set(excluded.map((option) => option.name)),
-    blockedSize: excluded.some((option) => option.option_group === "size"),
+    blockedSize:
+      excluded.some((option) => option.option_group === "size") ||
+      matched.filter((option) => option.option_group === "size" && !excluded.includes(option)).length > 1,
     blockedFlavor: excluded.some((option) => option.option_group === "flavor"),
     comparison,
+    matchedSize: consultationQuestion(source) === "quote" && matched.some((option) => option.option_group === "size"),
   };
 }
 
@@ -123,6 +127,16 @@ function quoteInputs(
   const patch = { ...(context.comparison ? undefined : output.draft_patch) };
   const proposed = quoteSelection(output);
   const selection = proposed === undefined ? undefined : { ...context.named, ...proposed };
+  if (context.matchedSize) {
+    if (context.named.size === undefined) {
+      delete patch.size;
+      if (selection !== undefined) delete selection.size;
+    } else {
+      const token = /^(\d+호)(?!\d)/u.exec(context.named.size)?.[1];
+      if (patch.size === token) patch.size = context.named.size;
+      if (selection !== undefined && selection.size === token) selection.size = context.named.size;
+    }
+  }
   for (const field of ["size", "flavor"] as const) {
     if (typeof patch[field] === "string" && context.excluded.has(patch[field])) delete patch[field];
     if (selection !== undefined && typeof selection[field] === "string" && context.excluded.has(selection[field]))
@@ -366,7 +380,9 @@ async function decideConsultation(
   const draftConfirmation =
     correction?.text ??
     (!saved.changed
-      ? undefined
+      ? screened.patch.lettering !== undefined && current?.lettering === screened.patch.lettering
+        ? "그 문구로 이미 적어 두었어요."
+        : undefined
       : screened.patch.lettering !== undefined
         ? "문구를 확인했어요."
         : "주문서 초안 내용을 확인했어요.");

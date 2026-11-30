@@ -860,6 +860,22 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ]);
   });
 
+  it.each(["기한 부족", "재작성도 실패"])("스키마 오류 %s면 재작성을 더 하지 않는다", async (scenario) => {
+    await send(newUuid(), "픽업은 토요일 오후 3시쯤 할게요.");
+    const job = required(jobs[0]);
+    const ai = model();
+    const invoke = required(ai.call.getMockImplementation());
+    ai.call.mockImplementation(async (input) => {
+      const result = await invoke(input);
+      if (!result.ok) return result;
+      await isolated.db.query("UPDATE ai_calls SET fallback_reason='schema_invalid' WHERE id=$1", [result.aiCallId]);
+      if (scenario === "기한 부족") now = new Date(NOW.getTime() + 30000);
+      return { ok: false, failure: "schema_invalid", retryable: false, aiCallId: result.aiCallId };
+    });
+    expect(await sentText(job, ai)).toContain("사장님 확인");
+    expect(ai.call).toHaveBeenCalledTimes(scenario === "기한 부족" ? 1 : 2);
+  });
+
   it("예약 확정이라고 두 번 답해도 발신하지 않고 다시 쓰기 순번을 기록한다", async () => {
     await send(newUuid(), "상담 내용이 어떻게 됐나요?");
     const job = required(jobs[0]);
@@ -1802,12 +1818,14 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           )
         ).rows,
       ).toHaveLength(0);
+      expect(ai.call).toHaveBeenCalledTimes(2);
       expect(
-        (await isolated.db.query("SELECT id FROM messages WHERE trace_id=$1 AND author='ai'", [job.messageId])).rows,
-      ).toHaveLength(0);
-      expect(
-        (await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1", [job.messageId])).rows,
-      ).toEqual([{ fallback_reason: "schema_invalid" }]);
+        (
+          await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt", [
+            job.messageId,
+          ])
+        ).rows,
+      ).toEqual([{ fallback_reason: "schema_invalid" }, { fallback_reason: null }]);
     },
   );
 

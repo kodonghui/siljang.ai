@@ -238,6 +238,22 @@ export async function runKakaoAiTurn(
       return { kind: "failure", failure: "timeout" };
     }
     if (!result.ok) {
+      // 20초 모델 호출과 응답 발신·트랜잭션 처리 여유 6.5초를 남긴다.
+      if (
+        result.failure === "schema_invalid" &&
+        !regenerated &&
+        attempt.attempt < MAX_CALLS &&
+        left() > AI_TOTAL_TIMEOUT_MS + SEND_RESERVE_MS
+      ) {
+        if ((await kakaoAiCostLimit(db, claim.consultation_id, now())) !== "ok") return { kind: "cost_limit" };
+        messages.push({
+          role: "system",
+          content: "이전 출력은 폐기했습니다. 금액·가능 여부·확정·개인 정보를 임의로 말하지 말고 답을 다시 작성하세요.",
+        });
+        regenerated = true;
+        attempt = nextAttempt(attempt, "regenerate");
+        continue;
+      }
       if (
         !retried &&
         result.retryable &&
@@ -256,6 +272,16 @@ export async function runKakaoAiTurn(
     const check = checkTurnOutput(result.output);
     if (!check.ok || (safetyHandoff === undefined && !safeProposal(check.value))) {
       await markAiCallUnused(db, aiCallId, claim.consultation_id, "schema_invalid");
+      if (!regenerated && attempt.attempt < MAX_CALLS && left() > AI_TOTAL_TIMEOUT_MS + SEND_RESERVE_MS) {
+        if ((await kakaoAiCostLimit(db, claim.consultation_id, now())) !== "ok") return { kind: "cost_limit" };
+        messages.push({
+          role: "system",
+          content: "이전 출력은 폐기했습니다. 금액·가능 여부·확정·개인 정보를 임의로 말하지 말고 답을 다시 작성하세요.",
+        });
+        regenerated = true;
+        attempt = nextAttempt(attempt, "regenerate");
+        continue;
+      }
       return { kind: "failure", failure: "schema_invalid" };
     }
     output =

@@ -294,7 +294,12 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
       for (const text of [outputText(provider, bad), "{not json"]) {
         const { outcome, row } = await run(provider, streamReply(provider, text));
         expect(outcome).toMatchObject({ ok: false, failure: "schema_invalid", retryable: false });
-        expect(row).toMatchObject({ result: "success", fallback_reason: "schema_invalid", output_tokens: 150 });
+        expect(row).toMatchObject({
+          result: "success",
+          fallback_reason: "schema_invalid",
+          output_tokens: 150,
+          error_kind: text === "{not json" ? "output_unparsed" : "output_schema",
+        });
         expect(row.cost_krw).not.toBeNull();
       }
     }
