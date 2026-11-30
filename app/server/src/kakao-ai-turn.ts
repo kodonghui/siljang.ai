@@ -10,7 +10,7 @@ import { FieldCryptoError } from "./field-crypto";
 import { handoffSourceMatch } from "./handoff-source";
 import { kakaoAiCostLimit } from "./kakao-ai-cost";
 import type { KakaoAiDisclosure } from "./kakao-ai-disclosure";
-import { type KakaoCallbackClaim, openKakaoCallbackContext } from "./kakao-callback-store";
+import { type KakaoCallbackClaim, openKakaoCallbackContext, releaseKakaoCallback } from "./kakao-callback-store";
 import { safeDraftPatch } from "./kakao-consultation-draft";
 import { consultationQuestion, inferredHandoff } from "./kakao-consultation-guard";
 import { KAKAO_CONSULTATION_TEXT } from "./kakao-consultation-message";
@@ -180,6 +180,7 @@ export async function runKakaoAiTurn(
       date: toShopLocal(now(), shop.time_zone).date,
     } as const;
   });
+  if (prepared.kind === "busy") await releaseKakaoCallback(db, messageId, claim);
   if (prepared.kind !== "input") return prepared;
   let reference = demoReference;
   if (reference === undefined) {

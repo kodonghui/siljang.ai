@@ -1,5 +1,8 @@
+import { kakaoAiCostLimit } from "./kakao-ai-cost";
 import { type AuthorizedKakaoSkill, kakaoReceiptKey } from "./kakao-skill-auth";
-import type { ShopDb, ShopRequestDb } from "./shop-scope";
+import { storeMaskedMessageText } from "./message-masking";
+import type { Services } from "./services";
+import { type ShopDb, type ShopRequestDb, withShopSavepoint } from "./shop-scope";
 
 export const KAKAO_MESSAGE_LIMIT = 20;
 const MINUTE_MS = 60_000;
@@ -16,6 +19,33 @@ export type InboundReceipt =
     };
 
 type Id = { readonly id: string };
+
+export async function prepareKakaoTextReceipt(
+  tx: ShopDb,
+  receipt: Extract<InboundReceipt, { kind: "received" }>,
+  utterance: string,
+  services: Pick<Services, "fieldCrypto" | "now">,
+  onMaskingFailure: (error: unknown) => void,
+): Promise<"rate_limited" | "masking_failed" | "ai_cost_limit" | "ok"> {
+  let maskingFailed = false;
+  try {
+    await withShopSavepoint(tx, (part) =>
+      storeMaskedMessageText(part, () => services.fieldCrypto(), receipt, utterance),
+    );
+  } catch (error) {
+    maskingFailed = true;
+    onMaskingFailure(error);
+    const saved = await tx.run(
+      `UPDATE messages SET body_masked = $3 WHERE shop_id = $1 AND id = $2 AND consultation_id = $4
+       AND direction = 'inbound' AND kind = 'text' AND body_masked IS NULL`,
+      [receipt.messageId, "[보관하지 못한 메시지]", receipt.consultationId],
+    );
+    if (saved.rowCount !== 1) throw new Error("inbound message unavailable after masking failure");
+  }
+  if (receipt.limit !== "ok") return "rate_limited";
+  if (maskingFailed) return "masking_failed";
+  return (await kakaoAiCostLimit(tx, receipt.consultationId, services.now())) === "ok" ? "ok" : "ai_cost_limit";
+}
 
 /** 후기 카드를 뺀 같은 손님의 1분 수신 수. 한도 초과 뒤 필요한 두 행까지만 읽는다. */
 export async function recentKakaoInboundCount(db: ShopDb, customerId: string, receivedAt: Date): Promise<number> {

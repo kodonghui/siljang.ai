@@ -280,7 +280,14 @@ export async function finishKakaoCallback(
     }
     if (sentAt !== null) {
       if (delivery.disclosure !== undefined)
-        await markKakaoAiDisclosure(tx, claim, delivery.disclosure, sentAt, destination);
+        await markKakaoAiDisclosure(
+          tx,
+          claim,
+          delivery.disclosure,
+          sentAt,
+          destination,
+          delivery.operatorDemo ? messageId : undefined,
+        );
       await markDeferredKakaoMessages(tx, claim.customer_id, previous, sentAt);
     }
     if (delivery.callbackClaim !== undefined)
@@ -300,15 +307,9 @@ export async function finishKakaoCallback(
     }
     const replySentAt = delivery.replyIncluded === false ? null : sentAt;
     await tx.run(
-      `INSERT INTO messages (shop_id, consultation_id, direction, author, kind, body_masked, delivery, sent_at, trace_id)
-        VALUES ($1, $2, 'outbound', 'system', 'text', $3, $4, $5, $6)`,
-      [
-        claim.consultation_id,
-        text,
-        replySentAt === null ? "deferred" : destination,
-        replySentAt,
-        delivery.operatorDemo ? `consultation:${messageId}` : null,
-      ],
+      `INSERT INTO messages (shop_id, consultation_id, direction, author, kind, body_masked, delivery, sent_at)
+        VALUES ($1, $2, 'outbound', 'system', 'text', $3, $4, $5)`,
+      [claim.consultation_id, text, replySentAt === null ? "deferred" : destination, replySentAt],
     );
   });
 }

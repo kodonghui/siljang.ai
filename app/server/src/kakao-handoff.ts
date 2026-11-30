@@ -51,6 +51,7 @@ export async function replyKakaoHandoffInTransaction(
   reason: FailureReason = "ai_failure",
   policy?: KakaoDisclosurePolicy,
   fields?: () => FieldCrypto,
+  operatorDemo = false,
 ): Promise<Response> {
   await tx.found("SELECT id FROM customers WHERE shop_id = $1 AND id = $2 FOR UPDATE", [receipt.customerId]);
   const consultation = await tx.found<{ status: string }>(
@@ -93,6 +94,7 @@ export async function replyKakaoHandoffInTransaction(
       disclosure,
       now,
       "skill_response",
+      operatorDemo ? receipt.messageId : undefined,
     );
   await markDeferredKakaoMessages(tx, receipt.customerId, previous, now);
   await tx.run(

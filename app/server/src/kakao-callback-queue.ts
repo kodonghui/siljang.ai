@@ -5,7 +5,7 @@ import { errorFields } from "./error-name";
 import { FieldCryptoError } from "./field-crypto";
 import { prepareKakaoAiDisclosure } from "./kakao-ai-disclosure";
 import { type KakaoAiReply, runKakaoAiTurn } from "./kakao-ai-turn";
-import { deliverKakaoCallback, kakaoCallback } from "./kakao-callback";
+import { deliverKakaoCallback, KAKAO_CALLBACK_RETRY_SECONDS, kakaoCallback } from "./kakao-callback";
 import { EXPIRED_KAKAO_CALLBACKS } from "./kakao-callback-sources";
 import {
   claimKakaoCallback,
@@ -189,10 +189,7 @@ export async function consumeKakaoCallback(
     if (services.aiConfigured) {
       const turn = await runKakaoAiTurn(db, job.messageId, claim, services, now, disclosure ?? undefined);
       if (turn.kind === "gone") return "done";
-      if (turn.kind === "busy") {
-        await releaseKakaoCallback(db, job.messageId, claim);
-        return "retry";
-      }
+      if (turn.kind === "busy") return "retry";
       if (turn.kind === "reply") preparedReply = turn.reply;
       else if (turn.kind === "masking_failure") {
         maskingFailed = true;
@@ -359,7 +356,7 @@ export function createKakaoCallbackHandler(options: ConsumerOptions = {}) {
     for (const message of batch.messages) {
       try {
         if ((await consumeKakaoCallback(message.body, env, options)) === "retry") {
-          message.retry({ delaySeconds: 15 });
+          message.retry({ delaySeconds: KAKAO_CALLBACK_RETRY_SECONDS });
         } else {
           message.ack();
         }
@@ -372,7 +369,7 @@ export function createKakaoCallbackHandler(options: ConsumerOptions = {}) {
           },
           options.logSink,
         );
-        message.retry({ delaySeconds: 15 });
+        message.retry({ delaySeconds: KAKAO_CALLBACK_RETRY_SECONDS });
       }
     }
   };

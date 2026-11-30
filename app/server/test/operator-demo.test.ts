@@ -63,8 +63,11 @@ import {
   DEMO_OWNER_ID,
   DEMO_SHOP_ID,
 } from "../src/demo-config";
+import { FieldCryptoError } from "../src/field-crypto";
 import worker from "../src/index";
+import { KAKAO_CALLBACK_RETRY_SECONDS, SKILL_CALLBACK_MS } from "../src/kakao-callback";
 import { claimKakaoCallback } from "../src/kakao-callback-store";
+import { KAKAO_HANDOFF_TEXT } from "../src/kakao-reply";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
@@ -489,7 +492,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     }
   });
 
-  it("실제 AI의 중복 요청·실패 재전송·초기화와 카카오 발신을 막는다", async () => {
+  it("실제 AI의 중복 요청·인계·재시도·초기화에서 추가 모델 호출과 카카오 발신을 막는다", async () => {
     const model = "claude-haiku-5-5";
     let start = () => {};
     let release = () => {};
@@ -500,6 +503,9 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       release = resolve;
     });
     let providerStatus: number | undefined;
+    let paidNow = now;
+    let busyConsultation: string | undefined;
+    let failMasking = false;
     const vendor = recordingFetch(async () => {
       start();
       await held;
@@ -526,17 +532,38 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         howToRefuse: "시연 중단",
       })),
     };
+    const wait = vi.fn(async (ms: number) => {
+      if (ms === KAKAO_CALLBACK_RETRY_SECONDS * 1000 && busyConsultation !== undefined) {
+        const source = await isolated.db.query<{ kakao_callback_claim_until: Date | null }>(
+          "SELECT kakao_callback_claim_until FROM messages WHERE shop_id=$1 AND trace_id=$2 AND kakao_callback_enc IS NOT NULL",
+          [DEMO_SHOP_ID, DEMO_AI_TRACE],
+        );
+        expect(source.rows).toEqual([{ kakao_callback_claim_until: null }]);
+        await isolated.db.query(
+          "UPDATE consultations SET turn_trace_id=NULL,turn_started_at=NULL WHERE shop_id=$1 AND id=$2",
+          [DEMO_SHOP_ID, busyConsultation],
+        );
+        busyConsultation = undefined;
+        paidNow = new Date(paidNow.getTime() + ms);
+      }
+      if (providerStatus === 429)
+        await isolated.db.query("UPDATE shops SET daily_ai_cost_limit_krw=0 WHERE id=$1", [DEMO_SHOP_ID]);
+    });
     const paid = createApp({
       connect: () => connect(),
       services: {
-        now: () => now,
-        fieldCrypto,
+        now: () => paidNow,
+        fieldCrypto: {
+          ...fieldCrypto,
+          seal: (text, context) => {
+            if (failMasking && context.purpose === "masked_values.original" && text === "01099998888")
+              throw new FieldCryptoError("합성 마스킹 실패");
+            return fieldCrypto.seal(text, context);
+          },
+        },
         privacyPolicy,
         publicAppOrigin: origin,
-        wait: async () => {
-          if (providerStatus === 429)
-            await isolated.db.query("UPDATE shops SET daily_ai_cost_limit_krw=0 WHERE id=$1", [DEMO_SHOP_ID]);
-        },
+        wait,
         aiModel: createAiModel(
           "staging",
           {
@@ -546,7 +573,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
             fx: { rate: "1337.90", date: "2026-11-27" },
             apiKey: new Secret(["synthetic", "provider", "key"].join("-")),
           },
-          { fetch: vendor.fetch, now: () => now },
+          { fetch: vendor.fetch, now: () => paidNow },
         ),
       },
       logSink: () => {},
@@ -600,6 +627,11 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         const clearing = await post("clear");
         expect(clearing.status).toBe(409);
         expect(await clearing.json()).toMatchObject({ detail: DEMO_AI_PENDING_DETAIL });
+        paidNow = new Date(now.getTime() + SKILL_CALLBACK_MS);
+        expect(await ok(await send(key))).toMatchObject({ result: { ai: { status: "pending" } } });
+        const expired = await post("clear");
+        expect(expired.status).toBe(409);
+        expect(await expired.json()).toMatchObject({ detail: DEMO_AI_PENDING_DETAIL });
         const reserved = (
           await isolated.db.query<{ id: string }>("SELECT id FROM messages WHERE shop_id=$1 AND trace_id=$2", [
             DEMO_SHOP_ID,
@@ -616,6 +648,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         }
         expect(vendor.seen).toHaveLength(1);
       } finally {
+        paidNow = now;
         release();
       }
       const finished = await ok(await initial);
@@ -642,27 +675,86 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       const next = { guest: 0, utterance: "합성 케이크의 포장을 물어요.", realAi: true };
       const failed = await ok(await send(failedKey, next));
       expect(failed).toMatchObject({
-        result: { ai: { status: "handed_over", handoff: "ai_failure", costKrw: null, calls: 1, unpricedCalls: 1 } },
+        result: {
+          ai: {
+            status: "handed_over",
+            handoff: "ai_failure",
+            reply: KAKAO_HANDOFF_TEXT,
+            disclosure: null,
+            costKrw: null,
+            calls: 1,
+            unpricedCalls: 1,
+          },
+        },
       });
       expect(await ok(await send(failedKey, next))).toMatchObject({ replayed: true, result: failed.result });
       expect(vendor.seen).toHaveLength(2);
-      expect(outside).not.toHaveBeenCalled();
+
+      const handoff = (
+        await isolated.db.query<{ consultation_id: string; trace_id: string | null }>(
+          "SELECT consultation_id,trace_id FROM messages WHERE shop_id=$1 AND body_masked=$2 AND delivery='skill_response'",
+          [DEMO_SHOP_ID, KAKAO_HANDOFF_TEXT],
+        )
+      ).rows[0];
+      expect(handoff).toMatchObject({ trace_id: null });
+      busyConsultation = handoff?.consultation_id;
+      await isolated.db.query(
+        "UPDATE consultations SET turn_trace_id=$3,turn_started_at=$4 WHERE shop_id=$1 AND id=$2",
+        [DEMO_SHOP_ID, busyConsultation, crypto.randomUUID(), now],
+      );
+      providerStatus = undefined;
+      expect(
+        await ok(await send(newRequestKey(), { ...next, utterance: "다른 상담 차례가 끝나길 기다려요." })),
+      ).toMatchObject({
+        result: { ai: { status: "answered", disclosure: null, calls: 1 } },
+      });
+      expect(wait).toHaveBeenCalledExactlyOnceWith(KAKAO_CALLBACK_RETRY_SECONDS * 1000);
+      expect(vendor.seen).toHaveLength(3);
+      expect(JSON.stringify(vendor.seen[2]?.body)).not.toContain(KAKAO_HANDOFF_TEXT);
+
+      const maskedBefore = await isolated.db.query("SELECT id FROM masked_values WHERE shop_id=$1", [DEMO_SHOP_ID]);
+      failMasking = true;
+      const maskingKey = newRequestKey();
+      const masking = { ...body, guest: 1, utterance: "연락처 010-1111-2222, 다른 연락처 010-9999-8888" };
+      const masked = await ok(await send(maskingKey, masking));
+      expect(masked).toMatchObject({
+        result: { ai: { status: "handed_over", handoff: "masking_failed", reply: KAKAO_HANDOFF_TEXT, calls: 0 } },
+      });
+      expect(await ok(await send(maskingKey, masking))).toMatchObject({ replayed: true, result: masked.result });
+      expect((await isolated.db.query("SELECT id FROM masked_values WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(
+        maskedBefore.rowCount,
+      );
+      expect(
+        (
+          await isolated.db.query("SELECT id FROM messages WHERE shop_id=$1 AND body_masked=$2", [
+            DEMO_SHOP_ID,
+            "[보관하지 못한 메시지]",
+          ])
+        ).rowCount,
+      ).toBe(1);
+      expect(vendor.seen).toHaveLength(3);
+      failMasking = false;
 
       providerStatus = 429;
       expect(await ok(await send(newRequestKey(), { ...next, utterance: "재시도 한도를 확인해요." }))).toMatchObject({
-        result: { ai: { status: "cost_limit", calls: 1, unpricedCalls: 1 } },
+        result: { ai: { status: "cost_limit", handoff: "ai_cost_limit", calls: 1, unpricedCalls: 1 } },
       });
-      expect(await ok(await send(newRequestKey(), { ...next, utterance: "한도 확인 메시지" }))).toMatchObject({
-        result: { ai: { status: "cost_limit", calls: 0 } },
+      const costKey = newRequestKey();
+      const costBody = { ...next, guest: 2, utterance: "한도 확인 메시지" };
+      const limited = await ok(await send(costKey, costBody));
+      expect(limited).toMatchObject({
+        result: { ai: { status: "cost_limit", handoff: "ai_cost_limit", reply: KAKAO_HANDOFF_TEXT, calls: 0 } },
       });
-      expect(vendor.seen).toHaveLength(3);
+      expect(await ok(await send(costKey, costBody))).toMatchObject({ replayed: true, result: limited.result });
+      expect(vendor.seen).toHaveLength(4);
+      expect(outside).not.toHaveBeenCalled();
       const clearKey = newRequestKey();
       for (let attempt = 0; attempt < 2; attempt++) {
         const clearing = await post("clear", {}, clearKey);
         expect(clearing.status).toBe(409);
         expect(await clearing.json()).toMatchObject({ detail: DEMO_AI_RESET_DETAIL });
       }
-      expect((await isolated.db.query("SELECT id FROM ai_calls WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(3);
+      expect((await isolated.db.query("SELECT id FROM ai_calls WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(4);
     } finally {
       outside.mockRestore();
     }

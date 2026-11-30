@@ -91,7 +91,7 @@ export const operatorDemoRoutes = [
       // 기존 시뮬레이션의 요청 키 지문을 유지합니다.
       const apiId = realAi ? DEMO_MESSAGE_API_ID : DEMO_API_ID;
       const recorder = startRouteAccessLog(c, actor, apiId);
-      let pendingId: string | undefined;
+      let pending: { messageId: string; deadline: number } | undefined;
       const view = async (db: ShopDb, seeded: boolean) => ({
         ...(await snapshot(db, seeded)),
         realAiAvailable: seeded && canUseAi,
@@ -145,24 +145,26 @@ export const operatorDemoRoutes = [
                 payload,
                 requestKeySecret: secret,
               } as const;
+              const demoRequest = { ...shopRequest(c, customerScope), db: customerDb, kakaoSkill };
               if (input.realAi) {
                 if (await demoAiPending(db)) throw new ApiError("invalid_state");
-                const reservation = await reserveDemoAi(customerDb, kakaoSkill, services);
+                const reservation = await reserveDemoAi(demoRequest);
                 subjects = await demoSubjects(db, userId);
                 await recorder.record(db, { action: "change", subjects });
-                pendingId = reservation.status === "pending" ? reservation.messageId : undefined;
+                if (reservation.status === "pending") pending = reservation;
+                const messageId = "messageId" in reservation ? reservation.messageId : undefined;
+                const ai =
+                  messageId === undefined || reservation.status === "pending"
+                    ? emptyDemoAiResult(reservation.status)
+                    : await readDemoAiResult(db, messageId);
                 return {
                   status: 200,
                   code: reservation.status,
-                  ref: pendingId === undefined ? {} : { messageId: pendingId },
-                  body: { ...(await view(db, seeded)), result: { ai: emptyDemoAiResult(reservation.status) } },
+                  ref: messageId === undefined ? {} : { messageId },
+                  body: { ...(await view(db, seeded)), result: { ai } },
                 };
               }
-              const simulated = await handleSkill(
-                { ...shopRequest(c, customerScope), db: customerDb, kakaoSkill },
-                "message",
-                true,
-              );
+              const simulated = await handleSkill(demoRequest, "message", true);
               const outcome = simulated.headers.get("Siljang-Outcome");
               if (!simulated.ok || outcome === "server_error") throw new ApiError("internal");
               subjects = await demoSubjects(db, userId);
@@ -189,22 +191,22 @@ export const operatorDemoRoutes = [
           const messageId = stored.ref.messageId;
           const ai =
             seeded && isUuid(messageId)
-              ? await readDemoAiResult(db, messageId, services.now())
+              ? await readDemoAiResult(db, messageId)
               : emptyDemoAiResult(stored.code === "cost_limit" ? "cost_limit" : "not_received");
           return { ...state, result: { ai } };
         },
       });
       recorder.markCommitted();
       recorder.assertLogged(response.status);
-      if (pendingId !== undefined && input.kind === "message") {
-        const messageId = pendingId;
+      if (pending !== undefined && input.kind === "message") {
+        const { messageId, deadline } = pending;
         const connection = c.get("db");
         const customerScope = createShopScope(DEMO_SHOP_ID, { kind: "customer", channelId: DEMO_CHANNEL_ID });
-        await processDemoAi(shopRequestDb(customerScope, connection), messageId, input.utterance, services);
+        await processDemoAi(shopRequestDb(customerScope, connection), messageId, deadline, input.utterance, services);
         const result = await connection.transaction(async (tx) => {
           const db = shopDb(scope, tx);
           const seeded = await readActive(db, operatorId);
-          const ai = seeded ? await readDemoAiResult(db, messageId, services.now()) : emptyDemoAiResult("no_reply");
+          const ai = seeded ? await readDemoAiResult(db, messageId) : emptyDemoAiResult("no_reply");
           return { ...(await view(db, seeded)), result: { ai } };
         });
         return c.json(result, 200, { "cache-control": "no-store" });
