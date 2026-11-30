@@ -1,10 +1,10 @@
-import { Route, Routes } from "react-router";
+import { Navigate, Route, Routes } from "react-router";
 import { LedgerCallback } from "./LedgerScreen";
 import { OperatorArea } from "./OperatorArea";
 import { OperatorLogin } from "./OperatorLogin";
 import { OwnerArea } from "./OwnerArea";
 import { OwnerLogin } from "./OwnerLogin";
-import { OPERATOR_LOGIN } from "./operator";
+import { OPERATOR_HOME, OPERATOR_LOGIN } from "./operator";
 import { OWNER_CALLBACK, OWNER_LOGIN } from "./owner";
 import { PublicBookingScreen } from "./PublicBookingScreen";
 import { PublicPrivacyScreen } from "./PublicPrivacyScreen";
@@ -27,6 +27,7 @@ export function App() {
       <Route path="/owner/ledger/callback" element={<LedgerCallback />} />
       <Route path="/owner/*" element={<OwnerArea />} />
       <Route path={OPERATOR_LOGIN} element={<OperatorLogin />} />
+      <Route path="/operator" caseSensitive element={<Navigate to={OPERATOR_HOME} replace />} />
       <Route path="/operator/*" element={<OperatorArea />} />
       <Route path="/s/:slug/privacy" element={<PublicPrivacyScreen />} />
       <Route path="/s/:slug" element={<PublicBookingScreen />} />

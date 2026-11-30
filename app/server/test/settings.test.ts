@@ -1,4 +1,6 @@
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { unstable_readConfig } from "wrangler";
 import { readSettings, SECRET_NAMES, Secret, SettingsError } from "../src/settings";
 import { newFieldKey } from "./support/field-keys";
 
@@ -6,6 +8,25 @@ import { newFieldKey } from "./support/field-keys";
 const fakeKey = (prefix: string) => `${prefix}${"Zq7".repeat(16)}`;
 
 describe("readSettings", () => {
+  it("Wrangler 스테이징 변수가 공개 주소와 Anthropic 처리방침 검사를 통과한다", () => {
+    const config = fileURLToPath(new URL("../wrangler.jsonc", import.meta.url));
+    const { vars } = unstable_readConfig({ config, env: "staging" });
+    const settings = readSettings({ ...vars, ANTHROPIC_API_KEY: fakeKey("sk-ant-") });
+
+    expect(settings.appEnv).toBe("staging");
+    expect(settings.ai?.provider).toBe("anthropic");
+    expect(settings.publicAppOrigin).toBe("https://staging.siljang.ai.corthex-hq.com");
+    expect(settings.privacyPolicy?.transfers.map(({ recipient }) => recipient)).toEqual([
+      "Anthropic, PBC",
+      "Supabase Pte. Ltd. 및 Supabase, Inc.",
+      "Cloudflare, Inc.",
+    ]);
+
+    const defaults = unstable_readConfig({ config }).vars;
+    expect(defaults).not.toHaveProperty("PUBLIC_APP_ORIGIN");
+    expect(defaults).not.toHaveProperty("PRIVACY_TRANSFER_SETTINGS");
+  });
+
   it("장부 구글 설정은 모두 없으면 null이고 갖추면 두 값을 비밀 래퍼로 읽는다", () => {
     expect(readSettings({}).ledgerOAuth).toBeNull();
     const id = crypto.randomUUID(),
