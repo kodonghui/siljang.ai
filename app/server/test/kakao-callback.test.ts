@@ -523,6 +523,19 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
       vi.unstubAllGlobals();
     }
     expect(vendor).toHaveBeenCalledTimes(1);
+    const request = JSON.parse(String(vendor.mock.calls[0]?.[1]?.body));
+    expect(request.system).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining("가게 상담의 마스킹된 글입니다."),
+        cache_control: { type: "ephemeral" },
+      },
+      { type: "text", text: expect.stringContaining("가게의 오늘 날짜:") },
+    ]);
+    expect(request.system[0].text).not.toContain("가게의 오늘 날짜:");
+    expect(request.messages).toEqual([
+      { role: "user", content: [{ type: "text", text: "문구는 생일 축하로 해 주세요" }] },
+    ]);
     expect(callback).toHaveBeenCalledTimes(1);
     const body = JSON.parse(String(callback.mock.calls[0]?.[1]?.body));
     expect(body.template.outputs).toEqual([{ simpleText: { text: LETTERING_REPLY } }]);

@@ -136,13 +136,15 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
   async function run(
     provider: AiProvider,
     reply: Reply,
-    opts: { appEnv?: AppEnv; key?: boolean; model?: AiModelOptions } = {},
+    opts: { appEnv?: AppEnv; key?: boolean; model?: AiModelOptions; modelId?: string } = {},
   ): Promise<{ outcome: AiCallOutcome; row: AiCallDbRow; seen: ReturnType<typeof recordingFetch>["seen"] }> {
     const rec = recordingFetch(reply);
-    const model = createAiModel(opts.appEnv ?? "development", settings(provider, opts.key ?? true), {
-      fetch: rec.fetch,
-      ...opts.model,
-    });
+    const config = settings(provider, opts.key ?? true);
+    const model = createAiModel(
+      opts.appEnv ?? "development",
+      { ...config, model: opts.modelId ?? config.model },
+      { fetch: rec.fetch, ...opts.model },
+    );
     const outcome = await model.call({
       db: shopDb,
       consultationId: f.consultationId,
@@ -168,6 +170,29 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     }
     expect(outputs[0]).toEqual(OUTPUT);
     expect(outputs[1]).toEqual(outputs[0]);
+  });
+
+  it.each([
+    { cacheWrite: 800, cacheRead: 0, usd: "0.000185", krw: "0.27" },
+    { cacheWrite: 0, cacheRead: 800, usd: "0.000093", krw: "0.14" },
+  ])("스테이징 Haiku 캐시 쓰기 $cacheWrite·읽기 $cacheRead 토큰과 금액을 기록함", async (expected) => {
+    const modelId = "claude-haiku-5-5";
+    const usage = { input: 100, output: 150, cacheWrite: expected.cacheWrite, cacheRead: expected.cacheRead };
+    const { outcome, row } = await run(
+      "anthropic",
+      () => sseResponse(anthropicStream(modelId, JSON.stringify(OUTPUT), usage)),
+      { appEnv: "staging", modelId },
+    );
+    expect(outcome.ok).toBe(true);
+    expect(row).toMatchObject({
+      model: modelId,
+      input_tokens: 100,
+      output_tokens: 150,
+      cache_write_tokens: expected.cacheWrite,
+      cache_read_tokens: expected.cacheRead,
+      cost_usd: expected.usd,
+      cost_krw: expected.krw,
+    });
   });
 
   it("회사마다 요청 모양: 구조화 출력·스트리밍·키 머리, OpenAI는 Responses API에 store: false", async () => {
