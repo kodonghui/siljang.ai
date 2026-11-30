@@ -436,10 +436,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       [shop.shopId],
     );
     await send(newUuid(), "내일 당일 주문도 되나요?");
-    const body = await sentText(
-      required(jobs[0]),
-      consultationModel({ reply: "", draft_patch: { extras: [] } }),
-    );
+    const body = await sentText(required(jobs[0]), consultationModel({ reply: "", draft_patch: { extras: [] } }));
     expect(body).not.toContain("주문서 초안 내용을 확인했어요.");
     expect(body).toContain("18:00");
     expect(body).not.toContain("사장님 확인");
