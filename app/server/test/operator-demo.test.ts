@@ -749,7 +749,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(
         (
           await isolated.db.query(
-            "SELECT call_kind,fallback_reason,error_kind FROM ai_calls WHERE shop_id=$1 AND trace_id=(SELECT id FROM messages WHERE shop_id=$1 AND body_masked=$2 AND direction='inbound') ORDER BY attempt",
+            "SELECT call_kind,fallback_reason,error_kind FROM ai_calls WHERE shop_id=$1 AND trace_id=(SELECT id::text FROM messages WHERE shop_id=$1 AND body_masked=$2 AND direction='inbound') ORDER BY attempt",
             [DEMO_SHOP_ID, pickup.utterance],
           )
         ).rows,

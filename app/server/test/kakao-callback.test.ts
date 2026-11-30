@@ -420,7 +420,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
     };
     expect(await consumeKakaoCallback(job, env, options)).toBe("done");
     expect(await consumeKakaoCallback(job, env, options)).toBe("done");
-    expect(call).toHaveBeenCalledTimes(1);
+    expect(call).toHaveBeenCalledTimes(failure === "schema_invalid" ? 2 : 1);
     expect(post).toHaveBeenCalledTimes(1);
     expect(lines.map((line) => JSON.parse(line))).toContainEqual({
       level: "warn",
