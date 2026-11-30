@@ -382,7 +382,8 @@ export function createAiModel(appEnv: AppEnv, ai: AiSettings, options: AiModelOp
       cost,
       result: "success",
       stopReason,
-      errorKind: null,
+      // 출력 원문이나 경로 대신 파싱 실패와 계약 위반의 종류만 남긴다.
+      errorKind: check.ok ? null : parsed == null ? "output_unparsed" : "output_schema",
       fallbackReason: check.ok ? null : "schema_invalid",
     });
     if (check.ok) return { ok: true, output: check.value, aiCallId };

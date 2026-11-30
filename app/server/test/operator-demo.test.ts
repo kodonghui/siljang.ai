@@ -506,18 +506,25 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     let paidNow = now;
     let busyConsultation: string | undefined;
     let failMasking = false;
+    let invalidOnce = false;
     const vendor = recordingFetch(async () => {
       start();
       await held;
       if (providerStatus !== undefined)
         return Response.json({ type: "error", error: { type: "synthetic_error" } }, { status: providerStatus });
+      const invalid = invalidOnce;
+      invalidOnce = false;
       return sseResponse(
         anthropicStream(
           model,
-          JSON.stringify({
-            reply: "문구를 적을게요.",
-            draft_patch: { lettering: "생일 축하" },
-          }),
+          JSON.stringify(
+            invalid
+              ? { reply: "가".repeat(601) }
+              : {
+                  reply: "문구를 적을게요.",
+                  draft_patch: { lettering: "생일 축하" },
+                },
+          ),
           { input: 100, output: 150, cacheWrite: 800, cacheRead: 0 },
         ),
       );
@@ -735,6 +742,22 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(vendor.seen).toHaveLength(3);
       failMasking = false;
 
+      invalidOnce = true;
+      const pickup = { ...next, guest: 3, utterance: "픽업은 토요일 오후 3시쯤 할게요." };
+      const rewritten = await ok(await send(newRequestKey(), pickup));
+      expect(rewritten).toMatchObject({ result: { ai: { calls: 2 } } });
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT call_kind,fallback_reason,error_kind FROM ai_calls WHERE shop_id=$1 AND trace_id=(SELECT id::text FROM messages WHERE shop_id=$1 AND body_masked=$2 AND direction='inbound') ORDER BY attempt",
+            [DEMO_SHOP_ID, pickup.utterance],
+          )
+        ).rows,
+      ).toEqual([
+        { call_kind: "first", fallback_reason: "schema_invalid", error_kind: "output_schema" },
+        { call_kind: "regenerate", fallback_reason: null, error_kind: null },
+      ]);
+
       providerStatus = 429;
       expect(await ok(await send(newRequestKey(), { ...next, utterance: "재시도 한도를 확인해요." }))).toMatchObject({
         result: { ai: { status: "cost_limit", handoff: "ai_cost_limit", calls: 1, unpricedCalls: 1 } },
@@ -746,7 +769,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         result: { ai: { status: "cost_limit", handoff: "ai_cost_limit", reply: KAKAO_HANDOFF_TEXT, calls: 0 } },
       });
       expect(await ok(await send(costKey, costBody))).toMatchObject({ replayed: true, result: limited.result });
-      expect(vendor.seen).toHaveLength(4);
+      expect(vendor.seen).toHaveLength(6);
       expect(outside).not.toHaveBeenCalled();
       const clearKey = newRequestKey();
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -754,7 +777,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         expect(clearing.status).toBe(409);
         expect(await clearing.json()).toMatchObject({ detail: DEMO_AI_RESET_DETAIL });
       }
-      expect((await isolated.db.query("SELECT id FROM ai_calls WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(4);
+      expect((await isolated.db.query("SELECT id FROM ai_calls WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(6);
     } finally {
       outside.mockRestore();
     }

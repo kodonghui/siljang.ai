@@ -390,6 +390,28 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     },
   );
 
+  it.each(["2호(18cm)", "2호 18cm"])("긴 크기 이름 %s를 손님 크기 토큰으로 채운다", async (name) => {
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size',$3,'fixed',45000,true,4)",
+      [shop.shopId, shop.priceListId, name],
+    );
+    await send(newUuid(), "그럼 생크림 케이크 2호로 하면 얼마예요?");
+    const body = await sentText(required(jobs[0]), consultationModel({ reply: "", quote_request: { extras: [] } }));
+    expect(body).toContain("45,000원");
+    expect(body).not.toContain("사장님 확인");
+  });
+
+  it("같은 크기 토큰의 후보가 둘이면 채우지 않는다", async () => {
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호(18cm)','fixed',45000,true,4),($1,$2,'size','2호 18cm','fixed',50000,true,5)",
+      [shop.shopId, shop.priceListId],
+    );
+    await send(newUuid(), "그럼 생크림 케이크 2호로 하면 얼마예요?");
+    const body = await sentText(required(jobs[0]), consultationModel({ reply: "", quote_request: { extras: [] } }));
+    expect(body).not.toContain("45,000원");
+    expect(body).not.toContain("50,000원");
+  });
+
   it("말한 크기와 맛을 빠뜨리고 다른 견적 요청을 반복해도 가격과 초안을 보존한다", async () => {
     await isolated.db.query(
       "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호','fixed',45000,true,4)",
@@ -813,6 +835,47 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toHaveLength(0);
   });
 
+  it("픽업 시간의 스키마 오류는 기한이 충분하면 한 번 다시 쓴다", async () => {
+    await send(newUuid(), "픽업은 토요일 오후 3시쯤 할게요.");
+    const job = required(jobs[0]);
+    const ai = model();
+    const invoke = required(ai.call.getMockImplementation());
+    ai.call.mockImplementationOnce(async (input) => {
+      const result = await invoke(input);
+      if (!result.ok) return result;
+      await isolated.db.query("UPDATE ai_calls SET fallback_reason='schema_invalid' WHERE id=$1", [result.aiCallId]);
+      return { ok: false, failure: "schema_invalid", retryable: false, aiCallId: result.aiCallId };
+    });
+    await sentText(job, ai);
+    expect(ai.call).toHaveBeenCalledTimes(2);
+    expect(
+      (
+        await isolated.db.query("SELECT call_kind,fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt", [
+          job.messageId,
+        ])
+      ).rows,
+    ).toEqual([
+      { call_kind: "first", fallback_reason: "schema_invalid" },
+      { call_kind: "regenerate", fallback_reason: null },
+    ]);
+  });
+
+  it.each(["기한 부족", "재작성도 실패"])("스키마 오류 %s면 재작성을 더 하지 않는다", async (scenario) => {
+    await send(newUuid(), "픽업은 토요일 오후 3시쯤 할게요.");
+    const job = required(jobs[0]);
+    const ai = model();
+    const invoke = required(ai.call.getMockImplementation());
+    ai.call.mockImplementation(async (input) => {
+      const result = await invoke(input);
+      if (!result.ok) return result;
+      await isolated.db.query("UPDATE ai_calls SET fallback_reason='schema_invalid' WHERE id=$1", [result.aiCallId]);
+      if (scenario === "기한 부족") now = new Date(NOW.getTime() + 30000);
+      return { ok: false, failure: "schema_invalid", retryable: false, aiCallId: result.aiCallId };
+    });
+    expect(await sentText(job, ai)).toContain("사장님 확인");
+    expect(ai.call).toHaveBeenCalledTimes(scenario === "기한 부족" ? 1 : 2);
+  });
+
   it("예약 확정이라고 두 번 답해도 발신하지 않고 다시 쓰기 순번을 기록한다", async () => {
     await send(newUuid(), "상담 내용이 어떻게 됐나요?");
     const job = required(jobs[0]);
@@ -1014,6 +1077,17 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(next).toContain("픽업 날짜, 픽업 시간, 크기, 맛");
     expect(next).not.toContain("빼야 할 재료");
     expect(next).not.toContain("문구(없으면 없음)");
+  });
+
+  it("같은 레터링을 다시 말하면 이미 적어 둔 문구라고 확인한다", async () => {
+    const user = newUuid();
+    const text = "레터링은 '엄마 생신 축하해요'로 해 주세요.";
+    const ai = consultationModel({ reply: "확인", draft_patch: { lettering: "엄마 생신 축하해요" } });
+    await send(user, text);
+    await sentText(required(jobs[0]), ai);
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, text);
+    expect(await sentText(required(jobs[1]), ai)).toContain("그 문구로 이미 적어 두었어요.");
   });
 
   it("환불 규정과 레터링을 한 번에 요청하면 둘 다 처리한다", async () => {
@@ -1744,12 +1818,14 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           )
         ).rows,
       ).toHaveLength(0);
+      expect(ai.call).toHaveBeenCalledTimes(2);
       expect(
-        (await isolated.db.query("SELECT id FROM messages WHERE trace_id=$1 AND author='ai'", [job.messageId])).rows,
-      ).toHaveLength(0);
-      expect(
-        (await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1", [job.messageId])).rows,
-      ).toEqual([{ fallback_reason: "schema_invalid" }]);
+        (
+          await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt", [
+            job.messageId,
+          ])
+        ).rows,
+      ).toEqual([{ fallback_reason: "schema_invalid" }, { fallback_reason: null }]);
     },
   );
 
