@@ -378,17 +378,44 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).toContain("주차 공간이 없습니다.");
   });
 
-  it.each(["그럼 생크림 케이크 2호로 하면 얼마예요?", "캐릭터 케이크 가격은 보통 어떻게 되나요?"])(
+  it.each(["캐릭터 케이크 가격은 보통 어떻게 되나요?"])(
     "반복된 빈 견적 도구 요청을 서버 계산으로 끝낸다: %s (SPEC-020)",
     async (question) => {
       const ai = consultationModel({ reply: "", quote_request: { extras: [] } });
       await send(newUuid(), question);
       const body = await sentText(required(jobs[0]), ai);
-      expect(ai.call.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(ai.call).toHaveBeenCalledTimes(1);
       expect(body).toContain("크기와 맛");
       expect(body).not.toContain("사장님 확인");
     },
   );
+
+  it("말한 크기와 맛을 빠뜨리고 다른 견적 요청을 반복해도 가격과 초안을 보존한다", async () => {
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호','fixed',45000,true,4)",
+      [shop.shopId, shop.priceListId],
+    );
+    const ai = model();
+    const invoke = required(ai.call.getMockImplementation());
+    let count = 0;
+    ai.call.mockImplementation(async (input) => {
+      const result = await invoke(input);
+      count++;
+      return result.ok
+        ? { ...result, output: { reply: "", quote_request: count === 1 ? { extras: [] } : { size: "2호" } } }
+        : result;
+    });
+    await send(newUuid(), "그럼 생크림 케이크 2호로 하면 얼마예요?");
+    const body = await sentText(required(jobs[0]), ai);
+    expect(ai.call.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(body).toContain("45,000원");
+    const draft = await isolated.db.query(
+      "SELECT size_option_id,flavor_option_id FROM order_drafts WHERE shop_id=$1 AND consultation_id=(SELECT consultation_id FROM messages WHERE id=$2)",
+      [shop.shopId, required(jobs[0]).messageId],
+    );
+    expect(draft.rows[0].size_option_id).toBeTruthy();
+    expect(draft.rows[0].flavor_option_id).toBeTruthy();
+  });
 
   it("2호 생크림 견적의 반복 도구 요청에서 실제 가격표로 계산한다 (SPEC-020)", async () => {
     await isolated.db.query(
@@ -411,8 +438,9 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     await send(newUuid(), "내일 당일 주문도 되나요?");
     const body = await sentText(
       required(jobs[0]),
-      consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }),
+      consultationModel({ reply: "", draft_patch: { pickup_day: "2026-11-24" } }),
     );
+    expect(body).not.toContain("주문서 초안 내용을 확인했어요.");
     expect(body).toContain("18:00");
     expect(body).not.toContain("사장님 확인");
   });
