@@ -1,3 +1,11 @@
+### 2026-11-30 14:28 무렵 KST · TASK-186 스테이징 실제 AI 시연 설정
+
+[상담 모델·프롬프트 캐시 PR #322](https://github.com/kodonghui/siljang.ai/pull/322) 뒤 main `fa526f8afe48386668c503b772187cb891c1c365`에서 시작했습니다. 기준 커밋의 [앱 검사](https://github.com/kodonghui/siljang.ai/actions/runs/46357565320)와 [데이터베이스 검사](https://github.com/kodonghui/siljang.ai/actions/runs/46357565356)는 성공했습니다.
+
+공개 주소와 개인정보 처리방침 설정을 Wrangler의 스테이징 환경 변수에 추가했습니다. 기존 파서가 요구하는 Supabase와 Cloudflare 항목을 Anthropic 항목과 함께 채웠습니다. 설정 변경 전 회귀 시험에서 공개 주소 검증 1개와 운영자 진입 경로 2개가 실패했습니다. `/operator`는 운영자 홈의 기존 세션 검사를 사용합니다. [설정 근거와 경보·백업 기록](hands-on.md#2026-11-30--스테이징-시연용-개인정보-처리방침-설정-근거)
+
+실제 모델 호출은 0회입니다. 스테이징에 배포한 뒤 키 등록과 합성 가게를 준비하면 운영자 시연 화면의 실제 AI 활성 상태를 확인할 수 있습니다.
+
 ### 2026-11-30 11:49 무렵 KST · TASK-026 스테이징 상담 모델과 프롬프트 캐시
 
 동희님이 11월 30일 오전 ‘스테이징에서 실제 AI 모델로 상담 확인하기’ 항목에서 “하이쿠로 실행해. 그리고 캐싱 꼭 하고”라고 결정하셨습니다. [운영자 시연 기능 배포 PR](https://github.com/kodonghui/siljang.ai/pull/321) 뒤 main `f563e0da7a376af3666c3c0505d6183bc0b7eaa4`에서 시작했습니다. [앱 검사](https://github.com/kodonghui/siljang.ai/actions/runs/46266798688)와 [데이터베이스 검사](https://github.com/kodonghui/siljang.ai/actions/runs/46266798686)가 성공한 기준입니다.
