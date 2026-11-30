@@ -553,6 +553,26 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).not.toContain("사장님 확인");
   });
 
+  it("가격표에 없는 2호는 선택지를 안내하고 초안을 바꾸지 않은 채 인계한다", async () => {
+    await send(newUuid(), "그럼 생크림 케이크 2호로 하면 얼마예요?");
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }));
+    expect(body).toContain("가격표에는 1호만 있어요. 2호는 사장님께 여쭤볼게요.");
+    const drafts = await isolated.db.query("SELECT d.id FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1", [job.messageId]);
+    expect(drafts.rows).toHaveLength(0);
+    const handoff = await isolated.db.query("SELECT reason FROM handoffs WHERE consultation_id=(SELECT consultation_id FROM messages WHERE id=$1)", [job.messageId]);
+    expect(JSON.stringify(handoff.rows)).toContain("cannot_answer");
+  });
+
+  it("내일 당일 주문의 실제 날짜와 마감을 확인한다", async () => {
+    await isolated.db.query("UPDATE business_calendars SET order_cutoff_days=1, order_cutoff_time='18:00' WHERE shop_id=$1", [shop.shopId]);
+    await send(newUuid(), "내일 당일 주문도 되나요?");
+    const body = await sentText(required(jobs[0]), consultationModel({ reply: "" }));
+    expect(body).toContain("그날 주문을 받을 수 있어요");
+    expect(body).toContain("1일 전 18:00");
+    expect(body).not.toContain("확인할 픽업 날짜");
+  });
+
   it("당일 주문 문의는 가게 마감 규칙을 안내한다 (SPEC-020)", async () => {
     await isolated.db.query(
       "UPDATE business_calendars SET order_cutoff_days=0, order_cutoff_time='18:00' WHERE shop_id=$1",
