@@ -556,7 +556,9 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   it("가격표에 없는 2호는 선택지를 안내하고 초안을 바꾸지 않은 채 인계한다", async () => {
     await send(newUuid(), "그럼 생크림 케이크 2호로 하면 얼마예요?");
     const job = required(jobs[0]);
-    const body = await sentText(job, consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }));
+    const ai = consultationModel({ reply: "", quote_request: { size: "2호", flavor: "생크림" } });
+    const body = await sentText(job, ai);
+    expect(ai.call).toHaveBeenCalledTimes(1);
     expect(body).toContain("가격표에는 1호만 있어요. 2호는 사장님께 여쭤볼게요.");
     const drafts = await isolated.db.query(
       "SELECT d.id FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
@@ -580,13 +582,20 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   });
 
   it("내일 주문의 마감이 지났으면 마감과 규칙을 함께 안내한다", async () => {
-    now = new Date("2026-11-23T18:00:00+09:00");
+    now = new Date("2026-11-30T20:45:00+09:00");
     await isolated.db.query(
       "UPDATE business_calendars SET order_cutoff_days=1, order_cutoff_time='18:00' WHERE shop_id=$1",
       [shop.shopId],
     );
     await send(newUuid(), "내일 당일 주문도 되나요?");
-    const body = await sentText(required(jobs[0]), consultationModel({ reply: "" }));
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "", draft_patch: { pickup_day: "2026-12-01" } }));
+    const drafts = await isolated.db.query(
+      "SELECT d.pickup_day FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+      [job.messageId],
+    );
+    expect(drafts.rows.every((draft) => draft.pickup_day == null)).toBe(true);
+    expect(body).not.toContain("주문서 초안 내용을 확인했어요.");
     expect(body).toContain("마감됐어요");
     expect(body).toContain("1일 전 18:00");
   });
