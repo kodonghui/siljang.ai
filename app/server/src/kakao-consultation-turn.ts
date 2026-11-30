@@ -82,6 +82,7 @@ async function namedQuoteOptions(db: ShopDb, source: string) {
       if (option.option_group !== group || !option.name.trim()) return false;
       const index = intent.indexOf(option.name);
       if (index < 0) return false;
+      if (group === "flavor" && /[가-힣a-zA-Z0-9]/u.test(intent[index - 1] ?? "")) return false;
       if (group === "size") {
         const before = intent[index - 1] ?? "";
         const after = intent[index + option.name.length] ?? "";
