@@ -50,6 +50,8 @@ export interface AiCallInput {
   readonly traceId: string;
   readonly attempt: Attempt;
   readonly promptVersion: string;
+  /** 호출마다 재사용할 시스템 지시. 현재 날짜·상담 내용·도구 결과는 messages에 둔다. */
+  readonly stableSystemPrompt?: string;
   readonly messages: readonly AiMessage[];
 }
 
@@ -143,12 +145,22 @@ class CallWatch {
   }
 }
 
-function toMessages(messages: readonly AiMessage[]): BaseMessage[] {
-  return messages.map((m) => {
+function toMessages(provider: AiProvider, input: AiCallInput): BaseMessage[] {
+  const messages: BaseMessage[] = input.messages.map((m) => {
     if (m.role === "system") return new SystemMessage(m.content);
     if (m.role === "assistant") return new AIMessage(m.content);
     return new HumanMessage(m.content);
   });
+  if (input.stableSystemPrompt) {
+    messages.unshift(
+      new SystemMessage(
+        provider === "anthropic"
+          ? [{ type: "text", text: input.stableSystemPrompt, cache_control: { type: "ephemeral" } }]
+          : input.stableSystemPrompt,
+      ),
+    );
+  }
+  return messages;
 }
 
 /**
@@ -326,7 +338,7 @@ export function createAiModel(appEnv: AppEnv, ai: AiSettings, options: AiModelOp
         includeRaw: true,
         ...(ai.provider === "openai" ? { strict: true } : {}),
       });
-      const result = await structured.invoke(toMessages(input.messages));
+      const result = await structured.invoke(toMessages(ai.provider, input));
       parsed = result.parsed;
     } catch {
       // 오류 글에는 요청 내용이 섞일 수 있어 남기지 않는다(G6). 나누기는 우리가 본 상태로만.

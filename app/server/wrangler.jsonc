@@ -42,7 +42,14 @@
   ],
   "env": {
     "staging": {
-      "vars": { "APP_ENV": "staging", "ENABLE_OPERATOR_DEMO": "true" },
+      "vars": {
+        "APP_ENV": "staging",
+        "ENABLE_OPERATOR_DEMO": "true",
+        "AI_PROVIDER": "anthropic",
+        "AI_MODEL": "claude-haiku-5-5",
+        "AI_USD_KRW": "1337.90",
+        "AI_USD_KRW_DATE": "2026-11-27"
+      },
       "services": [
         {
           "binding": "STORAGE_BATCHES",

@@ -195,7 +195,7 @@ export async function runKakaoAiTurn(
     now: now(),
   });
   const messages: AiMessage[] = [
-    { role: "system", content: `${SYSTEM_PROMPT} 가게의 오늘 날짜: ${prepared.date}.` },
+    { role: "system", content: `가게의 오늘 날짜: ${prepared.date}.` },
     ...prepared.messages,
   ];
   const safetyHandoff = inferredHandoff(prepared.sourceText);
@@ -217,6 +217,7 @@ export async function runKakaoAiTurn(
       traceId: messageId,
       attempt,
       promptVersion: PROMPT_VERSION,
+      stableSystemPrompt: SYSTEM_PROMPT,
       messages: [...messages],
     });
     if (left() <= 0) {

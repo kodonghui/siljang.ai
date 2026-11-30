@@ -41,8 +41,11 @@ const OUTPUT = {
   draft_patch: { size: "1호", flavor: "생크림", extras: ["초"] },
   quote_request: { size: "1호", flavor: "생크림" },
 };
+const STABLE_SYSTEM_PROMPT = "시험 가게의 상담 도우미입니다(합성 시험 글).";
 const MESSAGES = [
-  { role: "system", content: "시험 가게의 상담 도우미입니다(합성 시험 글)." },
+  { role: "system", content: "오늘 날짜: 2026-11-14." },
+  { role: "user", content: "전에 한 질문" },
+  { role: "assistant", content: "전에 한 답" },
   { role: "user", content: "1호 생크림 얼마예요?" },
 ] as const;
 
@@ -151,6 +154,7 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
       traceId: `t-${newUuid()}`,
       attempt: FIRST_ATTEMPT,
       promptVersion: "ai1-test-v1",
+      stableSystemPrompt: STABLE_SYSTEM_PROMPT,
       messages: MESSAGES,
     });
     const { rows } = await db.query<AiCallDbRow>("SELECT * FROM ai_calls WHERE id = $1", [outcome.aiCallId]);
@@ -212,6 +216,13 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     expect(ob.store).toBe(false);
     expect(ob.stream).toBe(true);
     expect(ob.max_output_tokens).toBe(4096);
+    expect(ob.input).toMatchObject(
+      [{ role: "system", content: STABLE_SYSTEM_PROMPT }, ...MESSAGES].map(({ role, content }) => ({
+        role: role === "system" ? "developer" : role,
+        content,
+      })),
+    );
+    expect(JSON.stringify(ob)).not.toContain("cache_control");
     const format = (ob.text as { format?: { type?: string; strict?: boolean; schema?: unknown } }).format;
     expect(format?.type).toBe("json_schema");
     expect(format?.strict).toBe(true);
