@@ -74,7 +74,7 @@ async function namedQuoteOptions(db: ShopDb, source: string) {
   const intent = consultationIntent(source);
   const options = await db.run<{ option_group: string; name: string }>(
     `SELECT o.option_group,o.name FROM price_options o JOIN price_lists p ON p.shop_id=o.shop_id AND p.id=o.price_list_id
-      WHERE o.shop_id=$1 AND p.superseded_at IS NULL AND o.option_group IN ('size','flavor')`,
+      WHERE o.shop_id=$1 AND p.superseded_at IS NULL AND o.option_group IN ('size','flavor') ORDER BY o.position,o.id`,
   );
   const matched = options.rows.flatMap((option) => {
     if (!option.name.trim()) return [];
@@ -104,7 +104,35 @@ async function namedQuoteOptions(db: ShopDb, source: string) {
     ["size", "flavor"].some(
       (group) => matched.filter((option) => option.option_group === group && !excluded.includes(option)).length > 1,
     );
+  const sizeTokens = [...intent.matchAll(/(?:^|[^\d])(\d{1,2}호)(?![\d점선실기])/gu)].map((match) => match[1]);
+  const sizeOptions = options.rows.filter((option) => option.option_group === "size");
+  const missingSize =
+    sizeTokens.length === 1 &&
+    !/말고|아니|제외|대신|비교|빼|없이|취소|변경/u.test(intent) &&
+    sizeOptions.length > 0 &&
+    sizeOptions.every((option) => /^\d+호(?:$|[\s(])/u.test(option.name)) &&
+    !sizeOptions.some(
+      (option) =>
+        option.name === sizeTokens[0] ||
+        option.name.startsWith(`${sizeTokens[0]}(`) ||
+        option.name.startsWith(`${sizeTokens[0]} `),
+    )
+      ? { name: sizeTokens[0], choices: sizeOptions.map((option) => option.name) }
+      : undefined;
+  // 인용한 이름만 정확한 이름으로 취급한다. 별칭인지 알 수 없는 표현은 기존 인계 경로로 둔다.
+  const flavorMatch = /맛(?:은|을|이|으로)?\s*["“「]([^"”」]{1,30})["”」]/u.exec(source.normalize("NFKC"));
+  const flavorOptions = options.rows.filter((option) => option.option_group === "flavor");
+  const flavorName = flavorMatch?.[1]?.trim();
+  const missingFlavor =
+    flavorName &&
+    flavorOptions.length &&
+    !/말고|아니|제외|대신|비교|빼|없이|취소|변경/u.test(intent) &&
+    !flavorOptions.some((option) => option.name.includes(flavorName) || flavorName.includes(option.name))
+      ? { name: flavorName, choices: flavorOptions.map((option) => option.name) }
+      : undefined;
   return {
+    missingSize,
+    missingFlavor,
     named:
       consultationQuestion(source) === "quote"
         ? { ...(size === undefined ? {} : { size }), ...(flavor === undefined ? {} : { flavor }) }
@@ -321,14 +349,36 @@ async function decideConsultation(
   const weekdays = "월화수목금토일";
   const today = toShopLocal(input.sourceAt, zone).date;
   const weekday = weekdayMatch?.[1];
+  const relative = [...consultationIntent(input.sourceText).matchAll(/오늘|내일|모레/gu)];
+  const relativeOffset =
+    relative.length === 1 ? { 오늘: 0, 내일: 1, 모레: 2 }[relative[0]?.[0] as "오늘" | "내일" | "모레"] : undefined;
   const inferredDay =
-    weekday === undefined ? undefined : shiftDate(today, weekdays.indexOf(weekday) + 1 - isoWeekday(today));
+    relativeOffset !== undefined && weekday === undefined
+      ? shiftDate(today, relativeOffset)
+      : relative.length === 0 && weekday !== undefined
+        ? shiftDate(today, weekdays.indexOf(weekday) + 1 - isoWeekday(today))
+        : undefined;
   const canCheckDay = question === "day" && inferredDay !== undefined && inferredDay >= today;
   const reason =
     inferredHandoff(input.sourceText) ??
     ((sameDayPolicy || canCheckDay || ruleQuestion || photoQuestion) && output.handoff?.reason === "cannot_answer"
       ? undefined
       : output.handoff?.reason);
+  const context = await namedQuoteOptions(db, input.sourceText);
+  const missingOption = context.missingSize ?? context.missingFlavor;
+  if (missingOption !== undefined && (reason === undefined || reason === "cannot_answer")) {
+    const handoff = await escalate(db, input, "cannot_answer");
+    const { choices, name } = missingOption;
+    const last = name?.codePointAt(name.length - 1) ?? 0;
+    const topic = last >= 0xac00 && last <= 0xd7a3 && (last - 0xac00) % 28 !== 0 ? "은" : "는";
+    return {
+      ...handoff,
+      text:
+        choices.length === 1
+          ? `가격표에는 ${choices[0]}만 있어요. ${name}${topic} 사장님께 여쭤볼게요.`
+          : `가격표에서 고를 수 있는 선택지는 ${choices.join(", ")}예요. ${name}${topic} 사장님께 여쭤볼게요.`,
+    };
+  }
   if (
     reason === undefined &&
     !ruleQuestion &&
@@ -343,7 +393,6 @@ async function decideConsultation(
     !photoQuestion &&
     question !== "day" &&
     output.card?.kind === "order_request";
-  const context = await namedQuoteOptions(db, input.sourceText);
   const current = await readConsultationDraft(db, input.consultationId);
   const inputs = quoteInputs(
     reason === undefined && !ruleQuestion && !photoQuestion ? context : { ...context, named: {} },
@@ -354,7 +403,7 @@ async function decideConsultation(
     ...inputs.patch,
     ...(!context.comparison &&
     question === "day" &&
-    output.draft_patch?.pickup_day === undefined &&
+    (output.draft_patch?.pickup_day === undefined || relativeOffset !== undefined) &&
     inferredDay !== undefined &&
     inferredDay >= today
       ? { pickup_day: inferredDay }
@@ -363,7 +412,10 @@ async function decideConsultation(
       ? { size }
       : {}),
   };
-  const day = requestedDay(output) ?? (typeof patch.pickup_day === "string" ? patch.pickup_day : undefined);
+  const day =
+    relativeOffset !== undefined && inferredDay !== undefined
+      ? inferredDay
+      : (requestedDay(output) ?? (typeof patch.pickup_day === "string" ? patch.pickup_day : undefined));
   const selection = order || reason !== undefined || ruleQuestion || photoQuestion ? undefined : inputs.selection;
   const selectedQuote = selection !== undefined && Object.keys(selection).length > 0;
   const pricing = selectedQuote || question === "quote";
@@ -423,7 +475,7 @@ async function decideConsultation(
   const availability = pickupDay == null ? undefined : await readPickupAvailability(db, pickupDay, input.now);
   if (availability !== undefined) {
     await recordConsultationTool(db, input, aiCallId, "check_day", availability.day, "ok");
-    if (availability.status !== "open") {
+    if (availability.status !== "open" && !sameDayPolicy) {
       const insist = reason === "closed_day" && availability.status === "closed";
       return {
         text: dayText(availability),
@@ -433,22 +485,28 @@ async function decideConsultation(
       };
     }
   }
-  if (sameDayPolicy && reason === undefined) {
+  if (sameDayPolicy && (reason === undefined || reason === "closed_day")) {
     const calendar = await db.found<{ order_cutoff_days: number; order_cutoff_time: string }>(
       "SELECT order_cutoff_days, order_cutoff_time::text FROM business_calendars WHERE shop_id=$1",
     );
     const cutoff = calendar.order_cutoff_time.slice(0, 5);
+    const policyText = [
+      availability === undefined ? "" : dayText(availability),
+      `주문 마감은 픽업일 ${calendar.order_cutoff_days === 0 ? "당일" : `${calendar.order_cutoff_days}일 전`} ${cutoff}입니다. 해당 날짜의 휴무와 남은 자리도 확인해야 해요.`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const hasOtherChange = Object.entries(screened.patch).some(
+      ([key, value]) => key !== "pickup_day" && !(key === "extras" && Array.isArray(value) && value.length === 0),
+    );
     return {
-      text: withDraftNote(
-        [
-          availability === undefined ? "" : dayText(availability),
-          `주문 마감은 픽업일 ${calendar.order_cutoff_days === 0 ? "당일" : `${calendar.order_cutoff_days}일 전`} ${cutoff}입니다. 해당 날짜의 휴무와 남은 자리도 확인해야 해요.`,
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      ),
+      ...(availability?.status === "closed" && reason === "closed_day"
+        ? { trace: closedDayNoticeTrace(input.messageId, availability.day) }
+        : {}),
+      text: hasOtherChange ? withDraftNote(policyText) : [policyText, allergyNotice].filter(Boolean).join("\n"),
     };
   }
+
   const missing = order ? missingOrderFields(saved.draft) : [];
   if (missing.length > 0) return { text: "", askWithoutDraft: true };
   if (!order && !pricing) {

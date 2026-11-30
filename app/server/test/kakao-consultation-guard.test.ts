@@ -69,3 +69,7 @@ it("인사와 주 번호를 일반 문의와 차량 주차에서 구분한다", 
   expect(parkingQuestion("12월 2주차 토요일에 받을 수 있나요?")).toBe(false);
   expect(parkingQuestion("가게 앞에 주차할 수 있나요?")).toBe(true);
 });
+
+it("내일 당일 주문 질문을 날짜 문의로 분류한다", () => {
+  expect(consultationQuestion("내일 당일 주문도 되나요?")).toBe("day");
+});
