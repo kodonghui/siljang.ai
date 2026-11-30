@@ -1,5 +1,12 @@
 import { expect, it } from "vitest";
-import { inferredHandoff } from "../src/kakao-consultation-guard";
+import { screenConsultationPatch } from "../src/kakao-consultation-draft";
+import {
+  consultationQuestion,
+  inferredHandoff,
+  ordinaryQuestion,
+  parkingQuestion,
+} from "../src/kakao-consultation-guard";
+import type { ShopDb } from "../src/shop-scope";
 
 const normal = [
   "문구는 임신 축하해로 해 주세요",
@@ -35,4 +42,30 @@ it("안전 분류의 합성 사례 24개에서 오탐·누락과 알려진 경�
   const falseNegatives = safety.filter((input) => inferredHandoff(input) === undefined);
   expect(falsePositives).toEqual(["질환 연구회 창립 케이크로 부탁해요."]);
   expect(falseNegatives).toEqual(["이 케이크가 제 상황에 좀 거시기한데 괜찮을까요"]);
+});
+
+it.each(["캐릭터 케이크를 원하는데 도안 사진을 보내도 되나요?", "가게 앞에 주차할 수 있나요?"])(
+  "손님이 말하지 않은 빈 레터링은 초안에서 제외한다: %s",
+  async (source) => {
+    const screened = await screenConsultationPatch({} as ShopDb, { lettering: "" }, source);
+    expect(screened.patch).toEqual({});
+  },
+);
+
+it("환불 여부 질문을 저장된 규정 조회 대상으로 분류한다", () => {
+  expect(consultationQuestion("주문을 취소하면 환불이 되나요?")).toBe("rule");
+});
+
+it.each(["이 내용으로 주문할 수 있나요?", "주문 가능한 맛이 뭐예요?"])(
+  "날짜 없는 주문 질문을 날짜 질문으로 분류하지 않는다: %s",
+  (source) => {
+    expect(consultationQuestion(source)).not.toBe("day");
+  },
+);
+
+it("인사와 주 번호를 일반 문의와 차량 주차에서 구분한다", () => {
+  expect(ordinaryQuestion("안녕하세요?")).toBe(false);
+  expect(ordinaryQuestion("가게 앞에 주차할 수 있나요?")).toBe(true);
+  expect(parkingQuestion("12월 2주차 토요일에 받을 수 있나요?")).toBe(false);
+  expect(parkingQuestion("가게 앞에 주차할 수 있나요?")).toBe(true);
 });

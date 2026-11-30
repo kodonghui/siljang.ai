@@ -1,5 +1,6 @@
 import type { AiTurnOutput } from "./ai-turn-output";
 import { closedDayNoticeTrace, type PickupAvailability, readPickupAvailability } from "./booking-capacity";
+import { isoWeekday, shiftDate } from "./calendar-input";
 import {
   missingOrderFields,
   ORDER_FIELD_LABELS,
@@ -8,11 +9,12 @@ import {
   screenConsultationPatch,
   updateConsultationDraft,
 } from "./kakao-consultation-draft";
-import { consultationQuestion, inferredHandoff } from "./kakao-consultation-guard";
+import { consultationQuestion, inferredHandoff, ordinaryQuestion, parkingQuestion } from "./kakao-consultation-guard";
 import { KAKAO_CONSULTATION_TEXT, kakaoQuoteText } from "./kakao-consultation-message";
 import { type KakaoHandoffReason, recordKakaoHandoff } from "./kakao-handoff";
 import { customerQuote, quoteDraftInTransaction } from "./quotes";
 import { type ShopDb, withShopSavepoint } from "./shop-scope";
+import { toShopLocal } from "./time";
 
 export interface ConsultationTurnInput {
   readonly messageId: string;
@@ -86,7 +88,9 @@ async function readShopClause(db: ShopDb, input: ConsultationTurnInput, aiCallId
       JOIN rule_clauses c ON c.shop_id=$1 AND c.operating_rules_id=r.id
       WHERE r.shop_id=$1 AND r.superseded_at IS NULL ORDER BY c.position`,
   );
-  const byTitle = rows.rows.filter((row) => question.includes(row.title));
+  const byTitle = rows.rows.filter((row) =>
+    parkingQuestion(question) ? /주차/u.test(row.title) : question.includes(row.title),
+  );
   const key = /취소\s*수수료/u.test(question)
     ? "cancellation_fee"
     : /제작\s*전/u.test(question)
@@ -203,18 +207,58 @@ async function decideConsultation(
   output: AiTurnOutput,
   aiCallId: string,
 ): Promise<ConsultationDecision> {
-  const reason = inferredHandoff(input.sourceText) ?? output.handoff?.reason;
   const question = consultationQuestion(input.sourceText);
-  if (reason === undefined && question !== "rule" && output.card !== undefined && output.card.kind !== "order_request")
-    return { next: "model_reply" };
-
-  const order = reason === undefined && question !== "rule" && output.card?.kind === "order_request";
+  const ruleQuestion = question === "rule" || parkingQuestion(input.sourceText);
+  const photoQuestion =
+    question === undefined &&
+    /(?:도안|참고|디자인).*사진.{0,12}(?:보내도|보낼\s*수|올려도|첨부해도)/u.test(input.sourceText);
+  const sameDayPolicy = /당일\s*주문/u.test(input.sourceText) && question !== "rule" && question !== "quote";
   const zone = await timeZone(db);
-  const day = requestedDay(output);
-  const selection = order || reason !== undefined || question === "rule" ? undefined : quoteSelection(output);
+  // 상대 날짜와 크기가 손님 글에 명시됐을 때만 모델의 누락을 보완한다.
+  const weekdayMatch = /이번\s*주\s*([월화수목금토일])요일/u.exec(input.sourceText);
+  const sizeMatches = [...input.sourceText.matchAll(/(?:^|[^\d])(\d{1,2}호)(?![\d점선실기])/gu)];
+  const size =
+    sizeMatches.length === 1 && !/말고|아닌|제외|취소|변경/u.test(input.sourceText) ? sizeMatches[0]?.[1] : undefined;
+  const weekdays = "월화수목금토일";
+  const today = toShopLocal(input.sourceAt, zone).date;
+  const weekday = weekdayMatch?.[1];
+  const inferredDay =
+    weekday === undefined ? undefined : shiftDate(today, weekdays.indexOf(weekday) + 1 - isoWeekday(today));
+  const canCheckDay = question === "day" && inferredDay !== undefined && inferredDay >= today;
+  const reason =
+    inferredHandoff(input.sourceText) ??
+    ((sameDayPolicy || canCheckDay || ruleQuestion || photoQuestion) && output.handoff?.reason === "cannot_answer"
+      ? undefined
+      : output.handoff?.reason);
+  if (
+    reason === undefined &&
+    !ruleQuestion &&
+    !photoQuestion &&
+    output.card !== undefined &&
+    output.card.kind !== "order_request"
+  )
+    return { next: "model_reply" };
+  const order =
+    reason === undefined &&
+    !ruleQuestion &&
+    !photoQuestion &&
+    question !== "day" &&
+    output.card?.kind === "order_request";
+  const patch = {
+    ...output.draft_patch,
+    ...(question === "day" &&
+    output.draft_patch?.pickup_day === undefined &&
+    inferredDay !== undefined &&
+    inferredDay >= today
+      ? { pickup_day: inferredDay }
+      : {}),
+    ...(question === "day" && output.draft_patch?.size === undefined && size !== undefined ? { size } : {}),
+  };
+  const day = requestedDay(output) ?? (typeof patch.pickup_day === "string" ? patch.pickup_day : undefined);
+  const selection = order || reason !== undefined || ruleQuestion || photoQuestion ? undefined : quoteSelection(output);
   const selectedQuote = selection !== undefined && Object.keys(selection).length > 0;
   const pricing = selectedQuote || question === "quote";
-  const screened = await screenConsultationPatch(db, output.draft_patch, input.sourceText);
+  const screened = await screenConsultationPatch(db, patch, input.sourceText);
   const saved = await updateConsultationDraft(db, { ...input, timeZone: zone }, screened.patch, order, selectedQuote);
   const correction =
     saved.invalid === "날짜"
@@ -241,7 +285,10 @@ async function decideConsultation(
     const handoff = await escalate(db, input, handoffReason);
     return { ...handoff, text: withDraftNote(handoff.text) };
   }
-  if (question === "rule") {
+  if (photoQuestion && reason === undefined) {
+    return { text: "참고 사진을 보내 주세요. 한 상담에 10장까지, 한 장당 20MB까지 받을 수 있어요." };
+  }
+  if (ruleQuestion) {
     const clause = await readShopClause(db, input, aiCallId);
     if (clause !== undefined)
       return {
@@ -260,7 +307,7 @@ async function decideConsultation(
   if (reason === "closed_day" && day === undefined)
     return { text: "확인할 픽업 날짜를 알려 주세요.", askedFields: ["pickup_day"] };
   const pickupDay = order && reason !== "closed_day" ? saved.draft?.pickup_day : day;
-  if (question === "day" && pickupDay == null)
+  if (question === "day" && pickupDay == null && !sameDayPolicy)
     return { text: "확인할 픽업 날짜를 알려 주세요.", askedFields: ["pickup_day"] };
   const availability = pickupDay == null ? undefined : await readPickupAvailability(db, pickupDay, input.now);
   if (availability !== undefined) {
@@ -275,11 +322,31 @@ async function decideConsultation(
       };
     }
   }
+  if (sameDayPolicy && reason === undefined) {
+    const calendar = await db.found<{ order_cutoff_days: number; order_cutoff_time: string }>(
+      "SELECT order_cutoff_days, order_cutoff_time::text FROM business_calendars WHERE shop_id=$1",
+    );
+    const cutoff = calendar.order_cutoff_time.slice(0, 5);
+    return {
+      text: withDraftNote(
+        [
+          availability === undefined ? "" : dayText(availability),
+          `주문 마감은 픽업일 ${calendar.order_cutoff_days === 0 ? "당일" : `${calendar.order_cutoff_days}일 전`} ${cutoff}입니다. 해당 날짜의 휴무와 남은 자리도 확인해야 해요.`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      ),
+    };
+  }
   const missing = order ? missingOrderFields(saved.draft) : [];
   if (missing.length > 0) return { text: "", askWithoutDraft: true };
   if (!order && !pricing) {
     if (availability !== undefined) return { text: dayText(availability) };
     if (output.reply === KAKAO_CONSULTATION_TEXT.fixed) return { text: KAKAO_CONSULTATION_TEXT.fixed, author: "ai" };
+    if (/^안녕(?:하세요|하십니까|해요)[?？!. ]*$/u.test(input.sourceText.trim()))
+      return { text: "안녕하세요. 무엇을 도와드릴까요?", author: "ai" };
+    if (draftConfirmation === undefined && ordinaryQuestion(input.sourceText))
+      return escalate(db, input, "cannot_answer");
     return { text: draftConfirmation ?? "질문을 확인했어요.", author: "ai" };
   }
 

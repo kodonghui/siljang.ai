@@ -60,9 +60,31 @@ export function explicitIngredientExclusion(text: string): boolean {
 /** 분류에 실패해도 모델의 사실 주장을 그대로 표시하지 않는다. */
 export function consultationQuestion(text: string): "quote" | "day" | "rule" | undefined {
   const intent = consultationIntent(text);
-  if (/운영\s*규정|조문|규정|정책|환불\s*(?:조건|기준|되|가능)|(?:취소|변경)\s*(?:수수료|기한|마감)/u.test(intent))
+  if (
+    /운영\s*규정|조문|규정|정책|환불\s*(?:이|은|도)?\s*(?:조건|기준|되|가능)|(?:취소|변경)\s*(?:수수료|기한|마감)/u.test(
+      intent,
+    )
+  )
     return "rule";
   if (/얼마|가격|견적|비용|금액/u.test(intent) && !/이 금액으로/u.test(intent)) return "quote";
-  if (/받을 수 있|픽업.*(?:가능|되나|돼)|자리.*(?:있|남)|마감됐|영업하|휴무|가능 여부/u.test(intent)) return "day";
+  const dateMention = /날짜|날|요일|오늘|내일|모레|이번\s*주|다음\s*주|\d{1,2}\s*월|\d{1,2}\s*\/\s*\d{1,2}/u.test(
+    intent,
+  );
+  if (
+    /받을 수 있|픽업.*(?:가능|되나|돼)|자리.*(?:있|남)|마감됐|영업하|휴무|가능 여부/u.test(intent) ||
+    (dateMention && /주문\s*(?:이|을|은|도)?\s*(?:가능|되나|될까|돼|할 수 있)/u.test(intent))
+  )
+    return "day";
   return undefined;
+}
+
+/** 주 번호의 주차와 차량 주차를 구별한다. */
+export function parkingQuestion(text: string): boolean {
+  return /(?:^|[^\d\s])\s*주차/u.test(consultationIntent(text));
+}
+
+export function ordinaryQuestion(text: string): boolean {
+  return /(?:나요|까요|습니까|인가요|어디|무엇|뭐예요|어떻게|알려\s*주세요)[?？.! ]*$/u.test(
+    consultationIntent(text).trim(),
+  );
 }
