@@ -3885,3 +3885,7 @@ Anthropic 요청의 첫 시스템 블록은 고정 상담 지시입니다. 블�
 Wrangler의 스테이징 환경에 `PUBLIC_APP_ORIGIN`과 `PRIVACY_TRANSFER_SETTINGS`를 둡니다. 설정 시험은 Wrangler가 읽은 변수와 합성 키로 공개 주소, AI 공급사와 처리방침 항목을 검증합니다. 실제 키는 앞 절의 비밀 값 등록 절차를 사용합니다. 배포 뒤 운영자 시연 조회에서 사용 가능 여부를 확인하는 단계가 남아 있습니다. [설정 근거](../docs/records/hands-on.md#2026-11-30--스테이징-시연용-개인정보-처리방침-설정-근거)
 
 `/operator`는 운영자 홈의 기존 세션 검사를 사용합니다. 유효 세션은 `/operator/shops`에서 영업 신고 확인 목록을 열고 세션 조회가 401이면 `/operator/login`을 엽니다. 웹 시험에서 두 경로를 확인합니다.
+
+### 433. AI 응답 머리 대기 예산
+
+SDK 준비부터 응답 머리까지 10초, 전체 20초를 적용합니다. 기존 `connect_timeout`은 헤더가 늦은 경우도 포함합니다. Anthropic은 [구조화 출력의 첫 스키마 컴파일](https://platform.claude.com/docs/en/build-with-claude/structured-outputs#grammar-compilation-and-caching)에 시간이 들 수 있고 OpenAI도 [첫 토큰 지연](https://platform.openai.com/docs/guides/latency-optimization)이 있습니다. 10초는 앱의 예산이며 공급사의 보장 시간이 아닙니다. 콜백 처리에서는 남은 기한에서 발신 예약 6.5초를 뺀 값이 전체 20초보다 짧으면 그 값을 씁니다. HTTP Worker에는 연결이 유지되는 동안 고정 실행 시간 제한이 없고 큐 소비자는 15분입니다. [Cloudflare 제한](https://developers.cloudflare.com/workers/platform/limits/)
