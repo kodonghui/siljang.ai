@@ -1,6 +1,11 @@
 import { expect, it } from "vitest";
 import { screenConsultationPatch } from "../src/kakao-consultation-draft";
-import { consultationQuestion, inferredHandoff } from "../src/kakao-consultation-guard";
+import {
+  consultationQuestion,
+  inferredHandoff,
+  ordinaryQuestion,
+  parkingQuestion,
+} from "../src/kakao-consultation-guard";
 import type { ShopDb } from "../src/shop-scope";
 
 const normal = [
@@ -57,3 +62,10 @@ it.each(["이 내용으로 주문할 수 있나요?", "주문 가능한 맛이 �
     expect(consultationQuestion(source)).not.toBe("day");
   },
 );
+
+it("인사와 주 번호를 일반 문의와 차량 주차에서 구분한다", () => {
+  expect(ordinaryQuestion("안녕하세요?")).toBe(false);
+  expect(ordinaryQuestion("가게 앞에 주차할 수 있나요?")).toBe(true);
+  expect(parkingQuestion("12월 2주차 토요일에 받을 수 있나요?")).toBe(false);
+  expect(parkingQuestion("가게 앞에 주차할 수 있나요?")).toBe(true);
+});

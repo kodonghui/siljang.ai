@@ -241,6 +241,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     await send(newUuid(), "안녕하세요?");
     const job = required(jobs[0]);
     const body = await sentText(job, consultationModel({ reply: "안녕하세요." }));
+    expect(body).toContain("안녕하세요");
     expect(body).not.toContain("사장님 확인");
     expect(
       (await isolated.db.query("SELECT id FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
@@ -264,7 +265,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         },
       }),
     );
-    expect(body).toContain("35,000원");
+    expect(body).toContain("빼야 할 재료");
     expect(body).not.toContain("확인할 픽업 날짜");
   });
 
@@ -279,12 +280,16 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   });
 
   it("사진을 이미 보낸 뒤 가격을 묻는 말은 견적으로 답한다", async () => {
+    await isolated.db.query(
+      "INSERT INTO price_options (shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES ($1,$2,'size','2호','fixed',45000,true,4)",
+      [shop.shopId, shop.priceListId],
+    );
     await send(newUuid(), "참고 사진 보내드렸는데 2호 얼마예요?");
     const body = await sentText(
       required(jobs[0]),
-      consultationModel({ reply: "견적", quote_request: { size: "1호", flavor: "생크림" } }),
+      consultationModel({ reply: "견적", quote_request: { size: "2호", flavor: "생크림" } }),
     );
-    expect(body).toContain("35,000원");
+    expect(body).toContain("45,000원");
     expect(body).not.toContain("참고 사진을 보내 주세요");
   });
 
