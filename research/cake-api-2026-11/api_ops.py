@@ -1547,9 +1547,25 @@ op(id="API-073", method="post", path="/kakao/skills/event", op="showNotice", tag
 op(id="API-085", method="get", path="/operator/demo", op="getOperatorDemo", tag="운영자",
    summary="운영자 시연 준비 상태 조회", spec=["SPEC-071"], auth="operator", staging=True,
    desc="시연 기능을 켠 스테이징의 합성 가게 준비 상태와 주문·입금을 읽는다. 그 외 환경에서는 404다. "
-        "같은 시연 경로의 생성·삭제·메시지·입금·예약 작업 명령과 초기화 차단 응답은 연결된 내부 계약에 적는다.",
-   ok=[(200, "OperatorDemoState", {"empty": {"seeded": False, "shopId": None, "orders": [], "deposits": []}})],
+        "실제 AI 상담을 선택할 수 있는지 함께 읽는다. 생성·삭제·입금·예약 작업과 초기화 차단 응답은 연결된 내부 계약에 적는다.",
+   ok=[(200, "OperatorDemoState", {"empty": {"seeded": False, "shopId": None, "orders": [], "deposits": [], "realAiAvailable": False}})],
    errors={404: ["not_found"]},
    omit={"403": O403_OPERATOR, "409": O409_READ, "422": O422_NOINPUT},
    kinds={"접근": ["security", "401:unauthenticated"], "대상": ["404:not_found"],
           "노출": ["closed"], "빈·끊김": ["example:empty"], "화면": ["screen"]})
+
+op(id="API-086", method="post", path="/operator/demo/message", op="sendOperatorDemoMessage", tag="운영자",
+   summary="합성 상담 메시지 수신", spec=["SPEC-071"], auth="operator", staging=True, idem=True,
+   desc="시연 기능을 켠 스테이징의 고정 합성 가게 한 곳에서만 받는다. 같은 출처와 활성 2단계 인증 운영자 세션이 필요하다. "
+        "realAi가 true일 때만 실제 모델 처리를 요청하며 상담·가게 비용 한도를 확인한다. 카카오 콜백 주소를 받거나 발신하지 않는다. "
+        "같은 요청 키는 결과를 다시 읽고 모델 처리를 시작하지 않는다.",
+   body="OperatorDemoMessageInput", body_examples={"simulation": {"guest": 0, "utterance": "1호 케이크를 예약하고 싶어요."}},
+   ok=[(200, "OperatorDemoMessageState", {"answered": {
+       "seeded": True, "shopId": "de000000-0000-4000-8000-000000000001", "orders": [], "deposits": [],
+       "realAiAvailable": True, "result": {"ai": {"status": "answered", "reply": "픽업 시간을 알려 주세요.",
+       "disclosure": None, "draft": None, "handoff": None, "costKrw": "0.25", "calls": 1, "unpricedCalls": 0}},
+   }})],
+   errors={404: ["not_found"], 409: ["request_in_progress", "invalid_state"]},
+   fields=[("/utterance", "bad_format")], omit={"403": O403_OPERATOR},
+   kinds={"접근": ["security", "401:unauthenticated"], "입력": ["422:validation_failed"], "대상": ["404:not_found"],
+          "상태": ["409:request_in_progress"], "반복": ["idem"], "노출": ["closed"], "화면": ["screen"]})

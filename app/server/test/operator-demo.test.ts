@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { createAiModel } from "../src/ai-model";
 import { createApp } from "../src/app";
 import { testEnv } from "./support/db";
 
@@ -52,6 +53,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterAll, beforeAll } from "vitest";
 import type { RequestDb } from "../src/db";
 import {
+  DEMO_AI_PENDING_DETAIL,
+  DEMO_AI_RESET_DETAIL,
+  DEMO_AI_TRACE,
   DEMO_BOT_ID,
   DEMO_CHANNEL_ID,
   DEMO_CONTACT_EMAIL,
@@ -60,6 +64,11 @@ import {
   DEMO_SHOP_ID,
 } from "../src/demo-config";
 import worker from "../src/index";
+import { claimKakaoCallback } from "../src/kakao-callback-store";
+import { Secret } from "../src/settings";
+import { createShopScope, shopRequestDb } from "../src/shop-scope";
+import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
+import { expectSchema } from "./support/contract";
 import { describeDb, newRequestKey, testDb } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
@@ -479,4 +488,183 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       outside.mockRestore();
     }
   });
+
+  it("실제 AI의 중복 요청·실패 재전송·초기화와 카카오 발신을 막는다", async () => {
+    const model = "claude-haiku-5-5";
+    let start = () => {};
+    let release = () => {};
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let providerStatus: number | undefined;
+    const vendor = recordingFetch(async () => {
+      start();
+      await held;
+      if (providerStatus !== undefined)
+        return Response.json({ type: "error", error: { type: "synthetic_error" } }, { status: providerStatus });
+      return sseResponse(
+        anthropicStream(
+          model,
+          JSON.stringify({
+            reply: "문구를 적을게요.",
+            draft_patch: { lettering: "생일 축하" },
+          }),
+          { input: 100, output: 150, cacheWrite: 800, cacheRead: 0 },
+        ),
+      );
+    });
+    const privacyPolicy = {
+      transfers: ["anthropic", "supabase", "cloudflare"].map((recipient) => ({
+        recipient,
+        country: "합성 국가",
+        personalData: "마스킹한 합성 대화",
+        whenAndHow: "상담 시 암호화 전송",
+        purposeAndRetention: "합성 상담 검증",
+        howToRefuse: "시연 중단",
+      })),
+    };
+    const paid = createApp({
+      connect: () => connect(),
+      services: {
+        now: () => now,
+        fieldCrypto,
+        privacyPolicy,
+        publicAppOrigin: origin,
+        wait: async () => {
+          if (providerStatus === 429)
+            await isolated.db.query("UPDATE shops SET daily_ai_cost_limit_krw=0 WHERE id=$1", [DEMO_SHOP_ID]);
+        },
+        aiModel: createAiModel(
+          "staging",
+          {
+            model,
+            provider: "anthropic",
+            effort: null,
+            fx: { rate: "1337.90", date: "2026-11-27" },
+            apiKey: new Secret(["synthetic", "provider", "key"].join("-")),
+          },
+          { fetch: vendor.fetch, now: () => now },
+        ),
+      },
+      logSink: () => {},
+    });
+    const body = { guest: 0, utterance: "문구는 생일 축하로 해 주세요. 010-1234-5678", realAi: true };
+    const key = newRequestKey();
+    const send = (requestKey: string, input: object = body, bindings = env, requestOrigin = origin, session = cookie) =>
+      paid.request(
+        `${origin}/api/operator/demo/message`,
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+          headers: {
+            cookie: session,
+            origin: requestOrigin,
+            "content-type": "application/json",
+            "Idempotency-Key": requestKey,
+            "cf-connecting-ip": "192.0.2.15",
+          },
+        },
+        bindings,
+      );
+    const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("시연에서 카카오 발신 금지"));
+    try {
+      expect((await post("message", body)).status).toBe(404);
+      expect((await send(newRequestKey(), body, { ...env, ENABLE_OPERATOR_DEMO: "false" })).status).toBe(404);
+      expect((await send(newRequestKey(), body, { ...env, APP_ENV: "production" })).status).toBe(404);
+      expect((await send(newRequestKey(), body, env, "https://elsewhere.example")).status).toBe(401);
+      expect((await send(newRequestKey(), body, env, origin, "")).status).toBe(401);
+      expect((await send(newRequestKey())).status).toBe(404);
+      expect((await send(newRequestKey(), { ...body, shopId: "another-shop" })).status).toBe(422);
+      expect((await send(newRequestKey(), { ...body, callbackUrl: "https://callback.example/fixture" })).status).toBe(
+        422,
+      );
+      expect(vendor.seen).toHaveLength(0);
+
+      await ok(await post("seed"));
+      await isolated.db.query("UPDATE privacy_policies SET published_at=$2 WHERE shop_id=$1", [DEMO_SHOP_ID, now]);
+      const initial = Promise.resolve(send(key));
+      try {
+        await Promise.race([
+          started,
+          initial.then(async (response) => {
+            throw new Error(`expected provider start, got ${response.status} ${await response.clone().text()}`);
+          }),
+        ]);
+        const replay = await send(key);
+        expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
+        expect(await ok(replay)).toMatchObject({ result: { ai: { status: "pending" } } });
+        expect((await send(newRequestKey())).status).toBe(409);
+        const clearing = await post("clear");
+        expect(clearing.status).toBe(409);
+        expect(await clearing.json()).toMatchObject({ detail: DEMO_AI_PENDING_DETAIL });
+        const reserved = (
+          await isolated.db.query<{ id: string }>("SELECT id FROM messages WHERE shop_id=$1 AND trace_id=$2", [
+            DEMO_SHOP_ID,
+            DEMO_AI_TRACE,
+          ])
+        ).rows[0];
+        expect(reserved).toBeDefined();
+        const probe = connect();
+        try {
+          const scope = createShopScope(DEMO_SHOP_ID, { kind: "job", job: "kakao_callback" });
+          expect(await claimKakaoCallback(shopRequestDb(scope, probe), reserved?.id ?? "", now)).toBeNull();
+        } finally {
+          await probe.close();
+        }
+        expect(vendor.seen).toHaveLength(1);
+      } finally {
+        release();
+      }
+      const finished = await ok(await initial);
+      expectSchema("OperatorDemoMessageState", finished);
+      expect(finished).toMatchObject({
+        result: {
+          ai: {
+            status: "answered",
+            reply: expect.stringContaining("문구를"),
+            disclosure: expect.stringContaining("AI가 상담합니다"),
+            draft: { lettering: "생일 축하" },
+            handoff: null,
+            costKrw: "0.25",
+            calls: 1,
+            unpricedCalls: 0,
+          },
+        },
+      });
+      expect(JSON.stringify(vendor.seen[0]?.body)).not.toContain("010-1234-5678");
+      expect(await ok(await send(key))).toMatchObject({ replayed: true, result: finished.result });
+
+      providerStatus = 400;
+      const failedKey = newRequestKey();
+      const next = { guest: 0, utterance: "합성 케이크의 포장을 물어요.", realAi: true };
+      const failed = await ok(await send(failedKey, next));
+      expect(failed).toMatchObject({
+        result: { ai: { status: "handed_over", handoff: "ai_failure", costKrw: null, calls: 1, unpricedCalls: 1 } },
+      });
+      expect(await ok(await send(failedKey, next))).toMatchObject({ replayed: true, result: failed.result });
+      expect(vendor.seen).toHaveLength(2);
+      expect(outside).not.toHaveBeenCalled();
+
+      providerStatus = 429;
+      expect(await ok(await send(newRequestKey(), { ...next, utterance: "재시도 한도를 확인해요." }))).toMatchObject({
+        result: { ai: { status: "cost_limit", calls: 1, unpricedCalls: 1 } },
+      });
+      expect(await ok(await send(newRequestKey(), { ...next, utterance: "한도 확인 메시지" }))).toMatchObject({
+        result: { ai: { status: "cost_limit", calls: 0 } },
+      });
+      expect(vendor.seen).toHaveLength(3);
+      const clearKey = newRequestKey();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const clearing = await post("clear", {}, clearKey);
+        expect(clearing.status).toBe(409);
+        expect(await clearing.json()).toMatchObject({ detail: DEMO_AI_RESET_DETAIL });
+      }
+      expect((await isolated.db.query("SELECT id FROM ai_calls WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(3);
+    } finally {
+      outside.mockRestore();
+    }
+  }, 15000);
 });

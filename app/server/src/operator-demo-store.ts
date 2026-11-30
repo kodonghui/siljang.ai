@@ -1,6 +1,8 @@
 import { createDayBeforeNotice } from "./day-before-notice";
 import { sqlStateOf } from "./db";
 import {
+  DEMO_AI_PENDING_DETAIL,
+  DEMO_AI_RESET_DETAIL,
   DEMO_BOT_ID,
   DEMO_CHANNEL_ID,
   DEMO_CONTACT_EMAIL,
@@ -11,6 +13,7 @@ import {
 } from "./demo-config";
 import { DUE_SOURCES } from "./due-sources";
 import { eventKeys } from "./event-keys";
+import { demoAiPending } from "./operator-demo-ai";
 import { ApiError } from "./problem";
 import type { ShopDb } from "./shop-scope";
 
@@ -160,11 +163,14 @@ export async function changeFixtures(
 }
 
 export async function clearFixtures(db: ShopDb, operatorId: string, now: Date) {
+  if (await demoAiPending(db)) throw new ApiError("demo_reset_blocked", { detail: DEMO_AI_PENDING_DETAIL });
   // 0059을 바꾸거나 앱 역할에 다른 가게의 보관 자료 조회 권한을 주지 않는다.
-  const blocked = await db.found<{ has_refund: boolean; has_ledger_write: boolean }>(
+  const blocked = await db.found<{ has_refund: boolean; has_ledger_write: boolean; has_ai_calls: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM refunds WHERE shop_id=$1) AS has_refund,
-       EXISTS (SELECT 1 FROM ledger_writes WHERE shop_id=$1) AS has_ledger_write`,
+       EXISTS (SELECT 1 FROM ledger_writes WHERE shop_id=$1) AS has_ledger_write,
+       EXISTS (SELECT 1 FROM ai_calls WHERE shop_id=$1) AS has_ai_calls`,
   );
+  if (blocked.has_ai_calls) throw new ApiError("demo_reset_blocked", { detail: DEMO_AI_RESET_DETAIL });
   if (blocked.has_refund || blocked.has_ledger_write) {
     throw new ApiError("demo_reset_blocked", {
       detail: demoResetPrecheckDetail(blocked.has_refund, blocked.has_ledger_write),

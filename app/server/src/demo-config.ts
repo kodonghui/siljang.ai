@@ -8,6 +8,8 @@ export const DEMO_CONTACT_EMAIL = "siljang-demo@example.com";
 export const DEMO_CHANNEL_ID = "de000000-0000-4000-8000-000000000003";
 export const DEMO_BOT_ID = "de0000000000000000000001";
 export const DEMO_API_ID = "API-085";
+export const DEMO_MESSAGE_API_ID = "API-086";
+export const DEMO_AI_TRACE = "operator-demo-ai";
 export const DEMO_ENABLED_HEADER = "Siljang-Operator-Demo";
 
 export function demoEnabled(env: Readonly<Record<string, unknown>>): boolean {
@@ -26,10 +28,14 @@ export function demoNamespace(path: string, root: string): boolean {
 
 const REFUND_DETAIL = "환불 기록";
 const LEDGER_WRITE_DETAIL = "장부 쓰기 기록";
+export const DEMO_AI_PENDING_DETAIL = "실제 AI 상담을 처리 중이에요. 처리가 끝난 뒤 상태를 다시 확인해 주세요.";
+export const DEMO_AI_RESET_DETAIL = "실제 AI 상담의 비용 기록을 보존해야 해서 시연 자료를 초기화할 수 없어요.";
 const RESET_BLOCK_DETAILS = [
   ["refund", REFUND_DETAIL],
   ["ledger_write", LEDGER_WRITE_DETAIL],
   ["refund_and_ledger_write", `${REFUND_DETAIL}, ${LEDGER_WRITE_DETAIL}`],
+  ["ai_pending", DEMO_AI_PENDING_DETAIL],
+  ["ai_calls", DEMO_AI_RESET_DETAIL],
 ] as const;
 
 export function demoResetPrecheckDetail(refund: boolean, ledgerWrite: boolean): string {

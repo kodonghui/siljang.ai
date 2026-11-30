@@ -3876,4 +3876,6 @@ Anthropic 요청의 첫 시스템 블록은 고정 상담 지시입니다. 블�
 
 합성 상담의 모의 HTTP 요청에서 첫 블록은 782자였습니다. 이 블록을 로컬 `@anthropic-ai/tokenizer@0.0.4`의 `countTokens`로 세면 약 722토큰입니다. 공급사 문서상 선택 모델의 최소 길이는 512토큰입니다. 실제 모델의 토큰 수와 캐시 적중률은 미확인입니다. 모의 스트림의 캐시 쓰기·읽기 800토큰이 각각 `ai_calls`의 토큰 열과 금액에 반영되는 것을 시험했습니다. [Anthropic 프롬프트 캐시](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-limitations)
 
-스테이징은 `AI_PROVIDER`, `AI_MODEL`, `AI_USD_KRW`, `AI_USD_KRW_DATE`로 설정합니다. `AI_EFFORT`를 생략해 모델 기본값을 사용합니다. GitHub Actions의 스테이징 배포 단계에는 `ANTHROPIC_API_KEY` 전달이 없습니다. Worker 비밀 값 이름은 권한이 있는 환경에서 `npx --no-install wrangler secret list --config server/wrangler.jsonc --env staging`으로 확인할 수 있습니다. 명령은 `app/`에서 실행합니다.
+스테이징은 `AI_PROVIDER`, `AI_MODEL`, `AI_USD_KRW`, `AI_USD_KRW_DATE`로 설정합니다. `AI_EFFORT`를 생략해 모델 기본값을 사용합니다. GitHub Actions의 스테이징 배포 단계에는 `ANTHROPIC_API_KEY` 전달이 없습니다. 권한이 있는 환경의 `app/`에서 `npx --no-install wrangler secret put ANTHROPIC_API_KEY --config server/wrangler.jsonc --env staging`으로 스테이징 키를 등록하고, `npx --no-install wrangler secret list --config server/wrangler.jsonc --env staging`으로 이름을 확인합니다. 등록 명령은 새 Worker 버전을 즉시 배포합니다. 대시보드에서 등록해 원격 변경 충돌이 생기면 CI의 `wrangler deploy --strict`가 중단됩니다. [Cloudflare의 Worker 비밀 값 안내](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+프롬프트 버전 `consultation-2026-11-30-cache`를 호출 기록에 남깁니다. 운영자 시연 화면에서 **실제 AI로 보내기(유료)**를 선택하면 모델 처리 결과와 비용을 봅니다. 비용 기록이 있는 가게의 시연 초기화는 비용을 보존하기 위해 차단됩니다. [운영자 시연 계약](../docs/06-api/operator-demo.md)
