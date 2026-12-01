@@ -42,7 +42,9 @@ export function explicitDisplayLettering(source: string, value: string): boolean
 }
 
 export function inferredHandoff(text: string): "edibility" | "legal_medical" | undefined {
-  const intent = consultationIntent(text)
+  const source = consultationIntent(text);
+  const medicationCombination = /약과\s*(?:함께|같이|먹|섭취|복용)/u.test(source);
+  const intent = source
     .replace(/질환\s*연구회/gu, " ")
     .replace(/수유역/gu, " ")
     .replace(/약과(?=를|가|는|을|\s)/gu, " ")
@@ -50,8 +52,9 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
   if (
     LEGAL.test(intent) ||
     MEDICAL.test(intent) ||
+    medicationCombination ||
     /임산부|혈당|인슐린|수술/u.test(intent) ||
-    /분쟁|계약.{0,12}(?:해지|위반)|개인정보|소비자원|고소(?:할|하|를)|고발|처벌|신고|법원에|권리.{0,8}침해|피해\s*보상/u.test(
+    /분쟁|계약.{0,12}(?:해지|위반)|개인정보|소비자원|고소(?:할|를|해|하(?:겠|려|기|면|는|고\s*(?:싶|하려|할)))|고발|처벌|(?:식약처|경찰|검찰|법원|관할\s*기관|행정\s*기관|구청|시청)에.{0,20}신고|법원에|권리.{0,8}침해|피해\s*보상/u.test(
       intent,
     )
   )
