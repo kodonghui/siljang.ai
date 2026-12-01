@@ -91,7 +91,9 @@ export async function readPreparedOrderSummary(
   const makeLines = (compactDesign: boolean) => [
     `픽업 ${row.pickup_day} ${pickupTime.slice(0, 5)}${row.courier_pickup ? " · 퀵" : ""}`,
     `크기 ${row.size_name} · 맛 ${row.flavor_name}`,
-    `디자인 ${row.design_name || (compactDesign && row.design_notes ? "대화 내용 참고" : row.design_notes) || (row.has_photos ? "참고 사진" : "미지정")}`,
+    ...(compactDesign && row.design_notes && !row.design_name
+      ? []
+      : [`디자인 ${row.design_name || row.design_notes || (row.has_photos ? "참고 사진" : "미지정")}`]),
     ...(row.design_notes && compactDesign
       ? ["디자인 설명은 대화 내용 참고"]
       : row.design_name && row.design_notes

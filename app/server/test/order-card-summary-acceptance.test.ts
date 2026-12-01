@@ -109,20 +109,18 @@ it.each([
 it("이름 없는 긴 디자인과 긴 문구·알레르기 답도 변경 고지와 함께 표시한다", async () => {
   const lettering = "문".repeat(50);
   const allergy = "알".repeat(125);
-  const run = vi
-    .fn()
-    .mockResolvedValue({
-      rows: [
-        {
-          ...row,
-          design_name: null,
-          design_notes: "가".repeat(400),
-          lettering,
-          allergy_consent: "agreed",
-          allergy_answer: allergy,
-        },
-      ],
-    });
+  const run = vi.fn().mockResolvedValue({
+    rows: [
+      {
+        ...row,
+        design_name: null,
+        design_notes: "가".repeat(400),
+        lettering,
+        allergy_consent: "agreed",
+        allergy_answer: allergy,
+      },
+    ],
+  });
   const summary = await readPreparedOrderSummary({ run } as unknown as ShopDb, {
     draftId: "draft",
     consultationId: "consultation",
