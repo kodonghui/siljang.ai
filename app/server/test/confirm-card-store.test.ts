@@ -405,7 +405,7 @@ describeDb("손님 확인 카드 저장과 한 번 실행(TASK-081)", () => {
       (await isolated.db.query("SELECT count(*)::int AS n FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows,
     ).toEqual([{ n: 3 }]);
   });
-  it("31분 뒤 취소 안 함도 새 카드를 보이고 명령은 실행하지 않음", async () => {
+  it("31분 뒤 취소 안 함은 기록을 남기지 않고 명령도 실행하지 않음", async () => {
     const card = await show();
     const execute = vi.fn<ConfirmCardCommand>();
     const result = await pressConfirmCard(
@@ -413,8 +413,8 @@ describeDb("손님 확인 카드 저장과 한 번 실행(TASK-081)", () => {
       { ...identity(), cardKey: card.cardKey, choice: "decline", now: new Date(NOW.getTime() + 31 * 60000) },
       execute,
     );
-    expect(result.outcome).toBe("card_expired");
-    expect(result.card?.cardKey).not.toBe(card.cardKey);
+    expect(result.outcome).toBe("declined");
+    expect(result.card).toBeUndefined();
     expect(execute).not.toHaveBeenCalled();
     expect(
       (
@@ -423,7 +423,7 @@ describeDb("손님 확인 카드 저장과 한 번 실행(TASK-081)", () => {
           card.cardKey,
         ])
       ).rows,
-    ).toEqual([{ outcome: "expired" }]);
+    ).toEqual([{ outcome: null }]);
   });
   it("초안이 바뀐 뒤 안 할래요도 아무것도 남기지 않음", async () => {
     await isolated.db.query("UPDATE order_drafts SET status='active' WHERE id=$1", [shop.draftId]);

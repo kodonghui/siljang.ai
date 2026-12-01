@@ -689,12 +689,8 @@ async function processVerifiedCard(
       ? depositor.value
       : undefined;
   const invalidDepositor = depositor !== undefined && depositorName === undefined;
-  if (
-    input.choice === "decline" &&
-    initial.kind !== "cancel" &&
-    (initial.used_at === null || initial.payload.replacedBy !== undefined)
-  )
-    return ["payment_claim", "change_request", "issue_report", "consent_withdrawal"].includes(initial.kind)
+  if (input.choice === "decline" && (initial.used_at === null || initial.payload.replacedBy !== undefined))
+    return ["payment_claim", "change_request", "issue_report", "consent_withdrawal", "cancel"].includes(initial.kind)
       ? { ...DECLINED, kind: initial.kind }
       : DECLINED;
   if (initial.used_at !== null)
@@ -746,8 +742,6 @@ async function processVerifiedCard(
   ) {
     return replaceCard(tx, card, target, source, verdict === "expired" ? "expired" : "stale");
   }
-
-  if (input.choice === "decline" && card.kind === "cancel") return { ...DECLINED, kind: "cancel" };
 
   if (invalidDepositor && depositor !== undefined)
     return {

@@ -107,6 +107,10 @@ describeDb("취소 카드 원본, 갱신과 재사용", () => {
     expect(execute).toHaveBeenCalledTimes(1);
     expect(again.outcome).toBe("card_used");
     expect(await render(again)).toEqual(await render(first));
+    const declinedAfterUse = await pressConfirmCard(db(), { ...input, choice: "decline" }, execute);
+    expect(declinedAfterUse.outcome).toBe("card_used");
+    expect(await render(declinedAfterUse)).toEqual(await render(first));
+    expect(execute).toHaveBeenCalledTimes(1);
   });
   it("수신 메시지 재전달에서도 환불 변경에 따른 새 카드 상태를 보존한다", async () => {
     await show();
