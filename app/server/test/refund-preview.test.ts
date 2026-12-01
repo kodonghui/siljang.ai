@@ -308,6 +308,34 @@ describeDb("환불 미리보기 API-049", () => {
       basis: { receivedAmount: 3000, excludedAmount: 0, cancellationFeeKrw: 5000 },
     });
   });
+  it.each([
+    ["취소 직전 제작 시작", "2026-11-23T23:59:59Z", 0, 0],
+    ["취소 직후 제작 시작", "2026-11-24T00:00:00.000900Z", 50000, null],
+  ])("%s은 DB의 마이크로초 시간으로 환불 단계를 고른다", async (_label, startedAt, expected, expectedPct) => {
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at='2026-11-24T00:00:00.000500Z',pickup_at='2026-11-27T00:00:00Z',pickup_day='2026-11-27' WHERE id=$1",
+        [shop.orderId],
+      );
+      await tx.query("UPDATE order_details SET pickup_at='2026-11-27T00:00:00Z' WHERE order_id=$1", [shop.orderId]);
+      await tx.query(
+        "UPDATE payment_requests SET status='closed',close_reason='order_cancelled',closed_at='2026-11-24T00:00:00.000500Z',mismatch_amount=50000,mismatch_at='2026-11-23T23:00:00Z',arrived_amount=50000,arrived_at='2026-11-23T23:00:00Z' WHERE id=$1",
+        [shop.paymentRequestId],
+      );
+      await tx.query("INSERT INTO productions(shop_id,order_id,production_started_at) VALUES($1,$2,$3)", [
+        shop.shopId,
+        shop.orderId,
+        startedAt,
+      ]);
+      await tx.query(
+        "INSERT INTO refund_tiers(shop_id,operating_rules_id,hours_before_min,hours_before_max,refund_pct) VALUES($1,$2,0,72,0),($1,$2,72,NULL,50)",
+        [shop.shopId, shop.operatingRulesId],
+      );
+    });
+    const response = await call(shop.orderId);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ calculatedAmount: expected, basis: { tierRefundPct: expectedPct } });
+  });
   it("여러 결제 안내의 합계가 1억 원을 넘으면 직접 처리 안내와 422다", async () => {
     const nextId = newUuid();
     await isolated.db.query(
@@ -338,7 +366,7 @@ describeDb("환불 미리보기 API-049", () => {
     });
     expectSchema("Problem", body);
   });
-  it.each(["change_closed", "expired"])(
+  it.each(["change_closed", "expired", "order_cancelled"])(
     "%s 차액 안내에 입금된 뒤 주문이 취소돼도 기존 차액 환불을 볼 수 있다",
     async (closed) => {
       const paid = newUuid(),
@@ -365,12 +393,12 @@ describeDb("환불 미리보기 API-049", () => {
         );
         await tx.query(
           `INSERT INTO change_requests(id,shop_id,order_id,card_id,base_version,changes,status,amount_delta,decided_at,closed_at)
-        VALUES($1,$2,$3,$4,1,'{}','closed_no_difference',20000,$5,$5)`,
-          [change, shop.shopId, shop.orderId, card, now],
+        VALUES($1,$2,$3,$4,1,'{}',CASE WHEN $6='order_cancelled' THEN 'closed_by_cancel' ELSE 'closed_no_difference' END,20000,$5,$5)`,
+          [change, shop.shopId, shop.orderId, card, now, closed],
         );
         await tx.query(
           `INSERT INTO payment_requests(id,shop_id,order_id,kind,change_request_id,event_key,status,amount,needs_amount_confirm,payment_account_id,issued_at,due_at,due_cap_at,closed_at,close_reason,expired_at,mismatch_amount,mismatch_at,arrived_amount,arrived_at)
-        VALUES($1,$2,$3,'difference',$4,$5,CASE WHEN $8='expired' THEN 'expired' ELSE 'closed' END,20000,true,$6,$7,$7::timestamptz+interval '1 hour',$7::timestamptz+interval '1 hour',CASE WHEN $8='expired' THEN NULL ELSE $7 END,CASE WHEN $8='expired' THEN NULL ELSE 'change_closed' END,CASE WHEN $8='expired' THEN $7 ELSE NULL END,15000,$7,15000,$7)`,
+        VALUES($1,$2,$3,'difference',$4,$5,CASE WHEN $8='expired' THEN 'expired' ELSE 'closed' END,20000,true,$6,$7,$7::timestamptz+interval '1 hour',$7::timestamptz+interval '1 hour',CASE WHEN $8='expired' THEN NULL ELSE $7 END,CASE WHEN $8='expired' THEN NULL ELSE $8 END,CASE WHEN $8='expired' THEN $7 ELSE NULL END,15000,$7,15000,$7)`,
           [
             difference,
             shop.shopId,
@@ -384,6 +412,17 @@ describeDb("환불 미리보기 API-049", () => {
         );
       });
       const response = await call(shop.orderId, `?cause=over_received&paymentRequestId=${difference}`);
+      if (closed === "order_cancelled") {
+        await expectProblem(response, "validation_failed");
+        await expectProblem(
+          await call(shop.orderId, `?cause=paid_after_cancel&paymentRequestId=${difference}`),
+          "validation_failed",
+        );
+        const cancel = await call(shop.orderId, "?cause=shop_cancel");
+        expect(cancel.status).toBe(200);
+        expect(await cancel.json()).toMatchObject({ receivedAmount: 50000, calculatedAmount: 50000 });
+        return;
+      }
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ receivedAmount: 50000, calculatedAmount: 15000 });
       await expectProblem(
