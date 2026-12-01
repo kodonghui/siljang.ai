@@ -112,6 +112,49 @@ describeDb("환불 미리보기 API-049", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ receivedAmount: 50000, calculatedAmount: 50000, minAmount: 50000 });
   });
+  it("확인 요청 중 취소 후 첫 입금이 안내액을 넘어도 취소 환불에 전액 반영한다", async () => {
+    await isolated.db.query(
+      "UPDATE payment_requests SET amount=50000,status='closed',claimed_at=$2,closed_at=$2,close_reason='order_cancelled',arrived_amount=55000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, now],
+    );
+    await isolated.db.query("UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2 WHERE id=$1", [
+      shop.orderId,
+      now,
+    ]);
+    const response = await call(shop.orderId);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ receivedAmount: 55000, calculatedAmount: 55000, minAmount: 55000 });
+  });
+  it.each(["order_cancelled", "superseded"])(
+    "%s로 닫힌 첫 안내에 환불 결정 뒤 다시 들어온 입금은 새 초과 입금으로 계산한다",
+    async (reason) => {
+      await isolated.db.query(
+        "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason=$3,arrived_amount=40000,arrived_at=$2 WHERE id=$1",
+        [shop.paymentRequestId, now, reason],
+      );
+      if (reason === "order_cancelled")
+        await isolated.db.query(
+          "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2 WHERE id=$1",
+          [shop.orderId, now],
+        );
+      await isolated.db.query(
+        `INSERT INTO refunds(id,shop_id,order_id,cause,payment_request_id,event_key,decision,amount,calculated_amount,calc_basis)
+       VALUES($1,$2,$3,'paid_after_cancel',$4,$5,'full',40000,40000,'{}')`,
+        [newUuid(), shop.shopId, shop.orderId, shop.paymentRequestId, `refund:${shop.paymentRequestId}:first`],
+      );
+      await isolated.db.query("UPDATE payment_requests SET arrived_amount=80000,arrived_at=$2 WHERE id=$1", [
+        shop.paymentRequestId,
+        now,
+      ]);
+      const response = await call(shop.orderId, `?cause=over_received&paymentRequestId=${shop.paymentRequestId}`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        receivedAmount: 80000,
+        refundedAmount: 40000,
+        calculatedAmount: 40000,
+      });
+    },
+  );
   it("맞추는 중인 입금은 초과 입금 환불 미리보기로 처리하지 않는다", async () => {
     await isolated.db.query(
       "UPDATE payment_requests SET status='mismatch',mismatch_amount=10000,mismatch_at=$2,arrived_amount=10000,arrived_at=$2 WHERE id=$1",
