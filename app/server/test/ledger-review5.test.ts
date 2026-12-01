@@ -395,7 +395,7 @@ it.skipIf(!TEST_DATABASE_URL)(
 );
 
 it.skipIf(!TEST_DATABASE_URL)(
-  "복구 중인 주문의 삭제는 잠금이 풀린 뒤 실행되고 이후 복구에서 제외된다",
+  "복구 전송이 끝나기 전에 개인정보를 삭제하고 되돌리기를 한 번만 예약한다",
   async () => {
     const db = await isolatedTestDb();
     const sending = db.connect();
@@ -424,9 +424,10 @@ it.skipIf(!TEST_DATABASE_URL)(
       const eventId = "d".repeat(32),
         digest = "E".repeat(43),
         changed = "F".repeat(43);
+      const attempt = crypto.randomUUID();
       const getRecoverable = (tx: Queryable, hash = digest, link = a.link, version = checkpointVersion) =>
         tx.query<{ id: string }>(
-          "SELECT siljang_ledger_private.lock_ledger_recovery_orders($1,$2,$3,$4,$5,$6,$7,$8::jsonb) AS id",
+          "SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,42,$5,$6,$7,$8::jsonb,$9) AS id",
           [
             a.shopId,
             link,
@@ -439,6 +440,7 @@ it.skipIf(!TEST_DATABASE_URL)(
               { orderId: a.orderId, eventId, digest: hash },
               { orderId: other.orderId, eventId, digest: hash },
             ]),
+            attempt,
           ],
         );
       const checkpoint = (hash: string) =>
@@ -460,18 +462,18 @@ it.skipIf(!TEST_DATABASE_URL)(
       await checkpoint(digest);
       expect((await getRecoverable(locked, digest, crypto.randomUUID())).rowCount).toBe(0);
       expect((await getRecoverable(locked, digest, a.link, "Z".repeat(43))).rowCount).toBe(0);
-      await locked.transaction(async (tx) => {
-        expect((await getRecoverable(tx)).rows).toEqual([{ id: a.orderId }]);
-        const future = new Date(Date.now() + 31 * 86400000);
-        expect(await purge(future)).toBe(0);
-      });
-      await db.db.query(
-        "UPDATE orders SET cancelled_at=now()-interval '31 days',finished_at=now()-interval '31 days' WHERE id=$1",
-        [a.orderId],
+      expect((await getRecoverable(locked)).rows).toEqual([{ id: a.orderId }]);
+      const future = new Date(Date.now() + 31 * 86400000);
+      // 모의 구글 호출의 응답을 아직 받지 않은 상태에서 정기 삭제가 성공한다.
+      expect(await purge(future)).toBe(1);
+      await locked.query("SELECT siljang_ledger_private.finish_ledger_send($1,$2)", [a.shopId, attempt]);
+      await locked.query("SELECT siljang_ledger_private.finish_ledger_send($1,$2)", [a.shopId, attempt]);
+      expect((await getRecoverable(locked)).rowCount).toBe(0);
+      const queued = await db.db.query(
+        "SELECT status,order_id FROM ledger_rollbacks WHERE shop_id=$1",
+        [a.shopId],
       );
-      expect((await getRecoverable(locked)).rowCount).toBe(0);
-      expect(await purge(new Date())).toBe(1);
-      expect((await getRecoverable(locked)).rowCount).toBe(0);
+      expect(queued.rows).toEqual([{ status: "pending", order_id: a.orderId }]);
     } finally {
       await sending.close();
       await deleting.close();
