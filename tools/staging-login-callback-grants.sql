@@ -282,3 +282,8 @@ GRANT EXECUTE ON FUNCTION siljang_ledger_private.prepare_ledger_confirmation(uui
 -- TASK-073: 사장님 인계 상세에 필요한 신고 사진과 신고 요약 열만 읽는다.
 GRANT SELECT (id, shop_id, issue_details_id, message_id, storage_key, position) ON issue_photos TO :"runtime_role";
 GRANT SELECT (handoff_id, late, reported_at) ON issue_reports TO :"runtime_role";
+
+-- TASK-074: 건의 답변·결정만 직접 쓰고, 할 일 종료는 제한 함수로 처리한다.
+GRANT UPDATE (status, answer_text, answered_at, day_decision, day_accept_expires_at,
+  limit_decision, limit_accept_expires_at) ON handoffs TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.close_answered_handoff_tasks(uuid,uuid) TO :"runtime_role";
