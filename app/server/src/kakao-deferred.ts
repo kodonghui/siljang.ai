@@ -1,3 +1,4 @@
+import { readPickupAvailability } from "./booking-capacity";
 import { type ConfirmCardView, readConfirmCardDelivery } from "./confirm-card-store";
 import {
   CUSTOMER_NOTICE_WHITESPACE,
@@ -38,6 +39,7 @@ export interface DeferredKakaoMessage {
   readonly card?: ConfirmCardView;
   readonly contents?: readonly KakaoMessageContent[];
   readonly callbackClaim?: DeferredKakaoCallbackClaim;
+  readonly closedDayCheck?: { readonly day: string; readonly status: string };
 }
 
 /** 실제 콜백 소비자만 만드는 전송 기한 안의 임시 소유 표지. 손님/AI 입력으로 받지 않는다. */
@@ -227,11 +229,27 @@ export async function deferredKakaoBatch(
         if (error instanceof CustomerNoticeTemporarilyUnavailable) continue;
         throw error;
       }
-      const pickupDay = pickupDayNotice(row.trace_id, row.body_masked);
+      const trace = row.trace_id?.split(":") ?? [];
+      const day =
+        trace[0] === "day-closed" && isUuid(trace[1]) && /^\d{4}-\d{2}-\d{2}$/.test(trace[2] ?? "")
+          ? trace[2]
+          : undefined;
+      const availability = day === undefined ? undefined : await readPickupAvailability(db, day, readAt);
+      const effectiveText =
+        availability !== undefined && availability.status !== "closed"
+          ? [
+              availability.message,
+              ...(availability.alternatives.length ? [`가까운 날짜: ${availability.alternatives.join(", ")}`] : []),
+            ].join("\n")
+          : row.body_masked;
+      const pickupDay = pickupDayNotice(row.trace_id, effectiveText);
       const contents = content?.contents ?? (pickupDay === undefined ? undefined : [pickupDay]);
       messages.push({
         id: row.id,
-        text: content?.text ?? row.body_masked,
+        text: content?.text ?? effectiveText,
+        ...(day === undefined || availability === undefined
+          ? {}
+          : { closedDayCheck: { day, status: availability.status } }),
         ...(content?.card === undefined ? {} : { card: content.card }),
         ...(contents === undefined ? {} : { contents }),
         source: "message",
@@ -363,6 +381,7 @@ export async function deferredKakaoBatch(
         : {}),
       ...("card" in row && row.card !== undefined ? { card: row.card } : {}),
       ...(row.contents === undefined ? {} : { contents: row.contents }),
+      ...(row.closedDayCheck === undefined ? {} : { closedDayCheck: row.closedDayCheck }),
     });
     remaining -= slots;
   }
@@ -403,6 +422,11 @@ export async function validateDeferredKakaoCallback(
 ): Promise<boolean> {
   if (claim.until <= at) return false;
   for (const row of previous) {
+    if (
+      row.closedDayCheck !== undefined &&
+      (await readPickupAvailability(db, row.closedDayCheck.day, at)).status !== row.closedDayCheck.status
+    )
+      return false;
     if (row.source !== "notification") continue;
     if (row.callbackClaim?.id !== claim.id || row.callbackClaim.until.getTime() !== claim.until.getTime()) return false;
     const valid = await db.run(
@@ -453,12 +477,13 @@ export async function markDeferredKakaoMessages(
       continue;
     }
     const marked = await db.run<DeliveredConsultationText>(
-      `UPDATE messages m SET delivery = 'delivered_later', sent_at = $4
+      `UPDATE messages m SET delivery = 'delivered_later', sent_at = $4, body_masked=CASE WHEN $6::boolean THEN $5 ELSE m.body_masked END,
+          trace_id=CASE WHEN $6::boolean THEN replace(m.trace_id,'day-closed:','day-answer:') ELSE m.trace_id END
         FROM consultations c
         WHERE m.shop_id = $1 AND c.shop_id = $1 AND m.consultation_id = c.id
           AND m.id = $2 AND c.customer_id = $3 AND m.delivery = 'deferred'
         RETURNING m.id,m.consultation_id,m.trace_id`,
-      [row.id, customerId, at],
+      [row.id, customerId, at, row.text, row.closedDayCheck !== undefined && row.closedDayCheck.status !== "closed"],
     );
     if (marked.rows[0] !== undefined) await settleClosedDayReply(db, marked.rows[0], at);
   }

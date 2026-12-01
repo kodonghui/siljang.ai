@@ -37,13 +37,16 @@ export function handoffTextForFriend(friend: boolean | null): string {
   return formatHandoffText(KAKAO_HANDOFF_TEXT, friend);
 }
 
-export async function handoffText(db: ShopDb, consultationId: string): Promise<string> {
+export async function handoffFriend(db: ShopDb, consultationId: string): Promise<boolean> {
   const customer = await db.found<{ channel_friend: boolean | null }>(
     `SELECT c.channel_friend FROM customers c JOIN consultations s ON s.shop_id=$1 AND s.customer_id=c.id
      WHERE c.shop_id=$1 AND s.id=$2`,
     [consultationId],
   );
-  return handoffTextForFriend(customer.channel_friend);
+  return customer.channel_friend === true;
+}
+export async function handoffText(db: ShopDb, consultationId: string): Promise<string> {
+  return handoffTextForFriend(await handoffFriend(db, consultationId));
 }
 export type KakaoHandoffReason =
   | FailureReason

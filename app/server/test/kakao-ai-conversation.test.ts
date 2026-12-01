@@ -13,6 +13,7 @@ import { createHandoffTask } from "../src/handoff-task";
 import { consumeKakaoCallback } from "../src/kakao-callback-queue";
 import type { KakaoCallbackJob, KakaoCallbackQueue } from "../src/kakao-callback-store";
 import * as consultationDraft from "../src/kakao-consultation-draft";
+import { deferredKakaoBatch, validateDeferredKakaoCallback } from "../src/kakao-deferred";
 import { kakaoMessageOutputs } from "../src/kakao-message-content";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { openMaskedValue } from "../src/masked-values";
@@ -976,6 +977,66 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(confirmed).toContain("알레르기 정보 단계");
     expect(confirmed).not.toContain("textCard");
   });
+
+  it("보류 중 마감이 풀리면 현재 날짜 안내를 전하고 인계하지 않는다", async () => {
+    const user = newUuid(),
+      day = "2026-11-30";
+    await isolated.db.query("INSERT INTO calendar_days(shop_id,day,manually_closed_at) VALUES($1,$2,$3)", [
+      shop.shopId,
+      day,
+      NOW,
+    ]);
+    await send(user, "11/30에 받을 수 있을까요?");
+    await sentText(required(jobs[0]), consultationModel({ reply: "확인", quote_request: { pickup_day: day } }));
+    now = new Date(NOW.getTime() + 4000);
+    await send(user, "그래도 11월 30일로 부탁해요.");
+    const requested = required(jobs[1]);
+    await consumeKakaoCallback(requested, env, {
+      connect: () => isolated.connect(),
+      now: () => new Date(now.getTime() + 1000),
+      services: {
+        aiModel: consultationModel({ reply: "확인 요청", handoff: { reason: "closed_day", requested_day: day } }),
+      },
+      fetch: async () => new Response(null, { status: 400 }),
+      logSink: () => {},
+    });
+    const customer = await isolated.db.query<{ customer_id: string }>(
+      "SELECT c.customer_id FROM consultations c JOIN messages m ON m.consultation_id=c.id WHERE c.shop_id=$1 AND m.id=$2",
+      [shop.shopId, requested.messageId],
+    );
+    const customerId = required(customer.rows[0]).customer_id;
+    const scoped = shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "kakao_callback" }), isolated.db);
+    const claim = { id: newUuid(), until: new Date(now.getTime() + 30_000) };
+    const batch = await scoped.transaction((tx) => deferredKakaoBatch(tx, customerId, { now, callbackClaim: claim }));
+    expect(batch.messages.some((row) => row.closedDayCheck?.status === "closed")).toBe(true);
+    await isolated.db.query("UPDATE calendar_days SET manually_closed_at=NULL WHERE shop_id=$1 AND day=$2", [
+      shop.shopId,
+      day,
+    ]);
+    expect(await validateDeferredKakaoCallback(scoped, customerId, batch.messages, claim, now)).toBe(false);
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "다른 날도 알려 주세요.");
+    const delivered = await sentText(required(jobs[2]), model());
+    const first = JSON.parse(delivered).template.outputs[0].simpleText.text;
+    expect(first).not.toContain("사장님 확인 뒤 답드릴게요");
+    expect(first).not.toContain("그날은 마감됐어요");
+    expect(first).toContain("그날 주문을 받을 수 있어요");
+    const stored = await isolated.db.query(
+      "SELECT body_masked,delivery,trace_id FROM messages WHERE shop_id=$1 AND trace_id=$2",
+      [shop.shopId, `day-answer:${requested.messageId}:${day}`],
+    );
+    expect(stored.rows).toEqual([
+      { body_masked: first, delivery: "delivered_later", trace_id: `day-answer:${requested.messageId}:${day}` },
+    ]);
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1 AND source_message_id=$2", [
+          shop.shopId,
+          requested.messageId,
+        ])
+      ).rowCount,
+    ).toBe(0);
+  }, 30000);
 
   it("발신 실패로 이월한 마감 안내를 다음 실제 전달로 확정하고 할 일과 알림을 한 건만 남긴다", async () => {
     const user = newUuid();
