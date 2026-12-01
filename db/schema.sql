@@ -4132,17 +4132,22 @@ AS $owner_wait$
 DECLARE
   final_status text := 'closed_no_answer';
   valid_transition boolean;
+  closed_time timestamptz := transition_at;
+  answered_time timestamptz;
 BEGIN
   IF target_shop IS NULL OR target_id IS NULL OR transition_at IS NULL OR NOT isfinite(transition_at) THEN
     RETURN false;
   END IF;
   CASE target_kind
     WHEN 'handoff' THEN
-      SELECT CASE WHEN h.status='answered' AND h.answered_at=transition_at THEN 'answered'
-        WHEN h.status='closed_no_answer' AND h.closed_at=transition_at
-          AND h.created_at+interval '168 hours'<=transition_at THEN 'closed_no_answer' END
-        INTO final_status FROM public.handoffs h WHERE h.shop_id=target_shop AND h.id=target_id;
+      SELECT CASE
+          WHEN h.status='answered' AND h.answered_at<=transition_at THEN 'answered'
+          WHEN h.status='closed_no_answer' AND h.closed_at=transition_at
+            AND h.created_at+interval '168 hours'<=transition_at THEN 'closed_no_answer'
+        END, h.answered_at INTO final_status, answered_time
+        FROM public.handoffs h WHERE h.shop_id=target_shop AND h.id=target_id;
       valid_transition := final_status IS NOT NULL;
+      IF final_status = 'answered' THEN closed_time := answered_time; END IF;
     WHEN 'custom_order' THEN
       SELECT EXISTS (
         SELECT FROM public.orders o
@@ -4178,12 +4183,12 @@ BEGIN
   END CASE;
   IF NOT valid_transition THEN RETURN false; END IF;
 
-  UPDATE public.owner_tasks t SET wait_status=final_status,closed_at=transition_at
+  UPDATE public.owner_tasks t SET wait_status=final_status,closed_at=closed_time
    WHERE t.shop_id=target_shop AND t.kind=target_kind AND t.wait_status IN ('waiting','late')
-     AND t.closed_at IS NULL AND t.opened_at<=transition_at
+     AND t.closed_at IS NULL AND t.opened_at<=closed_time
      AND CASE t.kind WHEN 'handoff' THEN t.handoff_id WHEN 'custom_order' THEN t.order_id
        WHEN 'change_request' THEN t.change_request_id WHEN 'payment_claim' THEN t.payment_request_id END=target_id;
-  RETURN FOUND;
+  RETURN true;
 END
 $owner_wait$;
 REVOKE ALL ON FUNCTION public.close_owner_wait_tasks(uuid,text,uuid,timestamptz) FROM PUBLIC;
