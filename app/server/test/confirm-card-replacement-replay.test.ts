@@ -288,6 +288,33 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
       expect(execute).not.toHaveBeenCalled();
     },
   );
+  it("결제 기다림 한도는 열린 일반 건과 별도로 한도 건과 할 일을 남긴다", async () => {
+    const general = newUuid();
+    const previousMessage = newUuid();
+    await isolated.db.query(
+      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,body_masked) VALUES($1,$2,$3,'inbound','customer','text','일반 질문')",
+      [previousMessage, shop.shopId, shop.consultationId],
+    );
+    await isolated.db.query(
+      "INSERT INTO handoffs(id,shop_id,consultation_id,source_message_id,reason) VALUES($1,$2,$3,$4,'edibility')",
+      [general, shop.shopId, shop.consultationId, previousMessage],
+    );
+    const card = await prepare("order_request");
+    const result = await press(
+      card.cardKey,
+      NOW,
+      vi.fn(async () => ({ outcome: "order_limit_reached", text: "사장님 확인 뒤 답드릴게요" })),
+    );
+    expect(result.outcome).toBe("order_limit_reached");
+    const rows = await isolated.db.query(
+      "SELECT h.reason, count(t.id)::int AS tasks FROM handoffs h LEFT JOIN owner_tasks t ON t.shop_id=h.shop_id AND t.handoff_id=h.id WHERE h.shop_id=$1 AND h.consultation_id=$2 GROUP BY h.id ORDER BY h.reason",
+      [shop.shopId, shop.consultationId],
+    );
+    expect(rows.rows).toEqual([
+      { reason: "edibility", tasks: 0 },
+      { reason: "order_limit", tasks: 1 },
+    ]);
+  });
   it.each(["order_requested", "day_full", "order_limit_reached"])(
     "교체 주문 요청이 끝났으면 예전 버튼도 처음 %s 결과를 보존한다",
     async (outcome) => {

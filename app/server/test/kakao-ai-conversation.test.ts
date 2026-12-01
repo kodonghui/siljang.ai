@@ -168,6 +168,45 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     return ai;
   }
 
+  it("선물 받은 다른 손님 주문의 사정은 일반 건과 별도 인계하고 주문을 손님에게 숨긴다", async () => {
+    const order = (
+      await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId])
+    ).rows[0];
+    const number = required(order).order_no;
+    await send(newUuid(), `선물 받은 ${number} 케이크가 상했어요`);
+    const job = required(jobs[0]);
+    const row = (
+      await isolated.db.query<{ consultation_id: string }>("SELECT consultation_id FROM messages WHERE id=$1", [
+        job.messageId,
+      ])
+    ).rows[0];
+    const consultation = required(row).consultation_id;
+    const earlier = newUuid();
+    await isolated.db.query(
+      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,body_masked) VALUES($1,$2,$3,'inbound','customer','text','먹어도 되나요')",
+      [earlier, shop.shopId, consultation],
+    );
+    await isolated.db.query(
+      "INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason) VALUES($1,$2,$3,'edibility')",
+      [shop.shopId, consultation, earlier],
+    );
+    const callback = await consume(
+      job,
+      consultationModel({ reply: "확인할게요", card: { kind: "issue_report", order_no: number } }),
+    );
+    const body = String(required(callback.mock.calls[0])[1]?.body);
+    expect(body).not.toContain(number);
+    expect(body).toContain("사장님 확인");
+    const rows = await isolated.db.query(
+      "SELECT h.reason,h.order_id,count(t.id)::int AS tasks FROM handoffs h LEFT JOIN owner_tasks t ON t.shop_id=h.shop_id AND t.handoff_id=h.id WHERE h.shop_id=$1 AND h.consultation_id=$2 GROUP BY h.id ORDER BY h.reason",
+      [shop.shopId, consultation],
+    );
+    expect(rows.rows).toEqual([
+      { reason: "edibility", order_id: null, tasks: 0 },
+      { reason: "other_user", order_id: shop.orderId, tasks: 1 },
+    ]);
+  });
+
   it("수신에서 날짜·시간·옵션을 초안에 저장하고 계산한 견적만 전송한다", async () => {
     const ai = consultationModel({
       reply: "예약 확정, 10,000원입니다.",
