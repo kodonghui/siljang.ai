@@ -15,7 +15,7 @@ it.skipIf(!TEST_DATABASE_URL)("쓰기 전 비교 기준은 임대와 연결에 �
       row = crypto.randomUUID(),
       write = crypto.randomUUID();
     await isolated.db.query(
-      "INSERT INTO ledger_links(id,shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref) VALUES($1,$2,$3,'장부','{}',$4)",
+      "INSERT INTO ledger_links(id,shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref) VALUES($1,$2,$3,'장부','{\"sheetId\":0}',$4)",
       [link, shop.shopId, "synthetic_sheet_1234567890", crypto.randomUUID()],
     );
     await isolated.db.query("INSERT INTO ledger_rows(id,shop_id,order_id) VALUES($1,$2,$3)", [
@@ -28,11 +28,11 @@ it.skipIf(!TEST_DATABASE_URL)("쓰기 전 비교 기준은 임대와 연결에 �
       [write, shop.shopId, row, `ledger:${write}:changed`],
     );
     const lease = new Date(Date.now() + 120000);
-    await isolated.db.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
-      shop.shopId,
-      write,
-      lease,
-    ]);
+    const claimed = await isolated.db.query(
+      "SELECT link_id,connected_sheet_id FROM siljang_ledger_private.claim_ledger_write_with_target($1,$2,$3)",
+      [shop.shopId, write, lease],
+    );
+    expect(claimed.rows).toEqual([{ link_id: link, connected_sheet_id: 0 }]);
     const checkpoint = {
       scope: "A".repeat(43),
       keyVersion: "K".repeat(43),
@@ -496,5 +496,60 @@ it("중단된 쓰기의 비교 기준 버전과 정상 쓰기 행의 서명 버�
     expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
     fetch.mockRestore();
+  }
+});
+
+it.each([false, true])("연결한 탭과 이름만 같은 새 탭을 수정하지 않는다 (감사 %s)", async (auditing) => {
+  const settings = readSettings({
+    APP_ENV: "development",
+    REQUEST_HASH_KEY: "synthetic-hash-key-for-ledger-checkpoint",
+    GOOGLE_CLIENT_ID: "test-client",
+    GOOGLE_CLIENT_SECRET: "test-secret",
+    GOOGLE_LEDGER_REDIRECT_URIS: "https://test.example/callback",
+  });
+  const row = {
+    shopId: crypto.randomUUID(),
+    linkId: crypto.randomUUID(),
+    eventId: crypto.randomUUID(),
+    orderId: crypto.randomUUID(),
+    file: "synthetic_sheet_1234567890",
+    tab: "장부",
+    connectedSheetId: 41,
+    uncertain: false,
+    auditing,
+    values: [],
+  };
+  const write = vi.fn(() => Response.json({}, { status: 500 }));
+  const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.host === "oauth2.googleapis.com")
+      return Response.json({ access_token: "synthetic-access", token_type: "Bearer", expires_in: 3600 });
+    if (init?.method === "POST") return write();
+    if (url.pathname.includes("/values/")) return Response.json({ values: [["사장님 자료"]] });
+    return Response.json({
+      sheets: [
+        {
+          properties: {
+            sheetId: 42,
+            title: row.tab,
+            sheetType: "GRID",
+            gridProperties: { columnCount: 26, rowCount: 100 },
+          },
+        },
+      ],
+    });
+  });
+  try {
+    const now = new Date();
+    const result = ledgerWriteJob(settings, createServices({}, settings)).act(
+      { row, credential: new Secret("synthetic-refresh"), credentialError: false },
+      { job: "ledger_write", now, leaseUntil: new Date(now.getTime() + 120000) },
+      { signal: new AbortController().signal, revalidate: async () => true },
+    );
+    const [outcome] = await Promise.allSettled([result]);
+    expect(write).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ status: "fulfilled", value: { status: auditing ? "audit_retry" : "auth_lost" } });
+  } finally {
+    send.mockRestore();
   }
 });

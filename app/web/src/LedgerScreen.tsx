@@ -9,6 +9,7 @@ import type { ShopLicenseProps } from "./ShopLicense";
 import { Banner, Button, OwnerLayout, Skeleton } from "./ui";
 
 const CALLBACK = "/owner/ledger/callback";
+const ROLLBACK_LIST_LIMIT = 100;
 const ROLLBACK_CHECK = ["waiting", "manual", "unverified", "oversize", "attention"] as const;
 type RollbackWaiting = {
   orderId: string;
@@ -60,7 +61,7 @@ function parseLedger(value: unknown): Ledger | null {
     !Number.isSafeInteger(v.unwrittenCount) ||
     (v.rollbackWaiting !== undefined &&
       (!Array.isArray(v.rollbackWaiting) ||
-        v.rollbackWaiting.length > 100 ||
+        v.rollbackWaiting.length > ROLLBACK_LIST_LIMIT ||
         !v.rollbackWaiting.every(validRollbackWaiting))) ||
     !Array.isArray(v.columns) ||
     !v.columns.every(
@@ -292,6 +293,9 @@ export function LedgerScreen(props: ShopLicenseProps & { readonly shopId: string
             {!!ledger.rollbackWaiting?.length && (
               <>
                 <Banner tone="warning">장부에서 확인할 주문이 있어요.</Banner>
+                {ledger.rollbackWaiting.length === ROLLBACK_LIST_LIMIT && (
+                  <p>최대 {ROLLBACK_LIST_LIMIT}건을 표시해요. 확인할 주문이 더 있을 수 있어요.</p>
+                )}
                 <ul>
                   {ledger.rollbackWaiting.map(({ orderId, target, reason }) => (
                     <li key={`${orderId}:${reason}:${target?.eventId ?? ""}:${target?.tabId ?? ""}`}>

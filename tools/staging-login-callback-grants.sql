@@ -283,6 +283,7 @@ GRANT EXECUTE ON FUNCTION siljang_ledger_private.prepare_ledger_confirmation(uui
 GRANT SELECT (id,shop_id,order_id,status,next_attempt_at,created_at,event_id,sheet_id,reason,check_state,retry_link_id), UPDATE (next_attempt_at) ON public.ledger_rollbacks TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION
   siljang_ledger_private.ledger_write_is_current(uuid,uuid,uuid,timestamptz,text,text),
+  siljang_ledger_private.claim_ledger_write_with_target(uuid,uuid,timestamptz),
   siljang_ledger_private.begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid,text),
   siljang_ledger_private.finish_ledger_send(uuid,uuid),
   siljang_ledger_private.reconcile_ledger_send(uuid,uuid,uuid,timestamptz,integer,text),

@@ -3782,6 +3782,17 @@ CREATE FUNCTION siljang_ledger_private.ledger_write_is_current(
   )
 $fn$;
 
+-- 기존 임대와 같은 연결에서 고정 탭 ID를 돌려준다.
+CREATE FUNCTION siljang_ledger_private.claim_ledger_write_with_target(p_shop uuid,p_write uuid,p_lease timestamptz)
+RETURNS TABLE(link_id uuid,spreadsheet_id text,sheet_name text,row_values jsonb,uncertain boolean,auditing boolean,
+  order_id uuid,expected_hash text,expected_hashes jsonb,checkpoint_hashes jsonb,sheet_key_version text,
+  confirmed_target_key text,connected_sheet_id integer)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+  SELECT w.*,l.connected_sheet_id
+  FROM siljang_ledger_private.claim_ledger_write(p_shop,p_write,p_lease) w
+  JOIN public.ledger_links l ON l.shop_id=p_shop AND l.id=w.link_id
+$fn$;
+
 -- 일반 쓰기와 복원이 보내기 직전에 원문 없는 전송 기록을 남긴다.
 -- 연결과 주문 잠금은 이 문장 안에서만 유지한다. 연결 변경 또는 삭제가 먼저 끝나면 전송하지 않는다.
 CREATE FUNCTION siljang_ledger_private.begin_ledger_send(
@@ -4015,6 +4026,7 @@ DECLARE role_name text; signature text;
 BEGIN
   FOREACH signature IN ARRAY ARRAY[
     'ledger_write_is_current(uuid,uuid,uuid,timestamptz,text,text)',
+    'claim_ledger_write_with_target(uuid,uuid,timestamptz)',
     'begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid,text)',
     'finish_ledger_send(uuid,uuid)', 'reconcile_ledger_send(uuid,uuid,uuid,timestamptz,integer,text)',
     'ledger_rollback_link(uuid,uuid)', 'ledger_rollback_retryable(uuid,uuid)',

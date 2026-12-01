@@ -3,6 +3,45 @@ import { TEST_DATABASE_URL } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
 import { createLedgerShop as createShop } from "./support/ledger-shop";
 
+it.skipIf(!TEST_DATABASE_URL).fails(
+  "응답을 잃은 쓰기는 같은 ID의 탭 이름을 바꾸고 연결해도 비교 기준을 보존한다",
+  async () => {
+    const isolated = await isolatedTestDb();
+    let state: unknown;
+    const checkpoint = { scope: "A".repeat(43), sentDigest: "B".repeat(43) };
+    try {
+      const shop = await createShop(isolated.db, "같은 탭 이름 변경"),
+        link = crypto.randomUUID(),
+        row = crypto.randomUUID(),
+        write = crypto.randomUUID();
+      const file = "synthetic_sheet_1234567890";
+      await isolated.db.query(
+        "INSERT INTO ledger_links(id,shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref) VALUES($1,$2,$3,'이전 이름','{\"sheetId\":7}',$4)",
+        [link, shop.shopId, file, crypto.randomUUID()],
+      );
+      await isolated.db.query("INSERT INTO ledger_rows(id,shop_id,order_id) VALUES($1,$2,$3)", [
+        row,
+        shop.shopId,
+        shop.orderId,
+      ]);
+      await isolated.db.query(
+        "INSERT INTO ledger_writes(id,shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,write_uncertain,checkpoint_hashes) VALUES($1,$2,$3,$4,'changed',now(),true,$5::jsonb)",
+        [write, shop.shopId, row, `ledger:${write}:changed`, JSON.stringify(checkpoint)],
+      );
+      await isolated.db.query(
+        "SELECT * FROM siljang_ledger_private.create_owner_ledger($1,$2,$3,$4,'바뀐 이름','{\"sheetId\":7}',$5,now())",
+        [shop.shopId, shop.ownerId, crypto.randomUUID(), file, `${link}.l`],
+      );
+      state = (
+        await isolated.db.query("SELECT write_uncertain,checkpoint_hashes FROM ledger_writes WHERE id=$1", [write])
+      ).rows[0];
+    } finally {
+      await isolated.close();
+    }
+    expect(state).toEqual({ write_uncertain: true, checkpoint_hashes: checkpoint });
+  },
+);
+
 it.skipIf(!TEST_DATABASE_URL).each(["scheduled", "pending"])(
   "파일 교체 시 기존 파일 사후 확인 %s을 폐기한다",
   async (phase) => {

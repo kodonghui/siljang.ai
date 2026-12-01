@@ -18,6 +18,7 @@ export interface LedgerWriteSnapshot {
   readonly linkId: string;
   readonly file: string;
   readonly tab: string;
+  readonly connectedSheetId?: number | null;
   readonly values: readonly (string | number)[];
 }
 type Result =
