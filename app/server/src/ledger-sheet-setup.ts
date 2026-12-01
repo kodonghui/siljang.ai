@@ -50,8 +50,9 @@ export function ledgerSheetSetup(
       ownershipToken,
     };
   }
-  async function existing(snapshot: LedgerSheetSnapshot, shopId: string, spreadsheetId: string) {
+  async function existing(snapshot: LedgerSheetSnapshot, shopId: string, spreadsheetId: string, proof?: string) {
     for (const marker of [...snapshot.markers].sort((a, b) => b.start - a.start)) {
+      if (proof !== undefined && marker.token !== proof) continue;
       const verified = await verifyLedgerColumns(
         key,
         { shopId, spreadsheetId, sheetId: snapshot.sheetId },
@@ -93,9 +94,9 @@ export function ledgerSheetSetup(
     return null;
   }
   return {
-    async inspectOwned(access: Secret, shopId: string, file: string, tab: string, sheetId: number) {
+    async inspectOwned(access: Secret, shopId: string, file: string, tab: string, sheetId: number, proof: string) {
       const snapshot = await sheets.inspect(access, file, tab);
-      return snapshot?.sheetId === sheetId ? existing(snapshot, shopId, file) : null;
+      return snapshot?.sheetId === sheetId ? existing(snapshot, shopId, file, proof) : null;
     },
     async connect(
       access: Secret,

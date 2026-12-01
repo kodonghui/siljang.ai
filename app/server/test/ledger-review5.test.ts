@@ -428,9 +428,10 @@ it.skipIf(!TEST_DATABASE_URL)(
         digest = "E".repeat(43),
         changed = "F".repeat(43);
       const attempt = crypto.randomUUID();
+      const proof = `c1.0.0.${"A".repeat(43)}`;
       const getRecoverable = (tx: Queryable, hash = digest, link = a.link, version = checkpointVersion) =>
         tx.query<{ id: string }>(
-          "SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,42,$5,$6,$7,$8::jsonb,$9) AS id",
+          "SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,42,$5,$6,$7,$8::jsonb,$9,$10) AS id",
           [
             a.shopId,
             link,
@@ -444,6 +445,7 @@ it.skipIf(!TEST_DATABASE_URL)(
               { orderId: other.orderId, eventId, digest: hash },
             ]),
             attempt,
+            proof,
           ],
         );
       const checkpoint = (hash: string) =>
@@ -654,7 +656,7 @@ it.skipIf(!TEST_DATABASE_URL)("쓰기의 불확실한 응답 기록은 삭제 �
     const digest = "B".repeat(43);
     const eventId = a.write.replaceAll("-", "");
     const prepare = async () =>
-      db.db.query("SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,42,$5,$5,$5,$6::jsonb,$7) AS id", [
+      db.db.query("SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,42,$5,$5,$5,$6::jsonb,$7,$8) AS id", [
         a.shopId,
         a.link,
         a.write,
@@ -662,6 +664,7 @@ it.skipIf(!TEST_DATABASE_URL)("쓰기의 불확실한 응답 기록은 삭제 �
         version,
         JSON.stringify([{ orderId: a.orderId, eventId, digest }]),
         crypto.randomUUID(),
+        `c1.0.0.${"A".repeat(43)}`,
       ]);
     await db.db.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [a.shopId, a.write, lease]);
     await db.db.query("UPDATE ledger_writes SET checkpoint_hashes=$2::jsonb WHERE id=$1", [

@@ -174,7 +174,7 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
         const attempt = crypto.randomUUID();
         const allowed = await query((db) =>
           db.query<{ id: string }>(
-            "SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10) AS id",
+            "SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11) AS id",
             [
               row.shopId,
               row.linkId,
@@ -186,6 +186,7 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
               targetKey,
               JSON.stringify(rows),
               attempt,
+              setup.ownershipToken,
             ],
           ),
         );

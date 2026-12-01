@@ -14,6 +14,7 @@ interface RollbackLease {
   readonly sheet_id: number;
   readonly order_id: string;
   readonly event_id: string;
+  readonly column_proof: string;
   readonly envelope: string | null;
 }
 

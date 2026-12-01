@@ -3685,6 +3685,7 @@ CREATE TABLE ledger_rollbacks (
   link_id uuid NOT NULL, -- 요청을 보낼 때의 연결 ID
   spreadsheet_id text NOT NULL, -- 원래 스프레드시트 ID
   sheet_id integer NOT NULL CHECK (sheet_id >= 0), -- 원래 탭의 고정 ID
+  column_proof text NOT NULL CHECK (column_proof ~ '^c1[.][a-z0-9]{1,3}[.][01][.][A-Za-z0-9_-]{43}$'), -- 전송한 장부 열의 소유 표지
   event_id text NOT NULL CHECK (event_id ~ '^[0-9a-f]{32}$'), -- 시트에서 대조할 이벤트 키
   attempt_id uuid NOT NULL, -- 외부 쓰기 시도 ID
   status text NOT NULL CHECK (status IN ('sending','pending','done')), -- 전송 중·되돌리기 대기·완료
@@ -3758,7 +3759,7 @@ $fn$;
 -- 주문 잠금은 이 문장 안에서만 유지한다. 삭제가 먼저 끝나면 그 주문을 전송하지 않는다.
 CREATE FUNCTION siljang_ledger_private.begin_ledger_send(
   p_shop uuid,p_link uuid,p_write uuid,p_lease timestamptz,p_sheet integer,
-  p_key_version text,p_checkpoint_key_version text,p_target text,p_rows jsonb,p_attempt uuid
+  p_key_version text,p_checkpoint_key_version text,p_target text,p_rows jsonb,p_attempt uuid,p_column_proof text
 ) RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='3s' AS $fn$
   WITH eligible AS MATERIALIZED (
     SELECT o.id AS order_id, l.spreadsheet_id, candidate."eventId" AS event_id
@@ -3791,13 +3792,13 @@ CREATE FUNCTION siljang_ledger_private.begin_ledger_send(
     ORDER BY o.id FOR SHARE OF o
   )
   INSERT INTO public.ledger_rollbacks AS q
-    (shop_id,order_id,link_id,spreadsheet_id,sheet_id,event_id,attempt_id,status,next_attempt_at)
-  SELECT p_shop,e.order_id,p_link,e.spreadsheet_id,p_sheet,e.event_id,p_attempt,'sending',
+    (shop_id,order_id,link_id,spreadsheet_id,sheet_id,column_proof,event_id,attempt_id,status,next_attempt_at)
+  SELECT p_shop,e.order_id,p_link,e.spreadsheet_id,p_sheet,p_column_proof,e.event_id,p_attempt,'sending',
     greatest(p_lease,pg_catalog.statement_timestamp())+interval '5 minutes'
   FROM eligible e
   ON CONFLICT ON CONSTRAINT ledger_rollbacks_event_key DO UPDATE
     SET attempt_id=excluded.attempt_id, next_attempt_at=greatest(q.next_attempt_at,excluded.next_attempt_at)
-    WHERE q.status='sending'
+    WHERE q.status='sending' AND q.column_proof=excluded.column_proof
   RETURNING q.order_id
 $fn$;
 
@@ -3826,7 +3827,7 @@ RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS 
 $fn$;
 
 CREATE FUNCTION siljang_ledger_private.lease_ledger_rollback(p_shop uuid,p_job uuid,p_lease timestamptz)
-RETURNS TABLE(link_id uuid,spreadsheet_id text,sheet_name text,sheet_id integer,order_id uuid,event_id text,envelope text)
+RETURNS TABLE(link_id uuid,spreadsheet_id text,sheet_name text,sheet_id integer,order_id uuid,event_id text,column_proof text,envelope text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
 DECLARE v_link public.ledger_links%ROWTYPE; v_envelope text;
 v_now timestamptz := pg_catalog.statement_timestamp();
@@ -3850,7 +3851,7 @@ BEGIN
     EXECUTE 'SELECT decrypted_secret FROM vault.decrypted_secrets WHERE id::text=$1 AND name=$2'
       INTO v_envelope USING v_link.credential_ref, 'siljang-ledger:'||p_shop::text||':'||v_link.id::text;
   END IF;
-  RETURN QUERY SELECT v_link.id,q.spreadsheet_id,v_link.sheet_name,q.sheet_id,q.order_id,q.event_id,
+  RETURN QUERY SELECT v_link.id,q.spreadsheet_id,v_link.sheet_name,q.sheet_id,q.order_id,q.event_id,q.column_proof,
     CASE WHEN v_envelope ~ '^v[1-9][0-9]{0,2}:[A-Za-z0-9_-]{39,}$' AND length(v_envelope)<=12000 THEN v_envelope END
     FROM public.ledger_rollbacks q WHERE q.shop_id=p_shop AND q.id=p_job;
 END
@@ -3888,7 +3889,7 @@ DECLARE role_name text; signature text;
 BEGIN
   FOREACH signature IN ARRAY ARRAY[
     'ledger_write_is_current(uuid,uuid,uuid,timestamptz,text,text)',
-    'begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid)',
+    'begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid,text)',
     'finish_ledger_send(uuid,uuid)', 'ledger_rollback_link(uuid,uuid)',
     'ledger_rollback_is_current(uuid,uuid,timestamptz,uuid)',
     'lease_ledger_rollback(uuid,uuid,timestamptz)', 'finish_ledger_rollback(uuid,uuid,timestamptz,uuid,boolean)'
@@ -4695,6 +4696,7 @@ COMMENT ON COLUMN ledger_rollbacks.order_id IS '주문 ID';
 COMMENT ON COLUMN ledger_rollbacks.link_id IS '요청을 보낼 때의 연결 ID';
 COMMENT ON COLUMN ledger_rollbacks.spreadsheet_id IS '원래 스프레드시트 ID';
 COMMENT ON COLUMN ledger_rollbacks.sheet_id IS '원래 탭의 고정 ID';
+COMMENT ON COLUMN ledger_rollbacks.column_proof IS '전송한 장부 열의 소유 표지';
 COMMENT ON COLUMN ledger_rollbacks.event_id IS '시트에서 대조할 이벤트 키';
 COMMENT ON COLUMN ledger_rollbacks.attempt_id IS '외부 쓰기 시도 ID';
 COMMENT ON COLUMN ledger_rollbacks.status IS '전송 중·되돌리기 대기·완료';
