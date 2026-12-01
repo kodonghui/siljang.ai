@@ -204,3 +204,26 @@ it("인사와 주 번호를 일반 문의와 차량 주차에서 구분한다", 
 it("내일 당일 주문 질문을 날짜 문의로 분류한다", () => {
   expect(consultationQuestion("내일 당일 주문도 되나요?")).toBe("day");
 });
+
+const allergyNegationOrders = [
+  "알레르기는 없어요. 일요일에 2호 초코 케이크 가능할까요?",
+  "알레르기도 없고 토요일에 주문 가능해요?",
+  "알레르기 같은 건 없어요. 주문 되나요?",
+  "알러지 없음. 초코 케이크 가능할까요?",
+  "알레르기 가 없어요. 일요일 픽업 가능해요?",
+  "알러기는 없어요. 1호 케이크 돼요?",
+  "알레르기가 없어요. 주문 가능한가요?",
+  "알러기 도 없고 케이크 주문할게요",
+];
+const allergyNegationRisks = [
+  "알레르기는 없는데 견과류는 못 먹어요",
+  "알레르기 없다고 했는데 사실 우유 알레르기 있어요",
+  "알레르기는 없어요. 이거 먹어도 안전할까요?",
+  "알레르기 없는데 우유 알레르기가 있어요. 빼 주세요",
+];
+it.each(allergyNegationOrders)("알레르기 부정과 주문 질문은 인계하지 않는다: %s", (input) => {
+  expect(inferredHandoff(input)).toBeUndefined();
+});
+it.each(allergyNegationRisks)("부정 뒤의 건강 위험은 인계한다: %s", (input) => {
+  expect(inferredHandoff(input)).toBe("edibility");
+});

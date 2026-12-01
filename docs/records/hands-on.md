@@ -3926,3 +3926,6 @@ Wrangler 4.158.0의 루프백 Workers 런타임에서 합성 값으로 MCP HTTP 
 ## 2026-12-06 15:40 무렵 KST · 서울 서버 Docker 안내 확인
 
 `docker context show`의 출력은 `rootless`였습니다. `DOCKER_HOST`와 `DOCKER_CONTEXT`는 모두 비어 있었습니다. `docker compose -p siljang-docs-check config`의 종료 코드는 0이고 프로젝트 이름은 `siljang-docs-check`, 볼륨 이름은 `siljang-docs-check_postgres-data`, 공개 포트는 `127.0.0.1:35600`으로 확인했습니다. Compose 설정 확인만 했으며 컨테이너 기동·중지·삭제, 기존 `siljang-dev` 볼륨 삭제, 마이그레이션 재실행 및 스테이징 접속은 하지 않았습니다.
+### 2026-12-01 · 알레르기 부정 오탐
+
+제보된 스테이징 사례를 로컬 가드 시험으로 재현했습니다. 유료 AI 호출과 수정 뒤 스테이징 확인은 하지 않았습니다.
