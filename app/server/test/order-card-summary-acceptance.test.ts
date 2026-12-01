@@ -66,34 +66,42 @@ it("SPEC-028 #6: 날짜·시각·문구·색·금액을 서버 초안 그대로 
   expect(run.mock.calls[0]?.[0]).toMatch(/^SELECT/);
 });
 
-it.each([null, "꽃"])("긴 디자인 설명은 필수 내용을 보존하면서 한도 안에 요약한다: 디자인 %s", async (designName) => {
-  const run = vi
-    .fn()
-    .mockResolvedValue({ rows: [{ ...row, design_name: designName, design_notes: "가".repeat(400) }] });
-  const summary = await readPreparedOrderSummary({ run } as unknown as ShopDb, {
-    draftId: "draft",
-    consultationId: "consultation",
-    expiresAt: new Date("2026-11-19T06:30:00Z"),
-    quote: { amount: 50000, amountMax: 70000, displayKind: "range", orderKind: "custom", priceListId: "price" },
-  });
-  expect(summary).not.toBeNull();
-  for (const value of [
-    "2026-11-20 15:00",
-    "Happy Birthday 지우",
-    "분홍",
-    "50,000~70,000원",
-    "합성 손님",
-    "알레르기 정보 동의 안 함",
-    "디자인 설명은 대화 내용 참고",
-  ])
-    expect(summary?.text).toContain(value);
-  const body = kakaoOrderRequestMessage({
-    state: "stale",
-    policy,
-    isFriend: false,
-    card: { ...card, description: `${summary?.text}\n15:30까지 눌러 주세요` },
-  });
-  const output = body.template.outputs.at(-1);
-  expect(output).toHaveProperty("textCard");
-  expect(JSON.stringify(body)).toContain("Happy Birthday 지우");
-});
+it.each([
+  [null, 400],
+  ["꽃", 400],
+  [null, 500],
+  ["꽃", 500],
+] as const)(
+  "긴 디자인 설명은 필수 내용을 보존하면서 한도 안에 요약한다: 디자인 %s, 길이 %i",
+  async (designName, notesLength) => {
+    const run = vi
+      .fn()
+      .mockResolvedValue({ rows: [{ ...row, design_name: designName, design_notes: "가".repeat(notesLength) }] });
+    const summary = await readPreparedOrderSummary({ run } as unknown as ShopDb, {
+      draftId: "draft",
+      consultationId: "consultation",
+      expiresAt: new Date("2026-11-19T06:30:00Z"),
+      quote: { amount: 50000, amountMax: 70000, displayKind: "range", orderKind: "custom", priceListId: "price" },
+    });
+    expect(summary).not.toBeNull();
+    for (const value of [
+      "2026-11-20 15:00",
+      "Happy Birthday 지우",
+      "분홍",
+      "50,000~70,000원",
+      "합성 손님",
+      "알레르기 정보 동의 안 함",
+      "디자인 설명은 대화 내용 참고",
+    ])
+      expect(summary?.text).toContain(value);
+    const body = kakaoOrderRequestMessage({
+      state: "stale",
+      policy,
+      isFriend: false,
+      card: { ...card, description: `${summary?.text}\n15:30까지 눌러 주세요` },
+    });
+    const output = body.template.outputs.at(-1);
+    expect(output).toHaveProperty("textCard");
+    expect(JSON.stringify(body)).toContain("Happy Birthday 지우");
+  },
+);
