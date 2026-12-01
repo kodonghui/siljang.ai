@@ -864,6 +864,589 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ n: 1 }]);
   });
 
+  async function ordererReviewSetup() {
+    const user = newUuid();
+    await send(user, "11/30 오후 3시 1호 생크림 주문할게요. 문구와 뺄 재료는 없어요.", true);
+    await sentText(
+      required(jobs[0]),
+      consultationModel({
+        reply: "주문 요청",
+        draft_patch: {
+          pickup_day: "2026-11-30",
+          pickup_time: "15:00",
+          size: "1호",
+          flavor: "생크림",
+          lettering: "없음",
+          excluded_ingredients: "없음",
+        },
+        card: { kind: "order_request" },
+      }),
+    );
+    await isolated.db.query(
+      `UPDATE order_drafts d SET allergy_consent='declined',allergy_consent_version='allergy-v1',allergy_consent_at=$2
+      FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId, now],
+    );
+    await isolated.db.query(
+      `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+      VALUES($1,$2,'pre_production_cancel',1,'제작 전 취소','시작 전','수수료를 빼고 환불')`,
+      [shop.shopId, shop.operatingRulesId],
+    );
+    now = new Date(NOW.getTime() + 5000);
+    async function issue() {
+      const index = jobs.length;
+      await send(user, "이 금액으로 주문할게요.", true);
+      const body = JSON.parse(
+        await sentText(
+          required(jobs[index]),
+          consultationModel({ reply: "주문 요청", card: { kind: "order_request" } }),
+        ),
+      );
+      return body.template.outputs.find(
+        (output: { textCard?: { title: string } }) => output.textCard?.title === "주문자 정보",
+      ).textCard.buttons[0].extra;
+    }
+    const extra = await issue();
+    now = new Date(NOW.getTime() + 7000);
+    async function press(clientExtra: unknown, name = "이지우", phone = "010-1234-5678", block = "orderer") {
+      return createApp({ connect: () => isolated.connect(), services: { now: () => now }, logSink: () => {} }).request(
+        "/api/kakao/skills/card",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+          body: JSON.stringify({
+            bot: { id: shop.botId },
+            userRequest: { utterance: "", block: { id: block }, user: { id: user, type: "botUserKey" } },
+            action: { id: block, params: { customer_name: name, customer_phone: phone }, clientExtra },
+          }),
+        },
+        env,
+      );
+    }
+    return { user, extra, issue, press };
+  }
+
+  it.each([false, true])(
+    "주문자 입력 중 견적 조건 변경 시 새 견적 확인을 먼저 받는다 (기존 견적 %s)",
+    async (prepared) => {
+      const h = await ordererReviewSetup();
+      await isolated.db.query(
+        `UPDATE order_drafts d SET excluded_ingredients='호두',revision=revision+1 FROM messages m
+      WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+        [required(jobs[0]).messageId],
+      );
+      if (prepared)
+        await isolated.db.query(
+          `INSERT INTO quotes(shop_id,draft_id,draft_revision,price_list_id,operating_rules_id,order_kind,display_kind,amount,amount_max,basis,valid_until,quoted_at)
+      SELECT q.shop_id,q.draft_id,d.revision,q.price_list_id,q.operating_rules_id,'custom',q.display_kind,q.amount,q.amount_max,q.basis,q.valid_until,$2
+      FROM quotes q JOIN order_drafts d ON d.id=q.draft_id JOIN messages m ON m.consultation_id=d.consultation_id
+      WHERE m.id=$1 ORDER BY q.quoted_at DESC LIMIT 1`,
+          [required(jobs[0]).messageId, now],
+        );
+      if (prepared)
+        await isolated.db.query(
+          `UPDATE order_drafts d SET order_kind='custom' FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+          [required(jobs[0]).messageId],
+        );
+      const result = await h.press(h.extra);
+      const text = await result.text();
+      expect(text).toContain("새 견적");
+      expect(text).not.toContain("규정에 동의하고 주문 요청");
+      expect(
+        (
+          await isolated.db.query(
+            `SELECT d.customer_name,d.customer_phone FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1`,
+            [required(jobs[0]).messageId],
+          )
+        ).rows,
+      ).toEqual([{ customer_name: "이지우", customer_phone: "010-1234-5678" }]);
+      now = new Date(now.getTime() + 3000);
+      const index = jobs.length;
+      await send(h.user, "이 금액으로 주문할게요.", true);
+      expect(
+        await sentText(
+          required(jobs[index]),
+          consultationModel({ reply: "주문 요청", card: { kind: "order_request" } }),
+        ),
+      ).toContain("규정에 동의하고 주문 요청");
+    },
+    30_000,
+  );
+
+  it("두 입력 카드에서 처음 저장한 주문자를 보존한다", async () => {
+    const h = await ordererReviewSetup();
+    const second = await h.issue();
+    now = new Date(now.getTime() + 3000);
+    const first = await h.press(h.extra);
+    expect(await first.text()).toContain("이지우");
+    const again = await h.press(second, "다른이름", "010-9999-9999");
+    const body = await again.text();
+    expect(body).toContain("이지우");
+    expect(body).not.toContain("다른이름");
+    const rows = await isolated.db.query(
+      `SELECT d.customer_name,d.customer_phone FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1`,
+      [required(jobs[0]).messageId],
+    );
+    expect(rows.rows).toEqual([{ customer_name: "이지우", customer_phone: "010-1234-5678" }]);
+  }, 30_000);
+
+  it("후속 카드 발급 뒤 견적 금액이 바뀌면 재전송도 새 견적 확인을 거친다", async () => {
+    const h = await ordererReviewSetup();
+    expect(await (await h.press(h.extra)).text()).toContain("규정에 동의하고 주문 요청");
+    await isolated.db.query(
+      `UPDATE price_options SET amount=40000 WHERE shop_id=$1 AND price_list_id=$2 AND option_group='size'`,
+      [shop.shopId, shop.priceListId],
+    );
+    await isolated.db.query(
+      `UPDATE order_drafts d SET revision=revision+1 FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId],
+    );
+    await isolated.db.query(
+      `INSERT INTO quotes(shop_id,draft_id,draft_revision,price_list_id,operating_rules_id,order_kind,display_kind,amount,amount_max,basis,valid_until,quoted_at)
+      SELECT q.shop_id,q.draft_id,d.revision,q.price_list_id,q.operating_rules_id,q.order_kind,q.display_kind,40000,q.amount_max,q.basis,q.valid_until,$2
+      FROM quotes q JOIN order_drafts d ON d.id=q.draft_id JOIN messages m ON m.consultation_id=d.consultation_id
+      WHERE m.id=$1 ORDER BY q.quoted_at DESC LIMIT 1`,
+      [required(jobs[0]).messageId, now],
+    );
+    const result = await (await h.press(h.extra)).text();
+    expect(result).toContain("새 견적");
+    expect(result).toContain("40,000원");
+    expect(result).not.toContain("규정에 동의하고 주문 요청");
+    const repeated = await (await h.press(h.extra)).text();
+    expect(repeated).toBe(result);
+    const copies = await isolated.db.query(
+      `SELECT count(*)::int AS n FROM messages WHERE consultation_id=(SELECT consultation_id FROM messages WHERE id=$1) AND trace_id LIKE 'quote:orderer:%'`,
+      [required(jobs[0]).messageId],
+    );
+    expect(copies.rows).toEqual([{ n: 1 }]);
+  }, 30_000);
+
+  it("교체된 주문 카드의 옛 주문자 입력을 다시 보내도 변경 견적부터 확인한다", async () => {
+    const h = await ordererReviewSetup();
+    const first = (await (await h.press(h.extra)).json()) as {
+      template: { outputs: Array<{ textCard?: { buttons: Array<{ extra: { cardKey: string; choice: string } }> } }> };
+    };
+    const orderExtra = first.template.outputs.find((o) => o.textCard)?.textCard?.buttons[0]?.extra;
+    expect(orderExtra).toBeDefined();
+    now = new Date(NOW.getTime() + 31 * 60_000);
+    const replaced = await h.press(orderExtra, "", "", "blk-card");
+    expect(replaced.headers.get("Siljang-Outcome")).toBe("card_expired");
+    await isolated.db.query(
+      `UPDATE order_drafts d SET revision=revision+1 FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId],
+    );
+    await isolated.db.query(
+      `INSERT INTO quotes(shop_id,draft_id,draft_revision,price_list_id,operating_rules_id,order_kind,display_kind,amount,amount_max,basis,valid_until,quoted_at)
+      SELECT q.shop_id,q.draft_id,d.revision,q.price_list_id,q.operating_rules_id,q.order_kind,q.display_kind,40000,q.amount_max,q.basis,q.valid_until,$2
+      FROM quotes q JOIN order_drafts d ON d.id=q.draft_id JOIN messages m ON m.consultation_id=d.consultation_id
+      WHERE m.id=$1 ORDER BY q.quoted_at DESC LIMIT 1`,
+      [required(jobs[0]).messageId, now],
+    );
+    const body = await (await h.press(h.extra)).text();
+    expect(body).toContain("새 견적");
+    expect(body).toContain("40,000원");
+    expect(body).not.toContain("규정에 동의하고 주문 요청");
+  }, 30_000);
+
+  it.each([false, true])(
+    "가격표 교체 뒤 새 견적을 계산하면 금액과 재확인을 바로 안내한다(재전송 %s)",
+    async (submitted) => {
+      const h = await ordererReviewSetup();
+      if (submitted) expect(await (await h.press(h.extra)).text()).toContain("규정에 동의하고 주문 요청");
+      const newPrice = newUuid();
+      await isolated.db.query("UPDATE price_lists SET superseded_at=$2 WHERE id=$1", [shop.priceListId, now]);
+      await isolated.db.query("INSERT INTO price_lists(id,shop_id,version) VALUES($1,$2,2)", [newPrice, shop.shopId]);
+      await isolated.db.query(
+        `INSERT INTO price_options(shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position)
+      SELECT shop_id,$2,option_group,name,price_kind,CASE WHEN option_group='size' THEN 40000 ELSE amount END,in_standard,position
+      FROM price_options WHERE price_list_id=$1`,
+        [shop.priceListId, newPrice],
+      );
+      const body = await (await h.press(h.extra)).text();
+      expect(body).toContain("새 견적");
+      expect(body).toContain("40,000원");
+      expect(body).not.toContain("규정에 동의하고 주문 요청");
+      now = new Date(now.getTime() + 3000);
+      const index = jobs.length;
+      await send(h.user, "이 금액으로 주문할게요.", true);
+      const afterAcceptance = await sentText(
+        required(jobs[index]),
+        consultationModel({ reply: "주문 요청", card: { kind: "order_request" } }),
+      );
+      expect(afterAcceptance).toContain("규정에 동의하고 주문 요청");
+      expect(afterAcceptance).toContain("40,000원");
+    },
+    30_000,
+  );
+
+  it("만료된 주문자 카드가 교체된 뒤 기존 입력 재전송도 처음 확인 카드로 이어진다", async () => {
+    const h = await ordererReviewSetup();
+    now = new Date(NOW.getTime() + 31 * 60_000);
+    const expired = (await (await h.press(h.extra)).json()) as {
+      template: { outputs: Array<{ textCard?: { buttons: Array<{ extra: unknown }> } }> };
+    };
+    const replacement = expired.template.outputs.find((o) => o.textCard)?.textCard?.buttons[0]?.extra;
+    expect(replacement).toBeDefined();
+    expect(await (await h.press(replacement)).text()).toContain("규정에 동의하고 주문 요청");
+    const replay = await h.press(h.extra);
+    expect(replay.headers.get("Siljang-Outcome")).not.toBe("retry_needed");
+    expect(await replay.text()).toContain("규정에 동의하고 주문 요청");
+  }, 30_000);
+
+  it.each([false, true])(
+    "만료된 주문자 입력은 가격 변경 뒤 새 견적부터 확인한다 (이미 교체 %s)",
+    async (replaced) => {
+      const h = await ordererReviewSetup();
+      now = new Date(now.getTime() + 31 * 60_000);
+      if (replaced) expect((await h.press(h.extra)).headers.get("Siljang-Outcome")).toBe("card_expired");
+      await isolated.db.query(
+        "UPDATE price_options SET amount=40000 WHERE shop_id=$1 AND price_list_id=$2 AND option_group='size'",
+        [shop.shopId, shop.priceListId],
+      );
+      await isolated.db.query(
+        `UPDATE order_drafts d SET revision=revision+1 FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+        [required(jobs[0]).messageId],
+      );
+      const body = await (await h.press(h.extra)).text();
+      expect(body).toContain("40,000원");
+      expect(body).not.toContain("이름·연락처 넣기");
+    },
+    30_000,
+  );
+
+  it.each([false, true])(
+    "새 금액 확인 전 이전 주문 버튼은 새 버튼을 발급하지 않는다 (교체 %s)",
+    async (replaced) => {
+      const h = await ordererReviewSetup();
+      const first = (await (await h.press(h.extra)).json()) as {
+        template: { outputs: Array<{ textCard?: { buttons: Array<{ extra: unknown }> } }> };
+      };
+      const old = first.template.outputs.find((o) => o.textCard)?.textCard?.buttons[0]?.extra;
+      if (replaced) {
+        now = new Date(now.getTime() + 31 * 60_000);
+        expect((await h.press(old, "", "", "blk-card")).headers.get("Siljang-Outcome")).toBe("card_expired");
+      }
+      await isolated.db.query(
+        `UPDATE order_drafts d SET revision=revision+1 FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+        [required(jobs[0]).messageId],
+      );
+      await isolated.db.query(
+        `INSERT INTO quotes(shop_id,draft_id,draft_revision,price_list_id,operating_rules_id,order_kind,display_kind,amount,amount_max,basis,valid_until,quoted_at)
+      SELECT q.shop_id,q.draft_id,d.revision,q.price_list_id,q.operating_rules_id,q.order_kind,q.display_kind,40000,q.amount_max,q.basis,q.valid_until,$2 FROM quotes q JOIN order_drafts d ON d.id=q.draft_id JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1 ORDER BY q.quoted_at DESC LIMIT 1`,
+        [required(jobs[0]).messageId, now],
+      );
+      const body = await (await h.press(old, "", "", "blk-card")).text();
+      expect(body).toContain("40,000원");
+      expect(body).not.toContain("규정에 동의하고 주문 요청");
+    },
+    30_000,
+  );
+
+  it("저장된 4만원 안내 재전송 시 현재 5만원 견적과 확인 답을 연결한다", async () => {
+    const h = await ordererReviewSetup();
+    await isolated.db.query(
+      `UPDATE price_options SET amount=40000 WHERE shop_id=$1 AND price_list_id=$2 AND option_group='size'`,
+      [shop.shopId, shop.priceListId],
+    );
+    await isolated.db.query(
+      `UPDATE order_drafts d SET revision=revision+1 FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId],
+    );
+    expect(await (await h.press(h.extra)).text()).toContain("40,000원");
+    await isolated.db.query(
+      `UPDATE price_options SET amount=50000 WHERE shop_id=$1 AND price_list_id=$2 AND option_group='size'`,
+      [shop.shopId, shop.priceListId],
+    );
+    now = new Date(now.getTime() + 3000);
+    const idx = jobs.length;
+    await send(h.user, "새 견적은 얼마예요?");
+    expect(
+      await sentText(
+        required(jobs[idx]),
+        consultationModel({ reply: "견적 요청", quote_request: { size: "1호", flavor: "생크림" } }),
+      ),
+    ).toContain("50,000원");
+    now = new Date(now.getTime() + 2000);
+    const latestQuote = await isolated.db.query<{
+      amount: number;
+      draft_revision: number;
+      revision: number;
+      quoted_at: Date;
+    }>(
+      `SELECT q.amount,q.draft_revision,d.revision,q.quoted_at FROM quotes q JOIN order_drafts d ON d.id=q.draft_id JOIN messages m ON m.consultation_id=d.consultation_id
+       WHERE m.id=$1 ORDER BY q.quoted_at DESC,q.id DESC LIMIT 1`,
+      [required(jobs[0]).messageId],
+    );
+    expect(latestQuote.rows[0]?.amount).toBe(50000);
+    expect(latestQuote.rows[0]?.draft_revision).toBe(latestQuote.rows[0]?.revision);
+    expect(latestQuote.rows[0]?.quoted_at.getTime()).toBeLessThanOrEqual(now.getTime());
+    const replay = await (await h.press(h.extra)).text();
+    expect(replay).toContain("50,000원");
+    expect(replay).not.toContain("40,000원");
+    now = new Date(now.getTime() + 3000);
+    const accept = jobs.length;
+    await send(h.user, "이 금액으로 주문할게요.", true);
+    const body = await sentText(
+      required(jobs[accept]),
+      consultationModel({ reply: "주문 요청", card: { kind: "order_request" } }),
+    );
+    expect(body).toContain("50,000원");
+    expect(body).toContain("규정에 동의하고 주문 요청");
+  }, 30_000);
+
+  it("견적이 처음 수락한 금액으로 돌아와도 이전 변경 안내를 재전송하지 않는다", async () => {
+    const h = await ordererReviewSetup();
+    await isolated.db.query(
+      "UPDATE price_options SET amount=40000 WHERE shop_id=$1 AND price_list_id=$2 AND option_group='size'",
+      [shop.shopId, shop.priceListId],
+    );
+    await isolated.db.query(
+      `UPDATE order_drafts d SET revision=revision+1 FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId],
+    );
+    expect(await (await h.press(h.extra)).text()).toContain("40,000원");
+    await isolated.db.query(
+      "UPDATE price_options SET amount=35000 WHERE shop_id=$1 AND price_list_id=$2 AND option_group='size'",
+      [shop.shopId, shop.priceListId],
+    );
+    now = new Date(now.getTime() + 3000);
+    const idx = jobs.length;
+    await send(h.user, "새 견적은 얼마예요?");
+    expect(
+      await sentText(
+        required(jobs[idx]),
+        consultationModel({ reply: "견적 요청", quote_request: { size: "1호", flavor: "생크림" } }),
+      ),
+    ).toContain("35,000원");
+    now = new Date(now.getTime() + 2000);
+    const body = await (await h.press(h.extra)).text();
+    expect(body).toContain("35,000원");
+    expect(body).toContain("규정에 동의하고 주문 요청");
+    expect(body).not.toContain("40,000원");
+  }, 30_000);
+
+  it("같은 금액 재계산 후 최초 재전송에서 변경 문구의 주문 카드를 보낸다", async () => {
+    const h = await ordererReviewSetup();
+    await h.press(h.extra);
+    await isolated.db.query(
+      `UPDATE order_drafts d SET lettering='변경 문구',revision=revision+1 FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId],
+    );
+    now = new Date(now.getTime() + 1000);
+    const body = await (await h.press(h.extra)).text();
+    expect(body).toContain("변경 문구");
+    expect(body).toContain("규정에 동의하고 주문 요청");
+    const audit = await isolated.db.query<{ original: string; current: string }>(
+      `SELECT payload->>'acceptedQuoteId' AS original,payload->'presentation'->'orderRequest'->>'quoteId' AS current
+       FROM confirm_cards WHERE shop_id=$1 AND kind='order_request' ORDER BY created_at DESC,id DESC LIMIT 1`,
+      [shop.shopId],
+    );
+    expect(audit.rows[0]?.original).toBeTruthy();
+    expect(audit.rows[0]?.current).toBeTruthy();
+    expect(audit.rows[0]?.original).not.toBe(audit.rows[0]?.current);
+  }, 30_000);
+
+  it("금액이 같아도 가격표 버전이 바뀌면 재확인한다", async () => {
+    const h = await ordererReviewSetup();
+    await h.press(h.extra);
+    const newPrice = newUuid();
+    await isolated.db.query("UPDATE price_lists SET superseded_at=$2 WHERE id=$1", [shop.priceListId, now]);
+    await isolated.db.query("INSERT INTO price_lists(id,shop_id,version) VALUES($1,$2,2)", [newPrice, shop.shopId]);
+    await isolated.db.query(
+      `INSERT INTO price_options(shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position)
+       SELECT shop_id,$2,option_group,name,price_kind,amount,in_standard,position FROM price_options WHERE price_list_id=$1`,
+      [shop.priceListId, newPrice],
+    );
+    const body = await (await h.press(h.extra)).text();
+    expect(body).toContain("새 견적");
+    expect(body).toContain("35,000원");
+    expect(body).not.toContain("규정에 동의하고 주문 요청");
+  }, 30_000);
+
+  it("가격표 교체 뒤 이전 주문 버튼도 새 견적부터 보여 준다", async () => {
+    const h = await ordererReviewSetup();
+    const first = (await (await h.press(h.extra)).json()) as {
+      template: { outputs: Array<{ textCard?: { buttons: Array<{ extra: unknown }> } }> };
+    };
+    const old = first.template.outputs.find((o) => o.textCard)?.textCard?.buttons[0]?.extra;
+    const newPrice = newUuid();
+    await isolated.db.query("UPDATE price_lists SET superseded_at=$2 WHERE id=$1", [shop.priceListId, now]);
+    await isolated.db.query("INSERT INTO price_lists(id,shop_id,version) VALUES($1,$2,2)", [newPrice, shop.shopId]);
+    await isolated.db.query(
+      `INSERT INTO price_options(shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position)
+       SELECT shop_id,$2,option_group,name,price_kind,amount,in_standard,position FROM price_options WHERE price_list_id=$1`,
+      [shop.priceListId, newPrice],
+    );
+    const body = await (await h.press(old, "", "", "blk-card")).text();
+    expect(body).toContain("새 견적");
+    expect(body).toContain("35,000원");
+    expect(body).not.toContain("규정에 동의하고 주문 요청");
+  }, 30_000);
+
+  it("주문 요청 뒤 같은 주문자 카드 재전송은 이미 처리됨을 알린다", async () => {
+    const h = await ordererReviewSetup();
+    await h.press(h.extra);
+    await isolated.db.query(
+      `UPDATE order_drafts d SET status='submitted' FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId],
+    );
+    const result = await h.press(h.extra);
+    expect(result.headers.get("Siljang-Outcome")).toBe("card_used");
+    expect(await result.text()).toContain("이미 처리");
+  }, 30_000);
+
+  it("입력 재전송 시 만료된 주문 확인 카드 대신 새 카드를 준다", async () => {
+    const h = await ordererReviewSetup();
+    const first = (await (await h.press(h.extra)).json()) as {
+      template: { outputs: Array<{ textCard?: { buttons: Array<{ extra: { cardKey: string } }> } }> };
+    };
+    const firstKey = first.template.outputs.find((o) => o.textCard)?.textCard?.buttons[0]?.extra.cardKey;
+    expect(firstKey).toBeDefined();
+    now = new Date(NOW.getTime() + 31 * 60_000);
+    const again = (await (await h.press(h.extra)).json()) as typeof first;
+    const newKey = again.template.outputs.find((o) => o.textCard)?.textCard?.buttons[0]?.extra.cardKey;
+    expect(newKey).toBeDefined();
+    expect(newKey).not.toBe(firstKey);
+  }, 30_000);
+
+  it("주문자 정보를 전용 카드로 받아 확인 카드에 표시하고 다른 사용자는 거절한다 (SPEC-072)", async () => {
+    const user = newUuid();
+    await send(user, "11/30 오후 3시 1호 생크림 주문할게요. 문구와 뺄 재료는 없어요.", true);
+    await sentText(
+      required(jobs[0]),
+      consultationModel({
+        reply: "주문 요청",
+        draft_patch: {
+          pickup_day: "2026-11-30",
+          pickup_time: "15:00",
+          size: "1호",
+          flavor: "생크림",
+          lettering: "없음",
+          excluded_ingredients: "없음",
+        },
+        card: { kind: "order_request" },
+      }),
+    );
+    await isolated.db.query(
+      `UPDATE order_drafts d SET allergy_consent='declined',allergy_consent_version='allergy-v1',allergy_consent_at=$2
+      FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId, now],
+    );
+    await isolated.db.query(
+      `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+      VALUES($1,$2,'pre_production_cancel',1,'제작 전 취소','시작 전','수수료를 빼고 환불')`,
+      [shop.shopId, shop.operatingRulesId],
+    );
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "이 금액으로 주문할게요.", true);
+    const cardBody = await sentText(
+      required(jobs[1]),
+      consultationModel({ reply: "주문 요청", card: { kind: "order_request" } }),
+    );
+    const card = JSON.parse(cardBody).template.outputs.find(
+      (output: { textCard?: { title: string } }) => output.textCard?.title === "주문자 정보",
+    ).textCard;
+    let button = card.buttons[0];
+    expect(button.blockId).toBe("orderer");
+    const logs: string[] = [];
+    const press = (who: string, name: string, phone: string) =>
+      createApp({
+        connect: () => isolated.connect(),
+        services: { now: () => now },
+        logSink: (line) => logs.push(line),
+      }).request(
+        "/api/kakao/skills/card",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+          body: JSON.stringify({
+            bot: { id: shop.botId },
+            userRequest: { utterance: "", block: { id: "orderer" }, user: { id: who, type: "botUserKey" } },
+            action: {
+              id: "orderer",
+              params: { customer_name: name, customer_phone: phone },
+              clientExtra: button.extra,
+            },
+          }),
+        },
+        env,
+      );
+    now = new Date(NOW.getTime() + 7000);
+    const foreign = await press(shop.userKey, "다른 손님", "010-0000-0000");
+    expect(foreign.headers.get("Siljang-Outcome")).toBe("card_not_yours");
+    const evidence = await isolated.db.query(
+      `SELECT cc.kind,cc.card_key=$2 AS matching,cc.customer_id=c.id AS recipient,
+      cc.consultation_id=cn.id AS session_matches,k.card_block_id,k.orderer_block_id FROM confirm_cards cc
+      JOIN customers c ON c.kakao_user_key=$1 AND c.shop_id=cc.shop_id JOIN consultations cn ON cn.id=cc.consultation_id
+      JOIN kakao_channels k ON k.id=c.kakao_channel_id WHERE cc.card_key=$2`,
+      [user, button.extra.cardKey],
+    );
+    expect(evidence.rows).toEqual([
+      {
+        kind: "orderer_info",
+        matching: true,
+        recipient: true,
+        session_matches: true,
+        card_block_id: "blk-card",
+        orderer_block_id: "orderer",
+      },
+    ]);
+    const invalid = await press(user, "이지우", "1234");
+    expect(invalid.headers.get("Siljang-Outcome")).toBe("input_invalid");
+    expect(await invalid.text()).toContain("이름·연락처 넣기");
+    const untouched = await isolated.db.query(
+      `SELECT d.customer_name,d.customer_phone FROM order_drafts d JOIN messages m
+      ON m.consultation_id=d.consultation_id WHERE m.id=$1`,
+      [required(jobs[0]).messageId],
+    );
+    expect(untouched.rows).toEqual([{ customer_name: null, customer_phone: null }]);
+    now = new Date(NOW.getTime() + 31 * 60_000);
+    const expired = await press(user, "이지우", "010-1234-5678");
+    expect(expired.headers.get("Siljang-Outcome")).toBe("card_expired");
+    expect(await expired.clone().text()).toContain("시간이 지났어요");
+    const expiredBody = (await expired.json()) as {
+      template: { outputs: Array<{ textCard?: { buttons: (typeof button)[] } }> };
+    };
+    button = expiredBody.template.outputs.find((output) => output.textCard)?.textCard?.buttons[0];
+    expect(button).toBeDefined();
+    await isolated.db.query(
+      `UPDATE order_drafts d SET lettering='변경된 문구', revision=revision+1 FROM messages m
+      WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId],
+    );
+    const success = await press(user, "이지우", "010-1234-5678");
+    expect(success.headers.get("Siljang-Outcome")).toBe("orderer_saved");
+    const successBody = await success.text();
+    expect(successBody).toContain("변경된 문구");
+    expect(successBody).toContain("이지우");
+    expect(successBody).toContain("010-1234-5678");
+    expect(successBody).toContain("규정에 동의하고 주문 요청");
+    const again = await press(user, "다른 이름", "010-9999-9999");
+    expect(await again.text()).toContain("이지우");
+    const stored = await isolated.db.query(
+      `SELECT d.customer_name,d.customer_phone FROM order_drafts d JOIN messages m
+      ON m.consultation_id=d.consultation_id WHERE m.id=$1`,
+      [required(jobs[0]).messageId],
+    );
+    expect(stored.rows).toEqual([{ customer_name: "이지우", customer_phone: "010-1234-5678" }]);
+    const persisted = await isolated.db.query(
+      `SELECT body_masked AS value FROM messages WHERE consultation_id=(SELECT consultation_id FROM messages WHERE id=$1)
+      UNION ALL SELECT payload::text FROM confirm_cards WHERE consultation_id=(SELECT consultation_id FROM messages WHERE id=$1)`,
+      [required(jobs[0]).messageId],
+    );
+    expect(JSON.stringify(persisted.rows)).not.toContain("이지우");
+    expect(JSON.stringify(persisted.rows)).not.toContain("010-1234-5678");
+    expect(logs.join("\n")).not.toContain("이지우");
+    expect(logs.join("\n")).not.toContain("010-1234-5678");
+    now = new Date(now.getTime() + 1000);
+    await send(user, "추가로 궁금한 게 있어요.");
+    const ai = model();
+    await consume(required(jobs[2]), ai);
+    const aiInput = JSON.stringify(required(ai.call.mock.calls[0])[0].messages);
+    expect(aiInput).not.toContain("이지우");
+    expect(aiInput).not.toContain("010-1234-5678");
+  }, 30_000);
+
   it.each(["price", "kind", "expiry"])("현재 견적 재계산까지 주문 버튼을 보이지 않는다(%s)", async (change) => {
     const user = newUuid();
     const draft_patch = {

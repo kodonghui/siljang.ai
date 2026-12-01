@@ -228,7 +228,7 @@ TASKS = [
     dict(id='TASK-077', it=3, name='상담 대화 조회(가린 값)', owner='Claude', size=1, src=['SPEC-021', 'SPEC-019', 'SPEC-065'], api=['API-043'], dep=['TASK-066', 'TASK-024'], noac=True),
     dict(id='TASK-078', it=3, name='주문 내용 요약과 취소·환불 규정 따로 알리기', owner='Claude', size=2, src=['SPEC-028', 'REQ-240'], api=['API-070'], rules=['A21'], dep=['TASK-071', 'TASK-039']),
     dict(id='TASK-079', it=3, name='알레르기 정보 동의와 알레르기 답 받기', owner='Claude', size=1, src=['SPEC-075'], api=['API-070', 'API-071'], rules=['A26'], dep=['TASK-078'], done='남은 것: 알레르기 정보 동의·답을 받는 전용 입력 카드를 연결하고 시험한다(PR #331 검토).'),
-    dict(id='TASK-080', it=3, name='주문자 이름·연락처 받기', owner='Claude', size=1, src=['SPEC-072'], api=['API-070', 'API-071'], dep=['TASK-078'], done='남은 것: 주문자 이름·연락처를 받는 전용 입력 카드를 연결하고 시험한다(PR #331 검토).'),
+    dict(id='TASK-080', it=3, name='주문자 이름·연락처 받기', owner='Claude', size=1, src=['SPEC-072'], api=['API-070', 'API-071'], dep=['TASK-078'], done='주문자 정보 전용 카드와 입력 처리 연결. 스테이징과 전체 검사 결과는 PR에서 확인한다.'),
     dict(id='TASK-081', it=3, name='손님 명령 확인 버튼(카드 키·30분·받은 사람만)', owner='Claude', size=1, src=['SPEC-069'], api=['API-070', 'API-071'], rules=['A7', 'A8'], dep=['TASK-028']),
     dict(id='TASK-082', it=3, name='가예약·해제·옮기기', owner='Claude', size=2, src=['SPEC-015'], rules=['A3', 'A6'], dep=['TASK-041']),
     dict(id='TASK-083', it=3, name='주문 요청하기(한 트랜잭션, 결제 기다림 주문 한도)', owner='Claude', size=3, src=['SPEC-029'], api=['API-071', 'API-042'], rules=['A40', 'A6'], dep=['TASK-079', 'TASK-080', 'TASK-081', 'TASK-082', 'TASK-074'], done='남은 것: 초안의 퀵 여부를 최종 주문 내용에 저장하고 시험한다(PR #331 검토). SPEC-015 수락 #8의 실제 연결: API-071 주문 요청 트랜잭션에서 가예약 성공 뒤 결제 안내 대기를 저장하는 순서를 시험함. 결제 안내 내용과 실제 발신 연결은 TASK-093에서 확인함'),

@@ -384,6 +384,11 @@ export function KakaoChannelSettings(props: ShopLicenseProps) {
                   {base.status === "linked" ? "연결됨" : base.status === "failed" ? "연결 안 됨" : "연결 확인 중"}
                 </h2>
                 {base.status === "linked" ? <p>손님 안내는 다음 대화 때 전해요</p> : null}
+                {base.status === "linked" && base.blockIds.card && base.blockIds.card === base.blockIds.ordererInfo ? (
+                  <Banner tone="warning">
+                    확인 카드와 주문자 정보 블록 ID가 같아요. 서로 다른 블록 ID를 저장하고 연결을 다시 확인해 주세요.
+                  </Banner>
+                ) : null}
                 {base.linkedAt ? <p>연결된 시각 {formatKoreanDateTime(base.linkedAt)}</p> : null}
                 {base.eventCheckedAt ? <p>먼저 보내기 확인 시각 {formatKoreanDateTime(base.eventCheckedAt)}</p> : null}
                 {base.claimExpiresAt && base.status === "pending" ? (

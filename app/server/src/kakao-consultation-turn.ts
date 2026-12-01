@@ -18,6 +18,7 @@ import {
 } from "./kakao-consultation-guard";
 import { KAKAO_CONSULTATION_TEXT, kakaoQuoteText } from "./kakao-consultation-message";
 import { type KakaoHandoffReason, recordKakaoHandoff } from "./kakao-handoff";
+import { requireShownQuoteIsCurrentAndAccepted } from "./quote-acceptance";
 import { customerQuote, quoteDraftInTransaction } from "./quotes";
 import { type ShopDb, withShopSavepoint } from "./shop-scope";
 import { toShopLocal } from "./time";
@@ -40,8 +41,13 @@ interface TurnText {
 }
 export type ConsultationDecision =
   | TurnText
-  | { readonly next: "order_card" | "model_reply" }
-  | { readonly next: "allergy" | "orderer"; readonly draftId: string; readonly quoteId: string };
+  | { readonly next: "model_reply" }
+  | {
+      readonly next: "allergy" | "orderer" | "order_card";
+      readonly draftId: string;
+      readonly quoteId: string;
+      readonly acceptedQuoteId: string;
+    };
 
 const HANDOFF_REASONS = new Set<KakaoHandoffReason>([
   "edibility",
@@ -607,19 +613,14 @@ async function decideConsultation(
       "UPDATE order_drafts SET order_kind=$3 WHERE shop_id=$1 AND id=$2 AND order_kind IS DISTINCT FROM $3",
       [draft.id, quote.orderKind],
     );
-  const changed =
-    prior !== undefined &&
-    (prior.amount !== quote.amount ||
-      prior.amount_max !== quote.amountMax ||
-      prior.display_kind !== quote.displayKind ||
-      prior.order_kind !== quote.orderKind);
-  if (
-    !order ||
-    changed ||
-    prior === undefined ||
-    prior.valid_until <= input.now ||
-    !QUOTE_ACCEPTANCE.test(input.sourceText.trim())
-  ) {
+  const acceptance = await requireShownQuoteIsCurrentAndAccepted(db, {
+    draftId: draft.id,
+    shownId: prior?.id,
+    currentId: quote.id,
+    accepted: order && QUOTE_ACCEPTANCE.test(input.sourceText.trim()),
+    now: input.now,
+  });
+  if (!acceptance.accepted) {
     return {
       text: [
         kakaoQuoteText(customerQuote(quote), zone, { renewed: order, custom: quote.orderKind === "custom" }),
@@ -637,7 +638,8 @@ async function decideConsultation(
     [draft.id],
   );
   // Dedicated blocks persist their inputs in TASK-079/080. Never solicit them through AI or show the final order button early.
-  if (!info.allergy_ready) return { next: "allergy", draftId: draft.id, quoteId: quote.id };
-  if (!info.orderer_ready) return { next: "orderer", draftId: draft.id, quoteId: quote.id };
-  return { next: "order_card" };
+  const acceptedQuoteId = prior?.id ?? quote.id;
+  if (!info.allergy_ready) return { next: "allergy", draftId: draft.id, quoteId: quote.id, acceptedQuoteId };
+  if (!info.orderer_ready) return { next: "orderer", draftId: draft.id, quoteId: quote.id, acceptedQuoteId };
+  return { next: "order_card", draftId: draft.id, quoteId: quote.id, acceptedQuoteId };
 }
