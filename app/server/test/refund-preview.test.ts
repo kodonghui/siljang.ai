@@ -248,17 +248,20 @@ describeDb("환불 미리보기 API-049", () => {
     expect(await extra.json()).toMatchObject({ calculatedAmount: 20000 });
   });
   it("확인 요청 없이 취소 전에 맞추던 입금은 취소 후 입금으로 중복 계산하지 않는다", async () => {
+    await isolated.db.query("UPDATE operating_rules SET cancellation_fee_krw=5000 WHERE id=$1", [
+      shop.operatingRulesId,
+    ]);
     await isolated.db.query(
-      "UPDATE payment_requests SET status='closed',mismatch_amount=30000,mismatch_at=$2,closed_at=$2,close_reason='order_cancelled',arrived_amount=30000,arrived_at=$2 WHERE id=$1",
+      "UPDATE payment_requests SET status='closed',mismatch_amount=31000,mismatch_at=$2,closed_at=$2,close_reason='order_cancelled',arrived_amount=31000,arrived_at=$2 WHERE id=$1",
       [shop.paymentRequestId, now],
     );
-    await isolated.db.query("UPDATE orders SET status='cancelled',cancel_kind='shop',cancelled_at=$2 WHERE id=$1", [
+    await isolated.db.query("UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2 WHERE id=$1", [
       shop.orderId,
       now,
     ]);
-    const cancel = await call(shop.orderId, "?cause=shop_cancel");
+    const cancel = await call(shop.orderId);
     expect(cancel.status).toBe(200);
-    expect(await cancel.json()).toMatchObject({ calculatedAmount: 30000 });
+    expect(await cancel.json()).toMatchObject({ calculatedAmount: 26000 });
     await expectProblem(
       await call(shop.orderId, `?cause=paid_after_cancel&paymentRequestId=${shop.paymentRequestId}`),
       "validation_failed",
