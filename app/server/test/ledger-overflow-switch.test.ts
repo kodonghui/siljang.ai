@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { TEST_DATABASE_URL } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
+import { ledgerValuesReply } from "./support/ledger-grid-mock";
 import { createLedgerShop } from "./support/ledger-shop";
 
 it.skipIf(!TEST_DATABASE_URL)(
@@ -161,11 +162,15 @@ it.skipIf(!TEST_DATABASE_URL)(
         const url = new URL(String(raw));
         if (url.hostname === "oauth2.googleapis.com")
           return Response.json({ access_token: "fake-access", token_type: "Bearer", expires_in: 3600 });
+        if (url.pathname.endsWith("/values:batchGetByDataFilter")) {
+          const { dataFilters } = JSON.parse(String(init?.body));
+          expect(dataFilters).toEqual([{ gridRange: { sheetId: 7, endRowIndex: 1 } }]);
+          return ledgerValuesReply(file, dataFilters[0].gridRange, [LEDGER_HEADERS]);
+        }
         if (init?.method === "POST") {
           sheetPosts++;
           throw new Error("시트에 쓰면 안 됨");
         }
-        if (url.pathname.includes("/values/")) return Response.json({ values: [LEDGER_HEADERS] });
         return Response.json({
           sheets: [
             {

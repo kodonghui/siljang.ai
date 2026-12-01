@@ -218,7 +218,7 @@ export async function linkLedger(r: ShopRequest): Promise<Response> {
         const id = crypto.randomUUID();
         const created = (
           await db.run<{ outcome: string }>(
-            "SELECT * FROM siljang_ledger_private.create_owner_ledger($1,$2,$3,$4,$5,$6::jsonb,$7,$8)",
+            "SELECT * FROM siljang_ledger_private.create_owner_ledger_with_target($1,$2,$3,$4,$5,$6::jsonb,$7,$8)",
             [
               actor.ownerId,
               id,

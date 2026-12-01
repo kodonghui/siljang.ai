@@ -68,7 +68,6 @@ export function ledgerRollbackJob(
       return verifyLedgerRollback(
         {
           file: row.spreadsheet_id,
-          tab: row.sheet_name,
           orderId: row.order_id,
           orderNo: row.order_no,
           eventId: row.event_id,

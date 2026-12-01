@@ -3,6 +3,7 @@ import { toBase64Url } from "../src/encoding";
 import { LEDGER_HEADERS, LEDGER_STORAGE_HEADERS, signLedgerColumns } from "../src/ledger-sheet-columns";
 import { ledgerSheetSetup } from "../src/ledger-sheet-setup";
 import { Secret } from "../src/settings";
+import { ledgerGridMock } from "./support/ledger-grid-mock";
 
 it.each(["끝", "사장님 열 뒤에 있음", "응답 유실", "ID 열 삭제"])(
   "기존 서명된 열을 유지하고 숨김 ID 열을 더한다: %s",
@@ -74,7 +75,7 @@ it.each(["끝", "사장님 열 뒤에 있음", "응답 유실", "ID 열 삭제"]
         ],
       });
     });
-    const service = ledgerSheetSetup(key, { fetch });
+    const service = ledgerSheetSetup(key, { fetch: ledgerGridMock(fetch) });
     if (scenario === "응답 유실") await expect(service.connect(access, shop, file, "장부")).rejects.toThrow();
     const setup = await service.connect(access, shop, file, "장부");
     expect(setup).toMatchObject({ start, end: 16, movedRight: true });
@@ -137,7 +138,9 @@ it("쓰기가 꺼진 기존 시트는 열 한도에 닿아도 서명된 12열만
       ],
     });
   });
-  const setup = await ledgerSheetSetup(key, { fetch }).connect(access, shop, file, "장부", { purpose: "link" });
+  const setup = await ledgerSheetSetup(key, { fetch: ledgerGridMock(fetch) }).connect(access, shop, file, "장부", {
+    purpose: "link",
+  });
   expect(setup).toMatchObject({ start: 2, end: 14, movedRight: true, ownershipToken: token });
   expect(setup?.columns).toHaveLength(12);
   expect(writes).toBe(0);
@@ -208,7 +211,7 @@ it("새 연결도 쓰기 전에는 서명된 12열만 만들고 나중에 첫 �
       ],
     });
   });
-  const service = ledgerSheetSetup(key, { fetch });
+  const service = ledgerSheetSetup(key, { fetch: ledgerGridMock(fetch) });
   expect(await service.connect(access, shop, file, "장부", { purpose: "link" })).toMatchObject({ start: 26, end: 38 });
   expect(writes).toBe(1);
   expect(await service.connect(access, shop, file, "장부", { purpose: "write" })).toMatchObject({ start: 26, end: 40 });

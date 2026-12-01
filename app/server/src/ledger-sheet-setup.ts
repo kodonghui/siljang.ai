@@ -95,7 +95,7 @@ export function ledgerSheetSetup(
   }
   return {
     async inspectOwned(access: Secret, shopId: string, file: string, tab: string, sheetId: number, proof: string) {
-      const snapshot = await sheets.inspect(access, file, tab);
+      const snapshot = await sheets.inspect(access, file, tab, sheetId);
       return snapshot?.sheetId === sheetId ? existing(snapshot, shopId, file, proof) : null;
     },
     async connect(
@@ -109,10 +109,9 @@ export function ledgerSheetSetup(
     ): Promise<LedgerSheetSetup | null> {
       if (!isUuid(shopId)) throw new TypeError("invalid ledger shop scope");
       try {
-        const snapshot = await sheets.inspect(access, file, tab);
+        const expectedSheetId = mode.purpose === "write" ? mode.expectedSheetId : undefined;
+        const snapshot = await sheets.inspect(access, file, tab, expectedSheetId);
         if (snapshot === null) return null;
-        if (mode.purpose === "write" && mode.expectedSheetId != null && snapshot.sheetId !== mode.expectedSheetId)
-          return null;
         const reused = await existing(snapshot, shopId, file);
         if (reused !== null) {
           if (!(await sheets.canEdit(access, file))) return null;
@@ -183,7 +182,7 @@ export function ledgerSheetSetup(
             ((raw as Record<string, unknown>).replies as unknown[]).length !== 3
           )
             throw new GoogleLedgerUnavailableError();
-          const checked = await sheets.inspect(access, file, tab);
+          const checked = await sheets.inspect(access, file, tab, snapshot.sheetId);
           if (!checked) throw new GoogleLedgerUnavailableError();
           const created = await legacyExisting(checked, shopId, file);
           if (!created || created.sheetId !== snapshot.sheetId || created.ownershipToken !== token)
@@ -292,7 +291,7 @@ export function ledgerSheetSetup(
             ((raw as Record<string, unknown>).replies as unknown[]).length !== 4
           )
             throw new GoogleLedgerUnavailableError();
-          const checked = await sheets.inspect(access, file, tab);
+          const checked = await sheets.inspect(access, file, tab, snapshot.sheetId);
           if (checked === null) return null;
           const upgraded = await existing(checked, shopId, file);
           if (upgraded === null || upgraded.sheetId !== snapshot.sheetId) throw new GoogleLedgerUnavailableError();
@@ -370,7 +369,7 @@ export function ledgerSheetSetup(
           ((raw as Record<string, unknown>).replies as unknown[]).length !== 4
         )
           throw new GoogleLedgerUnavailableError();
-        const checked = await sheets.inspect(access, file, tab);
+        const checked = await sheets.inspect(access, file, tab, snapshot.sheetId);
         if (checked === null) throw new GoogleLedgerUnavailableError();
         const verified = await existing(checked, shopId, file);
         if (verified === null || verified.sheetId !== snapshot.sheetId || verified.ownershipToken !== token)

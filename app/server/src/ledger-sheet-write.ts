@@ -9,8 +9,9 @@ import {
   ledgerSnapshotOrderId,
 } from "./ledger-checkpoint";
 import { GoogleLedgerUnavailableError } from "./ledger-google-auth";
+import { type LedgerGridRange, ledgerGridFilter, ledgerValueRows, ledgerValuesBody } from "./ledger-grid-read";
 import { type LedgerSendEvidence, ledgerEvidenceForSend, ledgerPrivacyPeers } from "./ledger-rollback-evidence";
-import { LEDGER_HEADERS, LEDGER_STORAGE_HEADERS, ledgerColumnName } from "./ledger-sheet-columns";
+import { LEDGER_HEADERS, LEDGER_STORAGE_HEADERS } from "./ledger-sheet-columns";
 import type { LedgerSheetSetup } from "./ledger-sheet-setup";
 import { log } from "./log";
 import type { Secret } from "./settings";
@@ -50,18 +51,23 @@ export async function auditLedgerSheet(
     !isUuid(input.eventId)
   )
     throw new TypeError("invalid ledger audit");
-  const tab = `'${input.tab.replaceAll("'", "''")}'`,
-    base = `https://sheets.googleapis.com/v4/spreadsheets/${input.file}/values/`;
-  async function read(index: number, start?: number, end?: number): Promise<unknown[][]> {
-    const column = ledgerColumnName(index),
-      range = start === undefined ? `${column}:${column}` : `${column}${start}:${column}${end}`,
-      url = new URL(base + encodeURIComponent(`${tab}!${range}`));
-    url.searchParams.set("valueRenderOption", "UNFORMATTED_VALUE");
-    const response = await (options.fetch ?? fetch)(url.href, {
-      method: "GET",
+  const base = `https://sheets.googleapis.com/v4/spreadsheets/${input.file}/values:batchGetByDataFilter`;
+  async function read(
+    index: number,
+    rows?: { readonly startRowIndex: number; readonly endRowIndex: number },
+  ): Promise<unknown[][]> {
+    const range = {
+      sheetId: input.setup.sheetId,
+      startColumnIndex: index,
+      endColumnIndex: index + 1,
+      ...rows,
+    };
+    const response = await (options.fetch ?? fetch)(base, {
+      method: "POST",
       redirect: "manual",
       signal: AbortSignal.timeout(options.timeoutMs ?? 5000),
-      headers: { Authorization: `Bearer ${input.access.reveal()}` },
+      headers: { Authorization: `Bearer ${input.access.reveal()}`, "Content-Type": "application/json" },
+      body: ledgerValuesBody(range, "UNFORMATTED_VALUE"),
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
@@ -72,16 +78,19 @@ export async function auditLedgerSheet(
         await readBytesLimited(response, 2 * 1024 * 1024, () => new GoogleLedgerUnavailableError()),
       ),
     );
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new GoogleLedgerUnavailableError();
-    const rows = (raw as Record<string, unknown>).values ?? [];
-    if (!Array.isArray(rows) || rows.length > 100000 || rows.some((row) => !Array.isArray(row) || row.length > 1))
+    const values = ledgerValueRows(raw, input.file, range);
+    if (values.length > 100000 || values.some((row) => !Array.isArray(row) || row.length > 1))
       throw new GoogleLedgerUnavailableError();
-    return rows as unknown[][];
+    return values as unknown[][];
   }
   try {
-    const orders = await read(input.setup.start),
-      lastRow = Math.max(2, orders.length),
-      ids = await read(input.setup.end - 2, Math.max(2, lastRow - 9999), lastRow),
+    const orders = await read(input.setup.start);
+    if (input.setup.sheetRowCount === 1) return "missing";
+    const lastRow = Math.max(2, orders.length),
+      ids = await read(input.setup.end - 2, {
+        startRowIndex: Math.max(1, lastRow - 10000),
+        endRowIndex: lastRow,
+      }),
       event = input.eventId.replaceAll("-", "").toLowerCase();
     const idCount = ids.filter((row) => row[0] === event).length;
     const orderCount = orders.filter((row, index) => index > 0 && row[0] === input.values[0]).length;
@@ -151,32 +160,29 @@ export async function writeLedgerSheet(
     input.tab.length > 100
   )
     throw new TypeError("invalid ledger row");
-  const first = ledgerColumnName(input.setup.start),
-    tab = `'${input.tab.replaceAll("'", "''")}'`,
-    base = `https://sheets.googleapis.com/v4/spreadsheets/${input.file}`,
+  const base = `https://sheets.googleapis.com/v4/spreadsheets/${input.file}`,
     send = options.fetch ?? fetch;
   async function request(
     url: string,
-    method: string,
-    body?: string,
-    allowMissing = false,
-    sizeLimitConflict = false,
-    sendSignal?: AbortSignal,
-  ): Promise<Record<string, unknown> | null> {
+    body: string,
+    {
+      sizeLimitConflict = false,
+      sendSignal,
+    }: { sizeLimitConflict?: boolean; sendSignal?: AbortSignal | undefined } = {},
+  ): Promise<Record<string, unknown>> {
     const timeout = AbortSignal.timeout(options.timeoutMs ?? 5000);
     const response = await send(url, {
-      method,
+      method: "POST",
       redirect: "manual",
       signal: sendSignal ? AbortSignal.any([timeout, sendSignal]) : timeout,
       headers: {
         Authorization: `Bearer ${input.access.reveal()}`,
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        "Content-Type": "application/json",
       },
-      ...(body === undefined ? {} : { body }),
+      body,
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      if (allowMissing && response.status === 404) return null;
       if (response.status >= 400 && response.status < 500 && response.status !== 408) throw new LedgerDefiniteError();
       throw new GoogleLedgerUnavailableError();
     }
@@ -192,15 +198,21 @@ export async function writeLedgerSheet(
   }
   const eventId = input.eventId.replaceAll("-", "").toLowerCase();
   const orderId = input.orderId.replaceAll("-", "").toLowerCase();
-  const last = ledgerColumnName(input.setup.end - 1);
+  const ledgerColumns = {
+    sheetId: input.setup.sheetId,
+    startColumnIndex: input.setup.start,
+    endColumnIndex: input.setup.end,
+  };
   type Cell = LedgerCell;
-  async function read(range: string): Promise<Cell[][]> {
-    const url = new URL(`${base}/values/${encodeURIComponent(`${tab}!${range}`)}`);
-    url.searchParams.set("valueRenderOption", "FORMULA");
-    const data = await request(url.href, "GET");
-    const rows = data?.values ?? [];
+  async function readValues(range: LedgerGridRange, sizeLimitConflict = false) {
+    const data = await request(`${base}/values:batchGetByDataFilter`, ledgerValuesBody(range, "FORMULA"), {
+      sizeLimitConflict,
+    });
+    return ledgerValueRows(data, input.file, range);
+  }
+  async function read(range: LedgerGridRange): Promise<Cell[][]> {
+    const rows = await readValues(range);
     if (
-      !Array.isArray(rows) ||
       rows.some(
         (row) =>
           !Array.isArray(row) ||
@@ -213,14 +225,28 @@ export async function writeLedgerSheet(
     // FORMULA는 수식과 '='로 시작하는 일반 문자열을 구분하지 못한다.
     // 해당 셀이 있을 때만 userEnteredValue를 읽어 수식과 문자를 보존한다.
     if (parsed.some((row) => row.some((cell) => typeof cell === "string" && cell.startsWith("=")))) {
-      const gridUrl = new URL(base);
-      gridUrl.searchParams.set("ranges", `${tab}!${range}`);
-      gridUrl.searchParams.set("fields", "sheets(data(rowData(values(userEnteredValue))))");
-      const grid = await request(gridUrl.href, "GET");
-      const sheets = grid?.sheets;
-      if (!Array.isArray(sheets) || sheets.length !== 1) throw new GoogleLedgerUnavailableError();
+      const gridUrl = new URL(`${base}:getByDataFilter`);
+      gridUrl.searchParams.set(
+        "fields",
+        "spreadsheetId,sheets(properties(sheetId),data(startRow,startColumn,rowData(values(userEnteredValue))))",
+      );
+      const grid = await request(gridUrl.href, JSON.stringify(ledgerGridFilter(range)));
+      const sheets = grid.sheets;
+      if (
+        grid.spreadsheetId !== input.file ||
+        !Array.isArray(sheets) ||
+        sheets.length !== 1 ||
+        sheets[0]?.properties?.sheetId !== range.sheetId
+      )
+        throw new GoogleLedgerUnavailableError();
       const data = sheets[0]?.data;
-      const rowData = Array.isArray(data) && data.length === 1 ? data[0]?.rowData : undefined;
+      const selected = Array.isArray(data) && data.length === 1 ? data[0] : undefined;
+      if (
+        (selected?.startRow ?? 0) !== (range.startRowIndex ?? 0) ||
+        (selected?.startColumn ?? 0) !== (range.startColumnIndex ?? 0)
+      )
+        throw new GoogleLedgerUnavailableError();
+      const rowData = selected?.rowData;
       if (!Array.isArray(rowData)) throw new GoogleLedgerUnavailableError();
       for (let r = 0; r < parsed.length; r++)
         for (let c = 0; c < (parsed[r]?.length ?? 0); c++) {
@@ -236,19 +262,17 @@ export async function writeLedgerSheet(
     return parsed;
   }
   async function snapshot(): Promise<Cell[][]> {
-    const rows = await read(`${first}:${last}`);
+    const rows = await read(ledgerColumns);
     if (rows.length > 5001) throw new LedgerConflictError("ledger row limit");
     return rows.slice(1).map((row) => Array.from({ length: LEDGER_STORAGE_HEADERS.length }, (_, i) => row[i] ?? ""));
   }
   async function ensureAppendFits(count: number): Promise<void> {
-    const lastColumn = ledgerColumnName(input.setup.sheetColumnCount - 1);
     if (count < 1 || count > 4999) throw new LedgerConflictError("ledger row limit");
     if (input.setup.sheetRowCount !== undefined && input.setup.sheetRowCount < 5001 - count) return;
-    const url = new URL(`${base}/values/${encodeURIComponent(`${tab}!A${5001 - count}:${lastColumn}`)}`);
-    url.searchParams.set("valueRenderOption", "FORMULA");
-    const data = await request(url.href, "GET", undefined, false, true);
-    const rows = data?.values ?? [];
-    if (!Array.isArray(rows)) throw new GoogleLedgerUnavailableError();
+    const rows = await readValues(
+      { sheetId: input.setup.sheetId, startRowIndex: 5000 - count, endColumnIndex: input.setup.sheetColumnCount },
+      true,
+    );
     if (rows.some((row) => !Array.isArray(row) || row.some((cell: unknown) => cell !== "" && cell !== null)))
       throw new LedgerConflictError("ledger row limit");
   }
@@ -286,16 +310,9 @@ export async function writeLedgerSheet(
     );
   }
   async function sendWrite(write: unknown, sendSignal?: AbortSignal): Promise<void> {
-    let result: Record<string, unknown> | null;
+    let result: Record<string, unknown>;
     try {
-      result = await request(
-        `${base}:batchUpdate`,
-        "POST",
-        JSON.stringify({ requests: [write] }),
-        false,
-        false,
-        sendSignal,
-      );
+      result = await request(`${base}:batchUpdate`, JSON.stringify({ requests: [write] }), { sendSignal });
     } catch (error) {
       if (error instanceof LedgerDefiniteError) throw error;
       throw new LedgerUncertainError();
@@ -372,7 +389,7 @@ export async function writeLedgerSheet(
     if (checkpoint && input.saveCheckpoint) await input.saveCheckpoint(checkpoint);
     if (target === undefined) await ensureAppendFits(1);
     else {
-      const check = await read(`${first}${target + 2}:${last}${target + 2}`);
+      const check = await read({ ...ledgerColumns, startRowIndex: target + 1, endRowIndex: target + 2 });
       const checked = Array.from({ length: LEDGER_STORAGE_HEADERS.length }, (_, i) => check[0]?.[i] ?? "");
       if (JSON.stringify(checked) !== JSON.stringify(current[target]))
         throw new LedgerConflictError("order moved or edited");
