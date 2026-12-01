@@ -69,6 +69,8 @@ export function parseChannelInput(raw: unknown): ChannelInput {
     if (blockIds.allergyAnswer !== null && blockIds.allergyAnswer === blockIds.card)
       errors.push({ field: "/blockIds/allergyAnswer", code: "duplicate" });
   }
+  if (blockIds.card !== null && blockIds.card === blockIds.ordererInfo)
+    errors.push({ field: "/blockIds/ordererInfo", code: "not_allowed" });
   if (errors.length) throw new ApiError("validation_failed", { errors: errors.slice(0, 50) });
   return { baseRevision, botId, channelPublicId, blockIds };
 }
