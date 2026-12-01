@@ -154,6 +154,21 @@ describeDb("API033 실제 세션/장부 상태·쓰기 수·토큰 비노출", (
       });
     },
   );
+  it.fails("앞의 100건이 남아 있을 때도 101번째 대기 이벤트를 볼 수 있다", async () => {
+    const id = await link("linked", { columns: { columns: COLUMNS, sheetId: 42 } });
+    await isolated.db.query(
+      `INSERT INTO ledger_rollbacks (shop_id,order_id,link_id,spreadsheet_id,sheet_id,column_proof,event_id,attempt_id,status,next_attempt_at)
+       SELECT $1,$2,$3,$4,42,$5,lpad(to_hex(i),32,'0'),gen_random_uuid(),'pending',now()
+       FROM generate_series(1,101) AS i`,
+      [shop.shopId, shop.orderId, id, SHEET, `c1.0.0.${"A".repeat(43)}`],
+    );
+    const response = await get({ limited: true });
+    const body = (await response.json()) as {
+      rollbackWaiting?: { target: { eventId: string } | null }[];
+    };
+    expect(body.rollbackWaiting?.[0]?.target?.eventId).toBe("1".padStart(32, "0"));
+    expect(body.rollbackWaiting?.some((item) => item.target?.eventId === "65".padStart(32, "0"))).toBe(true);
+  });
   it.each([
     ["state", "google_authorization_failed"],
     ["denied", "google_authorization_failed"],

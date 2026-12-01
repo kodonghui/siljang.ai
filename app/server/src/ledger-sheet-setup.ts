@@ -103,12 +103,16 @@ export function ledgerSheetSetup(
       shopId: string,
       file: string,
       tab: string,
-      mode: { readonly purpose: "link" | "write" } = { purpose: "write" },
+      mode: { readonly purpose: "link" } | { readonly purpose: "write"; readonly expectedSheetId?: number | null } = {
+        purpose: "write",
+      },
     ): Promise<LedgerSheetSetup | null> {
       if (!isUuid(shopId)) throw new TypeError("invalid ledger shop scope");
       try {
         const snapshot = await sheets.inspect(access, file, tab);
         if (snapshot === null) return null;
+        if (mode.purpose === "write" && mode.expectedSheetId != null && snapshot.sheetId !== mode.expectedSheetId)
+          return null;
         const reused = await existing(snapshot, shopId, file);
         if (reused !== null) {
           if (!(await sheets.canEdit(access, file))) return null;
@@ -291,7 +295,7 @@ export function ledgerSheetSetup(
           const checked = await sheets.inspect(access, file, tab);
           if (checked === null) return null;
           const upgraded = await existing(checked, shopId, file);
-          if (upgraded === null) throw new GoogleLedgerUnavailableError();
+          if (upgraded === null || upgraded.sheetId !== snapshot.sheetId) throw new GoogleLedgerUnavailableError();
           return upgraded;
         }
         const plan = planLedgerColumns(snapshot.columnCount, snapshot.headers),

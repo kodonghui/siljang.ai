@@ -169,3 +169,36 @@ it("다른 파일·탭은 정리 대상으로 안내하지 않고 자동 확인�
     `https://docs.google.com/spreadsheets/d/${currentFile}/edit#gid=42`,
   );
 });
+
+it.each([99, 100])("대기 목록이 한도에 닿으면 더 있을 수 있다고 안내한다 (%s건)", async (count) => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      json({
+        status: "linked",
+        spreadsheetId: "synthetic_sheet_1234567890",
+        sheetName: "장부",
+        revision: "v1",
+        unwrittenCount: 0,
+        columns: [],
+        rollbackWaiting: Array.from({ length: count }, (_, index) => ({
+          orderId: `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`,
+          reason: "privacy_purge",
+          target: null,
+        })),
+      }),
+    ),
+  );
+  render(
+    <LedgerScreen
+      shopId="shop-1"
+      shopName="가게"
+      onNavigate={vi.fn()}
+      onSessionExpired={vi.fn()}
+      onRegisterShop={vi.fn()}
+      onLogout={vi.fn()}
+    />,
+  );
+  await screen.findByText("장부에서 확인할 주문이 있어요.");
+  expect(Boolean(screen.queryByText(/확인할 주문이 더 있을 수 있어요/))).toBe(count === 100);
+});

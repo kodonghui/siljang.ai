@@ -27,6 +27,7 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
         link_id: string;
         spreadsheet_id: string;
         sheet_name: string;
+        connected_sheet_id: number | null;
         row_values: unknown;
         uncertain: boolean;
         auditing: boolean;
@@ -36,7 +37,7 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
         checkpoint_hashes: LedgerCheckpoint | null;
         sheet_key_version: string | null;
         confirmed_target_key: string | null;
-      }>("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [item.id, ctx.leaseUntil]);
+      }>("SELECT * FROM siljang_ledger_private.claim_ledger_write_with_target($1,$2,$3)", [item.id, ctx.leaseUntil]);
       const row = result.rows[0];
       if (!row) return null;
       if (
@@ -63,6 +64,7 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
         linkId: row.link_id,
         file: row.spreadsheet_id,
         tab: row.sheet_name,
+        connectedSheetId: row.connected_sheet_id,
         values: row.row_values as (string | number)[],
       };
     },
@@ -108,7 +110,10 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
       if (access === null) return { status: row.auditing ? "audit_retry" : "auth_lost" };
       let setup: Awaited<ReturnType<ReturnType<typeof ledgerSheetSetup>["connect"]>>;
       try {
-        setup = await ledgerSheetSetup(key, { fetch: bounded }).connect(access, row.shopId, row.file, row.tab);
+        setup = await ledgerSheetSetup(key, { fetch: bounded }).connect(access, row.shopId, row.file, row.tab, {
+          purpose: "write",
+          expectedSheetId: row.connectedSheetId ?? null,
+        });
       } catch (error) {
         if (error instanceof LedgerColumnsOverflowError) return { status: "overflow" };
         throw error;
