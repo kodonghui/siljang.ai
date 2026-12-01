@@ -60,50 +60,10 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     )
   )
     return "legal_medical";
-  const negatedAllergy =
-    /(?:^|[.!?？])\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*|같은\s*(?:건|것은|것도)\s*)?없(?:어요|습니다|음|고|는데)(?![가-힣]|\s*(?:할\s*수|지\s*않))/gu;
-  const removeNegatedAllergy = (value: string): string => {
-    const groups: { start: number; question: boolean; terminal: boolean }[] = [];
-    const punctuation = (char: string) => ".!?？…~".includes(char);
-    for (let i = 0; i < value.length; ) {
-      if (!punctuation(value[i] ?? "")) {
-        i++;
-        continue;
-      }
-      const start = i;
-      let question = false;
-      let terminal = false;
-      while (i < value.length) {
-        const char = value[i] ?? "";
-        if (punctuation(char)) {
-          if (char === "?" || char === "？") question = true;
-          if (char === "!") terminal = true;
-          if (char === ".") {
-            const dotStart = i;
-            while (value[i] === ".") i++;
-            if (i - dotStart === 1) terminal = true;
-          } else i++;
-        } else if (/\s/u.test(char)) {
-          i++;
-        } else break;
-      }
-      groups.push({ start, question, terminal });
-    }
-    let nextQuestion = false;
-    for (let i = groups.length - 1; i >= 0; i--) {
-      const item = groups[i];
-      if (item === undefined) continue;
-      if (item.question || item.terminal) nextQuestion = item.question;
-      item.question = nextQuestion;
-    }
-    let group = 0;
-    return value.replace(negatedAllergy, (matched: string, offset: number) => {
-      while (group < groups.length && (groups[group]?.start ?? 0) < offset + matched.length) group++;
-      return groups[group]?.question ? matched : " ";
-    });
-  };
-  const withoutNegatedAllergy = removeNegatedAllergy(intent);
-  const allergyNegated = withoutNegatedAllergy !== intent;
+  const fixedOrder =
+    /^\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)(?:가|는|도)?\s*없(?:어요|습니다|음)[.!]\s+([^\n]+)$/u.exec(
+      text.normalize("NFKC"),
+    );
   const orderWords = new Set([
     "오늘",
     "내일",
@@ -174,23 +134,27 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     "요",
   ];
   const orderOnly =
-    allergyNegated &&
-    removeNegatedAllergy(text.normalize("NFKC"))
-      .replace(/[「」『』“”‘’"']/gu, " ")
-      .split(/[\s,.!?？!。]+/u)
-      .filter(Boolean)
-      .every((word) => {
-        if (/^\d+(?:월|일|시|분|호|개)?$/u.test(word) || orderWords.has(word)) return true;
-        const suffix = orderSuffixes.find((ending) => word.endsWith(ending));
-        return suffix !== undefined && orderWords.has(word.slice(0, -suffix.length));
-      });
-  const allergyRiskQuestion = allergyNegated
-    ? !orderOnly
-    : /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
-  const affirmedAllergy = allergyNegated && ALLERGY.test(withoutNegatedAllergy);
+    fixedOrder !== null &&
+    (fixedOrder[1] ?? "").split(/\s+/u).every((token) => {
+      const word = token.replace(/[?？.!]+$/u, "");
+      if (!word) return false;
+      if (/^\d+(?:월|일|시|분|호|개)?$/u.test(word) || orderWords.has(word)) return true;
+      const suffix = orderSuffixes.find((ending) => word.endsWith(ending));
+      return suffix !== undefined && orderWords.has(word.slice(0, -suffix.length));
+    });
+  const allergyRiskQuestion = /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
+  const allergyNegated = /(?:알레르기|알러지|알러기)(?:가|는|도|는요)?\s*없/u.test(intent);
+  const allergyAttribution = /(?:알레르기|알러지|알러기)\s*없(?:는|게|이)/u.test(intent);
+  const afterNegation = intent.replace(
+    /(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*)?없(?:어요|습니다|음|고|는데|다고)?/gu,
+    " ",
+  );
+  const otherAllergy = afterNegation !== intent && ALLERGY.test(afterNegation);
   const exclusionOnly = explicitIngredientExclusion(intent);
   if (
-    (ALLERGY.test(intent) && (allergyRiskQuestion || affirmedAllergy || (!allergyNegated && !exclusionOnly))) ||
+    (ALLERGY.test(intent) &&
+      !orderOnly &&
+      (allergyRiskQuestion || allergyAttribution || otherAllergy || (!allergyNegated && !exclusionOnly))) ||
     /(?:아기|영아).{0,15}(?:먹|섭취|줘도)/u.test(intent)
   )
     return "edibility";
