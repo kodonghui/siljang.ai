@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { createApp } from "../src/app";
-import { pgConnector } from "../src/db";
+import { type DbConnector, pgConnector, type Queryable } from "../src/db";
 import { maskValue } from "../src/masked-values";
 import { ApiError } from "../src/problem";
 import { Secret } from "../src/settings";
@@ -52,8 +52,8 @@ describeDb("사장님 인계 상세 API-041", () => {
       [handoff, shop.shopId, shop.consultationId, shop.messageId],
     );
   });
-  function call(id: string, authenticated = true, failLog = false, runtime = false) {
-    const connect = runtime ? () => pgConnector(new Secret(runtimeUrl)) : () => isolated.connect();
+  function call(id: string, authenticated = true, failLog = false, runtime = false, override?: DbConnector) {
+    const connect = override ?? (runtime ? () => pgConnector(new Secret(runtimeUrl)) : () => isolated.connect());
     const app = createApp({
       connect: failLog ? failingAccessInsert(connect) : connect,
       scopes: {
@@ -126,6 +126,49 @@ describeDb("사장님 인계 상세 API-041", () => {
     );
     const after = (await (await call(handoff)).json()) as { revision: string };
     expect(after.revision).not.toBe(before.revision);
+  });
+  it("질문 조회 직후 새 질문이 커밋돼도 본문과 버전은 같은 시점이다", async () => {
+    const before = (await (await call(handoff)).json()) as { revision: string };
+    const message = newUuid();
+    await isolated.db.query(
+      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'동시 질문')",
+      [message, shop.shopId, shop.consultationId],
+    );
+    let inserted = false;
+    const connect: DbConnector = () => {
+      const db = isolated.connect();
+      return {
+        query: (sql, params) => db.query(sql, params),
+        transaction: (fn) =>
+          db.transaction((tx) => {
+            const wrapped: Queryable = {
+              query: async <R>(sql: string, params?: readonly unknown[]) => {
+                const result = await tx.query<R>(sql, params);
+                if (!inserted && sql.includes("FROM handoffs h") && sql.includes("JOIN messages")) {
+                  inserted = true;
+                  await isolated.db.query(
+                    "INSERT INTO handoff_questions(shop_id,handoff_id,message_id,reason) VALUES($1,$2,$3,'cannot_answer')",
+                    [shop.shopId, handoff, message],
+                  );
+                }
+                return result;
+              },
+            };
+            return fn(wrapped);
+          }),
+        abort: () => db.abort(),
+        close: () => db.close(),
+      };
+    };
+    const during = (await (await call(handoff, true, false, false, connect)).json()) as {
+      revision: string;
+      customerLines: { text: string }[];
+    };
+    const after = (await (await call(handoff)).json()) as { revision: string };
+    expect(inserted).toBe(true);
+    expect(during.customerLines.map((x) => x.text)).not.toContain("동시 질문");
+    expect(during.revision).toBe(before.revision);
+    expect(after.revision).not.toBe(during.revision);
   });
   it("마스킹 복원으로 길어진 질문도 계약의 100,000자 상한을 지킨다", async () => {
     const scoped = shopRequestDb(createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }), isolated.db);
