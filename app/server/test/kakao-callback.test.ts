@@ -923,7 +923,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
         alert_status: "pending",
         alert_kind: "new_task",
         sent_at: null,
-        body_masked: "사장님 확인 뒤 답드릴게요. 채널을 추가하시면 답을 바로 받아 보실 수 있어요",
+        body_masked: "사장님 확인 뒤 답드릴게요.\n채널을 추가하시면 답을 바로 받아 보실 수 있어요",
         delivery: "deferred",
       },
     ]);

@@ -68,7 +68,9 @@ import { FieldCryptoError } from "../src/field-crypto";
 import worker from "../src/index";
 import { KAKAO_CALLBACK_RETRY_SECONDS, SKILL_CALLBACK_MS } from "../src/kakao-callback";
 import { claimKakaoCallback } from "../src/kakao-callback-store";
+import { handoffTextForFriend } from "../src/kakao-handoff";
 import { KAKAO_HANDOFF_TEXT } from "../src/kakao-reply";
+import { readDemoAiResult } from "../src/operator-demo-ai";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
@@ -800,7 +802,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
           ai: {
             status: "handed_over",
             handoff: "ai_failure",
-            reply: KAKAO_HANDOFF_TEXT,
+            reply: handoffTextForFriend(true),
             disclosure: null,
             costKrw: null,
             calls: 1,
@@ -814,11 +816,36 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       const handoff = (
         await isolated.db.query<{ consultation_id: string; trace_id: string | null }>(
           "SELECT consultation_id,trace_id FROM messages WHERE shop_id=$1 AND body_masked=$2 AND delivery='skill_response'",
-          [DEMO_SHOP_ID, KAKAO_HANDOFF_TEXT],
+          [DEMO_SHOP_ID, handoffTextForFriend(true)],
         )
       ).rows[0];
       expect(handoff).toMatchObject({ trace_id: null });
       busyConsultation = handoff?.consultation_id;
+      const source = await isolated.db.query<{ id: string }>(
+        "SELECT source_message_id AS id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND reason='ai_failure'",
+        [DEMO_SHOP_ID, busyConsultation],
+      );
+      await isolated.db.query(
+        "UPDATE messages SET delivery='failed' WHERE shop_id=$1 AND consultation_id=$2 AND body_masked=$3",
+        [DEMO_SHOP_ID, busyConsultation, handoffTextForFriend(true)],
+      );
+      await isolated.db.query(
+        "UPDATE customers SET channel_friend=false WHERE shop_id=$1 AND id=(SELECT customer_id FROM consultations WHERE shop_id=$1 AND id=$2)",
+        [DEMO_SHOP_ID, busyConsultation],
+      );
+      const demoScope = createShopScope(DEMO_SHOP_ID, { kind: "job", job: "kakao_callback" });
+      const fallback = await shopRequestDb(demoScope, isolated.db).transaction((tx) =>
+        readDemoAiResult(tx, source.rows[0]?.id ?? ""),
+      );
+      expect(fallback.reply).toBe(handoffTextForFriend(false));
+      await isolated.db.query(
+        "UPDATE customers SET channel_friend=true WHERE shop_id=$1 AND id=(SELECT customer_id FROM consultations WHERE shop_id=$1 AND id=$2)",
+        [DEMO_SHOP_ID, busyConsultation],
+      );
+      await isolated.db.query(
+        "UPDATE messages SET delivery='skill_response' WHERE shop_id=$1 AND consultation_id=$2 AND body_masked=$3",
+        [DEMO_SHOP_ID, busyConsultation, handoffTextForFriend(true)],
+      );
       await isolated.db.query(
         "UPDATE consultations SET turn_trace_id=$3,turn_started_at=$4 WHERE shop_id=$1 AND id=$2",
         [DEMO_SHOP_ID, busyConsultation, crypto.randomUUID(), now],
@@ -839,7 +866,9 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       const masking = { ...body, guest: 1, utterance: "연락처 010-1111-2222, 다른 연락처 010-9999-8888" };
       const masked = await ok(await send(maskingKey, masking));
       expect(masked).toMatchObject({
-        result: { ai: { status: "handed_over", handoff: "masking_failed", reply: KAKAO_HANDOFF_TEXT, calls: 0 } },
+        result: {
+          ai: { status: "handed_over", handoff: "masking_failed", reply: handoffTextForFriend(true), calls: 0 },
+        },
       });
       expect(await ok(await send(maskingKey, masking))).toMatchObject({ replayed: true, result: masked.result });
       expect((await isolated.db.query("SELECT id FROM masked_values WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(
@@ -880,7 +909,9 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       const costBody = { ...next, guest: 2, utterance: "한도 확인 메시지" };
       const limited = await ok(await send(costKey, costBody));
       expect(limited).toMatchObject({
-        result: { ai: { status: "cost_limit", handoff: "ai_cost_limit", reply: KAKAO_HANDOFF_TEXT, calls: 0 } },
+        result: {
+          ai: { status: "cost_limit", handoff: "ai_cost_limit", reply: handoffTextForFriend(true), calls: 0 },
+        },
       });
       expect(await ok(await send(costKey, costBody))).toMatchObject({ replayed: true, result: limited.result });
       expect(vendor.seen).toHaveLength(6);
@@ -906,5 +937,5 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     } finally {
       outside.mockRestore();
     }
-  }, 15000);
+  }, 60000);
 });

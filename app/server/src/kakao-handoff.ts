@@ -22,8 +22,19 @@ import type { ShopDb, ShopRequestDb } from "./shop-scope";
 import { toShopLocal } from "./time";
 
 type FailureReason = "callback_timeout" | "ai_failure" | "ai_cost_limit" | "masking_failed" | "cannot_answer";
+export function formatHandoffText(text: string, friend: boolean | null, appendHandoff = false): string {
+  const handoff = appendHandoff ? `\n${KAKAO_HANDOFF_TEXT}` : "";
+  const recommendation = friend === true ? "" : `\n${KAKAO_CONSULTATION_TEXT.recommendChannel}`;
+  const combined = `${text}${handoff}${recommendation}`;
+  if ([...combined].length <= 1000) return combined;
+  if (appendHandoff) {
+    const room = 1000 - [...handoff, ...recommendation].length;
+    return `${[...text].slice(0, room).join("")}${handoff}${recommendation}`;
+  }
+  return `${KAKAO_HANDOFF_TEXT}${recommendation}`;
+}
 export function handoffTextForFriend(friend: boolean | null): string {
-  return friend === true ? KAKAO_HANDOFF_TEXT : `${KAKAO_HANDOFF_TEXT} ${KAKAO_CONSULTATION_TEXT.recommendChannel}`;
+  return formatHandoffText(KAKAO_HANDOFF_TEXT, friend);
 }
 
 export async function handoffText(db: ShopDb, consultationId: string): Promise<string> {
