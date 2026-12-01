@@ -119,3 +119,48 @@ it("연결된 장부에서 확인할 구글 시트를 연다", async () => {
   const link = await screen.findByRole("link", { name: "구글 시트 열기" });
   expect(link.getAttribute("href")).toBe(`https://docs.google.com/spreadsheets/d/${id}/edit`);
 });
+
+it("다른 파일·탭은 정리 대상으로 안내하지 않고 자동 확인이 멈춘 원래 탭은 다시 연결하도록 안내한다", async () => {
+  const currentFile = "synthetic_sheet_1234567890";
+  const otherOrder = "11111111-1111-4111-8111-111111111111";
+  const matchedOrder = "22222222-2222-4222-8222-222222222222";
+  const eventId = "c".repeat(32);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      json({
+        status: "linked",
+        spreadsheetId: currentFile,
+        sheetName: "현재 장부",
+        revision: "v1",
+        unwrittenCount: 0,
+        columns: [],
+        rollbackWaiting: [
+          { orderId: otherOrder, target: null },
+          { orderId: matchedOrder, target: { eventId, tabId: 42, paused: true } },
+        ],
+      }),
+    ),
+  );
+  render(
+    <LedgerScreen
+      shopId="shop-1"
+      shopName="가게"
+      onNavigate={vi.fn()}
+      onSessionExpired={vi.fn()}
+      onRegisterShop={vi.fn()}
+      onLogout={vi.fn()}
+    />,
+  );
+  const differentTab = (await screen.findByText(`주문 ${otherOrder}`)).closest("li");
+  expect(differentTab?.textContent).toContain("현재 연결은 이 주문의 원래 파일이나 탭과 달라요");
+  expect(differentTab?.querySelector("a")).toBeNull();
+  const matchedTab = screen.getByText(`주문 ${matchedOrder}`).closest("li");
+  expect(matchedTab?.textContent).toContain("자동 확인이 멈췄어요");
+  expect(matchedTab?.textContent).toContain("같은 파일과 탭을 다시 연결");
+  expect(matchedTab?.textContent).toContain("주문 ID만 맞는 기존 기록은 그대로 두세요");
+  expect(matchedTab?.textContent).toContain(eventId);
+  expect(matchedTab?.querySelector("a")?.getAttribute("href")).toBe(
+    `https://docs.google.com/spreadsheets/d/${currentFile}/edit#gid=42`,
+  );
+});
