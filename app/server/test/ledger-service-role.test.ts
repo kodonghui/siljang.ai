@@ -30,7 +30,7 @@ it.skipIf(!TEST_DATABASE_URL)("기본 권한이 새 함수 실행을 허용해�
       "finish_ledger_write(uuid,uuid,timestamptz,text,timestamptz,jsonb)",
       "count_unwritten_orders(uuid)",
       "ledger_write_is_current(uuid,uuid,uuid,timestamptz,text,text)",
-      "begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid)",
+      "begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid,text)",
       "finish_ledger_send(uuid,uuid)",
       "ledger_rollback_link(uuid,uuid)",
       "ledger_rollback_is_current(uuid,uuid,timestamptz,uuid)",
