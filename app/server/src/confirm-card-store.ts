@@ -1,3 +1,4 @@
+import { recordOrderLimitHandoff } from "./kakao-handoff";
 /** TASK-081: 카드 생성·검증·한 번 실행을 같은 가게 트랜잭션에 묶습니다. 업무 명령은 각 담당 모듈이 연결합니다. */
 
 import { type ChangeCardSource, type ChangeRequestStatus, readPreparedChangeCard } from "./change-card-presentation";
@@ -731,6 +732,10 @@ async function processVerifiedCard(
     [...result.text].length > 1000
   )
     throw new Error("invalid card command result");
+  if (card.kind === "order_request" && result.outcome === "order_limit_reached") {
+    if (card.payload.sourceMessageId === undefined) throw new Error("order limit source missing");
+    await recordOrderLimitHandoff(tx, input.consultationId, card.payload.sourceMessageId, input.now);
+  }
   await tx.run(
     "UPDATE confirm_cards SET used_at=$3,outcome='done',payload=jsonb_set(payload,'{result}',$4::jsonb) WHERE shop_id=$1 AND id=$2",
     [card.id, input.now, JSON.stringify({ outcome: result.outcome, text: result.text })],

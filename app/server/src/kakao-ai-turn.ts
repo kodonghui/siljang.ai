@@ -16,7 +16,7 @@ import { consultationQuestion, inferredHandoff } from "./kakao-consultation-guar
 import { KAKAO_CONSULTATION_TEXT } from "./kakao-consultation-message";
 import { consultationReplyTrace, pickupDayNotice } from "./kakao-consultation-trace";
 import { prepareConsultationDecision, readConsultationTool } from "./kakao-consultation-turn";
-import { recordKakaoHandoff } from "./kakao-handoff";
+import { recordKakaoHandoff, recordOtherUserHandoff } from "./kakao-handoff";
 import type { KakaoMessageContent, KakaoPickupDayContent } from "./kakao-message-content";
 import type { KakaoOrderReference } from "./kakao-order-reference";
 import { MaskingFailedError } from "./masked-values";
@@ -389,8 +389,28 @@ export async function runKakaoAiTurn(
       );
       if (ownsSource.rowCount !== 1) return { kind: "gone" } as const;
       if (emptyHandoff) await recordKakaoHandoff(tx, claim.consultation_id, messageId, "empty_answer", now());
-      const next =
-        fixedReply === undefined
+      const sourceText = input().sourceText;
+      let otherUser = false;
+      if (
+        reference?.kind === "explicit" &&
+        /선물|받았|주문한\s*사람|다른\s*사람/u.test(sourceText) &&
+        /상했|변질|이물|머리카락|문제|잘못|다르|아프/u.test(sourceText)
+      ) {
+        const order = (
+          await tx.run<{ id: string; customer_id: string }>(
+            "SELECT id,customer_id FROM orders WHERE shop_id=$1 AND order_no=$2 AND personal_data_purged_at IS NULL",
+            [reference.orderNo],
+          )
+        ).rows[0];
+        if (order?.customer_id !== claim.customer_id) {
+          if (order) await recordOtherUserHandoff(tx, claim.consultation_id, messageId, order.id, now());
+          else await recordKakaoHandoff(tx, claim.consultation_id, messageId, "other_user", now());
+          otherUser = true;
+        }
+      }
+      const next = otherUser
+        ? { text: KAKAO_CONSULTATION_TEXT.handoff, outcome: "handed_over" as const }
+        : fixedReply === undefined
           ? await prepareConsultationDecision(tx, input(), validated, callId)
           : {
               text: emptyHandoff ? KAKAO_CONSULTATION_TEXT.handoff : fixedReply,
