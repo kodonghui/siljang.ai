@@ -125,6 +125,31 @@ describeDb("환불 미리보기 API-049", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ receivedAmount: 55000, calculatedAmount: 55000, minAmount: 55000 });
   });
+  it("취소 환불에 셈한 확인 요청 입금 이후 다시 들어온 돈은 별도 환불이다", async () => {
+    await isolated.db.query(
+      "UPDATE payment_requests SET amount=50000,status='closed',claimed_at=$2,closed_at=$2,close_reason='order_cancelled',arrived_amount=55000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, now],
+    );
+    await isolated.db.query("UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2 WHERE id=$1", [
+      shop.orderId,
+      now,
+    ]);
+    await isolated.db.query(
+      `INSERT INTO refunds(id,shop_id,order_id,cause,payment_request_id,cancelled_order_id,event_key,decision,amount,calculated_amount,calc_basis)
+       VALUES($1,$2,$3,'customer_cancel',$4,$3,$5,'full',55000,55000,'{}')`,
+      [newUuid(), shop.shopId, shop.orderId, shop.paymentRequestId, `refund:${shop.orderId}:customer_cancel`],
+    );
+    await isolated.db.query("UPDATE payment_requests SET arrived_amount=95000,arrived_at=$2 WHERE id=$1", [
+      shop.paymentRequestId,
+      now,
+    ]);
+    const cancel = await call(shop.orderId);
+    expect(cancel.status).toBe(200);
+    expect(await cancel.json()).toMatchObject({ calculatedAmount: 0, basis: { excludedAmount: 95000 } });
+    const extra = await call(shop.orderId, `?cause=over_received&paymentRequestId=${shop.paymentRequestId}`);
+    expect(extra.status).toBe(200);
+    expect(await extra.json()).toMatchObject({ calculatedAmount: 40000 });
+  });
   it.each(["order_cancelled", "superseded"])(
     "%s로 닫힌 첫 안내에 환불 결정 뒤 다시 들어온 입금은 새 초과 입금으로 계산한다",
     async (reason) => {
@@ -195,6 +220,11 @@ describeDb("환불 미리보기 API-049", () => {
       "UPDATE payment_requests SET amount=10000000,status='closed',closed_at=$2,close_reason='superseded',arrived_amount=100000000,arrived_at=$2 WHERE id=$1",
       [shop.paymentRequestId, now],
     );
+    const boundary = await call(shop.orderId);
+    expect(boundary.status).toBe(200);
+    const boundaryBody = (await boundary.json()) as { receivedAmount: number };
+    expect(boundaryBody.receivedAmount).toBe(100_000_000);
+    expectSchema("RefundPreview", boundaryBody);
     await isolated.db.query(
       `INSERT INTO payment_requests(id,shop_id,order_id,kind,event_key,status,amount,payment_account_id,issued_at,due_at,due_cap_at,paid_at,arrived_amount,arrived_at)
       VALUES($1,$2,$3,'reissue',$4,'paid',10000000,$5,$6,$6::timestamptz+interval '1 hour',$6::timestamptz+interval '1 hour',$6,10000000,$6)`,
@@ -210,6 +240,7 @@ describeDb("환불 미리보기 API-049", () => {
     expect(body).toMatchObject({
       code: "validation_failed",
       detail: "금액이 커서 자동 계산할 수 없어요. 직접 처리해 주세요",
+      errors: [{ field: "/", code: "out_of_range" }],
     });
     expectSchema("Problem", body);
   });

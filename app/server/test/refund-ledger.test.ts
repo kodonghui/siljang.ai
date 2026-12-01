@@ -1,7 +1,14 @@
 import { expect, it } from "vitest";
-import { refundLedgerAmounts, unconfirmedRefundAmount } from "../src/refund-ledger";
+import { RefundTotalTooLarge, refundLedgerAmounts, unconfirmedRefundAmount } from "../src/refund-ledger";
 
 const empty = { payments: [], refunds: [], changes: [], includeClaimed: false } as const;
+it("받은 금액 합의 1억 원 경계는 응답 스키마 상한과 같다", () => {
+  const payment = { id: "p", arrived: 100_000_000, confirmed: 0, counted: 0, claimed: 0, separate: false };
+  expect(refundLedgerAmounts({ ...empty, payments: [payment] }).received).toBe(100_000_000);
+  expect(() => refundLedgerAmounts({ ...empty, payments: [payment, { ...payment, id: "q", arrived: 1 }] })).toThrow(
+    RefundTotalTooLarge,
+  );
+});
 it("확인된 결제와 맞추는 중인 금액을 받은 금액에 포함한다", () => {
   expect(
     refundLedgerAmounts({

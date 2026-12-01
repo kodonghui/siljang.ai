@@ -155,6 +155,8 @@ curl -X POST -H 'Cookie: siljang_owner=example' -H 'Idempotency-Key: ui-01234567
 | API-084 | 장부 주문 확인 뒤 재개 | `POST /owner/tasks/{taskId}/ledger-confirmation` | `confirmLedgerOrder` | 사장님 | SPEC-064, SPEC-067 | 200 · 401 · 404 · 409 · 422 · 503 · default |
 <!-- END generated:operations -->
 
+API-049는 주문의 받은 금액 합이 1억 원을 넘으면 자동 계산하지 않고 직접 처리 안내와 422 `validation_failed`(`out_of_range`)를 반환합니다.
+
 ## 5. 공통 규칙
 
 - **오류 형식**(DEC-01·02): 모든 오류는 `application/problem+json`의 Problem(`type`·`title`·`status`·`detail`·`instance`·`code`·`traceId`)입니다. 입력 오류는 모두 422 `validation_failed`이고 필드마다 `errors[{field, code}]`로 위치와 사유 코드만 포함합니다. 넣은 값과 서버 안 내용은 포함하지 않습니다. 없는 ID·다른 가게 ID·형식이 틀린 ID는 같은 404이고, 403은 쓰지 않습니다.
