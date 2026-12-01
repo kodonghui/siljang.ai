@@ -26,12 +26,17 @@ import {
   kakaoIssueReportMessage,
 } from "./kakao-issue-report-message";
 import type { KakaoChangeRequestContent } from "./kakao-message-content";
-import { type KakaoOrderCardContext, kakaoOrderTerms } from "./kakao-order-request-content";
+import { type KakaoOrderCardContext, type KakaoOrderCardState, kakaoOrderTerms } from "./kakao-order-request-content";
 import type { KakaoPaymentClaimCard } from "./kakao-payment-claim-message";
 import type { KakaoPaymentAmountView } from "./kakao-payment-message";
 import { kakaoQuoteText } from "./kakao-quote-text";
 import type { ClauseInput } from "./operating-rules-input";
-import { ORDER_SUMMARY_TOO_LONG, orderCardDeadline, readPreparedOrderSummary } from "./order-card-presentation";
+import {
+  ORDER_SUMMARY_TOO_LONG,
+  type OrderCardSummary,
+  orderCardDeadline,
+  readPreparedOrderSummary,
+} from "./order-card-presentation";
 import {
   type PaymentClaimBinding,
   type PaymentClaimSource,
@@ -126,7 +131,7 @@ interface Source {
   changeRequest?: ChangeCardSource;
   paymentClaim?: PaymentClaimSource;
   orderRequest?: KakaoOrderCardContext;
-  orderRequestTimeZone?: string;
+  orderSummary?: OrderCardSummary;
   orderSummaryTooLong?: true;
   orderId: string | null;
   orderVersion: number | null;
@@ -272,9 +277,9 @@ async function readSource(
           ...(orderRequest === "too_long"
             ? { description: ORDER_SUMMARY_TOO_LONG, orderSummaryTooLong: true }
             : {
-                description: orderRequest.summary.text,
+                description: orderRequest.description,
                 orderRequest: orderRequest.context,
-                orderRequestTimeZone: orderRequest.summary.timeZone,
+                orderSummary: orderRequest.summary,
               }),
         }
       : null;
@@ -327,7 +332,7 @@ async function readOrderCardContext(
   db: ShopDb,
   input: ShowConfirmCard,
   revision: number,
-): Promise<{ context: KakaoOrderCardContext; summary: { text: string; timeZone: string } } | "too_long" | null> {
+): Promise<{ context: KakaoOrderCardContext; summary: OrderCardSummary; description: string } | "too_long" | null> {
   const selected = (
     await db.run<{
       quote_id: string;
@@ -360,9 +365,10 @@ async function readOrderCardContext(
       displayKind: selected.display_kind,
       orderKind: selected.order_kind,
     },
-    expiresAt: cardExpiresAt(input.now),
   });
-  if (summary === null || summary === "too_long") return summary;
+  if (summary === null) return null;
+  const description = summary.textFor(cardExpiresAt(input.now));
+  if (description === null) return "too_long";
   const clauses = (
     await db.run<{
       clause_key: ClauseInput["key"];
@@ -378,6 +384,7 @@ async function readOrderCardContext(
   if (clauses.length === 0) return null;
   return {
     summary,
+    description,
     context: {
       quoteId: selected.quote_id,
       isFriend: selected.channel_friend,
@@ -463,11 +470,11 @@ function withCardPresentation(stored: ConfirmCardView, source: Source, expiresAt
   const card = { ...stored, blockId: source.blockId };
   if (source.cancel?.available === true)
     return { ...card, cancel: { ...source.cancel.presentation, expiresAt: expiresAt.toISOString() } };
-  if (source.orderRequest !== undefined && source.orderRequestTimeZone !== undefined)
+  if (source.orderRequest !== undefined && source.orderSummary !== undefined)
     return {
       ...card,
       orderRequest: source.orderRequest,
-      description: orderCardDeadline(source.description, source.orderRequestTimeZone, expiresAt),
+      description: orderCardDeadline(source.description, source.orderSummary.timeZone, expiresAt),
     };
   if (source.consentWithdrawal?.available === true)
     return {
@@ -498,6 +505,11 @@ function withCardPresentation(stored: ConfirmCardView, source: Source, expiresAt
       }
     : card;
 }
+function fitOrderSource(source: Source, expiresAt: Date, state: KakaoOrderCardState): Source | null {
+  if (source.orderSummary === undefined) return source;
+  const description = source.orderSummary.textFor(expiresAt, state, source.orderRequest?.afterAllergyDeclined);
+  return description === null ? null : { ...source, description };
+}
 async function insertCard(
   db: ShopDb,
   input: ShowConfirmCard,
@@ -509,10 +521,7 @@ async function insertCard(
     ...(source.orderRequest === undefined ? {} : { orderRequest: source.orderRequest }),
     cardKey: `ck_${crypto.randomUUID().replaceAll("-", "")}`,
     title: `${LABELS[input.kind]} 확인`,
-    description:
-      source.orderRequestTimeZone === undefined
-        ? source.description
-        : orderCardDeadline(source.description, source.orderRequestTimeZone, cardExpiresAt(input.now)),
+    description: source.description,
     confirmLabel: input.kind === "order_request" ? "규정에 동의하고 주문 요청" : LABELS[input.kind],
     blockId: source.blockId,
   };
@@ -648,11 +657,12 @@ const ORDER_NOT_READY = {
   outcome: "not_allowed_now",
   text: "지금은 할 수 없어요: 주문 내용과 견적을 다시 확인해야 해요. 채널 대화에서 주문 내용을 다시 말씀해 주세요",
 } as const;
+const ORDER_SUMMARY_UNAVAILABLE = { outcome: "not_allowed_now", text: ORDER_SUMMARY_TOO_LONG } as const;
 function unavailablePressAnswer(card: CardRow, source: Source | null): ConfirmCardAnswer | undefined {
   if (source === null) return card.kind === "order_request" ? ORDER_NOT_READY : RETRY_NEEDED;
   if (source.cancel?.available === false)
     return { kind: "cancel", outcome: "not_allowed_now", text: source.cancel.text };
-  if (source.orderSummaryTooLong) return { outcome: "not_allowed_now", text: source.description };
+  if (source.orderSummaryTooLong) return ORDER_SUMMARY_UNAVAILABLE;
   if (source.consentWithdrawal?.available === false)
     return source.consentWithdrawal.reason === "no_consented_photos"
       ? { kind: "consent_withdrawal", outcome: "not_allowed_now", text: source.consentWithdrawal.text }
@@ -730,7 +740,9 @@ async function allergyOrderCard(
     return undefined;
   }
   if (declined) source.orderRequest = { ...source.orderRequest, afterAllergyDeclined: true };
-  if (previousKey === undefined) return { card: await insertCard(tx, order, source) };
+  const fitted = declined ? fitOrderSource(source, cardExpiresAt(target.now), "normal") : source;
+  if (fitted === null) return { text: ORDER_SUMMARY_TOO_LONG };
+  if (previousKey === undefined) return { card: await insertCard(tx, order, fitted) };
   const saved = (
     await tx.run<CardRow>(
       `SELECT * FROM confirm_cards WHERE shop_id=$1 AND card_key=$2 AND customer_id=$3
@@ -746,7 +758,7 @@ async function allergyOrderCard(
     orderCardChanged(saved, source)
   )
     return undefined;
-  return { card: withCardPresentation(saved.payload.presentation, source, saved.expires_at) };
+  return { card: withCardPresentation(saved.payload.presentation, fitted, saved.expires_at) };
 }
 
 async function processVerifiedCard(
@@ -1010,13 +1022,17 @@ async function replayCardReplacement(
     issueCardChanged(current, source) ||
     consentWithdrawalCardChanged(current, source);
   const replacementState = expired ? "expired" : stale ? "stale" : parent.outcome === "expired" ? "expired" : "stale";
-  const card =
-    expired || stale
-      ? (await replaceCard(tx, current, target, source, replacementState)).card
-      : current.payload.presentation === undefined
-        ? undefined
-        : withCardPresentation(current.payload.presentation, source, current.expires_at);
-  if (card === undefined) return RETRY_NEEDED;
+  let card: ConfirmCardView;
+  if (expired || stale) {
+    const replacement = await replaceCard(tx, current, target, source, replacementState);
+    if (replacement.card === undefined) return replacement;
+    card = replacement.card;
+  } else {
+    if (current.payload.presentation === undefined) return RETRY_NEEDED;
+    const fitted = fitOrderSource(source, current.expires_at, replacementState);
+    if (fitted === null) return ORDER_SUMMARY_UNAVAILABLE;
+    card = withCardPresentation(current.payload.presentation, fitted, current.expires_at);
+  }
   if (card.cancel !== undefined)
     kakaoCancelCardMessage({ ...card.cancel, state: replacementState, cardKey: card.cardKey, blockId: card.blockId });
   if (card.consentWithdrawal !== undefined)
@@ -1049,8 +1065,10 @@ async function replaceCard(
   target: ShowConfirmCard,
   source: Source,
   verdict: "stale" | "expired",
-) {
-  const replacement = await insertCard(tx, target, source, verdict);
+): Promise<ConfirmCardAnswer> {
+  const fitted = fitOrderSource(source, cardExpiresAt(target.now), verdict);
+  if (fitted === null) return ORDER_SUMMARY_UNAVAILABLE;
+  const replacement = await insertCard(tx, target, fitted, verdict);
   const result = {
     outcome: `card_${verdict}`,
     text:
@@ -1212,27 +1230,22 @@ export async function readConfirmCardDelivery(
         ),
       ).toISOString(),
     });
-  const presentation =
-    expired || stale
-      ? (await replaceCard(db, card, target, source, expired ? "expired" : "stale")).card
-      : card.payload.presentation;
+  if (expired || stale) {
+    const state = expired ? "expired" : "stale";
+    const result = await replaceCard(db, card, target, source, state);
+    if (result.card === undefined) return { text: result.text };
+    const next = result.card;
+    return {
+      text: next.title,
+      card: next.orderRequest === undefined ? next : { ...next, orderRequest: { ...next.orderRequest, state } },
+    };
+  }
+  const presentation = card.payload.presentation;
   return presentation === undefined
     ? unavailable
     : {
         text: presentation.title,
-        card: withCardPresentation(
-          {
-            ...presentation,
-            kind: initial.kind,
-            ...(initial.kind === "cancel" ? { cancelState: expired ? "expired" : stale ? "stale" : "normal" } : {}),
-            ...(!expired && !stale && source.orderRequestTimeZone !== undefined
-              ? { description: orderCardDeadline(source.description, source.orderRequestTimeZone, card.expires_at) }
-              : {}),
-            ...(source.orderRequest === undefined ? {} : { orderRequest: source.orderRequest }),
-          },
-          source,
-          expired || stale ? cardExpiresAt(input.now) : card.expires_at,
-        ),
+        card: withCardPresentation({ ...presentation, kind: initial.kind, ...(initial.kind === "cancel" ? { cancelState: "normal" as const } : {}) }, source, card.expires_at),
       };
 }
 

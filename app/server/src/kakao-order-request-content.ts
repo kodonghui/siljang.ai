@@ -18,7 +18,11 @@ export interface KakaoOrderCardContext {
   readonly quoteId: string;
   readonly isFriend: boolean;
   readonly afterAllergyDeclined?: boolean;
+  readonly state?: KakaoOrderCardState;
 }
+export type KakaoOrderCardState = "normal" | "stale" | "expired";
+export const ORDER_REQUEST_TITLE = "주문 요청 확인";
+export const ORDER_REQUEST_CARD_LIMIT = 400;
 export const ALLERGY_DECLINED = "알겠어요. 알레르기는 묻지 않고 빼야 할 재료만으로 주문을 이어갈게요";
 export const ORDERER_INFO_CONTINUE =
   "금액을 확인했어요. 주문을 이어가려면 주문자 정보 단계가 필요해요. 채널에서 사장님께 문의해 주세요.";
@@ -45,23 +49,30 @@ export function kakaoOrderTerms(policy: KakaoOrderPolicy): readonly string[] {
   });
   return operatingRulesCardTexts(clauses, policy.version);
 }
+export function kakaoOrderDescription(
+  summary: string,
+  state?: KakaoOrderCardState,
+  afterAllergyDeclined?: boolean,
+): string {
+  const notice =
+    state === "stale"
+      ? "내용이 바뀌었어요. 새 카드를 확인해 주세요"
+      : state === "expired"
+        ? "시간이 지나 새 카드를 보내 드려요"
+        : "";
+  return `${afterAllergyDeclined ? `${ALLERGY_DECLINED}\n` : ""}${notice ? `${notice}\n` : ""}${summary}`;
+}
 export function kakaoOrderRequestContents(input: {
   readonly card: ConfirmCardView;
   readonly policy: KakaoOrderPolicy;
   readonly isFriend: boolean;
-  readonly state?: "normal" | "stale" | "expired";
+  readonly state?: KakaoOrderCardState;
   readonly afterAllergyDeclined?: boolean;
 }): readonly (string | ConfirmCardView)[] {
-  const notice =
-    input.state === "stale"
-      ? "내용이 바뀌었어요. 새 카드를 확인해 주세요"
-      : input.state === "expired"
-        ? "시간이 지나 새 카드를 보내 드려요"
-        : "";
-  let description = notice ? `${notice}\n${input.card.description}` : input.card.description;
-  if (input.afterAllergyDeclined) description = `${ALLERGY_DECLINED}\n${description}`;
-  const title = "주문 요청 확인";
-  if (!input.isFriend && [...title, ...description, ...RECOMMEND].length + 1 <= 400) description += `\n${RECOMMEND}`;
+  let description = kakaoOrderDescription(input.card.description, input.state, input.afterAllergyDeclined);
+  const title = ORDER_REQUEST_TITLE;
+  if (!input.isFriend && [...title, ...description, ...RECOMMEND].length + 1 <= ORDER_REQUEST_CARD_LIMIT)
+    description += `\n${RECOMMEND}`;
   // 내부 kind/견적 ID/규정 문맥은 다시 펼치거나 SDK에 노출하지 않는다.
   const card: ConfirmCardView = {
     title,

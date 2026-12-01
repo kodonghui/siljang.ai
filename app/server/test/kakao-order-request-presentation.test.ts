@@ -172,10 +172,11 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
     } else {
       const response = await send(first.cardKey, first.blockId, false, now);
       expect(response.headers.get("Siljang-Outcome")).toBe(`card_${mode}`);
-      outputs = (await response.json()).template.outputs;
+      const body = (await response.json()) as { template: { outputs: ReturnType<typeof kakaoMessageOutputs> } };
+      outputs = body.template.outputs;
       const replay = await send(first.cardKey, first.blockId, false, now);
       expect(replay.headers.get("Siljang-Outcome")).toBe("card_used");
-      expect((await replay.json()).template.outputs).toEqual(outputs);
+      expect(await replay.json()).toEqual(body);
     }
     const output = outputs.at(-1);
     expect(output).toHaveProperty("textCard");
@@ -191,6 +192,21 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
     expect(description.startsWith(notice)).toBe(true);
     for (const line of [`문구 ${lettering}`, `색 ${colors}`, `알레르기 ${answer}`, `빼야 할 재료 ${exclusions}`])
       expect(description.split("\n")).toContain(line);
+    if (mode === "normal" && length === 400) {
+      const expired = await send(first.cardKey, first.blockId, false, new Date(NOW.getTime() + 1800000));
+      expect(expired.headers.get("Siljang-Outcome")).toBe("not_allowed_now");
+      expect(await expired.json()).toMatchObject({
+        template: { outputs: [{ simpleText: { text: expect.stringContaining("대화 내용 참고") } }] },
+      });
+      expect(
+        (
+          await db.query("SELECT used_at FROM confirm_cards WHERE shop_id=$1 AND card_key=$2", [
+            shop.shopId,
+            first.cardKey,
+          ])
+        ).rows[0]?.used_at,
+      ).toBeNull();
+    }
   });
   it("저장 카드의 실제 재조회와 콜백 경로가 규정 조문/두 법률 고지를 카드보다 먼저 전한다", async () => {
     const sourceMessageId = crypto.randomUUID();

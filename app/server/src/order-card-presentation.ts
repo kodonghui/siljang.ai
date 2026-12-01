@@ -1,5 +1,10 @@
 /** 서버의 현재 초안/견적만으로 주문 카드의 표시를 준비한다. 값을 고치거나 주문을 실행하지 않는다. */
-import { ALLERGY_DECLINED } from "./kakao-order-request-content";
+import {
+  type KakaoOrderCardState,
+  kakaoOrderDescription,
+  ORDER_REQUEST_CARD_LIMIT,
+  ORDER_REQUEST_TITLE,
+} from "./kakao-order-request-content";
 import type { ShopDb } from "./shop-scope";
 
 export const ORDER_SUMMARY_TOO_LONG =
@@ -31,6 +36,10 @@ interface SummaryRow {
   time_zone: string;
   has_photos: boolean;
 }
+export interface OrderCardSummary {
+  readonly timeZone: string;
+  textFor(expiresAt: Date, state?: KakaoOrderCardState, afterAllergyDeclined?: boolean): string | null;
+}
 export function orderCardDeadline(text: string, timeZone: string, expiresAt: Date): string {
   const time = new Intl.DateTimeFormat("ko-KR", {
     timeZone,
@@ -46,9 +55,8 @@ export async function readPreparedOrderSummary(
     readonly draftId: string;
     readonly consultationId: string;
     readonly quote: OrderCardQuote;
-    readonly expiresAt: Date;
   },
-): Promise<{ readonly text: string; readonly timeZone: string } | "too_long" | null> {
+): Promise<OrderCardSummary | null> {
   const row = (
     await db.run<SummaryRow>(
       `SELECT d.pickup_day::text,d.pickup_time::text,d.courier_pickup,d.design_notes,d.lettering,d.colors,
@@ -115,15 +123,16 @@ export async function readPreparedOrderSummary(
         ]
       : []),
   ];
-  const reserved = [
-    ..."주문 요청 확인",
-    ...orderCardDeadline("", row.time_zone, input.expiresAt),
-    ..."\n내용이 바뀌었어요. 새 카드를 확인해 주세요",
-    ...(row.allergy_consent === "declined" ? `${ALLERGY_DECLINED}\n` : ""),
-  ].length;
-  const text = fitSummary(lines, 400 - reserved);
-  if (text === null) return "too_long";
-  return { text, timeZone: row.time_zone };
+  return {
+    timeZone: row.time_zone,
+    textFor(expiresAt, state, afterAllergyDeclined) {
+      const reserved = [
+        ...ORDER_REQUEST_TITLE,
+        ...kakaoOrderDescription(orderCardDeadline("", row.time_zone, expiresAt), state, afterAllergyDeclined),
+      ].length;
+      return fitSummary(lines, ORDER_REQUEST_CARD_LIMIT - reserved);
+    },
+  };
 }
 
 function shortText(text: string, max: number): string {
