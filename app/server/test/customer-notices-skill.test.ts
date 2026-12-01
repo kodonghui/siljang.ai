@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { sealAccountNumber } from "../src/account-number";
 import { createApp } from "../src/app";
 import { createPaymentRequestNotice } from "../src/customer-notice-store";
+import { eventKeys } from "../src/event-keys";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
@@ -27,18 +28,26 @@ describeDb("손님 안내 스킬 API-073(TASK-104)", () => {
   afterAll(async () => {
     await isolated?.close();
   });
-  const call = (id: string, userId = shop.userKey, fields = true) =>
+  const call = (
+    id: string,
+    userId = shop.userKey,
+    fields = true,
+    options: { key?: string; invalid?: boolean; unavailable?: boolean } = {},
+  ) =>
     createApp({
-      connect: () => isolated.connect(),
+      connect: () => {
+        if (options.unavailable) throw new Error("synthetic database unavailable");
+        return isolated.connect();
+      },
       services: { now: () => NOW, ...(fields ? { fieldCrypto: fc } : {}) },
       logSink: () => {},
     }).request(
       "/api/kakao/skills/event",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+        headers: { "Content-Type": "application/json", "Siljang-Skill-Key": options.key ?? key },
         body: JSON.stringify({
-          bot: { id: shop.botId },
+          bot: options.invalid ? {} : { id: shop.botId },
           userRequest: {
             utterance: "",
             params: { noticeKey: id },
@@ -50,6 +59,51 @@ describeDb("손님 안내 스킬 API-073(TASK-104)", () => {
       },
       testEnv(),
     );
+  it.each([
+    [401, { key: "invalid-skill-key" }],
+    [422, { invalid: true }],
+    [500, { unavailable: true }],
+  ] as const)("안내 스킬의 %i 응답은 공통 문제 형식을 지킨다", async (status, options) => {
+    const response = await call(newUuid(), shop.userKey, true, options);
+    expect(response.status).toBe(status);
+    expectSchema("Problem", await response.json());
+  });
+
+  it("지연 안내는 기다림이 유효하면 보이고 사장님 처리 뒤에는 일반 미표시 응답을 준다", async () => {
+    const handoff = newUuid(),
+      task = newUuid(),
+      id = newUuid();
+    await isolated.db.query(
+      "INSERT INTO handoffs(id,shop_id,consultation_id,source_message_id,reason,created_at) VALUES($1,$2,$3,$4,'cannot_answer',$5)",
+      [handoff, shop.shopId, shop.consultationId, shop.messageId, NOW],
+    );
+    await isolated.db.query(
+      `INSERT INTO owner_tasks(id,shop_id,kind,event_key,handoff_id,wait_status,wait_due_at,opened_at,late_notice_at)
+       VALUES($1,$2,'handoff',$3,$4,'late',$5,$5,$5)`,
+      [task, shop.shopId, eventKeys.task("handoff", handoff), handoff, NOW],
+    );
+    await isolated.db.query(
+      `INSERT INTO notifications(id,shop_id,customer_id,consultation_id,kind,event_key,template_key,body,status)
+       VALUES($1,$2,$3,$4,'delay_notice',$5,'delay_notice:wait:v1','합성 지연 안내','deferred')`,
+      [id, shop.shopId, shop.customerId, shop.consultationId, eventKeys.notice(task, "delay_notice")],
+    );
+    const first = await call(id);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("Siljang-Outcome")).toBe("notice_shown");
+    expectSchema("SkillTemplateResponse", await first.json());
+
+    await isolated.db.query(
+      "UPDATE handoffs SET status='answered',answered_at=$2,answer_text='합성 답변' WHERE id=$1",
+      [handoff, NOW],
+    );
+    const answered = await call(id);
+    expect(answered.status).toBe(200);
+    expect(answered.headers.get("Siljang-Outcome")).toBe("notice_gone");
+    const body = await answered.json();
+    expectSchema("SkillTemplateResponse", body);
+    expect(JSON.stringify(body)).not.toContain("합성 지연 안내");
+  });
+
   async function notice(body: string, target = shop) {
     const id = newUuid();
     await isolated.db.query(

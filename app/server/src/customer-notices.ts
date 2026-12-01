@@ -10,6 +10,7 @@ import {
   planKakaoDeliveryCheck,
   planKakaoEventRequest,
 } from "./kakao-event";
+import { ownerWaitDelayMeaningSql } from "./owner-wait-subject";
 import { nextDeliveryCheckAt } from "./retry";
 import type { ShopDb } from "./shop-scope";
 import { shopLocalToUtc, toShopLocal } from "./time";
@@ -57,6 +58,7 @@ interface NoticeRow {
   pickup_day: string | null;
   remake_of_order_id: string | null;
   had_issue: boolean;
+  has_active_wait: boolean;
 }
 interface Prepared {
   mode: "send" | "check";
@@ -81,8 +83,9 @@ async function defer(db: ShopDb, id: string, code: KakaoEventFailure["code"] | n
       [id, code, checkedAt],
     );
 }
-function meaningless(row: NoticeRow, now: Date) {
+function meaningless(row: NoticeRow, now: Date, sending: boolean) {
   return (
+    (sending && !row.has_active_wait) ||
     row.consultation_status === "deleted" ||
     row.personal_data_purged_at !== null ||
     (row.order_id !== null && (row.order_customer_id !== row.customer_id || row.order_status === null)) ||
@@ -108,31 +111,32 @@ export function createCustomerNoticeHandler(options: CustomerNoticeOptions): Lea
   return {
     mode: "leased",
     async lease(db: ShopDb, item: DueItem, ctx: LeaseContext) {
+      const now = at(ctx);
       const row = (
         await db.run<NoticeRow>(
           `SELECT n.id,n.customer_id,n.kind,n.status,n.attempts,n.next_attempt_at,n.scheduled_for,n.kakao_task_id,n.requested_at,n.delivery_checked_at,
           ch.id AS channel_id,ch.bot_id,u.kakao_user_key AS user_key,u.channel_friend,ch.status AS channel_status,ch.event_status,ch.event_checked_at,
           s.time_zone,c.status AS consultation_status,n.order_id,o.status AS order_status,o.customer_id AS order_customer_id,o.personal_data_purged_at,
           p.status AS payment_status,p.due_cap_at AS payment_cap,o.pickup_at,o.pickup_day::text,o.remake_of_order_id,
-          EXISTS(SELECT 1 FROM issue_reports reported WHERE reported.shop_id=$1 AND reported.order_id=o.id) AS had_issue
+          EXISTS(SELECT 1 FROM issue_reports reported WHERE reported.shop_id=$1 AND reported.order_id=o.id) AS had_issue,
+          ${ownerWaitDelayMeaningSql("$3::timestamptz")} AS has_active_wait
           FROM notifications n JOIN customers u ON u.shop_id=$1 AND u.id=n.customer_id
           JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=u.id
           JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id JOIN shops s ON s.id=$1
           LEFT JOIN orders o ON o.shop_id=$1 AND o.id=n.order_id
           LEFT JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id AND n.event_key='notice:'||p.id::text||':payment_request'
           WHERE n.shop_id=$1 AND n.id=$2`,
-          [item.id],
+          [item.id, now],
         )
       ).rows[0];
       if (!row) return null;
-      const now = at(ctx);
       const mode = item.source === "notification_send" ? "send" : item.source === "notification_check" ? "check" : null;
       if (
         mode === null ||
         (mode === "send" ? !["pending", "retrying"].includes(row.status) : row.status !== "confirming")
       )
         return null;
-      if (meaningless(row, now)) {
+      if (meaningless(row, now, mode === "send")) {
         await db.run("UPDATE notifications SET status='dropped',next_attempt_at=NULL WHERE shop_id=$1 AND id=$2", [
           row.id,
         ]);

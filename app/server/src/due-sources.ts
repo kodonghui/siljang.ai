@@ -121,6 +121,20 @@ export const DUE_SOURCES = {
     claim:
       "SELECT t.id FROM payment_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'claimed' AND t.kind <> 'difference' AND t.due_cap_at <= $3 FOR UPDATE SKIP LOCKED",
   },
+  custom_order_wait_end: {
+    table: "orders",
+    dueColumn: "requested_at",
+    index: "orders_owner_queue_idx",
+    find: `SELECT t.shop_id, t.id, t.requested_at AS due_at FROM orders t WHERE t.status IN ('requested', 'payment_overdue') AND t.status = 'requested' AND t.kind = 'custom' AND t.accepted_at IS NULL AND t.remake_of_order_id IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN shops s ON s.id=o.shop_id JOIN business_calendars b ON b.shop_id=o.shop_id WHERE o.shop_id=t.shop_id AND o.id=t.id AND (CASE WHEN o.requested_at>=((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) THEN o.pickup_at ELSE ((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) END) <= $1) AND t.requested_at <= $1 ORDER BY t.requested_at, t.id LIMIT $2`,
+    claim: `SELECT t.id FROM orders t WHERE t.shop_id = $1 AND t.id = $2 AND t.status IN ('requested', 'payment_overdue') AND t.status = 'requested' AND t.kind = 'custom' AND t.accepted_at IS NULL AND t.remake_of_order_id IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN shops s ON s.id=o.shop_id JOIN business_calendars b ON b.shop_id=o.shop_id WHERE o.shop_id=t.shop_id AND o.id=t.id AND (CASE WHEN o.requested_at>=((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) THEN o.pickup_at ELSE ((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) END) <= $3) AND t.requested_at <= $3 FOR UPDATE SKIP LOCKED`,
+  },
+  change_wait_end: {
+    table: "change_requests",
+    dueColumn: "created_at",
+    index: "change_requests_one_open_per_order",
+    find: `SELECT t.shop_id, t.id, t.created_at AS due_at FROM change_requests t WHERE t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN operating_rules r ON r.shop_id=o.shop_id AND r.id=o.operating_rules_id WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND (o.pickup_at-make_interval(hours=>r.change_deadline_hours)) <= $1) AND t.created_at <= $1 ORDER BY t.created_at, t.id LIMIT $2`,
+    claim: `SELECT t.id FROM change_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN operating_rules r ON r.shop_id=o.shop_id AND r.id=o.operating_rules_id WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND (o.pickup_at-make_interval(hours=>r.change_deadline_hours)) <= $3) AND t.created_at <= $3 FOR UPDATE SKIP LOCKED`,
+  },
   /** 기한이 지난 차액 결제 안내(SPEC-044, REQ-233). */
   difference_due: {
     table: "payment_requests",

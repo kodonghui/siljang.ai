@@ -13,6 +13,8 @@ import { consultationIdleHandler } from "./consultation-idle";
 import { dayBeforeNoticeHandler } from "./day-before-notice";
 import type { DueSourceName } from "./due-sources";
 import type { JobHandler, RunnableJob } from "./job-runner";
+import { ownerWaitHandler } from "./owner-wait-job";
+import { HANDOFF_WAIT_MS } from "./owner-wait-subject";
 import { runPurge } from "./purge-runner";
 
 export type JobCadence =
@@ -43,8 +45,8 @@ export const JOBS: readonly JobEntry[] = [
     name: "owner_wait",
     task: "TASK-075",
     runs: MINUTE,
-    sources: ["owner_task_wait", "handoff_open"],
-    note: "기다리는 시간이 지난 할 일(지연 안내·다시 알림)과 남긴 지 7일 된 열린 에스컬레이션 건(기준 시각 지금 − 7일). 맞춤 주문 요청의 주문 마감·변경 요청의 변경 마감으로 닫기는 TASK-075가 05 인덱스를 보고 곳을 더함",
+    sources: ["owner_task_wait", "handoff_open", "custom_order_wait_end", "change_wait_end", "payment_claim_cap"],
+    note: "지연 안내·다시 알림과 에스컬레이션, 맞춤 주문, 변경 요청, 일반 결제 확인 요청의 마감 처리",
   },
   {
     spec: "SPEC-025",
@@ -59,8 +61,8 @@ export const JOBS: readonly JobEntry[] = [
     name: "payment_due",
     task: "TASK-098",
     runs: MINUTE,
-    sources: ["payment_due", "payment_claim_cap"],
-    note: "결제 기한이 지난 첫 결제·다시 낸 결제 안내, 결제 기한 상한이 지난 확인 요청",
+    sources: ["payment_due"],
+    note: "결제 기한이 지난 첫 결제·다시 낸 결제 안내. 확인 요청의 상한은 owner_wait에서 처리함",
   },
   {
     spec: "SPEC-044",
@@ -164,6 +166,10 @@ export interface JobHandlerEntry {
 export const JOB_HANDLERS: Readonly<Record<JobName, JobHandlerEntry>> = {
   consultation_idle: { handler: consultationIdleHandler },
   day_before_notice: { handler: dayBeforeNoticeHandler },
+  owner_wait: {
+    handler: ownerWaitHandler,
+    cutoff: (source, now) => (source === "handoff_open" ? new Date(now.getTime() - HANDOFF_WAIT_MS) : now),
+  },
   purge: { handler: { mode: "sweep", run: (db, ctx) => runPurge(db, ctx) } },
 };
 

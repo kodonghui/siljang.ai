@@ -1,3 +1,5 @@
+import { ownerWaitDelayMeaningSql } from "./owner-wait-subject";
+
 /** 같은 n/o/s 별칭에서 예약 안내의 현재 의미와 보낼 시간을 대조한다. 값은 바인딩한다. */
 type TimeParameter = 3 | 5 | 6;
 
@@ -19,7 +21,7 @@ export function scheduledNoticeMeaningSql(parameter: TimeParameter): string {
           AND NOT EXISTS(SELECT 1 FROM issue_reports reported WHERE reported.shop_id=$1 AND reported.order_id=o.id))
       )
     )
-  )`;
+  ) AND ${ownerWaitDelayMeaningSql(at)}`;
 }
 
 export function scheduledNoticeReadySql(parameter: TimeParameter): string {
