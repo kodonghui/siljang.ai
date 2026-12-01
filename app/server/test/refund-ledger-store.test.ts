@@ -74,4 +74,13 @@ describeDb("가게에 묶인 환불 원장 금액", () => {
     expect(funds.received).toBe(50000);
     expect(result.amount).toBe(45000);
   });
+  it("확인 요청 뒤 실제 금액이 다르게 들어온 채 취소되면 맞추던 금액만 취소 환불에 남긴다", async () => {
+    const at = new Date("2026-11-24T00:00:00Z");
+    await isolated.db.query(
+      "UPDATE payment_requests SET status='closed',claimed_at=$2,mismatch_amount=31000,mismatch_at=$2,closed_at=$2,close_reason='order_cancelled',arrived_amount=41000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, at],
+    );
+    const funds = await readRefundLedger(scoped(), shop.orderId, false);
+    expect(funds).toMatchObject({ received: 41000, reserved: 10000 });
+  });
 });
