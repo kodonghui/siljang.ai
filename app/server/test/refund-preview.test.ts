@@ -227,10 +227,10 @@ describeDb("환불 미리보기 API-049", () => {
       "UPDATE payment_requests SET status='closed',claimed_at=$2,mismatch_amount=30000,mismatch_at=$2,closed_at=$2,close_reason='order_cancelled',arrived_amount=50000,arrived_at=$2 WHERE id=$1",
       [shop.paymentRequestId, now],
     );
-    await isolated.db.query("UPDATE orders SET status='cancelled',cancel_kind='shop',cancelled_at=$2 WHERE id=$1", [
-      shop.orderId,
-      now,
-    ]);
+    await isolated.db.query(
+      "UPDATE orders SET status='cancelled',cancel_kind='shop',cancel_reason='합성 가게 사정',cancelled_at=$2 WHERE id=$1",
+      [shop.orderId, now],
+    );
     const first = await call(shop.orderId, "?cause=shop_cancel");
     expect(first.status).toBe(200);
     expect(await first.json()).toMatchObject({ receivedAmount: 50000, calculatedAmount: 50000 });
@@ -336,7 +336,7 @@ describeDb("환불 미리보기 API-049", () => {
         [paid, shop.shopId, shop.orderId, shop.paymentRequestId, now],
       );
       await tx.query(
-        "UPDATE orders SET status='cancelled',confirmed_at=$2,confirmed_payment_id=$3,cancel_kind='shop',cancelled_at=$2 WHERE id=$1",
+        "UPDATE orders SET status='cancelled',confirmed_at=$2,confirmed_payment_id=$3,cancel_kind='shop',cancel_reason='합성 가게 사정',cancelled_at=$2 WHERE id=$1",
         [shop.orderId, now, paid],
       );
       await tx.query(
