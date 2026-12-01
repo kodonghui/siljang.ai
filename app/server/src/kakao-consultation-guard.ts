@@ -60,20 +60,92 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     )
   )
     return "legal_medical";
-  const withoutNegatedAllergy = intent.replace(
-    /(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*|같은\s*(?:건|것은|것도)\s*)?없(?:어요|습니다|음|고|는데)(?![가-힣]|\s*(?:할\s*수|지\s*않))/gu,
-    " ",
-  );
+  const negatedAllergy =
+    /(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*|같은\s*(?:건|것은|것도)\s*)?없(?:어요|습니다|음|고|는데)(?![가-힣]|\s*(?:할\s*수|지\s*않))/gu;
+  const withoutNegatedAllergy = intent.replace(negatedAllergy, " ");
   const allergyNegated = withoutNegatedAllergy !== intent;
-  // 모든 낱말이 명시된 주문 표현일 때만 부정 진술의 인계를 생략한다.
-  const orderOnly = withoutNegatedAllergy
-    .split(/[\s,.!?？!。]+/u)
-    .filter(Boolean)
-    .every((word) =>
-      /^(?:(?:오늘|내일|모레|이번|다음|주|[월화수목금토일]요일|오전|오후|케이크|주문|예약|픽업|수령|초코|생크림|딸기|바닐라|안녕하세요|그리고|혹시|네|그럼|부탁|문의|가능|되나요|될까요|돼요|할게요|하고|싶어요|주세요|할까요|가능할까요|가능해요|가능한가요|할게요|되나요|돼요|\d+(?:월|일|시|분|호)?)(?:은|는|이|가|을|를|에|도|으로|로|만|요|이요|인가요|해요|할게요|가능해요|가능한가요|되나요|돼요|할까요)?)+$/u.test(
-        word,
-      ),
-    );
+  const orderWords = new Set([
+    "오늘",
+    "내일",
+    "모레",
+    "이번",
+    "다음",
+    "주",
+    "월요일",
+    "화요일",
+    "수요일",
+    "목요일",
+    "금요일",
+    "토요일",
+    "일요일",
+    "오전",
+    "오후",
+    "케이크",
+    "주문",
+    "예약",
+    "픽업",
+    "수령",
+    "초코",
+    "생크림",
+    "딸기",
+    "바닐라",
+    "안녕하세요",
+    "그리고",
+    "혹시",
+    "네",
+    "그럼",
+    "부탁",
+    "문의",
+    "가능",
+    "되나요",
+    "될까요",
+    "돼요",
+    "할게요",
+    "하고",
+    "싶어요",
+    "주세요",
+    "할까요",
+    "가능할까요",
+    "가능해요",
+    "가능한가요",
+  ]);
+  const orderSuffixes = [
+    "가능한가요",
+    "가능할까요",
+    "가능해요",
+    "할게요",
+    "할까요",
+    "인가요",
+    "해요",
+    "되나요",
+    "돼요",
+    "으로",
+    "이요",
+    "은",
+    "는",
+    "이",
+    "가",
+    "을",
+    "를",
+    "에",
+    "도",
+    "로",
+    "만",
+    "요",
+  ];
+  const orderOnly =
+    allergyNegated &&
+    text
+      .normalize("NFKC")
+      .replace(negatedAllergy, " ")
+      .replace(/[「」『』“”‘’"']/gu, " ")
+      .split(/[\s,.!?？!。]+/u)
+      .filter(Boolean)
+      .every((word) => {
+        if (/^\d+(?:월|일|시|분|호|개)?$/u.test(word) || orderWords.has(word)) return true;
+        const suffix = orderSuffixes.find((ending) => word.endsWith(ending));
+        return suffix !== undefined && orderWords.has(word.slice(0, -suffix.length));
+      });
   const allergyRiskQuestion = allergyNegated
     ? !orderOnly
     : /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
