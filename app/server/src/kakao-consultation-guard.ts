@@ -133,16 +133,40 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     "요",
   ];
   const orderRemainder = (fixedOrder?.[1] ?? "").trim();
-  const orderText = orderRemainder.replace(/[?？.!]$/u, "");
+  const orderText = orderRemainder.replace(/[?？.!]+$/u, "");
+  const orderTokens = orderText.split(/\s+/u);
+  const orderStem = (word: string): string | undefined => {
+    if (/^\d+(?:월|일|시|분|호|개)?$/u.test(word) || orderWords.has(word)) return word;
+    const suffix = orderSuffixes.find((ending) => word.endsWith(ending));
+    const stem = suffix === undefined ? "" : word.slice(0, -suffix.length);
+    return orderWords.has(stem) || /^\d+(?:월|일|시|분|호|개)$/u.test(stem) ? stem : undefined;
+  };
+  const contextWords = new Set([
+    "오늘",
+    "내일",
+    "모레",
+    "이번",
+    "다음",
+    "오전",
+    "오후",
+    "주문",
+    "예약",
+    "픽업",
+    "수령",
+    "월요일",
+    "화요일",
+    "수요일",
+    "목요일",
+    "금요일",
+    "토요일",
+    "일요일",
+  ]);
+  const stems = orderTokens.map(orderStem);
   const orderOnly =
     fixedOrder !== null &&
     !/[.!?？…~]/u.test(orderText) &&
-    orderText.split(/\s+/u).every((word) => {
-      if (!word) return false;
-      if (/^\d+(?:월|일|시|분|호|개)?$/u.test(word) || orderWords.has(word)) return true;
-      const suffix = orderSuffixes.find((ending) => word.endsWith(ending));
-      return suffix !== undefined && orderWords.has(word.slice(0, -suffix.length));
-    });
+    stems.every((stem) => stem !== undefined) &&
+    stems.some((stem) => stem !== undefined && (contextWords.has(stem) || /^\d+(?:월|일|시)$/u.test(stem)));
   const allergyRiskQuestion = /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
   const allergyNegated = /(?:알레르기|알러지|알러기)(?:가|는|도|는요)?\s*없/u.test(intent);
   const allergyAttribution = /(?:알레르기|알러지|알러기)\s*없(?:는|게|이)/u.test(intent);
