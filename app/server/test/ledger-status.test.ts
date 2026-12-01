@@ -16,6 +16,7 @@ import { expectProblem, expectSchema } from "./support/contract";
 import { describeDb, newUuid, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { newFieldKey, testFieldCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
+import { ledgerGridMock } from "./support/ledger-grid-mock";
 import { seedOperatorSession } from "./support/operator";
 import { roleConnection } from "./support/purge-role";
 import { createShop, type ShopFixture, snapshotShop } from "./support/shops";
@@ -588,7 +589,7 @@ describeDb("API033 실제 세션/장부 상태·쓰기 수·토큰 비노출", (
           expiresAt: NOW,
         }),
       },
-      ledgerSetup: ledgerSheetSetup(key, { fetch }),
+      ledgerSetup: ledgerSheetSetup(key, { fetch: ledgerGridMock(fetch, "주문 장부") }),
     } as unknown as ServiceOverrides;
     const response = await app(true, false, overrides).request(
       PATH,

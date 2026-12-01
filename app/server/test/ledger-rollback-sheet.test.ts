@@ -91,18 +91,20 @@ it("대상이 남아 있으면 수동 조치를 요청하고 직접 삭제 뒤�
   await expect(verifyLedgerRollback(await proof(), access, setup, send)).rejects.toThrow();
   await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("manual");
   await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("cleared");
-  expect(send.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+  expect(send.mock.calls.every(([url]) => String(url).includes(":getByDataFilter"))).toBe(true);
 });
 
 it("조회와 적용 사이에 정렬돼도 다른 주문의 장부 열을 건드리지 않는다", async () => {
   const rows = [intended, neighbor];
   const send = vi.fn<typeof fetch>(async (url, init) => {
     const request = new URL(String(url));
-    expect(request.searchParams.get("ranges")).toBe("'장부'!C:P");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      dataFilters: [{ gridRange: { sheetId: 42, startColumnIndex: 2, endColumnIndex: 16 } }],
+    });
     const fields = request.searchParams.get("fields") ?? "";
     expect(fields).toContain("properties(sheetId)");
     expect(fields.match(/\(/g)?.length).toBe(fields.match(/\)/g)?.length);
-    expect(init?.method).toBe("GET");
+    expect(init?.method).toBe("POST");
     const snapshot = reading(rows);
     rows.reverse();
     return snapshot;

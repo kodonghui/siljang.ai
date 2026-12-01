@@ -1,14 +1,14 @@
 import { readBytesLimited } from "./body";
 import { type LedgerCell, ledgerCheckpointKeyVersion, ledgerRowSigner } from "./ledger-checkpoint";
 import { GoogleLedgerUnavailableError } from "./ledger-google-auth";
+import { ledgerGridFilter } from "./ledger-grid-read";
 import { isLedgerRollbackEvidence, ledgerPrivacyMatches } from "./ledger-rollback-evidence";
-import { LEDGER_STORAGE_HEADERS, ledgerColumnName } from "./ledger-sheet-columns";
+import { LEDGER_STORAGE_HEADERS } from "./ledger-sheet-columns";
 import type { LedgerSheetSetup } from "./ledger-sheet-setup";
 import type { Secret } from "./settings";
 
 interface LedgerRollbackTarget {
   readonly file: string;
-  readonly tab: string;
   readonly orderId: string;
   readonly orderNo: string;
   readonly eventId: string;
@@ -33,18 +33,19 @@ export async function verifyLedgerRollback(
   setup: LedgerSheetSetup,
   send: typeof fetch,
 ): Promise<"cleared" | "manual" | "unverified" | "oversize"> {
-  const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${target.file}`);
-  const tab = `'${target.tab.replaceAll("'", "''")}'`;
-  url.searchParams.set("ranges", `${tab}!${ledgerColumnName(setup.start)}:${ledgerColumnName(setup.end - 1)}`);
+  const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${target.file}:getByDataFilter`);
   url.searchParams.set(
     "fields",
     "spreadsheetId,sheets(properties(sheetId),developerMetadata(metadataKey,metadataValue,visibility,location(dimensionRange)),data(startRow,startColumn,rowData(values(userEnteredValue))))",
   );
   const response = await send(url.href, {
-    method: "GET",
+    method: "POST",
     redirect: "manual",
     signal: AbortSignal.timeout(5000),
-    headers: { Authorization: `Bearer ${access.reveal()}` },
+    headers: { Authorization: `Bearer ${access.reveal()}`, "Content-Type": "application/json" },
+    body: JSON.stringify(
+      ledgerGridFilter({ sheetId: setup.sheetId, startColumnIndex: setup.start, endColumnIndex: setup.end }),
+    ),
   });
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});

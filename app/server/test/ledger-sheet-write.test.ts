@@ -1,6 +1,90 @@
 import { expect, it, vi } from "vitest";
-import { auditLedgerSheet, type LedgerCheckpoint, writeLedgerSheet } from "../src/ledger-sheet-write";
+import { auditLedgerSheet, type LedgerCheckpoint, ledgerRowDigest, writeLedgerSheet } from "../src/ledger-sheet-write";
 import { Secret } from "../src/settings";
+import { ledgerGridMock } from "./support/ledger-grid-mock";
+
+it.each([7, 9])("원래 탭 이름을 다른 탭에 붙여도 탭 ID %s 응답만 검증한다", async (responseSheetId) => {
+  const input = {
+    file: "synthetic_sheet_1234567890",
+    tab: "원래 이름",
+    access: new Secret("synthetic-access"),
+    hashKey: new Secret("synthetic-hash-key"),
+    setup: {
+      sheetId: 7,
+      start: 0,
+      end: 14,
+      sheetColumnCount: 14,
+      movedRight: false,
+      ownershipToken: "proof",
+      columns: [],
+    },
+    shopId: crypto.randomUUID(),
+    linkId: crypto.randomUUID(),
+    eventId: crypto.randomUUID(),
+    orderId: crypto.randomUUID(),
+    values: ["ABC123", "새 값", "", "", "", "", 1000, "", "", 0, "", ""],
+  };
+  const ids = [input.eventId.replaceAll("-", ""), input.orderId.replaceAll("-", "")];
+  const old = input.values.map((value, index) => (index === 1 ? "기존 값" : value));
+  const a = [[...old, ...ids]];
+  // 메타데이터를 읽은 직후 A의 이름이 바뀌고 빈 B가 원래 이름을 받았다.
+  const b = [["헤더"]];
+  let appended = 0;
+  const send = vi.fn<typeof fetch>(async (raw, init) => {
+    const url = new URL(String(raw));
+    if (url.pathname.endsWith("/values:batchGetByDataFilter")) {
+      const { dataFilters } = JSON.parse(String(init?.body));
+      const {
+        sheetId,
+        startRowIndex = 0,
+        endRowIndex,
+        startColumnIndex = 0,
+        endColumnIndex,
+      } = dataFilters[0].gridRange;
+      expect(sheetId).toBe(7);
+      return Response.json({
+        spreadsheetId: input.file,
+        valueRanges: [
+          {
+            dataFilters: [{ gridRange: { ...dataFilters[0].gridRange, sheetId: responseSheetId } }],
+            valueRange: {
+              majorDimension: "ROWS",
+              values: [["헤더"], ...a]
+                .slice(startRowIndex, endRowIndex)
+                .map((row) => row.slice(startColumnIndex, endColumnIndex)),
+            },
+          },
+        ],
+      });
+    }
+    if (url.pathname.includes("/values/"))
+      return Response.json({ values: decodeURIComponent(url.pathname).includes("!A5000:") ? [] : b });
+    const { requests } = JSON.parse(String(init?.body));
+    if (requests[0].appendCells) {
+      appended++;
+      a.push([...input.values, ...ids]);
+    } else {
+      expect(requests[0].updateCells.start).toMatchObject({ sheetId: 7, rowIndex: 1 });
+      a[0] = [...input.values, ...ids];
+    }
+    return Response.json({ spreadsheetId: input.file, replies: [{}] });
+  });
+  const write = writeLedgerSheet(
+    { ...input, expectedDigest: await ledgerRowDigest(input.hashKey, [...old, ...ids]) },
+    { fetch: send },
+  );
+  const result = await Promise.allSettled([write]);
+  expect(appended).toBe(0);
+  if (responseSheetId === 7) {
+    expect(result[0]?.status).toBe("fulfilled");
+    expect(a).toEqual([[...input.values, ...ids]]);
+    expect(await auditLedgerSheet(input, { fetch: send })).toBe("ok");
+  } else {
+    expect(result[0]?.status).toBe("rejected");
+    expect(a).toEqual([[...old, ...ids]]);
+    await expect(auditLedgerSheet(input, { fetch: send })).rejects.toThrow();
+  }
+});
 
 it("늦은 최초 추가와 재시도로 중복되면 삭제하지 않고 사후 확인이 발견한다", async () => {
   const eventId = crypto.randomUUID(),
@@ -57,13 +141,13 @@ it("늦은 최초 추가와 재시도로 중복되면 삭제하지 않고 사후
           saved = value;
         },
       },
-      { fetch: send },
+      { fetch: ledgerGridMock(send, input.tab) },
     ),
   ).rejects.toThrow();
-  await writeLedgerSheet({ ...input, uncertain: true, checkpoint: saved }, { fetch: send });
+  await writeLedgerSheet({ ...input, uncertain: true, checkpoint: saved }, { fetch: ledgerGridMock(send, input.tab) });
   if (late) (late as () => void)();
   expect(rows).toHaveLength(2);
-  expect(await auditLedgerSheet(input, { fetch: send })).toBe("duplicate");
+  expect(await auditLedgerSheet(input, { fetch: ledgerGridMock(send, input.tab) })).toBe("duplicate");
   expect(rows).toHaveLength(2);
   expect(writes).toBe(2);
 });

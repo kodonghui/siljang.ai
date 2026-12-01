@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { buildLedgerCheckpoint } from "../src/ledger-checkpoint";
 import { type LedgerCheckpoint, ledgerRowDigest, writeLedgerSheet } from "../src/ledger-sheet-write";
 import { Secret } from "../src/settings";
+import { ledgerGridMock } from "./support/ledger-grid-mock";
 
 const file = "synthetic_sheet_1234567890",
   orderId = crypto.randomUUID(),
@@ -87,7 +88,9 @@ it("다른 주문이 대상 위치로 이동해 덮였으면 원래 값을 빈 �
       );
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
-  await expect(writeLedgerSheet(await withDigest(), { fetch: send, recoveryGuard: allowRecovery })).rejects.toThrow();
+  await expect(
+    writeLedgerSheet(await withDigest(), { fetch: ledgerGridMock(send), recoveryGuard: allowRecovery }),
+  ).rejects.toThrow();
   expect(rows).toContainEqual(beforeOther);
   expect(writes).toBe(2);
   expect(reads).toBe(6);
@@ -100,7 +103,7 @@ it("우리 열 5000행을 넘으면 어떠한 쓰기도 하지 않는다", async
     writes++;
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
-  await expect(writeLedgerSheet(await withDigest(), { fetch: send })).rejects.toThrow();
+  await expect(writeLedgerSheet(await withDigest(), { fetch: ledgerGridMock(send) })).rejects.toThrow();
   expect(writes).toBe(0);
 });
 it("다른 주문의 우리 열이 수정되면 덮어쓰거나 복원하지 않고 멈춘다", async () => {
@@ -123,7 +126,7 @@ it("다른 주문의 우리 열이 수정되면 덮어쓰거나 복원하지 않
     rows[1][1] = "사장님 수정";
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
-  await expect(writeLedgerSheet(await withDigest(), { fetch: send })).rejects.toThrow();
+  await expect(writeLedgerSheet(await withDigest(), { fetch: ledgerGridMock(send) })).rejects.toThrow();
   expect(writes).toBe(1);
   expect(rows[1]?.[1]).toBe("사장님 수정");
   expect(reads).toBe(3);
@@ -139,7 +142,7 @@ it("쓰기 직전 주문 ID가 다르면 쓰지 않고 멈춘다", async () => {
     writes++;
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
-  await expect(writeLedgerSheet(await withDigest(), { fetch: send })).rejects.toThrow();
+  await expect(writeLedgerSheet(await withDigest(), { fetch: ledgerGridMock(send) })).rejects.toThrow();
   expect(writes).toBe(0);
 });
 it("무관한 중복과 주문 식별자가 없는 부분 행은 대상 주문의 갱신을 막지 않는다", async () => {
@@ -160,7 +163,7 @@ it("무관한 중복과 주문 식별자가 없는 부분 행은 대상 주문�
     );
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
-  await expect(writeLedgerSheet(await withDigest(), { fetch: send })).resolves.toBeUndefined();
+  await expect(writeLedgerSheet(await withDigest(), { fetch: ledgerGridMock(send) })).resolves.toBeUndefined();
   expect(writes).toBe(1);
 });
 it("쓰기 뒤 행을 정렬해도 주문 ID와 내용이 유지되면 성공한다", async () => {
@@ -178,7 +181,7 @@ it("쓰기 뒤 행을 정렬해도 주문 ID와 내용이 유지되면 성공한
     rows.reverse();
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
-  await expect(writeLedgerSheet(await withDigest(), { fetch: send })).resolves.toBeUndefined();
+  await expect(writeLedgerSheet(await withDigest(), { fetch: ledgerGridMock(send) })).resolves.toBeUndefined();
 });
 it("사장님 열에 5,000번째 행 자료가 있으면 새 행 추가를 중단한다", async () => {
   let writes = 0;
@@ -192,7 +195,10 @@ it("사장님 열에 5,000번째 행 자료가 있으면 새 행 추가를 중�
     return Response.json({ values: path.includes("!A5000:T") ? ownerRows : [["header"]] });
   };
   await expect(
-    writeLedgerSheet({ ...(await withDigest()), setup: { ...input.setup, sheetColumnCount: 20 } }, { fetch: send }),
+    writeLedgerSheet(
+      { ...(await withDigest()), setup: { ...input.setup, sheetColumnCount: 20 } },
+      { fetch: ledgerGridMock(send) },
+    ),
   ).rejects.toThrow();
   expect(writes).toBe(0);
 });
@@ -219,7 +225,10 @@ it("복구가 5,000행을 넘으면 복구 쓰기를 시작하지 않고 알린�
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
   await expect(
-    writeLedgerSheet({ ...(await withDigest()), setup: { ...input.setup, sheetColumnCount: 20 } }, { fetch: send }),
+    writeLedgerSheet(
+      { ...(await withDigest()), setup: { ...input.setup, sheetColumnCount: 20 } },
+      { fetch: ledgerGridMock(send) },
+    ),
   ).rejects.toThrow();
   expect(writes).toBe(1);
 });
@@ -236,7 +245,9 @@ it("대상 주문의 사장님 수정은 주문 ID가 같아도 덮어쓰지 않
     writes++;
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
-  await expect(writeLedgerSheet({ ...input, hashKey: key, expectedDigest }, { fetch: send })).rejects.toThrow();
+  await expect(
+    writeLedgerSheet({ ...input, hashKey: key, expectedDigest }, { fetch: ledgerGridMock(send) }),
+  ).rejects.toThrow();
   expect(writes).toBe(0);
 });
 it("밀려 덮인 행의 수식은 계산값이나 일반 문자열로 바꾸지 않고 복구한다", async () => {
@@ -286,7 +297,9 @@ it("밀려 덮인 행의 수식은 계산값이나 일반 문자열로 바꾸지
     }
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
-  await expect(writeLedgerSheet(await withDigest(), { fetch: send, recoveryGuard: allowRecovery })).rejects.toThrow();
+  await expect(
+    writeLedgerSheet(await withDigest(), { fetch: ledgerGridMock(send), recoveryGuard: allowRecovery }),
+  ).rejects.toThrow();
   expect(writes).toBe(2);
 });
 it("스냅숏 뒤 같은 주문 행이 수정되면 쓰기 직전 다시 확인해 멈춘다", async () => {
@@ -303,7 +316,7 @@ it("스냅숏 뒤 같은 주문 행이 수정되면 쓰기 직전 다시 확인�
       values: decodeURIComponent(String(raw)).includes("!A2:N2") ? [edited] : [["header"], original],
     });
   };
-  await expect(writeLedgerSheet(await withDigest(), { fetch: send })).rejects.toThrow();
+  await expect(writeLedgerSheet(await withDigest(), { fetch: ledgerGridMock(send) })).rejects.toThrow();
   expect(writes).toBe(0);
 });
 it("쓰는 사이 다른 주문이 새로 생기면 행 집합 변경으로 알린다", async () => {
@@ -323,7 +336,7 @@ it("쓰는 사이 다른 주문이 새로 생기면 행 집합 변경으로 알�
     rows.push(prior("XYZ789", otherId));
     return Response.json({ spreadsheetId: file, replies: [{}] });
   };
-  await expect(writeLedgerSheet(await withDigest(), { fetch: send })).rejects.toMatchObject({
+  await expect(writeLedgerSheet(await withDigest(), { fetch: ledgerGridMock(send) })).rejects.toMatchObject({
     affectedOrderIds: [otherId],
   });
   expect(writes).toBe(1);
@@ -345,7 +358,7 @@ it("사장님 열의 큰 값이 5000행 위에 있어도 경계 아래만 확인
     return Response.json({ values: [["header"]] });
   };
   await expect(
-    writeLedgerSheet({ ...input, setup: { ...input.setup, sheetColumnCount: 20 } }, { fetch: send }),
+    writeLedgerSheet({ ...input, setup: { ...input.setup, sheetColumnCount: 20 } }, { fetch: ledgerGridMock(send) }),
   ).resolves.toBeUndefined();
   expect(writes).toBe(1);
 });
@@ -391,9 +404,11 @@ it("쓰기 직후 중단한 뒤 다른 주문 소실을 감지하고 자동 복�
       checkpoint = value;
     },
   };
-  await expect(writeLedgerSheet(initial, { fetch: send })).rejects.toThrow();
+  await expect(writeLedgerSheet(initial, { fetch: ledgerGridMock(send) })).rejects.toThrow();
   expect(checkpoint).toBeDefined();
-  await expect(writeLedgerSheet({ ...initial, uncertain: true, checkpoint }, { fetch: send })).rejects.toMatchObject({
+  await expect(
+    writeLedgerSheet({ ...initial, uncertain: true, checkpoint }, { fetch: ledgerGridMock(send) }),
+  ).rejects.toMatchObject({
     affectedOrderIds: [otherId],
   });
   expect(writes).toBe(1);
@@ -422,7 +437,7 @@ it("불확실한 전송 뒤 주문 값이 바뀌어도 전송 당시 저장한 �
           verified = value;
         },
       },
-      { fetch: send },
+      { fetch: ledgerGridMock(send) },
     ),
   ).resolves.toBeUndefined();
   expect(verified).toBe(checkpoint.sentDigest);
@@ -451,7 +466,7 @@ it("다른 주문이 덮였으면 충돌 알림에 피해 주문 ID도 담는다
   };
   let failure: unknown;
   try {
-    await writeLedgerSheet(await withDigest(), { fetch: send, recoveryGuard: allowRecovery });
+    await writeLedgerSheet(await withDigest(), { fetch: ledgerGridMock(send), recoveryGuard: allowRecovery });
   } catch (error) {
     failure = error;
   }
@@ -480,7 +495,7 @@ it("남겨 둔 옛 기록 ID와 대상 파일에 맞는 서명으로 정상 행�
   await expect(
     writeLedgerSheet(
       { ...input, expectedDigest: "other-target", expectedDigests: { [previousEvent]: signature } },
-      { fetch: send },
+      { fetch: ledgerGridMock(send) },
     ),
   ).resolves.toBeUndefined();
 });
@@ -519,8 +534,12 @@ it("복구 전 충돌 서명을 남겨 복구 직후 중단해도 영향 주문�
       checkpoint = value;
     },
   };
-  await expect(writeLedgerSheet(initial, { fetch: send, recoveryGuard: allowRecovery })).rejects.toThrow();
-  await expect(writeLedgerSheet({ ...initial, uncertain: true, checkpoint }, { fetch: send })).rejects.toMatchObject({
+  await expect(
+    writeLedgerSheet(initial, { fetch: ledgerGridMock(send), recoveryGuard: allowRecovery }),
+  ).rejects.toThrow();
+  await expect(
+    writeLedgerSheet({ ...initial, uncertain: true, checkpoint }, { fetch: ledgerGridMock(send) }),
+  ).rejects.toMatchObject({
     affectedOrderIds: [otherId],
   });
   expect(writes).toBe(2);
@@ -540,7 +559,7 @@ it("시트 격자가 5000행보다 작으면 범위를 벗어난 경계 조회 �
     });
   };
   await expect(
-    writeLedgerSheet({ ...input, setup: { ...input.setup, sheetRowCount: 1000 } }, { fetch: send }),
+    writeLedgerSheet({ ...input, setup: { ...input.setup, sheetRowCount: 1000 } }, { fetch: ledgerGridMock(send) }),
   ).resolves.toBeUndefined();
   expect(writes).toBe(1);
 });
@@ -553,9 +572,26 @@ it("다른 파일에 묶인 불확실 비교 기준은 재전송하지 않고 �
     sent,
   );
   const send = async () => Response.json({ values: [["header"], sent] });
-  await expect(writeLedgerSheet({ ...input, uncertain: true, checkpoint }, { fetch: send })).rejects.toMatchObject({
+  await expect(
+    writeLedgerSheet({ ...input, uncertain: true, checkpoint }, { fetch: ledgerGridMock(send) }),
+  ).rejects.toMatchObject({
     name: "LedgerConflictError",
   });
+});
+it.fails("같은 탭의 이름만 바뀌면 예전 서명으로 이미 도착한 행을 채택한다", async () => {
+  const sent = [...input.values, eventId.replaceAll("-", ""), orderId.replaceAll("-", "")];
+  const checkpoint = await buildLedgerCheckpoint(
+    input.hashKey,
+    { file: input.file, tab: input.tab, eventId, orderId },
+    [],
+    sent,
+  );
+  const renamed = { ...input, tab: "바뀐 이름", uncertain: true, checkpoint };
+  const send = async (_raw: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") throw new Error("이미 도착한 행을 다시 보내면 안 됨");
+    return Response.json({ values: [["header"], sent] });
+  };
+  await expect(writeLedgerSheet(renamed, { fetch: ledgerGridMock(send, renamed.tab) })).resolves.toBeUndefined();
 });
 it("비교 기준을 저장하는 동안 대상 행이 바뀌면 쓰기 직전에 다시 확인해 멈춘다", async () => {
   const original = prior("ABC123", orderId),
@@ -580,7 +616,7 @@ it("비교 기준을 저장하는 동안 대상 행이 바뀌면 쓰기 직전�
           current = edited;
         },
       },
-      { fetch: send },
+      { fetch: ledgerGridMock(send) },
     ),
   ).rejects.toThrow();
   expect(writes).toBe(0);
@@ -596,7 +632,9 @@ it("불확실 쓰기와 대상 중복이 겹쳐도 먼저 다른 주문의 소�
     sent,
   );
   const send = async () => Response.json({ values: [["header"], sent, sent] });
-  await expect(writeLedgerSheet({ ...input, uncertain: true, checkpoint }, { fetch: send })).rejects.toMatchObject({
+  await expect(
+    writeLedgerSheet({ ...input, uncertain: true, checkpoint }, { fetch: ledgerGridMock(send) }),
+  ).rejects.toMatchObject({
     name: "LedgerConflictError",
     affectedOrderIds: [otherId],
   });
@@ -613,7 +651,9 @@ it("ID 없는 옛 행과 중복이 있어도 비교 기준의 다른 피해 주�
     sent,
   );
   const send = async () => Response.json({ values: [["header"], sent, sent, old] });
-  await expect(writeLedgerSheet({ ...input, uncertain: true, checkpoint }, { fetch: send })).rejects.toMatchObject({
+  await expect(
+    writeLedgerSheet({ ...input, uncertain: true, checkpoint }, { fetch: ledgerGridMock(send) }),
+  ).rejects.toMatchObject({
     name: "LedgerConflictError",
     affectedOrderIds: [otherId],
   });
@@ -630,7 +670,7 @@ it("읽을 수 없는 비교 기준이라도 이미 남긴 피해 주문은 알�
   await expect(
     writeLedgerSheet(
       { ...input, uncertain: true, checkpoint: { ...checkpoint, conflicted: true, affectedOrderIds: [otherId] } },
-      { fetch: send },
+      { fetch: ledgerGridMock(send) },
     ),
   ).rejects.toMatchObject({ name: "LedgerConflictError", affectedOrderIds: [otherId] });
 });
@@ -649,7 +689,10 @@ it("사장님 확인 뒤 행이 바뀌면 재개 승인 여부와 무관하게 �
     });
   };
   await expect(
-    writeLedgerSheet({ ...input, expectedDigest: await ledgerRowDigest(input.hashKey, original) }, { fetch: send }),
+    writeLedgerSheet(
+      { ...input, expectedDigest: await ledgerRowDigest(input.hashKey, original) },
+      { fetch: ledgerGridMock(send) },
+    ),
   ).rejects.toMatchObject({ name: "LedgerConflictError" });
   expect(writes).toBe(0);
 });
@@ -669,7 +712,7 @@ it("사장님 확인에서는 딱 한 행을 읽고 시트를 쓰지 않으며 �
         saved = r;
       },
     },
-    { fetch: send },
+    { fetch: ledgerGridMock(send) },
   );
   expect(saved).toEqual(row);
   expect(writes).toBe(0);
@@ -683,7 +726,9 @@ it("확인 뒤 행이 사라지면 자동으로 새 행을 추가하지 않는�
     }
     return Response.json({ values: decodeURIComponent(String(raw)).includes("!A5000:N") ? [] : [["header"]] });
   };
-  await expect(writeLedgerSheet({ ...input, confirmedExisting: true }, { fetch: send })).rejects.toMatchObject({
+  await expect(
+    writeLedgerSheet({ ...input, confirmedExisting: true }, { fetch: ledgerGridMock(send) }),
+  ).rejects.toMatchObject({
     name: "LedgerConflictError",
   });
   expect(writes).toBe(0);
@@ -730,7 +775,7 @@ it("복구 직전에 삭제된 주문과 식별할 수 없는 행을 전송하�
     if (restored.length) return Response.json({ values: [["header"], sent, live] });
     return Response.json({ values: [["header"], ...(wrote ? [sent] : [oldTarget, purged, live, unknown])] });
   };
-  const options = { fetch: send, recoveryGuard };
+  const options = { fetch: ledgerGridMock(send), recoveryGuard };
   await expect(writeLedgerSheet(await withDigest(), options)).rejects.toMatchObject({
     name: "LedgerConflictError",
     affectedOrderIds: [otherId, liveId],
@@ -769,7 +814,9 @@ it.each(["duplicate-before", "present-after", "reappeared"])("복구로 중복�
     });
   };
   const signed = { ...(await withDigest()), saveCheckpoint: async () => {} };
-  await expect(writeLedgerSheet(signed, { fetch: send, recoveryGuard: allowRecovery })).rejects.toMatchObject({
+  await expect(
+    writeLedgerSheet(signed, { fetch: ledgerGridMock(send), recoveryGuard: allowRecovery }),
+  ).rejects.toMatchObject({
     name: "LedgerConflictError",
     affectedOrderIds: [otherId],
   });
@@ -796,7 +843,9 @@ it("복원 실패의 종류만 운영 로그에 남기고 충돌을 알린다", 
   };
   const logger = vi.spyOn(console, "log").mockImplementation(() => {});
   try {
-    await expect(writeLedgerSheet(await withDigest(), { fetch: send, recoveryGuard })).rejects.toMatchObject({
+    await expect(
+      writeLedgerSheet(await withDigest(), { fetch: ledgerGridMock(send), recoveryGuard }),
+    ).rejects.toMatchObject({
       name: "LedgerConflictError",
       affectedOrderIds: [otherId],
     });

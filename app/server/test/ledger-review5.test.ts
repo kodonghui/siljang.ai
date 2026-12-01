@@ -28,6 +28,54 @@ async function fixture(db: Awaited<ReturnType<typeof isolatedTestDb>>) {
   );
   return { ...shop, link, row, write };
 }
+
+it.skipIf(!TEST_DATABASE_URL).fails(
+  "연결 해제와 겹친 이전 주문의 복원은 원래 탭의 대조 전에 완료되지 않는다",
+  async () => {
+    const db = await isolatedTestDb();
+    let state: unknown;
+    try {
+      const { shopId, ownerId, orderId, link, write } = await fixture(db);
+      const file = "synthetic_sheet_1234567890";
+      const eventId = write.replaceAll("-", "");
+      // 이 주문의 기존 쓰기는 끝났으며 다른 주문을 쓰던 실행기의 복원 기록만 남았다.
+      await db.db.query("UPDATE ledger_writes SET status='written',written_at=now(),next_attempt_at=NULL WHERE id=$1", [
+        write,
+      ]);
+      const proof = `c1.0.0.${"A".repeat(43)}`;
+      const job = crypto.randomUUID();
+      await db.db.query(
+        `INSERT INTO ledger_rollbacks
+        (id,shop_id,order_id,link_id,spreadsheet_id,sheet_id,column_proof,event_id,attempt_id,status,reason,send_evidence,next_attempt_at)
+       VALUES($1,$2,$3,$4,$5,42,$6,$7,gen_random_uuid(),'pending','link_changed','{}',now())`,
+        [job, shopId, orderId, link, file, proof, eventId],
+      );
+      await db.db.query("SELECT outcome FROM public.unlink_owner_ledger($1,$2,now())", [shopId, ownerId]);
+      const reconnected = crypto.randomUUID();
+      await db.db.query(
+        "SELECT * FROM siljang_ledger_private.create_owner_ledger_with_target($1,$2,$3,$4,'장부','{\"sheetId\":42}',$5,now())",
+        [shopId, ownerId, reconnected, file, `${link}.u`],
+      );
+      const leased = await db.db.query("SELECT link_id FROM siljang_ledger_private.lease_ledger_rollback($1,$2,$3)", [
+        shopId,
+        job,
+        new Date(Date.now() + 120000),
+      ]);
+      state = {
+        leased: leased.rows,
+        ...(
+          await db.db.query("SELECT status,send_evidence FROM ledger_rollbacks WHERE shop_id=$1 AND id=$2", [
+            shopId,
+            job,
+          ])
+        ).rows[0],
+      };
+      expect(state).toEqual({ leased: [{ link_id: reconnected }], status: "pending", send_evidence: {} });
+    } finally {
+      await db.close();
+    }
+  },
+);
 it.skipIf(!TEST_DATABASE_URL)("중복이 확인되면 해당 주문만 보류하고 같은 가게 다른 주문은 쓴다", async () => {
   const db = await isolatedTestDb();
   try {

@@ -1,5 +1,6 @@
 import { readBytesLimited } from "./body";
 import { GoogleLedgerUnavailableError } from "./ledger-google-auth";
+import { ledgerValueRows, ledgerValuesBody } from "./ledger-grid-read";
 import { LEDGER_HEADERS, LEDGER_MAX_COLUMNS, LEDGER_STORAGE_HEADERS } from "./ledger-sheet-columns";
 import type { Secret } from "./settings";
 
@@ -46,12 +47,16 @@ export async function googleLedgerDenied(response: Response): Promise<boolean> {
 }
 export function googleLedgerSheets(options: { readonly fetch?: typeof fetch; readonly timeoutMs?: number } = {}) {
   const send = options.fetch ?? fetch;
-  async function read(url: URL, accessToken: Secret): Promise<unknown> {
+  async function read(url: URL, accessToken: Secret, body?: string): Promise<unknown> {
     const response = await send(url.href, {
-      method: "GET",
+      method: body === undefined ? "GET" : "POST",
       redirect: "manual",
       signal: AbortSignal.timeout(options.timeoutMs ?? 5000),
-      headers: { Authorization: `Bearer ${accessToken.reveal()}` },
+      headers: {
+        Authorization: `Bearer ${accessToken.reveal()}`,
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body }),
     });
     if (!response.ok) {
       if (await googleLedgerDenied(response)) return DENIED;
@@ -81,7 +86,12 @@ export function googleLedgerSheets(options: { readonly fetch?: typeof fetch; rea
         throw new GoogleLedgerUnavailableError();
       }
     },
-    async inspect(accessToken: Secret, spreadsheetId: string, sheetName: string): Promise<LedgerSheetSnapshot | null> {
+    async inspect(
+      accessToken: Secret,
+      spreadsheetId: string,
+      sheetName: string,
+      expectedSheetId?: number | null,
+    ): Promise<LedgerSheetSnapshot | null> {
       if (
         !/^[A-Za-z0-9_-]{20,100}$/.test(spreadsheetId) ||
         [...sheetName].length < 1 ||
@@ -112,6 +122,7 @@ export function googleLedgerSheets(options: { readonly fetch?: typeof fetch; rea
         const sheetId = props.sheetId,
           columnCount = grid?.columnCount,
           rowCount = grid?.rowCount;
+        if (expectedSheetId != null && sheetId !== expectedSheetId) return null;
         if (
           typeof sheetId !== "number" ||
           !Number.isSafeInteger(sheetId) ||
@@ -152,17 +163,15 @@ export function googleLedgerSheets(options: { readonly fetch?: typeof fetch; rea
             continue;
           markers.push({ token: entry.metadataValue, start, end: start + LEDGER_STORAGE_HEADERS.length });
         }
-        const headerUrl = new URL(`${base}/values/${encodeURIComponent(`'${sheetName.replaceAll("'", "''")}'!1:1`)}`);
-        headerUrl.searchParams.set("valueRenderOption", "UNFORMATTED_VALUE");
-        headerUrl.searchParams.set("majorDimension", "ROWS");
-        headerUrl.searchParams.set("fields", "values,majorDimension");
-        const headerRaw = await read(headerUrl, accessToken);
+        const range = { sheetId, endRowIndex: 1 };
+        const headerRaw = await read(
+          new URL(`${base}/values:batchGetByDataFilter`),
+          accessToken,
+          ledgerValuesBody(range, "UNFORMATTED_VALUE"),
+        );
         if (headerRaw === DENIED) return null;
-        const headerData = object(headerRaw);
-        if (!headerData) throw new GoogleLedgerUnavailableError();
-        const rows = headerData.values ?? [];
-        if (!Array.isArray(rows) || rows.length > 1 || (rows.length === 1 && !Array.isArray(rows[0])))
-          throw new GoogleLedgerUnavailableError();
+        const rows = ledgerValueRows(headerRaw, spreadsheetId, range);
+        if (rows.length > 1 || (rows.length === 1 && !Array.isArray(rows[0]))) throw new GoogleLedgerUnavailableError();
         const headers = (rows[0] ?? []) as unknown[];
         if (
           headers.length > columnCount ||

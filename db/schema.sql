@@ -3782,6 +3782,55 @@ CREATE FUNCTION siljang_ledger_private.ledger_write_is_current(
   )
 $fn$;
 
+-- 연결을 교체할 때 이전 사후 확인의 대상은 파일 ID와 고정 탭 ID로 비교한다.
+CREATE FUNCTION siljang_ledger_private.create_owner_ledger_with_target(p_shop uuid,p_owner uuid,p_link uuid,p_spreadsheet text,p_sheet text,p_columns jsonb,p_revision text,p_now timestamptz)
+RETURNS TABLE(outcome text) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE old_id uuid; old_status text; old_ref text; old_revision text; old_lease timestamptz; old_file text; old_sheet_id integer; new_sheet_id integer;
+BEGIN
+  IF p_link IS NULL OR p_spreadsheet IS NULL OR p_sheet IS NULL OR p_columns IS NULL OR p_now IS NULL OR NOT pg_catalog.isfinite(p_now) THEN
+    RAISE EXCEPTION 'invalid ledger input' USING ERRCODE='22023';
+  END IF;
+  new_sheet_id := (p_columns->>'sheetId')::integer;
+  PERFORM s.id FROM public.shops s WHERE s.id=p_shop AND s.owner_id=p_owner FOR UPDATE;
+  IF NOT FOUND THEN RETURN; END IF;
+  SELECT l.id,l.status,l.credential_ref,l.id::text||CASE WHEN l.status='unlinked' THEN '.u' ELSE '.l' END,l.write_lease_until,l.spreadsheet_id,l.connected_sheet_id INTO old_id,old_status,old_ref,old_revision,old_lease,old_file,old_sheet_id
+    FROM public.ledger_links l WHERE l.shop_id=p_shop
+    ORDER BY (l.status<>'unlinked') DESC,l.linked_at DESC,l.id DESC LIMIT 1 FOR UPDATE;
+  IF (old_id IS NULL AND p_revision IS NOT NULL) OR (old_id IS NOT NULL AND p_revision IS DISTINCT FROM old_revision) THEN
+    RETURN QUERY SELECT 'conflict'::text; RETURN;
+  END IF;
+  IF old_id IS NOT NULL AND old_status<>'unlinked' THEN
+    UPDATE public.ledger_links SET status='unlinked', unlinked_at=least(p_now,pg_catalog.statement_timestamp()) WHERE shop_id=p_shop AND id=old_id;
+    IF pg_catalog.to_regclass('vault.secrets') IS NOT NULL THEN
+      EXECUTE 'DELETE FROM vault.secrets WHERE id::text=$1 AND name=$2' USING old_ref, 'siljang-ledger:'||p_shop::text||':'||old_id::text;
+    END IF;
+  END IF;
+  INSERT INTO public.ledger_links(id,shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref,linked_at)
+    VALUES(p_link,p_shop,p_spreadsheet,p_sheet,p_columns,pg_catalog.gen_random_uuid()::text,least(p_now,pg_catalog.statement_timestamp()));
+  IF old_id IS NOT NULL AND (old_file IS DISTINCT FROM p_spreadsheet OR old_sheet_id IS NULL OR new_sheet_id IS NULL
+    OR old_sheet_id IS DISTINCT FROM new_sheet_id) THEN
+    UPDATE public.ledger_writes SET checkpoint_hashes=NULL,write_uncertain=false,write_in_flight=false WHERE shop_id=p_shop AND status<>'written' AND checkpoint_hashes IS NOT NULL;
+    UPDATE public.ledger_writes SET audit_due_at=NULL,audit_deadline=NULL,write_uncertain=false WHERE shop_id=p_shop AND status='written' AND audit_due_at IS NOT NULL;
+    UPDATE public.ledger_writes w SET status='written',
+      written_at=coalesce((SELECT r.last_written_at FROM public.ledger_rows r WHERE r.shop_id=p_shop AND r.id=w.ledger_row_id),
+        pg_catalog.statement_timestamp()),
+      next_attempt_at=NULL,write_uncertain=false,write_in_flight=false,audit_due_at=NULL,audit_deadline=NULL,audit_repair_link_id=NULL
+    WHERE w.shop_id=p_shop AND w.status<>'written' AND EXISTS (
+      SELECT 1 FROM public.ledger_links origin WHERE origin.shop_id=w.shop_id AND origin.id=w.audit_repair_link_id
+        AND (origin.spreadsheet_id IS DISTINCT FROM p_spreadsheet OR origin.connected_sheet_id IS NULL
+          OR new_sheet_id IS NULL OR origin.connected_sheet_id IS DISTINCT FROM new_sheet_id)
+    );
+  END IF;
+  -- 재인증은 확인이 아니다. 충돌·중복 주문은 사장님의 주문별 확인까지 보류한다.
+  UPDATE public.ledger_writes w SET status='pending',next_attempt_at=greatest(pg_catalog.statement_timestamp(),coalesce(old_lease,pg_catalog.statement_timestamp()), CASE WHEN write_uncertain THEN coalesce(next_attempt_at,pg_catalog.statement_timestamp()) ELSE pg_catalog.statement_timestamp() END)
+    WHERE w.shop_id=p_shop AND w.status IN ('unlinked','alerted','retrying','pending')
+      AND NOT EXISTS (SELECT 1 FROM public.ledger_rows r JOIN public.owner_tasks t ON t.shop_id=r.shop_id AND t.order_id=r.order_id
+        WHERE r.shop_id=p_shop AND r.id=w.ledger_row_id AND t.closed_at IS NULL
+          AND t.event_key IN ('task:ledger_conflict:'||r.order_id::text,'task:ledger_duplicate:'||r.order_id::text));
+  RETURN QUERY SELECT CASE WHEN old_id IS NULL THEN 'created' ELSE 'relinked' END;
+END
+$fn$;
+
 -- 기존 임대와 같은 연결에서 고정 탭 ID를 돌려준다.
 CREATE FUNCTION siljang_ledger_private.claim_ledger_write_with_target(p_shop uuid,p_write uuid,p_lease timestamptz)
 RETURNS TABLE(link_id uuid,spreadsheet_id text,sheet_name text,row_values jsonb,uncertain boolean,auditing boolean,
@@ -4027,6 +4076,7 @@ BEGIN
   FOREACH signature IN ARRAY ARRAY[
     'ledger_write_is_current(uuid,uuid,uuid,timestamptz,text,text)',
     'claim_ledger_write_with_target(uuid,uuid,timestamptz)',
+    'create_owner_ledger_with_target(uuid,uuid,uuid,text,text,jsonb,text,timestamptz)',
     'begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid,text)',
     'finish_ledger_send(uuid,uuid)', 'reconcile_ledger_send(uuid,uuid,uuid,timestamptz,integer,text)',
     'ledger_rollback_link(uuid,uuid)', 'ledger_rollback_retryable(uuid,uuid)',
