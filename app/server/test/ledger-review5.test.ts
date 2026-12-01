@@ -790,117 +790,181 @@ it.skipIf(!TEST_DATABASE_URL).each(["concurrent", "confirmed", "expired", "new-p
   },
 );
 
-it.skipIf(!TEST_DATABASE_URL).each(["unlink", "replace", "lost-response", "confirmed", "expired"] as const)(
-  "연결을 바꿀 때 실제로 겹칠 수 있는 장부 전송만 보존한다 (%s)",
-  async (scenario) => {
-    const db = await isolatedTestDb();
-    const sending = db.connect();
-    try {
-      const a = await fixture(db);
-      const owner = (await db.db.query<{ owner_id: string }>("SELECT owner_id FROM shops WHERE id=$1", [a.shopId]))
-        .rows[0]?.owner_id;
-      if (!owner) throw new Error("missing fixture owner");
-      const lease = new Date(Date.now() + 120000);
-      const keyVersion = "A".repeat(43),
-        digest = "B".repeat(43),
-        attempt = crypto.randomUUID();
-      const eventId = a.write.replaceAll("-", "");
-      const columns = [{ header: "주문번호", column: "A" }];
-      const evidence = { previousDigest: null, fields: [{ column: 1, valueDigest: digest, peersDigest: keyVersion }] };
-      await db.db.query("UPDATE ledger_links SET our_columns=$2::jsonb WHERE id=$1", [
-        a.link,
-        JSON.stringify({ columns }),
-      ]);
-      await sending.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
+it
+  .skipIf(!TEST_DATABASE_URL)
+  .each([
+    "unlink",
+    "replace",
+    "lost-response",
+    "confirmed",
+    "expired",
+    "relink-retry",
+    "relink-reconciled",
+    "relink-idle",
+    "relink-purged",
+  ] as const)("연결을 바꿀 때 실제로 겹칠 수 있는 장부 전송만 보존한다 (%s)", async (scenario) => {
+  const db = await isolatedTestDb();
+  const sending = db.connect();
+  try {
+    const a = await fixture(db);
+    const owner = (await db.db.query<{ owner_id: string }>("SELECT owner_id FROM shops WHERE id=$1", [a.shopId]))
+      .rows[0]?.owner_id;
+    if (!owner) throw new Error("missing fixture owner");
+    const lease = new Date(Date.now() + 120000);
+    const keyVersion = "A".repeat(43),
+      digest = "B".repeat(43),
+      attempt = crypto.randomUUID();
+    const eventId = a.write.replaceAll("-", "");
+    const columns = [{ header: "주문번호", column: "A" }];
+    const columnProof = `c1.0.0.${"A".repeat(43)}`;
+    const evidence = { previousDigest: null, fields: [{ column: 1, valueDigest: digest, peersDigest: keyVersion }] };
+    await db.db.query("UPDATE ledger_links SET our_columns=$2::jsonb WHERE id=$1", [
+      a.link,
+      JSON.stringify({ columns }),
+    ]);
+    await sending.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
+      a.shopId,
+      a.write,
+      lease,
+    ]);
+    await db.db.query("UPDATE ledger_writes SET checkpoint_hashes=$2::jsonb WHERE id=$1", [
+      a.write,
+      JSON.stringify({ keyVersion, sentDigest: digest }),
+    ]);
+    const register = (link: string, until: Date, attemptId: string) =>
+      sending.query("SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,42,$5,$5,$5,$6::jsonb,$7,$8) AS id", [
         a.shopId,
+        link,
         a.write,
-        lease,
+        until,
+        keyVersion,
+        JSON.stringify([{ orderId: a.orderId, eventId, digest, evidence }]),
+        attemptId,
+        columnProof,
       ]);
-      await db.db.query("UPDATE ledger_writes SET checkpoint_hashes=$2::jsonb WHERE id=$1", [
-        a.write,
-        JSON.stringify({ keyVersion, sentDigest: digest }),
+    expect((await register(a.link, lease, attempt)).rows).toEqual([{ id: a.orderId }]);
+    const finish = () => sending.query("SELECT siljang_ledger_private.finish_ledger_send($1,$2)", [a.shopId, attempt]);
+    if (scenario === "confirmed") await finish();
+    if (scenario === "expired") {
+      await db.db.query("UPDATE ledger_rollbacks SET next_attempt_at=now()-interval '1 day' WHERE shop_id=$1", [
+        a.shopId,
       ]);
-      expect(
-        (
-          await sending.query(
-            "SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,42,$5,$5,$5,$6::jsonb,$7,$8) AS id",
-            [
-              a.shopId,
-              a.link,
-              a.write,
-              lease,
-              keyVersion,
-              JSON.stringify([{ orderId: a.orderId, eventId, digest, evidence }]),
-              attempt,
-              `c1.0.0.${"A".repeat(43)}`,
-            ],
-          )
-        ).rows,
-      ).toEqual([{ id: a.orderId }]);
-      const finish = () =>
-        sending.query("SELECT siljang_ledger_private.finish_ledger_send($1,$2)", [a.shopId, attempt]);
-      if (scenario === "confirmed") await finish();
-      if (scenario === "expired") {
-        await db.db.query("UPDATE ledger_rollbacks SET next_attempt_at=now()-interval '1 day' WHERE shop_id=$1", [
-          a.shopId,
-        ]);
-      }
+    }
 
-      // 전송 응답을 보류한 채 별도 연결에서 해제 또는 교체가 끝나야 한다.
-      let release!: () => void;
-      const response = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const pending = response.then(async () => {
-        if (scenario === "unlink" || scenario === "replace") await finish();
-      });
-      try {
-        if (scenario === "replace") {
-          const replacement = await db.db.query(
-            "SELECT * FROM siljang_ledger_private.create_owner_ledger($1,$2,$3,$4,'다른 탭',$5::jsonb,$6,now())",
-            [
-              a.shopId,
-              owner,
-              crypto.randomUUID(),
-              "other_synthetic_sheet_123",
-              JSON.stringify({ sheetId: 43, columns }),
-              `${a.link}.l`,
-            ],
-          );
-          expect(replacement.rows).toEqual([{ outcome: "relinked" }]);
-        } else {
-          expect(
-            (await db.db.query("SELECT outcome FROM public.unlink_owner_ledger($1,$2,now())", [a.shopId, owner])).rows,
-          ).toEqual([{ outcome: "done" }]);
-        }
-      } finally {
-        release();
-        await pending;
-      }
-      const queued = scenario !== "confirmed" && scenario !== "expired";
-      expect(
-        (await db.db.query("SELECT order_id,link_id,status FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId])).rows,
-      ).toEqual(queued ? [{ order_id: a.orderId, link_id: a.link, status: "pending" }] : []);
-      const ownerDb = shopDb(createShopScope(a.shopId, { kind: "owner", ownerId: owner }), db.db);
-      const ledger = await currentLedger(ownerDb);
-      if (!ledger) throw new Error("missing fixture ledger");
-      if (queued) {
-        expect(
-          (await db.db.query("SELECT send_evidence FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId])).rows,
-        ).toEqual([{ send_evidence: { ...evidence, sentDigest: digest, keyVersion } }]);
-        expect(await renderLedger(ownerDb, ledger)).toMatchObject({
-          rollbackWaiting: [{ orderId: a.orderId, reason: "link_changed", target: null }],
-        });
-        const alerts = operatorAlertDirectory(db.db, createOperatorScope(crypto.randomUUID(), "시험 운영자"));
-        expect(await alerts.list({ limit: 10, after: null })).toMatchObject([
-          { kind: "ledger_link_changed_send", order_id: a.orderId },
-        ]);
+    // 전송 응답을 보류한 채 별도 연결에서 해제 또는 교체가 끝나야 한다.
+    let release!: () => void;
+    const response = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pending = response.then(async () => {
+      if (scenario === "unlink" || scenario === "replace") await finish();
+    });
+    try {
+      if (scenario === "replace") {
+        const replacement = await db.db.query(
+          "SELECT * FROM siljang_ledger_private.create_owner_ledger($1,$2,$3,$4,'다른 탭',$5::jsonb,$6,now())",
+          [
+            a.shopId,
+            owner,
+            crypto.randomUUID(),
+            "other_synthetic_sheet_123",
+            JSON.stringify({ sheetId: 43, columns }),
+            `${a.link}.l`,
+          ],
+        );
+        expect(replacement.rows).toEqual([{ outcome: "relinked" }]);
       } else {
-        expect(await renderLedger(ownerDb, ledger)).not.toHaveProperty("rollbackWaiting");
+        expect(
+          (await db.db.query("SELECT outcome FROM public.unlink_owner_ledger($1,$2,now())", [a.shopId, owner])).rows,
+        ).toEqual([{ outcome: "done" }]);
       }
     } finally {
-      await sending.close();
-      await db.close();
+      release();
+      await pending;
     }
-  },
-);
+    const queued = scenario !== "confirmed" && scenario !== "expired";
+    expect(
+      (await db.db.query("SELECT order_id,link_id,status FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId])).rows,
+    ).toEqual(queued ? [{ order_id: a.orderId, link_id: a.link, status: "pending" }] : []);
+    const ownerDb = shopDb(createShopScope(a.shopId, { kind: "owner", ownerId: owner }), db.db);
+    const ledger = await currentLedger(ownerDb);
+    if (!ledger) throw new Error("missing fixture ledger");
+    if (queued) {
+      expect(
+        (await db.db.query("SELECT send_evidence FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId])).rows,
+      ).toEqual([{ send_evidence: { ...evidence, sentDigest: digest, keyVersion } }]);
+      expect(await renderLedger(ownerDb, ledger)).toMatchObject({
+        rollbackWaiting: [{ orderId: a.orderId, reason: "link_changed", target: null }],
+      });
+      const alerts = operatorAlertDirectory(db.db, createOperatorScope(crypto.randomUUID(), "시험 운영자"));
+      expect(await alerts.list({ limit: 10, after: null })).toMatchObject([
+        { kind: "ledger_link_changed_send", order_id: a.orderId },
+      ]);
+    } else {
+      expect(await renderLedger(ownerDb, ledger)).not.toHaveProperty("rollbackWaiting");
+    }
+    if (scenario.startsWith("relink-")) {
+      const link = crypto.randomUUID();
+      const file = "synthetic_sheet_1234567890";
+      expect(
+        (
+          await db.db.query(
+            "SELECT * FROM siljang_ledger_private.create_owner_ledger($1,$2,$3,$4,'장부',$5::jsonb,$6,now())",
+            [a.shopId, owner, link, file, JSON.stringify({ sheetId: 42, columns }), `${a.link}.u`],
+          )
+        ).rows,
+      ).toEqual([{ outcome: "relinked" }]);
+      const job = (await db.db.query<{ id: string }>("SELECT id FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId]))
+        .rows[0]?.id;
+      if (!job) throw new Error("missing rollback fixture");
+      const nextLease = new Date(Date.now() + 120000);
+      if (scenario === "relink-retry" || scenario === "relink-reconciled") {
+        await db.db.query("UPDATE ledger_writes SET next_attempt_at=now()-interval '1 second' WHERE id=$1", [a.write]);
+        expect(
+          (
+            await sending.query("SELECT link_id FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
+              a.shopId,
+              a.write,
+              nextLease,
+            ])
+          ).rows,
+        ).toEqual([{ link_id: link }]);
+        if (scenario === "relink-retry") {
+          const nextAttempt = crypto.randomUUID();
+          expect((await register(link, nextLease, nextAttempt)).rows).toEqual([{ id: a.orderId }]);
+          expect((await db.db.query("SELECT status,link_id FROM ledger_rollbacks WHERE id=$1", [job])).rows).toEqual([
+            { status: "sending", link_id: link },
+          ]);
+          await sending.query("SELECT siljang_ledger_private.finish_ledger_send($1,$2)", [a.shopId, nextAttempt]);
+        } else {
+          await sending.query("SELECT siljang_ledger_private.reconcile_ledger_send($1,$2,$3,$4,42,$5)", [
+            a.shopId,
+            link,
+            a.write,
+            nextLease,
+            columnProof,
+          ]);
+        }
+      } else {
+        if (scenario === "relink-purged") {
+          await db.db.query(
+            "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=now(),finished_at=now(),personal_data_purged_at=now() WHERE id=$1",
+            [a.orderId],
+          );
+        }
+        await db.db.query("UPDATE ledger_rollbacks SET next_attempt_at=now()-interval '1 second' WHERE id=$1", [job]);
+        const leaseRollback = await sending.query(
+          "SELECT link_id FROM siljang_ledger_private.lease_ledger_rollback($1,$2,$3)",
+          [a.shopId, job, nextLease],
+        );
+        expect(leaseRollback.rows).toEqual(scenario === "relink-purged" ? [{ link_id: link }] : []);
+      }
+      expect(
+        (await db.db.query("SELECT status FROM ledger_rollbacks WHERE id=$1 AND status='pending'", [job])).rowCount,
+      ).toBe(Number(scenario === "relink-purged"));
+    }
+  } finally {
+    await sending.close();
+    await db.close();
+  }
+});
