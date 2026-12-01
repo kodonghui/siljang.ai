@@ -237,6 +237,28 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ courier_pickup: true, pickup_time: null }]);
   });
 
+  it("주문 준비 중 알레르기 없다는 답은 인계하지 않고 주문 준비를 계속한다", async () => {
+    const user = newUuid();
+    await send(user, "11/30에 1호 생크림 주문할게요.");
+    await sentText(
+      required(jobs[0]),
+      consultationModel({
+        reply: "주문 준비",
+        draft_patch: { pickup_day: "2026-11-30", size: "1호", flavor: "생크림" },
+        card: { kind: "order_request" },
+      }),
+    );
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "알레르기 없어요");
+    const job = required(jobs[1]);
+    const body = await sentText(job, consultationModel({ reply: "주문 준비", card: { kind: "order_request" } }));
+    expect(body).not.toContain("사장님 확인");
+    expect(body).toContain("픽업 시간");
+    expect(
+      (await isolated.db.query("SELECT id FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([]);
+  });
+
   it("물음표가 있는 인사는 사장님께 인계하지 않는다", async () => {
     await send(newUuid(), "안녕하세요?");
     const job = required(jobs[0]);
