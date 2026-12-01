@@ -1,6 +1,11 @@
-import { afterAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
-import { pressConfirmCard, readConfirmCardDelivery, showConfirmCard } from "../src/confirm-card-store";
+import {
+  type ConfirmCardCommand,
+  pressConfirmCard,
+  readConfirmCardDelivery,
+  showConfirmCard,
+} from "../src/confirm-card-store";
 import { deliverKakaoCallback } from "../src/kakao-callback";
 import { kakaoConfirmCardReply } from "../src/kakao-confirm-card";
 import { deferredKakaoMessages, replyWithDeferredKakaoMessages } from "../src/kakao-deferred";
@@ -26,11 +31,12 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
   });
   afterAll(() => db.close());
   const scoped = () => shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "kakao_callback" }), db);
-  async function send(cardKey: string, blockId: string, fail = false) {
+  async function send(cardKey: string, blockId: string, fail = false, command?: ConfirmCardCommand) {
     const skillKey = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
     return createApp({
       services: {
         now: () => NOW,
+        ...(command ? { confirmCardCommand: command } : {}),
         ...(fail
           ? {
               confirmCardCommand: async () => {
@@ -242,6 +248,27 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
       template: { outputs: [{ simpleText: { text: "다시 눌러 주세요" } }] },
     });
     expect(await count()).toBe(before);
+  });
+  it("친구가 아닌 손님의 HTTP 버튼은 모의 주문 명령을 한 번 호출한다", async () => {
+    await db.query("UPDATE customers SET channel_friend=false WHERE shop_id=$1 AND id=$2", [
+      shop.shopId,
+      shop.customerId,
+    ]);
+    const card = await activeOrderCard();
+    const command = vi.fn<ConfirmCardCommand>(async () => ({ outcome: "order_requested", text: "주문을 요청했어요" }));
+    const response = await send(card.cardKey, card.blockId, false, command);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Siljang-Outcome")).toBe("order_requested");
+    expect(await response.json()).toMatchObject({
+      template: { outputs: [{ simpleText: { text: "주문을 요청했어요" } }] },
+    });
+    expect(command).toHaveBeenCalledOnce();
+    expect(command.mock.calls[0]?.[1]).toMatchObject({
+      kind: "order_request",
+      customerId: shop.customerId,
+      consultationId: shop.consultationId,
+      draftId: shop.draftId,
+    });
   });
   it("저장된 범위 견적과 원문을 콜백 카드에 표시하고 주문을 만들지 않는다", async () => {
     await db.query(
