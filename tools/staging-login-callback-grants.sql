@@ -300,3 +300,7 @@ GRANT EXECUTE ON FUNCTION
   siljang_ledger_private.ledger_rollback_is_current(uuid,uuid,timestamptz,uuid),
   siljang_ledger_private.finish_ledger_rollback(uuid,uuid,timestamptz,uuid,text)
 TO :"runtime_role";
+
+-- TASK-073: 사장님 인계 상세에 필요한 신고 사진과 신고 요약 열만 읽는다.
+GRANT SELECT (id, shop_id, issue_details_id, message_id, storage_key, position) ON issue_photos TO :"runtime_role";
+GRANT SELECT (handoff_id, late, reported_at) ON issue_reports TO :"runtime_role";

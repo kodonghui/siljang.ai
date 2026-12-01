@@ -154,7 +154,14 @@ export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
         order: ref(h.order_id, h.order_no),
         customerLines: lines.map((x) => ({
           at: iso(x.at),
-          text: x.body_masked?.replace(maskedValuePlaceholderPattern(), (key) => replacements.get(key) ?? key) ?? null,
+          text:
+            x.body_masked === null
+              ? null
+              : Array.from(
+                  x.body_masked.replace(maskedValuePlaceholderPattern(), (key) => replacements.get(key) ?? key),
+                )
+                  .slice(0, 100000)
+                  .join(""),
           photos: photoUrls.get(x.id) ?? [],
           reason: x.reason,
           order: ref(x.order_id, x.order_no),
