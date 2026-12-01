@@ -620,6 +620,22 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(drafts.rows).toEqual([{ pickup_day: day }]);
   });
 
+  it.each([true, false])("서로 다른 조회 날짜와 초안 날짜의 마감은 각각 확인한다: 조회 마감 %s", async (queryClosed) => {
+    const queryDay = "2026-11-29";
+    const patchDay = "2026-11-30";
+    await isolated.db.query("INSERT INTO calendar_days(shop_id,day,manually_closed_at) VALUES($1,$2,$3)", [
+      shop.shopId, queryClosed ? queryDay : patchDay, NOW,
+    ]);
+    await send(newUuid(), "11월 29일과 11월 30일 주문을 확인해 주세요");
+    const job = required(jobs[0]);
+    await sentText(job, consultationModel({ reply: "", quote_request: { pickup_day: queryDay }, draft_patch: { pickup_day: patchDay } }));
+    const drafts = await isolated.db.query(
+      "SELECT d.pickup_day::text FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+      [job.messageId],
+    );
+    expect(drafts.rows[0]?.pickup_day ?? null).toBe(queryClosed ? patchDay : null);
+  });
+
   it("내일 당일 주문의 실제 날짜와 마감을 확인한다", async () => {
     await isolated.db.query(
       "UPDATE business_calendars SET order_cutoff_days=1, order_cutoff_time='18:00' WHERE shop_id=$1",
