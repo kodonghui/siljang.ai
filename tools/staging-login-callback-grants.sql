@@ -278,3 +278,7 @@ GRANT EXECUTE ON FUNCTION siljang_ledger_private.save_ledger_checkpoint(uuid,uui
 GRANT EXECUTE ON FUNCTION siljang_ledger_private.ledger_purged_orders(uuid,uuid,uuid,timestamptz,uuid[]) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION siljang_ledger_private.lock_ledger_recovery_orders(uuid,uuid,uuid,timestamptz,text,text,text,jsonb) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION siljang_ledger_private.prepare_ledger_confirmation(uuid,uuid,uuid),siljang_ledger_private.confirm_ledger_order(uuid,uuid,uuid,uuid,text,text,text,text) TO :"runtime_role";
+
+-- TASK-073: 사장님 인계 상세에 필요한 신고 사진과 신고 요약 열만 읽는다.
+GRANT SELECT (id, shop_id, issue_details_id, message_id, storage_key, position) ON issue_photos TO :"runtime_role";
+GRANT SELECT (handoff_id, late, reported_at) ON issue_reports TO :"runtime_role";

@@ -388,28 +388,33 @@ export async function runKakaoAiTurn(
         [messageId, claim.consultation_id, claim.kakao_callback_enc, claim.kakao_callback_claim_until],
       );
       if (ownsSource.rowCount !== 1) return { kind: "gone" } as const;
-      if (emptyHandoff) await recordKakaoHandoff(tx, claim.consultation_id, messageId, "empty_answer", now());
       const sourceText = input().sourceText;
       let otherUser = false;
-      if (
-        reference?.kind === "explicit" &&
-        /선물|받았|받은|주문한\s*사람|다른\s*사람/u.test(sourceText) &&
-        (validated.card?.kind === "issue_report" ||
-          validated.handoff?.reason === "pre_receipt_issue" ||
-          /상했|상해|상한|상하|변질|이물|머리카락|문제|잘못|다르|아프|썩|벌레|곰팡|파손|깨졌|녹았/u.test(sourceText))
-      ) {
-        const order = (
-          await tx.run<{ id: string; customer_id: string }>(
-            "SELECT id,customer_id FROM orders WHERE shop_id=$1 AND order_no=$2 AND personal_data_purged_at IS NULL",
-            [reference.orderNo],
-          )
-        ).rows[0];
+      const relationship = /선물|받았|받은|주문한\s*사람|다른\s*사람|친구|지인|가족|사준/u.test(sourceText);
+      const issue =
+        validated.card?.kind === "issue_report" ||
+        validated.handoff?.reason === "pre_receipt_issue" ||
+        /상했|상해|상한|상하|변질|이물|머리카락|문제|잘못|다르|아프|썩|벌레|곰팡|파손|깨졌|녹았|쉰\s*냄새/u.test(
+          sourceText,
+        );
+      if (issue && (reference?.kind === "explicit" || (reference?.kind === "none" && relationship))) {
+        const order =
+          reference?.kind === "explicit"
+            ? (
+                await tx.run<{ id: string; customer_id: string }>(
+                  "SELECT id,customer_id FROM orders WHERE shop_id=$1 AND order_no=$2 AND personal_data_purged_at IS NULL",
+                  [reference.orderNo],
+                )
+              ).rows[0]
+            : undefined;
         if (order?.customer_id !== claim.customer_id) {
           if (order) await recordOtherUserHandoff(tx, claim.consultation_id, messageId, order.id, now());
           else await recordKakaoHandoff(tx, claim.consultation_id, messageId, "other_user", now());
           otherUser = true;
         }
       }
+      if (emptyHandoff && !otherUser)
+        await recordKakaoHandoff(tx, claim.consultation_id, messageId, "empty_answer", now());
       const next = otherUser
         ? { text: KAKAO_CONSULTATION_TEXT.handoff, outcome: "handed_over" as const }
         : fixedReply === undefined
