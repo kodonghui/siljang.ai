@@ -3797,7 +3797,7 @@ CREATE FUNCTION siljang_ledger_private.begin_ledger_send(
   ), eligible AS MATERIALIZED (
     SELECT o.id AS order_id,l.spreadsheet_id,candidate."eventId" AS event_id,
       CASE WHEN candidate.evidence IS NOT NULL THEN pg_catalog.jsonb_build_object(
-        'sentDigest',candidate.digest,'keyVersion',p_checkpoint_key_version,
+        'version',2,'sentDigest',candidate.digest,'keyVersion',p_checkpoint_key_version,
         'previousDigest',candidate.evidence->>'previousDigest','fields',COALESCE((
           SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('column',(field->>'column')::integer,
             'valueDigest',field->>'valueDigest','peersDigest',field->>'peersDigest'))
@@ -3817,7 +3817,7 @@ CREATE FUNCTION siljang_ledger_private.begin_ledger_send(
       AND candidate."eventId" ~ '^[0-9a-f]{32}$' AND candidate.digest ~ '^[A-Za-z0-9_-]{43}$'
       AND (candidate.evidence IS NULL OR CASE
         WHEN pg_catalog.jsonb_typeof(candidate.evidence->'fields')='array' THEN
-          pg_catalog.jsonb_array_length(candidate.evidence->'fields')<=4
+          candidate.evidence->'version'='2'::jsonb AND pg_catalog.jsonb_array_length(candidate.evidence->'fields')<=4
           AND (candidate.evidence->>'previousDigest' IS NULL OR candidate.evidence->>'previousDigest' ~ '^[A-Za-z0-9_-]{43}$')
           AND NOT EXISTS (
             SELECT 1 FROM pg_catalog.jsonb_array_elements(candidate.evidence->'fields') AS f(field)
@@ -3848,7 +3848,7 @@ CREATE FUNCTION siljang_ledger_private.begin_ledger_send(
       send_evidence=excluded.send_evidence,check_state='waiting',attempts=0,retry_link_id=NULL,
       next_attempt_at=greatest(q.next_attempt_at,excluded.next_attempt_at)
     WHERE (q.status='sending' AND q.link_id=excluded.link_id)
-       OR (q.status='done' AND q.reason='link_changed' AND q.link_id<>excluded.link_id)
+       OR (q.status IN ('pending','done') AND q.reason='link_changed' AND q.link_id<>excluded.link_id)
   RETURNING q.order_id
 $fn$;
 
@@ -3880,12 +3880,13 @@ $fn$;
 CREATE FUNCTION siljang_ledger_private.reconcile_ledger_send(
   p_shop uuid,p_link uuid,p_write uuid,p_lease timestamptz,p_sheet integer,p_column_proof text
 ) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='3s' AS $fn$
-DECLARE v_order uuid; v_file text;
+DECLARE v_order uuid; v_file text; v_digest text; v_sheet integer;
 BEGIN
   PERFORM l.id FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.id=p_link
     AND l.status IN ('linked','auth_lost') FOR SHARE OF l;
   IF NOT FOUND THEN RETURN; END IF;
-  SELECT o.id,l.spreadsheet_id INTO v_order,v_file FROM public.ledger_writes w
+  SELECT o.id,l.spreadsheet_id,w.checkpoint_hashes->>'sentDigest',l.connected_sheet_id
+    INTO v_order,v_file,v_digest,v_sheet FROM public.ledger_writes w
   JOIN public.ledger_rows r ON r.shop_id=w.shop_id AND r.id=w.ledger_row_id
   JOIN public.orders o ON o.shop_id=r.shop_id AND o.id=r.order_id
   JOIN public.ledger_links l ON l.shop_id=w.shop_id AND l.id=p_link
@@ -3893,6 +3894,12 @@ BEGIN
     AND siljang_ledger_private.ledger_write_is_current(p_shop,p_link,p_write,p_lease,l.spreadsheet_id,l.sheet_name)
   FOR SHARE OF o;
   IF FOUND THEN
+    -- 같은 탭에서 재조회로 채택한 살아 있는 주문은 수동 정리 대기에서 제외한다.
+    UPDATE public.ledger_rollbacks q SET status='done',send_evidence=NULL,check_state='waiting'
+    WHERE q.shop_id=p_shop AND q.order_id=v_order AND q.reason='link_changed' AND q.status='pending'
+      AND q.spreadsheet_id=v_file AND q.sheet_id=p_sheet AND q.sheet_id=v_sheet
+      AND q.column_proof=p_column_proof AND q.event_id=replace(p_write::text,'-','')
+      AND q.send_evidence->>'sentDigest'=v_digest;
     DELETE FROM public.ledger_rollbacks q WHERE q.shop_id=p_shop AND q.order_id=v_order
       AND q.link_id=p_link AND q.spreadsheet_id=v_file AND q.sheet_id=p_sheet AND q.column_proof=p_column_proof
       AND q.event_id=replace(p_write::text,'-','') AND q.status='sending';
@@ -3922,7 +3929,7 @@ $fn$;
 CREATE FUNCTION siljang_ledger_private.lease_ledger_rollback(p_shop uuid,p_job uuid,p_lease timestamptz)
 RETURNS TABLE(link_id uuid,spreadsheet_id text,sheet_name text,sheet_id integer,order_id uuid,event_id text,column_proof text,envelope text,send_evidence jsonb)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
-DECLARE v_link public.ledger_links%ROWTYPE; v_envelope text;
+DECLARE v_link public.ledger_links%ROWTYPE; v_envelope text; v_purged_at timestamptz;
 v_now timestamptz := pg_catalog.statement_timestamp();
 BEGIN
   SELECT l.* INTO v_link FROM public.ledger_links l
@@ -3930,6 +3937,19 @@ BEGIN
       AND l.status='linked' FOR UPDATE OF l SKIP LOCKED;
   IF NOT FOUND OR p_lease IS NULL OR p_lease<=v_now OR p_lease>v_now+interval '5 minutes'
     OR v_link.write_lease_until>v_now THEN RETURN; END IF;
+  IF EXISTS (SELECT 1 FROM public.ledger_rollbacks q
+    WHERE q.shop_id=p_shop AND q.id=p_job AND q.reason='link_changed') THEN
+    -- 주문 삭제가 진행 중이면 그 트랜잭션과 기다리지 않고 다음 차례로 넘긴다.
+    SELECT o.personal_data_purged_at INTO v_purged_at FROM public.orders o
+    JOIN public.ledger_rollbacks q ON q.shop_id=o.shop_id AND q.order_id=o.id
+    WHERE q.shop_id=p_shop AND q.id=p_job FOR SHARE OF o SKIP LOCKED;
+    IF NOT FOUND THEN RETURN; END IF;
+    IF v_purged_at IS NULL THEN
+      UPDATE public.ledger_rollbacks q SET status='done',send_evidence=NULL,check_state='waiting'
+      WHERE q.shop_id=p_shop AND q.id=p_job AND q.status='pending' AND q.next_attempt_at<=v_now;
+      RETURN;
+    END IF;
+  END IF;
   -- 일반 쓰기와 같은 구글 호출 한도와 연결의 작업 임대를 사용한다.
   PERFORM pg_catalog.pg_advisory_xact_lock(157,1);
   DELETE FROM siljang_ledger_private.ledger_call_slots WHERE started_at<=v_now-interval '60 seconds';

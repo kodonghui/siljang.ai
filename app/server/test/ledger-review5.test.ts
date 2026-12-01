@@ -817,7 +817,11 @@ it
     const eventId = a.write.replaceAll("-", "");
     const columns = [{ header: "주문번호", column: "A" }];
     const columnProof = `c1.0.0.${"A".repeat(43)}`;
-    const evidence = { previousDigest: null, fields: [{ column: 1, valueDigest: digest, peersDigest: keyVersion }] };
+    const evidence = {
+      version: 2,
+      previousDigest: null,
+      fields: [{ column: 1, valueDigest: digest, peersDigest: keyVersion }],
+    };
     await db.db.query("UPDATE ledger_links SET our_columns=$2::jsonb WHERE id=$1", [
       a.link,
       JSON.stringify({ columns }),
