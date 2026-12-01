@@ -63,7 +63,7 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
   const negatedAllergy =
     /(?:^|[.!?？])\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*|같은\s*(?:건|것은|것도)\s*)?없(?:어요|습니다|음|고|는데)(?![가-힣]|\s*(?:할\s*수|지\s*않))/gu;
   const removeNegatedAllergy = (value: string): string => {
-    const groups: { start: number; question: boolean }[] = [];
+    const groups: { start: number; question: boolean; terminal: boolean }[] = [];
     const punctuation = (char: string) => ".!?？…~".includes(char);
     for (let i = 0; i < value.length; ) {
       if (!punctuation(value[i] ?? "")) {
@@ -72,16 +72,29 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
       }
       const start = i;
       let question = false;
+      let terminal = false;
       while (i < value.length) {
         const char = value[i] ?? "";
         if (punctuation(char)) {
           if (char === "?" || char === "？") question = true;
-          i++;
+          if (char === "!") terminal = true;
+          if (char === ".") {
+            const dotStart = i;
+            while (value[i] === ".") i++;
+            if (i - dotStart === 1) terminal = true;
+          } else i++;
         } else if (/\s/u.test(char)) {
           i++;
         } else break;
       }
-      groups.push({ start, question });
+      groups.push({ start, question, terminal });
+    }
+    let nextQuestion = false;
+    for (let i = groups.length - 1; i >= 0; i--) {
+      const item = groups[i];
+      if (item === undefined) continue;
+      if (item.question || item.terminal) nextQuestion = item.question;
+      item.question = nextQuestion;
     }
     let group = 0;
     return value.replace(negatedAllergy, (matched: string, offset: number) => {
