@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { pressConfirmCard, readConfirmCardDelivery, showConfirmCard } from "../src/confirm-card-store";
 import { kakaoConfirmCardReply } from "../src/kakao-confirm-card";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
-import { describeDb } from "./support/db";
+import { describeDb, newUuid } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
 import { createShop, linkTestChannel, type ShopFixture } from "./support/shops";
 
@@ -52,6 +52,30 @@ describeDb("취소 카드 원본, 갱신과 재사용", () => {
     const body = JSON.stringify(await render(answer));
     expect(body).toContain("내용이 바뀌었어요. 새 카드를 확인해 주세요");
     expect(body).toContain("31,000원");
+  });
+  it("한도 초과 취소 버튼은 not_allowed_now 형식으로 가게 문의를 안내한다", async () => {
+    const card = await show(),
+      nextId = newUuid(),
+      execute = vi.fn();
+    await isolated.db.query(
+      "UPDATE payment_requests SET amount=10000000,status='closed',closed_at=$2,close_reason='superseded',arrived_amount=100000000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, NOW],
+    );
+    await isolated.db.query(
+      `INSERT INTO payment_requests(id,shop_id,order_id,kind,event_key,status,amount,payment_account_id,issued_at,due_at,due_cap_at,paid_at,arrived_amount,arrived_at)
+       VALUES($1,$2,$3,'reissue',$4,'paid',10000000,$5,$6,$6::timestamptz+interval '1 hour',$6::timestamptz+interval '1 hour',$6,10000000,$6)`,
+      [nextId, shop.shopId, shop.orderId, `pay:${nextId}:reissue`, shop.paymentAccountId, NOW],
+    );
+    const answer = await pressConfirmCard(
+      db(),
+      { ...identity(), cardKey: card.cardKey, choice: "confirm", now: NOW },
+      execute,
+    );
+    expect(answer.outcome).toBe("not_allowed_now");
+    expect(JSON.stringify(await render(answer))).toContain(
+      "지금은 할 수 없어요: 금액이 커서 자동 계산할 수 없어요. 가게에 문의해 주세요",
+    );
+    expect(execute).not.toHaveBeenCalled();
   });
   it.each(["expired", "stale", "unavailable", "replaced"])(
     "%s 취소 카드의 거절은 추가 기록 없이 끝낸다",
