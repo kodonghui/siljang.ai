@@ -75,6 +75,7 @@ export function ledgerRollbackJob(
         row.spreadsheet_id,
         row.sheet_name,
         row.sheet_id,
+        row.column_proof,
       );
       if (setup === null) throw new Error("rollback target unavailable");
       await clearLedgerWrite(
