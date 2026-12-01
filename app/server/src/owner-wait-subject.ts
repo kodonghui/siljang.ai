@@ -3,6 +3,8 @@ const CUSTOM_WAIT_CUTOFF_SQL =
   "((wait_order.pickup_day-wait_calendar.order_cutoff_days+wait_calendar.order_cutoff_time) AT TIME ZONE wait_shop.time_zone)";
 const CUSTOM_WAIT_END_SQL = `CASE WHEN wait_order.requested_at>=${CUSTOM_WAIT_CUTOFF_SQL} THEN wait_order.pickup_at ELSE ${CUSTOM_WAIT_CUTOFF_SQL} END`;
 export const CHANGE_WAIT_END_SQL = "wait_order.pickup_at-make_interval(hours=>wait_rules.change_deadline_hours)";
+/** TASK-074: 사장님 답 경로를 연결한 뒤 기한 종료를 활성화한다. */
+export const OWNER_WAIT_CLOSURE_ENABLED = false;
 export const HANDOFF_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** 다른 사용자 주문을 언급한 에스컬레이션의 안내도 질문한 손님의 상담으로 전달한다. */
@@ -39,6 +41,13 @@ export const OWNER_WAIT_END_SQL = `CASE wait_task.kind
   WHEN 'change_request' THEN ${CHANGE_WAIT_END_SQL}
   WHEN 'payment_claim' THEN wait_payment.due_cap_at END`;
 
+/** 끝난 업무나 삭제된 상담을 지연 처리 묶음에 넣지 않는다. */
+export function ownerWaitCanRunSql(at: "$1" | "$3"): string {
+  return `EXISTS (SELECT 1 ${OWNER_WAIT_SUBJECT_SQL.replace("$1", "t.shop_id")}
+    AND wait_task.id=t.id AND ((${OWNER_WAIT_ACTIVE_SQL}) OR
+      (wait_handoff.status='answered' AND wait_handoff.answered_at<=${at})))`.replace(/\s+/g, " ");
+}
+
 export const OWNER_WAIT_DELAY_TEMPLATE = "delay_notice:wait:v1";
 
 /** 발송 전에 처리되거나 기한이 지난 미전달 안내만 제외한다. 이전 형식과 이미 전한 안내는 보존한다. */
@@ -47,5 +56,6 @@ export function ownerWaitDelayMeaningSql(at: string): string {
     OR EXISTS(SELECT 1 ${OWNER_WAIT_SUBJECT_SQL}
       AND wait_task.id=substring(n.event_key FROM '^notice:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):delay_notice$')::uuid AND wait_task.wait_status='late'
       AND wait_consultation.id=n.consultation_id AND wait_consultation.customer_id=n.customer_id
-      AND (${OWNER_WAIT_ACTIVE_SQL}) AND coalesce((${OWNER_WAIT_END_SQL})>${at},true)))`;
+      AND (${OWNER_WAIT_ACTIVE_SQL})
+      AND (NOT ${OWNER_WAIT_CLOSURE_ENABLED} OR coalesce((${OWNER_WAIT_END_SQL})>${at},true))))`;
 }

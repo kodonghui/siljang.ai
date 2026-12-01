@@ -316,7 +316,6 @@ GRANT UPDATE (status, answer_text, answered_at, day_decision, day_accept_expires
 GRANT EXECUTE ON FUNCTION public.close_answered_handoff_tasks(uuid,uuid) TO :"runtime_role";
 
 -- TASK-075: 종료 대상의 상태와 지연 시각을 기록한다. 할 일의 닫힌 시각은 제한 함수만 쓴다.
-GRANT UPDATE (status, closed_at) ON handoffs TO :"runtime_role";
 GRANT UPDATE (wait_status, late_notice_at, realerted_at) ON owner_tasks TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.close_owner_wait_tasks(uuid,text,uuid,timestamptz) TO :"runtime_role";
 GRANT SELECT (finished_at), UPDATE (cancel_kind, cancelled_at, finished_at) ON orders TO :"runtime_role";

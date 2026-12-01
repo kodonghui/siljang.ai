@@ -51,7 +51,7 @@ async function notice(
   );
 }
 
-async function markLate(db: ShopDb, taskId: string, now: Date) {
+async function markLate(db: ShopDb, taskId: string, now: Date, closureEnabled: boolean) {
   const subject = (
     await db.run<WaitingSubject>(
       `SELECT wait_consultation.customer_id,wait_consultation.id AS consultation_id,CASE WHEN wait_order.customer_id=wait_consultation.customer_id THEN wait_order.id END AS order_id,
@@ -66,7 +66,14 @@ async function markLate(db: ShopDb, taskId: string, now: Date) {
     return;
   }
   // 어떤 소스가 먼저 실행되어도 닫는 시각에는 지연 안내를 만들지 않는다.
-  if (subject.ends_at !== null && subject.ends_at <= now) return;
+  if (closureEnabled && subject.ends_at !== null && subject.ends_at <= now) return;
+  // 닫힘 처리가 주문을 잡고 할 일을 기다릴 수 있으므로 안내의 외래 키 잠금은 기다리지 않는다.
+  if (subject.order_id !== null) {
+    const locked = await db.run("SELECT id FROM orders WHERE shop_id=$1 AND id=$2 FOR KEY SHARE SKIP LOCKED", [
+      subject.order_id,
+    ]);
+    if (locked.rowCount === 0) return;
+  }
   await notice(db, subject, taskId, now);
   await insertOnce(
     db,
@@ -99,9 +106,8 @@ async function closeWaitTasks(
 async function closeHandoff(db: ShopDb, id: string, now: Date) {
   const changed = (
     await db.run<{ consultation_id: string }>(
-      `UPDATE handoffs SET status='closed_no_answer',closed_at=$3
-       WHERE shop_id=$1 AND id=$2 AND status='open' RETURNING consultation_id`,
-      [id, now],
+      "SELECT consultation_id FROM handoffs WHERE shop_id=$1 AND id=$2 AND status='open'",
+      [id],
     )
   ).rows[0];
   if (!changed) return;
@@ -166,7 +172,7 @@ async function closePaymentClaim(db: ShopDb, id: string, now: Date) {
   const order = (
     await db.run<{ id: string }>(
       `SELECT o.id FROM orders o JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id
-       WHERE o.shop_id=$1 AND p.id=$2 AND o.status='awaiting_payment' AND o.personal_data_purged_at IS NULL
+       WHERE o.shop_id=$1 AND p.id=$2 AND o.status IN ('awaiting_payment','payment_overdue') AND o.personal_data_purged_at IS NULL
        FOR UPDATE OF o SKIP LOCKED`,
       [id],
     )
@@ -193,22 +199,24 @@ async function closePaymentClaim(db: ShopDb, id: string, now: Date) {
   );
 }
 
-export const ownerWaitHandler: TransactionHandler = {
-  mode: "transaction",
-  run(db, item, { now }) {
-    switch (item.source) {
-      case "owner_task_wait":
-        return markLate(db, item.id, now);
-      case "handoff_open":
-        return closeHandoff(db, item.id, now);
-      case "custom_order_wait_end":
-        return closeCustomOrder(db, item.id, now);
-      case "change_wait_end":
-        return closeChange(db, item.id, now);
-      case "payment_claim_cap":
-        return closePaymentClaim(db, item.id, now);
-      default:
-        throw new Error("unexpected owner wait source");
-    }
-  },
-};
+export function createOwnerWaitHandler(closureEnabled: boolean): TransactionHandler {
+  return {
+    mode: "transaction",
+    async run(db, item, { now }) {
+      if (item.source === "owner_task_wait") return markLate(db, item.id, now, closureEnabled);
+      if (!closureEnabled) return;
+      switch (item.source) {
+        case "handoff_open":
+          return closeHandoff(db, item.id, now);
+        case "custom_order_wait_end":
+          return closeCustomOrder(db, item.id, now);
+        case "change_wait_end":
+          return closeChange(db, item.id, now);
+        case "payment_claim_cap":
+          return closePaymentClaim(db, item.id, now);
+        default:
+          throw new Error("unexpected owner wait source");
+      }
+    },
+  };
+}

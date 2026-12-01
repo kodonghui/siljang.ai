@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { eventKeys } from "../src/event-keys";
 import { createHandoffTask } from "../src/handoff-task";
 import { runDueJobs } from "../src/job-runner";
-import { runnableJobs } from "../src/jobs";
+import { JOB_HANDLERS, ownerWaitJobHandler, runnableJobs } from "../src/jobs";
 import { deferredKakaoBatch } from "../src/kakao-deferred";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { describeDb, newUuid, testDb } from "./support/db";
@@ -54,7 +54,9 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     await connection.query(`SET ROLE "${role}"`);
     const summary = await runDueJobs({
       db: connection,
-      jobs: runnableJobs().filter((job) => job.name === "owner_wait" || (idle && job.name === "consultation_idle")),
+      jobs: runnableJobs(undefined, { ...JOB_HANDLERS, owner_wait: ownerWaitJobHandler(true) }).filter(
+        (job) => job.name === "owner_wait" || (idle && job.name === "consultation_idle"),
+      ),
       now,
       log: (level, fields) => {
         if (level === "warn" || level === "error") errors.push(fields);
@@ -116,13 +118,16 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
 
   it("제한 함수는 만료 전 건, 다른 가게의 건, 일반 할 일의 닫힘을 거부한다", async () => {
     const { id, task } = await openHandoff();
-    const otherShop = newUuid();
+    const otherShop = await createShop(isolated.db, "합성 별도 가게");
     const roleDb = isolated.connect();
     try {
       await roleDb.query(`SET ROLE "${role}"`);
       await expect(roleDb.query("UPDATE owner_tasks SET closed_at=$2 WHERE id=$1", [task, WEEK])).rejects.toMatchObject(
         { code: "42501" },
       );
+      await expect(
+        roleDb.query("UPDATE handoffs SET status='closed_no_answer',closed_at=$2 WHERE id=$1", [id, before(WEEK)]),
+      ).rejects.toMatchObject({ code: "42501" });
       const close = async (shopId: string, kind: string, subject: string, now: Date) =>
         (
           await roleDb.query("SELECT public.close_owner_wait_tasks($1,$2,$3,$4) AS closed", [
@@ -132,18 +137,32 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
             now,
           ])
         ).rows[0]?.closed;
-      expect(await close(shop.shopId, "handoff", id, WEEK)).toBe(false);
-      expect(await close(otherShop, "handoff", id, WEEK)).toBe(false);
+      expect(await close(shop.shopId, "handoff", id, before(WEEK))).toBe(false);
+      expect(await close(otherShop.shopId, "handoff", id, WEEK)).toBe(false);
       expect(await close(shop.shopId, "license_on_hold", task, WEEK)).toBe(false);
       await isolated.db.query("UPDATE handoffs SET status='closed_no_answer',closed_at=$2 WHERE id=$1", [
         id,
         before(WEEK),
       ]);
       expect(await close(shop.shopId, "handoff", id, before(WEEK))).toBe(false);
+      const farFuture = new Date("2099-01-01T00:00:00Z");
+      await isolated.db.query("UPDATE handoffs SET closed_at=$2 WHERE id=$1", [id, farFuture]);
+      expect(await close(shop.shopId, "handoff", id, farFuture)).toBe(false);
       expect(await taskState(task)).toMatchObject({ wait_status: "waiting", closed_at: null });
     } finally {
       await roleDb.close();
     }
+  });
+
+  it("기본 등록부는 기한 닫힘 실행을 모두 제외하고 지연 안내만 남긴다", async () => {
+    const { id, task } = await openHandoff();
+    const jobs = runnableJobs().filter((job) => job.name === "owner_wait");
+    await runDueJobs({ db: isolated.db, jobs, now: WEEK, log: () => {} });
+    expect(await taskState(task)).toMatchObject({ wait_status: "late", closed_at: null });
+    expect((await isolated.db.query("SELECT status FROM handoffs WHERE id=$1", [id])).rows[0]?.status).toBe("open");
+    expect(await notices()).toEqual([expect.objectContaining({ kind: "delay_notice" })]);
+    expect(await alerts()).toHaveLength(1);
+    expect(jobs[0]?.sources).toEqual(["owner_task_wait"]);
   });
 
   it("#1 답하는 시간을 다음 날에 이어 세고 설정 변경 전의 값을 사용한다", async () => {
@@ -168,6 +187,19 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     });
     expect(await notices()).toHaveLength(1);
     expect(await alerts()).toEqual([{ created_at: LATE }]);
+  });
+
+  it("이미 끝난 맞춤 주문 할 일이 한 묶음보다 많아도 다음 기다림의 안내를 만든다", async () => {
+    const { task } = await openHandoff();
+    await isolated.db.query(
+      `INSERT INTO owner_tasks(shop_id,kind,event_key,order_id,wait_status,wait_due_at,opened_at)
+       SELECT $1,'custom_order','task:custom_order:'||gen_random_uuid()::text,$2,'waiting',$3,$3
+       FROM generate_series(1,51)`,
+      [shop.shopId, shop.orderId, EVENING],
+    );
+    await run(LATE);
+    expect(await taskState(task)).toMatchObject({ wait_status: "late" });
+    expect(await notices()).toEqual([expect.objectContaining({ kind: "delay_notice" })]);
   });
 
   it("#3 픽업일의 현지 주문 마감에 맞춤 주문을 닫고 안내를 한 번 남긴다", async () => {
