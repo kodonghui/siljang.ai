@@ -42,12 +42,35 @@ export function explicitDisplayLettering(source: string, value: string): boolean
 }
 
 export function inferredHandoff(text: string): "edibility" | "legal_medical" | undefined {
-  const intent = consultationIntent(text);
-  if (LEGAL.test(intent) || MEDICAL.test(intent)) return "legal_medical";
+  const source = consultationIntent(text);
+  const medicationCombination =
+    /약과\s*(?:함께|같이)/u.test(source) || /(?:이|그|저|복용\s*중인|먹는)\s*약과\s*(?:먹|섭취|복용)/u.test(source);
+  const intent = source
+    .replace(/질환\s*연구회/gu, " ")
+    .replace(/수유역/gu, " ")
+    .replace(/약과(?=를|가|는|을|\s)/gu, " ")
+    .replace(/(?:임신\s*축하|치료\s*끝\s*축하|환자분\s*수고했어요)(?=\s*문구)/gu, " ");
+  if (
+    LEGAL.test(intent) ||
+    MEDICAL.test(intent) ||
+    medicationCombination ||
+    /임산부|혈당|인슐린|수술/u.test(intent) ||
+    /분쟁|계약.{0,12}(?:해지|위반)|개인정보|소비자원|고소(?:장|를|할\s*(?:수|거|게|것|예정)|하(?:겠|려|기|는|고\s*(?:싶|하려|할)))|고발|처벌|(?:식약처|경찰|검찰|법원|관할\s*기관|행정\s*기관|구청|시청)에.{0,20}신고|법원에|권리.{0,8}침해|피해\s*보상/u.test(
+      intent,
+    )
+  )
+    return "legal_medical";
+  const allergyRiskQuestion = /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
+  const allergyNegated = /(?:알레르기|알러지|알러기)(?:가|는|도|는요)?\s*없/u.test(intent);
+  const exclusionOnly = explicitIngredientExclusion(intent);
+  if (
+    (ALLERGY.test(intent) && (allergyRiskQuestion || (!allergyNegated && !exclusionOnly))) ||
+    /(?:아기|영아).{0,15}(?:먹|섭취|줘도)/u.test(intent)
+  )
+    return "edibility";
   if (
     REACTION.test(intent) ||
-    ((ALLERGY.test(intent) || /비건|색소|생화/u.test(intent)) &&
-      /먹어|먹을|안전|괜찮|섭취|가능|되나요|돼요/u.test(intent))
+    (/비건|색소|생화/u.test(intent) && /먹어|먹을|안전|괜찮|섭취|가능|되나요|돼요/u.test(intent))
   )
     return "edibility";
   return undefined;

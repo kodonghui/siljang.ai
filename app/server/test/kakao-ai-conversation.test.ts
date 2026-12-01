@@ -237,6 +237,28 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ courier_pickup: true, pickup_time: null }]);
   });
 
+  it("주문 준비 중 알레르기 없다는 답은 인계하지 않고 주문 준비를 계속한다", async () => {
+    const user = newUuid();
+    await send(user, "11/30에 1호 생크림 주문할게요.");
+    await sentText(
+      required(jobs[0]),
+      consultationModel({
+        reply: "주문 준비",
+        draft_patch: { pickup_day: "2026-11-30", size: "1호", flavor: "생크림" },
+        card: { kind: "order_request" },
+      }),
+    );
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "알레르기 없어요");
+    const job = required(jobs[1]);
+    const body = await sentText(job, consultationModel({ reply: "주문 준비", card: { kind: "order_request" } }));
+    expect(body).not.toContain("사장님 확인");
+    expect(body).toContain("픽업 시간");
+    expect(
+      (await isolated.db.query("SELECT id FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([]);
+  });
+
   it("물음표가 있는 인사는 사장님께 인계하지 않는다", async () => {
     await send(newUuid(), "안녕하세요?");
     const job = required(jobs[0]);
@@ -618,6 +640,71 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       [job.messageId],
     );
     expect(drafts.rows).toEqual([{ pickup_day: day }]);
+  });
+
+  it.each([true, false])(
+    "서로 다른 조회 날짜와 초안 날짜의 마감은 각각 확인한다: 조회 마감 %s",
+    async (queryClosed) => {
+      const queryDay = "2026-11-29";
+      const patchDay = "2026-11-30";
+      await isolated.db.query("INSERT INTO calendar_days(shop_id,day,manually_closed_at) VALUES($1,$2,$3)", [
+        shop.shopId,
+        queryClosed ? queryDay : patchDay,
+        NOW,
+      ]);
+      await send(newUuid(), "11월 29일과 11월 30일 주문을 확인해 주세요");
+      const job = required(jobs[0]);
+      await sentText(
+        job,
+        consultationModel({
+          reply: "",
+          handoff: { reason: "closed_day", requested_day: queryDay },
+          draft_patch: { pickup_day: patchDay },
+        }),
+      );
+      const drafts = await isolated.db.query(
+        "SELECT d.pickup_day::text FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+        [job.messageId],
+      );
+      expect(drafts.rows[0]?.pickup_day ?? null).toBe(queryClosed ? patchDay : null);
+    },
+  );
+
+  it("기존 초안에서 마감 날짜와 새 시각을 요청하면 기존 날짜와 시각을 유지하며 마감을 안내한다", async () => {
+    const user = newUuid();
+    await send(user, "11월 30일 오후 3시 1호 생크림 주문할게요.");
+    await sentText(
+      required(jobs[0]),
+      consultationModel({
+        reply: "주문 준비",
+        draft_patch: { pickup_day: "2026-11-30", pickup_time: "15:00", size: "1호", flavor: "생크림" },
+        card: { kind: "order_request" },
+      }),
+    );
+    await isolated.db.query("INSERT INTO calendar_days(shop_id,day,manually_closed_at) VALUES($1,$2,$3)", [
+      shop.shopId,
+      "2026-12-01",
+      NOW,
+    ]);
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "12월 1일 오후 4시로 주문할게요.");
+    const job = required(jobs[1]);
+    const body = await sentText(
+      job,
+      consultationModel({
+        reply: "주문 준비",
+        draft_patch: { pickup_day: "2026-12-01", pickup_time: "16:00" },
+        card: { kind: "order_request" },
+      }),
+    );
+    expect(body).toContain("마감됐어요");
+    expect(body).toContain("가까운 날짜");
+    expect(body).not.toContain("35,000원");
+    const rows = await isolated.db.query(
+      "SELECT d.pickup_day::text,d.pickup_time::text FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+      [job.messageId],
+    );
+    expect(rows.rows).toEqual([{ pickup_day: "2026-11-30", pickup_time: "15:00:00" }]);
   });
 
   it("내일 당일 주문의 실제 날짜와 마감을 확인한다", async () => {
