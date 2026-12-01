@@ -187,9 +187,13 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'먹어도 되나요')",
       [earlier, shop.shopId, consultation],
     );
+    const general = newUuid();
     await isolated.db.query(
-      "INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason) VALUES($1,$2,$3,'edibility')",
-      [shop.shopId, consultation, earlier],
+      "INSERT INTO handoffs(id,shop_id,consultation_id,source_message_id,reason) VALUES($1,$2,$3,$4,'edibility')",
+      [general, shop.shopId, consultation, earlier],
+    );
+    await shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "kakao_callback" }), isolated.db).transaction(
+      (tx) => createHandoffTask(tx, general, NOW),
     );
     const callback = await consume(
       job,
@@ -203,7 +207,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       [shop.shopId, consultation],
     );
     expect(rows.rows).toEqual([
-      { reason: "edibility", order_id: null, tasks: 0 },
+      { reason: "edibility", order_id: null, tasks: 1 },
       { reason: "other_user", order_id: shop.orderId, tasks: 1 },
     ]);
   });
