@@ -213,6 +213,32 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ reason: "edibility" }]);
   });
 
+  it.each([true, false])("일반 질문을 할 일과 알림으로 기록하고 친구 여부 %s에 맞춰 안내한다", async (friend) => {
+    const logs: string[] = [];
+    const response = await send(newUuid(), "비건 케이크 되나요?", friend);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Siljang-Outcome")).toBe("callback_pending");
+    const job = required(jobs[0]);
+    const callback = await consume(
+      job,
+      consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }),
+      {},
+      (line) => logs.push(line),
+    );
+    const body = String(required(callback.mock.calls[0])[1]?.body);
+    expect(body).toContain("사장님 확인");
+    expect(body.includes("채널을 추가")).toBe(!friend);
+    expect(logs.join("\n")).toContain("handed_over");
+    const rows = await isolated.db.query(
+      `SELECT h.reason,t.kind,a.kind AS alert FROM handoffs h
+       JOIN owner_tasks t ON t.shop_id=h.shop_id AND t.handoff_id=h.id
+       JOIN owner_alerts a ON a.shop_id=t.shop_id AND a.owner_task_id=t.id
+       WHERE h.shop_id=$1 AND h.source_message_id=$2`,
+      [shop.shopId, job.messageId],
+    );
+    expect(rows.rows).toEqual([{ reason: "edibility", kind: "handoff", alert: "new_task" }]);
+  });
+
   it.each([true, false])("주문 준비에서 빈 항목을 묻고 퀵 여부 %s를 저장한다", async (courier) => {
     const ai = consultationModel({
       reply: "알레르기와 연락처를 알려 주세요.",
@@ -1494,7 +1520,9 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       );
     const body = JSON.parse(await sentText(job, model()));
     const text = body.template.outputs[0]?.simpleText.text;
-    expect(text).toBe(draft ? "사장님 확인 뒤 답드릴게요." : prefix + effect);
+    expect(text).toBe(
+      draft ? "사장님 확인 뒤 답드릴게요. 채널을 추가하시면 답을 바로 받아 보실 수 있어요" : prefix + effect,
+    );
   });
 
   it("견적 옵션이 모두 제안됐어도 초안을 확보하지 못하면 크기와 맛을 다시 묻는다", async () => {

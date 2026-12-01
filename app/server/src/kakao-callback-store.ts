@@ -4,6 +4,7 @@ import { kakaoAiCostLimit } from "./kakao-ai-cost";
 import { type KakaoAiDisclosure, markKakaoAiDisclosure } from "./kakao-ai-disclosure";
 import { type KakaoCallback, SKILL_CALLBACK_MS } from "./kakao-callback";
 import { decodeKakaoCallbackContext, encodeKakaoCallbackContext } from "./kakao-callback-context";
+import { KAKAO_CONSULTATION_TEXT } from "./kakao-consultation-message";
 import {
   consultationReplyTrace,
   type DeliveredConsultationText,
@@ -15,7 +16,7 @@ import {
   markDeferredKakaoMessages,
   releaseDeferredKakaoClaim,
 } from "./kakao-deferred";
-import { recordKakaoHandoff } from "./kakao-handoff";
+import { handoffText, recordKakaoHandoff } from "./kakao-handoff";
 import type { KakaoOrderReference } from "./kakao-order-reference";
 import { isKakaoPhotoTrace, KAKAO_PHOTO_TEXT, kakaoPhotoTrace } from "./kakao-photo-context";
 import type { ShopDb, ShopRequestDb } from "./shop-scope";
@@ -369,10 +370,16 @@ export async function deferExpiredKakaoCallback(
       return "deferred";
     }
     await recordKakaoHandoff(tx, row.consultation_id, messageId, "callback_timeout", now);
+    const recommendation = await handoffText(tx, row.consultation_id);
     await tx.run(
       `INSERT INTO messages (shop_id, consultation_id, direction, author, kind, body_masked, delivery)
         VALUES ($1, $2, 'outbound', 'system', 'text', $3, 'deferred')`,
-      [row.consultation_id, text],
+      [
+        row.consultation_id,
+        recommendation === KAKAO_CONSULTATION_TEXT.handoff
+          ? text
+          : `${text} ${KAKAO_CONSULTATION_TEXT.recommendChannel}`,
+      ],
     );
     return "deferred";
   });

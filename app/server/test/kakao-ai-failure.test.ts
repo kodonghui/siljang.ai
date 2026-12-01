@@ -2,8 +2,7 @@ import { afterAll, expect, it, vi } from "vitest";
 import type { AiModel } from "../src/ai-model";
 import { createApp } from "../src/app";
 import { type DbConnector, pgConnector } from "../src/db";
-import { replyWithKakaoHandoff } from "../src/kakao-handoff";
-import { KAKAO_HANDOFF_TEXT } from "../src/kakao-reply";
+import { handoffTextForFriend, replyWithKakaoHandoff } from "../src/kakao-handoff";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import type { ServiceOverrides } from "../src/services";
 import { Secret } from "../src/settings";
@@ -99,7 +98,10 @@ describeDb("콜백 없는 카카오 요청의 실제 AI 미준비 처리(TASK-02
     expect(response.headers.get("Siljang-Outcome")).toBe("ai_key_missing");
     const body = await response.json();
     expectSchema("SkillTemplateResponse", body);
-    expect(body).toEqual({ version: "2.0", template: { outputs: [{ simpleText: { text: KAKAO_HANDOFF_TEXT } }] } });
+    expect(body).toEqual({
+      version: "2.0",
+      template: { outputs: [{ simpleText: { text: handoffTextForFriend(false) } }] },
+    });
     expect((await h.records()).rows).toEqual([
       {
         reason: "ai_failure",
@@ -108,7 +110,7 @@ describeDb("콜백 없는 카카오 요청의 실제 AI 미준비 처리(TASK-02
         alert_status: "pending",
         alerted_at: null,
         delivery: "skill_response",
-        body_masked: KAKAO_HANDOFF_TEXT,
+        body_masked: handoffTextForFriend(false),
       },
     ]);
     expect(h.logs.lines.join("\n")).not.toContain("합성 AI 실패 질문");
@@ -182,7 +184,9 @@ describeDb("콜백 없는 카카오 요청의 실제 AI 미준비 처리(TASK-02
     expect(response.headers.get("Siljang-Outcome")).toBe("ai_key_missing");
     expect(await response.json()).toEqual({
       version: "2.0",
-      template: { outputs: [{ simpleText: { text: "이전 합성 안내" } }, { simpleText: { text: KAKAO_HANDOFF_TEXT } }] },
+      template: {
+        outputs: [{ simpleText: { text: "이전 합성 안내" } }, { simpleText: { text: handoffTextForFriend(false) } }],
+      },
     });
     expect((await db.query("SELECT delivery, sent_at FROM messages WHERE id = $1", [previousId])).rows).toEqual([
       { delivery: "delivered_later", sent_at: NOW },

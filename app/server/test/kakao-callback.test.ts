@@ -11,7 +11,7 @@ import {
   type KakaoCallbackQueue,
   prepareKakaoCallbackHandoff,
 } from "../src/kakao-callback-store";
-import { KAKAO_HANDOFF_TEXT } from "../src/kakao-reply";
+import { handoffTextForFriend } from "../src/kakao-handoff";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { createServices } from "../src/services";
 import { readSettings, Secret } from "../src/settings";
@@ -683,7 +683,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
     );
     expect(observed).toEqual([1]);
     expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body)).template.outputs).toEqual([
-      { simpleText: { text: KAKAO_HANDOFF_TEXT } },
+      { simpleText: { text: handoffTextForFriend(false) } },
     ]);
     const { rows } = await db.query(
       `SELECT h.reason, c.status FROM handoffs h
@@ -708,7 +708,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
       [shop.shopId, job.messageId],
     );
     expect(rows).toEqual([
-      { reason: "ai_failure", wait_status: "waiting", delivery: "deferred", body_masked: KAKAO_HANDOFF_TEXT },
+      { reason: "ai_failure", wait_status: "waiting", delivery: "deferred", body_masked: handoffTextForFriend(false) },
     ]);
     expect(send).toHaveBeenCalledTimes(2);
     expect(await consumeKakaoCallback(job, env, { now, fetch: send })).toBe("done");
@@ -923,7 +923,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
         alert_status: "pending",
         alert_kind: "new_task",
         sent_at: null,
-        body_masked: "사장님 확인 뒤 답드릴게요.",
+        body_masked: "사장님 확인 뒤 답드릴게요. 채널을 추가하시면 답을 바로 받아 보실 수 있어요",
         delivery: "deferred",
       },
     ]);
