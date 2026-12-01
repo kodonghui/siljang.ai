@@ -324,7 +324,13 @@ export function LedgerScreen(props: ShopLicenseProps & { readonly shopId: string
                             <p>장부 크기가 확인 범위를 넘었어요. 원래 탭의 장부 범위를 확인해 주세요.</p>
                           )}
                           {target.check === "attention" && <p>전송했을 때의 장부 열을 확인할 수 없어요.</p>}
-                          {target.paused && <p>자동 확인이 멈췄어요. 정리한 뒤 같은 파일과 탭을 다시 연결해 주세요.</p>}
+                          {target.paused && (
+                            <p>
+                              자동 확인이 멈췄어요. 같은 파일과 탭을 다시 연결해 주세요.
+                              {target.check === "unverified" &&
+                                " 다시 연결해도 대기가 계속되면 운영자에게 확인을 요청해 주세요."}
+                            </p>
+                          )}
                         </>
                       ) : (
                         <p>
