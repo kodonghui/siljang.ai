@@ -1157,7 +1157,7 @@ export async function pressKakaoConfirmCardInTransaction(
       blockId: input.blockId,
       answer: input.allergyAnswer,
       consentRequired: input.allergyConsentRequired ?? true,
-      answerBlock: isAllergy,
+      answerBlock: isAllergy && !isDepositor,
     },
   );
 }
