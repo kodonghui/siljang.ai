@@ -1143,7 +1143,11 @@ async function processOrdererCard(
       card: withCardPresentation(next.payload.presentation, current, next.expires_at),
     };
   }
-  if (input.now.getTime() >= card.expires_at.getTime()) return replaceCard(tx, card, target, source, "expired");
+  if (input.now.getTime() >= card.expires_at.getTime()) {
+    const changed = await checkOrdererReplacementQuote(tx, card, input);
+    if (changed !== null) return changed;
+    return replaceCard(tx, card, target, source, "expired");
+  }
   const values = validateOrdererInput(orderer.name, orderer.phone);
   if (!card.payload.presentation) return RETRY_NEEDED;
   if (!values)
@@ -1265,6 +1269,35 @@ async function ordererChangedQuote(
       [input.consultationId, text, `quote:orderer:${current.id}`, input.now],
     );
   return { outcome: "orderer_saved", text };
+}
+
+async function checkOrdererReplacementQuote(tx: ShopDb, card: CardRow, input: PressConfirmCard) {
+  if (card.draft_id === null) return RETRY_NEEDED;
+  let currentId = (
+    await tx.run<{ id: string }>(
+      `SELECT q.id FROM quotes q JOIN order_drafts d ON d.shop_id=$1 AND d.id=q.draft_id
+       JOIN price_lists p ON p.shop_id=$1 AND p.id=q.price_list_id AND p.superseded_at IS NULL
+       JOIN operating_rules r ON r.shop_id=$1 AND r.id=q.operating_rules_id AND r.superseded_at IS NULL
+       WHERE q.shop_id=$1 AND q.draft_id=$2 AND q.draft_revision=d.revision AND q.quoted_at<=$3 AND q.valid_until>$3
+       ORDER BY q.quoted_at DESC,q.id DESC LIMIT 1`,
+      [card.draft_id, input.now],
+    )
+  ).rows[0]?.id;
+  if (!currentId && card.payload.sourceMessageId !== undefined) {
+    const quote = await quoteDraftInTransaction(tx, {
+      draftId: card.draft_id,
+      sourceMessageId: card.payload.sourceMessageId,
+      now: input.now,
+    });
+    if (quote.kind === "quoted") currentId = quote.quote.id;
+  }
+  return ordererChangedQuote(
+    tx,
+    card.payload.acceptedQuoteId ?? card.payload.ordererQuoteId,
+    currentId,
+    card.draft_id,
+    input,
+  );
 }
 
 /** 예전 버튼은 새 카드의 확인으로 쓰지 않는다. 같은 대상의 현재 카드만 다시 보인다. */
@@ -1392,6 +1425,10 @@ async function replayCardReplacement(
   const unavailable = unavailablePressAnswer(current, source);
   if (unavailable !== undefined) return unavailable;
   if (source === null) return RETRY_NEEDED;
+  if (current.kind === "orderer_info") {
+    const quote = await checkOrdererReplacementQuote(tx, current, input);
+    if (quote !== null) return quote;
+  }
   if (current.kind === "order_request" && current.draft_id !== null) {
     const quote = await ordererChangedQuote(
       tx,
