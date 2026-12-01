@@ -215,11 +215,11 @@ describeDb("환불 미리보기 API-049", () => {
   it("다시 낸 안내로 닫힌 첫 안내의 취소 전 입금은 주문 취소 뒤에도 기존 초과 입금으로 계산한다", async () => {
     await isolated.db.query("UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2 WHERE id=$1", [
       shop.orderId,
-      now,
+      "2026-11-24T00:00:00.000900Z",
     ]);
     await isolated.db.query(
       "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason='superseded',arrived_amount=40000,arrived_at=$3 WHERE id=$1",
-      [shop.paymentRequestId, new Date(now.getTime() - 120000), new Date(now.getTime() - 60000)],
+      [shop.paymentRequestId, new Date(now.getTime() - 120000), "2026-11-24T00:00:00.000500Z"],
     );
     const extra = await call(shop.orderId, `?cause=over_received&paymentRequestId=${shop.paymentRequestId}`);
     expect(extra.status).toBe(200);
