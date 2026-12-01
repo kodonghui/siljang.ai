@@ -131,7 +131,7 @@ python3 -B research/cake-erd-2026-11/erd_editor_build.py . --compare --db "host=
 | TBL-061 | `owner_sessions` | 사장님 세션 | CTX-007 | 001 | 없음 |
 | TBL-062 | `masked_value_erasures` | 삭제한 마스킹 값의 식별 정보 | CTX-001 | 065, 073 | 없음 |
 | TBL-063 | `operator_demo_deposits` | 시연 입금 기록 | CTX-004 | 071 | 없음 |
-| TBL-064 | `ledger_rollbacks` | 장부 되돌리기 작업 | CTX-009 | none | 없음 |
+| TBL-064 | `ledger_rollbacks` | 장부 되돌리기 작업 | CTX-009 | 064, 065 | 없음 |
 <!-- build_erd:tables:end -->
 
 ### 3-3. 컨텍스트별 다이어그램

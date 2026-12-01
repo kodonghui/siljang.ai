@@ -969,6 +969,11 @@ MAP: dict[str, list[tuple[str, str]]] = {
         ("올라 있는 동안 동의가 살아 있음", "portfolio_items.consent_live"),
     ],
     "SPEC-064": [
+        ("다시 연결할 구글 탭 ID", "ledger_links.connected_sheet_id"),
+        ("되돌릴 주문", "ledger_rollbacks.order_id"),
+        ("되돌릴 이벤트 키", "ledger_rollbacks.event_id"),
+        ("되돌리기 상태", "ledger_rollbacks.status"),
+        ("되돌리기 다음 시도", "ledger_rollbacks.next_attempt_at"),
         ("장부 연결", "ledger_links.status"),
         ("주문 하나에 한 행", "ledger_rows.order_id"),
         ("처음 적은 시각", "ledger_rows.first_written_at"),
@@ -990,6 +995,7 @@ MAP: dict[str, list[tuple[str, str]]] = {
         ("재제작 주문은 원래 주문 행에", "orders.remake_of_order_id"),
     ],
     "SPEC-065": [
+        ("주문의 개인정보 삭제와 겹친 장부 쓰기", "ledger_rollbacks.order_id"),
         ("삭제한 마스킹 값의 ID(원문 없음)", "masked_value_erasures.id"),
         ("삭제한 값의 가게 범위", "masked_value_erasures.shop_id"),
         ("삭제 상태를 확인할 상담", "masked_value_erasures.consultation_id"),
