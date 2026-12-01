@@ -40,11 +40,17 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
   // 전용 입력은 일반 메시지·후기·안내 경로의 저장이나 콜백을 시작하기 전에 거절한다.
   if (kind !== "card" && request.status === "linked") {
     const { blockId, action, params, hasAllergyDetail } = request.payload;
-    if (blockId === request.allergyBlockId) throw fieldError("/userRequest/block/id", "not_allowed");
     if (Object.hasOwn(action.params, "allergy_answer"))
       throw fieldError("/action/params/allergy_answer", "not_allowed");
     if (Object.hasOwn(params, "allergy_answer")) throw fieldError("/userRequest/params/allergy_answer", "not_allowed");
     if (hasAllergyDetail) throw fieldError("/action/detailParams/allergy_answer", "not_allowed");
+    if (!simulation && blockId !== "") {
+      const dedicated = await r.db.run(
+        "SELECT id FROM kakao_channels WHERE shop_id=$1 AND id=$2 AND allergy_block_id=$3",
+        [request.channelId, blockId],
+      );
+      if (dedicated.rowCount !== 0) throw fieldError("/userRequest/block/id", "not_allowed");
+    }
   }
   if (kind === "event") return receiveKakaoNotice(r);
 
