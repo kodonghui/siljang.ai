@@ -776,7 +776,9 @@ it("복원 실패의 종류만 운영 로그에 남기고 충돌을 알린다", 
       written = true;
       return Response.json({ spreadsheetId: file, replies: [{}] });
     }
-    if (decodeURIComponent(String(raw)).includes("!A2:N2")) return Response.json({ values: [target] });
+    const url = decodeURIComponent(String(raw));
+    if (url.includes("!A2:N2")) return Response.json({ values: [target] });
+    if (url.includes("!A5000:N")) return Response.json({ values: [] });
     return Response.json({ values: [["header"], ...(written ? [sent] : [target, victim])] });
   };
   const recoveryGuard: typeof allowRecovery = async () => {

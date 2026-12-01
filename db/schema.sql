@@ -1332,6 +1332,7 @@ CREATE TABLE ledger_links (
   provider            text NOT NULL DEFAULT 'google_sheets' CHECK (provider IN ('google_sheets')), -- 장부 종류(첫 버전은 구글 시트)
   spreadsheet_id      text NOT NULL,                     -- 고른 시트 파일
   sheet_name          text NOT NULL,                     -- 고른 시트 탭
+  connected_sheet_id  integer CHECK (connected_sheet_id >= 0), -- 연결할 때 확인한 구글 탭 ID. 같은 파일의 다른 탭은 되돌리기를 재개하지 않음
   our_columns         jsonb NOT NULL,                    -- 우리가 쓰는 열의 헤더와 자리. 같은 이름의 사장님 열이 있으면 오른쪽 빈 열(SPEC-009)
   credential_ref      text NOT NULL,                     -- 구글 OAuth 토큰이 있는 시크릿 저장소의 이름. 토큰 자체는 두지 않음(REQ-135)
   status              text NOT NULL DEFAULT 'linked' CHECK (status IN ('linked', 'auth_lost', 'unlinked')), -- 연결됨·권한 해제됨·사장님이 끊음
@@ -3675,6 +3676,218 @@ BEGIN
   END IF;
 END
 $demo_acl$;
+-- TBL-064 ledger_rollbacks (CTX-009) ← none | terms: none
+CREATE TABLE ledger_rollbacks (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- 작업 ID
+  shop_id uuid NOT NULL, -- 가게 ID
+  order_id uuid NOT NULL, -- 주문 ID
+  link_id uuid NOT NULL, -- 요청을 보낼 때의 연결 ID
+  spreadsheet_id text NOT NULL, -- 원래 스프레드시트 ID
+  sheet_id integer NOT NULL CHECK (sheet_id >= 0), -- 원래 탭의 고정 ID
+  event_id text NOT NULL CHECK (event_id ~ '^[0-9a-f]{32}$'), -- 시트에서 대조할 이벤트 키
+  attempt_id uuid NOT NULL, -- 외부 쓰기 시도 ID
+  status text NOT NULL CHECK (status IN ('sending','pending','done')), -- 전송 중·되돌리기 대기·완료
+  next_attempt_at timestamptz NOT NULL, -- 다음 재시도 또는 작업 임대 만료 시각
+  created_at timestamptz NOT NULL DEFAULT now(), -- 최초 기록 시각
+  CONSTRAINT ledger_rollbacks_order_fk FOREIGN KEY (shop_id,order_id) REFERENCES orders (shop_id,id) ON DELETE CASCADE,
+  CONSTRAINT ledger_rollbacks_event_key UNIQUE (shop_id,order_id,spreadsheet_id,sheet_id,event_id)
+);
+CREATE INDEX ledger_rollbacks_due_idx ON ledger_rollbacks (next_attempt_at) WHERE status = 'pending';
+CREATE INDEX ledger_rollbacks_attempt_idx ON ledger_rollbacks (shop_id,attempt_id);
+COMMENT ON TABLE ledger_rollbacks IS 'TBL-064 장부 되돌리기 작업: 전송과 삭제가 겹친 시트의 이벤트 식별자만 보관';
+
+CREATE FUNCTION public.set_ledger_connected_sheet() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $fn$
+BEGIN
+  NEW.connected_sheet_id := (NEW.our_columns->>'sheetId')::integer;
+  NEW.our_columns := NEW.our_columns - 'sheetId';
+  RETURN NEW;
+END
+$fn$;
+CREATE TRIGGER ledger_links_set_connected_sheet BEFORE INSERT ON public.ledger_links
+FOR EACH ROW WHEN (NEW.our_columns ? 'sheetId')
+EXECUTE FUNCTION public.set_ledger_connected_sheet();
+
+-- 두 삭제 경로 모두 주문의 기존 personal_data_purged_at 표시와 같은 트랜잭션에서 전송 중 작업을 승격한다.
+CREATE FUNCTION public.queue_ledger_rollback() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+BEGIN
+  UPDATE public.ledger_rollbacks SET status='pending'
+  WHERE shop_id=NEW.shop_id AND order_id=NEW.id AND status='sending';
+  RETURN NEW;
+END
+$fn$;
+CREATE TRIGGER orders_queue_ledger_rollback AFTER UPDATE OF personal_data_purged_at ON public.orders
+FOR EACH ROW WHEN (OLD.personal_data_purged_at IS NULL AND NEW.personal_data_purged_at IS NOT NULL)
+EXECUTE FUNCTION public.queue_ledger_rollback();
+
+REVOKE ALL ON FUNCTION public.set_ledger_connected_sheet(),public.queue_ledger_rollback() FROM PUBLIC;
+DO $revoke_triggers$
+DECLARE role_name text;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=role_name) THEN
+      EXECUTE 'REVOKE ALL ON FUNCTION public.set_ledger_connected_sheet(),public.queue_ledger_rollback() FROM '
+        ||pg_catalog.quote_ident(role_name);
+    END IF;
+  END LOOP;
+END
+$revoke_triggers$;
+
+-- 외부 요청 직전의 가게·대상·임대 검증. 외부 호출을 기다리는 행 잠금은 없다.
+CREATE FUNCTION siljang_ledger_private.ledger_write_is_current(
+  p_shop uuid,p_link uuid,p_write uuid,p_lease timestamptz,p_file text,p_tab text
+) RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+  SELECT EXISTS (
+    SELECT 1 FROM public.ledger_links l
+    JOIN public.shops s ON s.id=l.shop_id
+    JOIN public.ledger_writes w ON w.shop_id=l.shop_id AND w.id=p_write
+    JOIN public.ledger_rows r ON r.shop_id=w.shop_id AND r.id=w.ledger_row_id
+    JOIN public.orders o ON o.shop_id=r.shop_id AND o.id=r.order_id
+    WHERE l.shop_id=p_shop AND l.id=p_link AND l.spreadsheet_id=p_file AND l.sheet_name=p_tab
+      AND s.ledger_write_enabled AND o.personal_data_purged_at IS NULL
+      AND l.status IN ('linked','auth_lost') AND l.write_lease_id=p_write AND l.write_lease_until=p_lease
+      AND p_lease>pg_catalog.statement_timestamp()
+      AND ((w.status IN ('pending','retrying','alerted') AND w.next_attempt_at=p_lease)
+        OR (w.status='written' AND w.audit_due_at=p_lease))
+  )
+$fn$;
+
+-- 일반 쓰기와 복원이 보내기 직전에 원문 없는 전송 기록을 남긴다.
+-- 주문 잠금은 이 문장 안에서만 유지한다. 삭제가 먼저 끝나면 그 주문을 전송하지 않는다.
+CREATE FUNCTION siljang_ledger_private.begin_ledger_send(
+  p_shop uuid,p_link uuid,p_write uuid,p_lease timestamptz,p_sheet integer,
+  p_key_version text,p_checkpoint_key_version text,p_target text,p_rows jsonb,p_attempt uuid
+) RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='3s' AS $fn$
+  WITH eligible AS MATERIALIZED (
+    SELECT o.id AS order_id, l.spreadsheet_id, candidate."eventId" AS event_id
+    FROM public.orders o
+    JOIN public.ledger_rows r ON r.shop_id=o.shop_id AND r.order_id=o.id
+    JOIN pg_catalog.jsonb_to_recordset(CASE WHEN pg_catalog.jsonb_typeof(p_rows)='array'
+      THEN CASE WHEN pg_catalog.jsonb_array_length(p_rows)<=5000 THEN p_rows ELSE '[]'::jsonb END
+      ELSE '[]'::jsonb END) candidate("orderId" uuid,"eventId" text,digest text) ON candidate."orderId"=o.id
+    JOIN public.ledger_writes w ON w.shop_id=o.shop_id AND w.id=p_write
+    JOIN public.ledger_links l ON l.shop_id=o.shop_id AND l.id=p_link
+    JOIN public.shops s ON s.id=o.shop_id
+    WHERE o.shop_id=p_shop AND o.personal_data_purged_at IS NULL
+      AND (o.finished_at IS NULL OR o.finished_at>pg_catalog.statement_timestamp()-interval '30 days')
+      AND s.ledger_write_enabled AND p_lease>pg_catalog.statement_timestamp()
+      AND l.status IN ('linked','auth_lost') AND l.write_lease_id=p_write AND l.write_lease_until=p_lease
+      AND (l.connected_sheet_id IS NULL OR l.connected_sheet_id=p_sheet)
+      AND w.status IN ('pending','retrying','alerted') AND w.next_attempt_at=p_lease AND w.write_in_flight
+      AND candidate."eventId" ~ '^[0-9a-f]{32}$' AND candidate.digest ~ '^[A-Za-z0-9_-]{43}$'
+      AND w.checkpoint_hashes->>'keyVersion'=p_checkpoint_key_version
+      AND (
+        (w.ledger_row_id=r.id AND candidate."eventId"=replace(p_write::text,'-','')
+          AND w.checkpoint_hashes->>'sentDigest'=candidate.digest)
+        OR (r.confirmed_target_key IS NULL AND r.sheet_key_version=p_key_version
+          AND r.sheet_hashes->p_target->>candidate."eventId"=candidate.digest
+          AND EXISTS (
+            SELECT 1 FROM pg_catalog.jsonb_to_recordset(w.checkpoint_hashes->'rows') saved("orderId" uuid,digest text)
+            WHERE saved."orderId"=o.id AND saved.digest=candidate.digest
+          ))
+      )
+    ORDER BY o.id FOR SHARE OF o
+  )
+  INSERT INTO public.ledger_rollbacks AS q
+    (shop_id,order_id,link_id,spreadsheet_id,sheet_id,event_id,attempt_id,status,next_attempt_at)
+  SELECT p_shop,e.order_id,p_link,e.spreadsheet_id,p_sheet,e.event_id,p_attempt,'sending',
+    greatest(p_lease,pg_catalog.statement_timestamp())+interval '5 minutes'
+  FROM eligible e
+  ON CONFLICT ON CONSTRAINT ledger_rollbacks_event_key DO UPDATE
+    SET attempt_id=excluded.attempt_id, next_attempt_at=greatest(q.next_attempt_at,excluded.next_attempt_at)
+    WHERE q.status='sending'
+  RETURNING q.order_id
+$fn$;
+
+-- 응답을 확인했을 때만 보내기 기록을 정리한다. 삭제 또는 실행 중단으로 승격된 작업은 보존한다.
+CREATE FUNCTION siljang_ledger_private.finish_ledger_send(p_shop uuid,p_attempt uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='3s' AS $fn$
+BEGIN
+  PERFORM o.id FROM public.orders o
+  WHERE o.shop_id=p_shop AND EXISTS (
+    SELECT 1 FROM public.ledger_rollbacks q WHERE q.shop_id=o.shop_id AND q.order_id=o.id AND q.attempt_id=p_attempt
+  ) ORDER BY o.id FOR SHARE OF o;
+  UPDATE public.ledger_rollbacks q SET status='pending'
+  FROM public.orders o WHERE q.shop_id=p_shop AND q.attempt_id=p_attempt AND q.status='sending'
+    AND o.shop_id=q.shop_id AND o.id=q.order_id AND o.personal_data_purged_at IS NOT NULL;
+  DELETE FROM public.ledger_rollbacks WHERE shop_id=p_shop AND attempt_id=p_attempt AND status='sending';
+END
+$fn$;
+
+-- 연결 해제 시 작업은 보존되고, 정확히 같은 스프레드시트와 탭을 연결하면 다시 실행 대상이 된다.
+CREATE FUNCTION siljang_ledger_private.ledger_rollback_link(p_shop uuid,p_job uuid)
+RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+  SELECT l.id FROM public.ledger_rollbacks q
+  JOIN public.ledger_links l ON l.shop_id=q.shop_id AND l.spreadsheet_id=q.spreadsheet_id
+  WHERE q.shop_id=p_shop AND q.id=p_job AND q.status='pending' AND l.status IN ('linked','auth_lost')
+    AND (l.connected_sheet_id=q.sheet_id OR (l.connected_sheet_id IS NULL AND l.id=q.link_id))
+$fn$;
+
+CREATE FUNCTION siljang_ledger_private.lease_ledger_rollback(p_shop uuid,p_job uuid,p_lease timestamptz)
+RETURNS TABLE(link_id uuid,spreadsheet_id text,sheet_name text,sheet_id integer,order_id uuid,event_id text,envelope text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE v_link public.ledger_links%ROWTYPE; v_envelope text;
+BEGIN
+  SELECT l.* INTO v_link FROM public.ledger_links l
+    WHERE l.shop_id=p_shop AND l.id=siljang_ledger_private.ledger_rollback_link(p_shop,p_job);
+  IF NOT FOUND OR NOT pg_catalog.isfinite(p_lease) OR p_lease<=pg_catalog.statement_timestamp() THEN RETURN; END IF;
+  UPDATE public.ledger_rollbacks q SET next_attempt_at=p_lease WHERE q.shop_id=p_shop AND q.id=p_job
+    AND q.status='pending' AND q.next_attempt_at<=pg_catalog.statement_timestamp();
+  IF NOT FOUND THEN RETURN; END IF;
+  IF pg_catalog.to_regclass('vault.decrypted_secrets') IS NOT NULL THEN
+    EXECUTE 'SELECT decrypted_secret FROM vault.decrypted_secrets WHERE id::text=$1 AND name=$2'
+      INTO v_envelope USING v_link.credential_ref, 'siljang-ledger:'||p_shop::text||':'||v_link.id::text;
+  END IF;
+  RETURN QUERY SELECT v_link.id,q.spreadsheet_id,v_link.sheet_name,q.sheet_id,q.order_id,q.event_id,
+    CASE WHEN v_envelope ~ '^v[1-9][0-9]{0,2}:[A-Za-z0-9_-]{39,}$' AND length(v_envelope)<=12000 THEN v_envelope END
+    FROM public.ledger_rollbacks q WHERE q.shop_id=p_shop AND q.id=p_job;
+END
+$fn$;
+
+CREATE FUNCTION siljang_ledger_private.ledger_rollback_is_current(
+  p_shop uuid,p_job uuid,p_lease timestamptz,p_link uuid
+) RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+  SELECT p_lease>pg_catalog.statement_timestamp()
+    AND siljang_ledger_private.ledger_rollback_link(p_shop,p_job)=p_link
+    AND EXISTS (SELECT 1 FROM public.ledger_rollbacks q WHERE q.shop_id=p_shop AND q.id=p_job
+      AND q.next_attempt_at=p_lease)
+$fn$;
+
+CREATE FUNCTION siljang_ledger_private.finish_ledger_rollback(
+  p_shop uuid,p_job uuid,p_lease timestamptz,p_link uuid,p_cleared boolean
+) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+  UPDATE public.ledger_rollbacks q SET status=CASE WHEN p_cleared AND
+    siljang_ledger_private.ledger_rollback_link(p_shop,p_job)=p_link THEN 'done' ELSE 'pending' END,
+    next_attempt_at=pg_catalog.statement_timestamp()+interval '5 minutes'
+  WHERE q.shop_id=p_shop AND q.id=p_job AND q.status='pending' AND q.next_attempt_at=p_lease
+$fn$;
+
+REVOKE ALL ON TABLE public.ledger_rollbacks FROM PUBLIC;
+DO $acl$
+DECLARE role_name text; signature text;
+BEGIN
+  FOREACH signature IN ARRAY ARRAY[
+    'ledger_write_is_current(uuid,uuid,uuid,timestamptz,text,text)',
+    'begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid)',
+    'finish_ledger_send(uuid,uuid)', 'ledger_rollback_link(uuid,uuid)',
+    'ledger_rollback_is_current(uuid,uuid,timestamptz,uuid)',
+    'lease_ledger_rollback(uuid,uuid,timestamptz)', 'finish_ledger_rollback(uuid,uuid,timestamptz,uuid,boolean)'
+  ] LOOP
+    EXECUTE 'REVOKE ALL ON FUNCTION siljang_ledger_private.'||signature||' FROM PUBLIC';
+    FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+      IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=role_name) THEN
+        EXECUTE 'REVOKE ALL ON FUNCTION siljang_ledger_private.'||signature||' FROM '||pg_catalog.quote_ident(role_name);
+      END IF;
+    END LOOP;
+  END LOOP;
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=role_name) THEN
+      EXECUTE 'REVOKE ALL ON TABLE public.ledger_rollbacks FROM '||pg_catalog.quote_ident(role_name);
+    END IF;
+  END LOOP;
+END
+$acl$;
 
 -- ▼ 컬럼 설명: build_erd.py가 각 컬럼 줄 끝의 설명에서 만듦. 이 아래는 손으로 고치지 않음.
 COMMENT ON COLUMN owners.id IS '사장님 ID';
@@ -4279,6 +4492,7 @@ COMMENT ON COLUMN ledger_links.shop_id IS '가게';
 COMMENT ON COLUMN ledger_links.provider IS '장부 종류(첫 버전은 구글 시트)';
 COMMENT ON COLUMN ledger_links.spreadsheet_id IS '고른 시트 파일';
 COMMENT ON COLUMN ledger_links.sheet_name IS '고른 시트 탭';
+COMMENT ON COLUMN ledger_links.connected_sheet_id IS '연결할 때 확인한 구글 탭 ID. 같은 파일의 다른 탭은 되돌리기를 재개하지 않음';
 COMMENT ON COLUMN ledger_links.our_columns IS '우리가 쓰는 열의 헤더와 자리. 같은 이름의 사장님 열이 있으면 오른쪽 빈 열(SPEC-009)';
 COMMENT ON COLUMN ledger_links.credential_ref IS '구글 OAuth 토큰이 있는 시크릿 저장소의 이름. 토큰 자체는 두지 않음(REQ-135)';
 COMMENT ON COLUMN ledger_links.status IS '연결됨·권한 해제됨·사장님이 끊음';
@@ -4456,4 +4670,15 @@ COMMENT ON COLUMN operator_demo_deposits.shop_id IS '고정 시연 가게';
 COMMENT ON COLUMN operator_demo_deposits.payment_request_id IS '같은 가게의 합성 결제 안내';
 COMMENT ON COLUMN operator_demo_deposits.amount IS '대조할 시연 금액';
 COMMENT ON COLUMN operator_demo_deposits.received_at IS '시연에서 입금을 입력한 시각';
+COMMENT ON COLUMN ledger_rollbacks.id IS '작업 ID';
+COMMENT ON COLUMN ledger_rollbacks.shop_id IS '가게 ID';
+COMMENT ON COLUMN ledger_rollbacks.order_id IS '주문 ID';
+COMMENT ON COLUMN ledger_rollbacks.link_id IS '요청을 보낼 때의 연결 ID';
+COMMENT ON COLUMN ledger_rollbacks.spreadsheet_id IS '원래 스프레드시트 ID';
+COMMENT ON COLUMN ledger_rollbacks.sheet_id IS '원래 탭의 고정 ID';
+COMMENT ON COLUMN ledger_rollbacks.event_id IS '시트에서 대조할 이벤트 키';
+COMMENT ON COLUMN ledger_rollbacks.attempt_id IS '외부 쓰기 시도 ID';
+COMMENT ON COLUMN ledger_rollbacks.status IS '전송 중·되돌리기 대기·완료';
+COMMENT ON COLUMN ledger_rollbacks.next_attempt_at IS '다음 재시도 또는 작업 임대 만료 시각';
+COMMENT ON COLUMN ledger_rollbacks.created_at IS '최초 기록 시각';
 -- ▲ 컬럼 설명 끝

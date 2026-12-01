@@ -284,3 +284,15 @@ GRANT SELECT (cancelled_at) ON orders TO :"runtime_role";
 GRANT SELECT (arrived_amount, arrived_at, mismatch_at, close_reason, closed_at, claim_rejected_at) ON payment_requests TO :"runtime_role";
 GRANT SELECT (payment_request_id) ON payments TO :"runtime_role";
 GRANT SELECT (payment_request_id, change_request_id, counted_arrived_amount) ON refunds TO :"runtime_role";
+
+-- TASK-157: 되돌리기 검색·잠금과 알림 메타데이터만 직접 접근한다.
+GRANT SELECT (id,shop_id,order_id,status,next_attempt_at,created_at), UPDATE (next_attempt_at) ON public.ledger_rollbacks TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION
+  siljang_ledger_private.ledger_write_is_current(uuid,uuid,uuid,timestamptz,text,text),
+  siljang_ledger_private.begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid),
+  siljang_ledger_private.finish_ledger_send(uuid,uuid),
+  siljang_ledger_private.ledger_rollback_link(uuid,uuid),
+  siljang_ledger_private.lease_ledger_rollback(uuid,uuid,timestamptz),
+  siljang_ledger_private.ledger_rollback_is_current(uuid,uuid,timestamptz,uuid),
+  siljang_ledger_private.finish_ledger_rollback(uuid,uuid,timestamptz,uuid,boolean)
+TO :"runtime_role";

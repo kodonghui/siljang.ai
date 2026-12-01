@@ -1,7 +1,10 @@
 import { expect, it } from "vitest";
 import type { Queryable } from "../src/db";
 import { DUE_SOURCES } from "../src/due-sources";
+import { currentLedger, renderLedger } from "../src/ledger";
 import { guardedLedgerFetch } from "../src/ledger-guarded-fetch";
+import { operatorAlertDirectory } from "../src/operator-alert-directory";
+import { createOperatorScope } from "../src/operator-scope";
 import { purgeOrder } from "../src/purge-order";
 import { createShopScope, shopDb } from "../src/shop-scope";
 import { TEST_DATABASE_URL, testDb } from "./support/db";
@@ -464,16 +467,109 @@ it.skipIf(!TEST_DATABASE_URL)(
       expect((await getRecoverable(locked, digest, a.link, "Z".repeat(43))).rowCount).toBe(0);
       expect((await getRecoverable(locked)).rows).toEqual([{ id: a.orderId }]);
       const future = new Date(Date.now() + 31 * 86400000);
-      // 모의 구글 호출의 응답을 아직 받지 않은 상태에서 정기 삭제가 성공한다.
-      expect(await purge(future)).toBe(1);
-      await locked.query("SELECT siljang_ledger_private.finish_ledger_send($1,$2)", [a.shopId, attempt]);
+      // 모의 Google 응답이 완료되기 전에 별도의 삭제 트랜잭션이 끝난다.
+      let finishGoogle!: () => void;
+      const google = new Promise<void>((resolve) => {
+        finishGoogle = resolve;
+      });
+      const finishSend = google.then(() =>
+        locked.query("SELECT siljang_ledger_private.finish_ledger_send($1,$2)", [a.shopId, attempt]),
+      );
+      try {
+        expect(await purge(future)).toBe(1);
+      } finally {
+        finishGoogle();
+        await finishSend;
+      }
       await locked.query("SELECT siljang_ledger_private.finish_ledger_send($1,$2)", [a.shopId, attempt]);
       expect((await getRecoverable(locked)).rowCount).toBe(0);
-      const queued = await db.db.query(
-        "SELECT status,order_id FROM ledger_rollbacks WHERE shop_id=$1",
+      const queued = await db.db.query<{ id: string; status: string; order_id: string }>(
+        "SELECT id,status,order_id FROM ledger_rollbacks WHERE shop_id=$1",
         [a.shopId],
       );
-      expect(queued.rows).toEqual([{ status: "pending", order_id: a.orderId }]);
+      expect(queued.rows).toEqual([{ id: expect.any(String), status: "pending", order_id: a.orderId }]);
+      const job = queued.rows[0]?.id;
+      const makeDue = () =>
+        db.db.query("UPDATE ledger_rollbacks SET next_attempt_at=now()-interval '1 second' WHERE id=$1", [job]);
+      const nextLease = new Date(Date.now() + 120000);
+      await makeDue();
+      expect(
+        (
+          await locked.query("SELECT * FROM siljang_ledger_private.lease_ledger_rollback($1,$2,$3)", [
+            a.shopId,
+            job,
+            nextLease,
+          ])
+        ).rowCount,
+      ).toBe(1);
+      await locked.query("SELECT siljang_ledger_private.finish_ledger_rollback($1,$2,$3,$4,false)", [
+        a.shopId,
+        job,
+        nextLease,
+        a.link,
+      ]);
+      expect(
+        (await db.db.query("SELECT status FROM ledger_rollbacks WHERE id=$1 AND next_attempt_at>now()", [job])).rows,
+      ).toEqual([{ status: "pending" }]);
+
+      const owner = (await db.db.query<{ owner_id: string }>("SELECT owner_id FROM shops WHERE id=$1", [a.shopId]))
+        .rows[0]?.owner_id;
+      if (!owner) throw new Error("missing fixture owner");
+      await db.db.query("UPDATE ledger_links SET our_columns=$2::jsonb WHERE id=$1", [
+        a.link,
+        JSON.stringify({ columns: [{ header: "주문번호", column: "A" }] }),
+      ]);
+      await locked.query("SELECT * FROM public.unlink_owner_ledger($1,$2,now())", [a.shopId, owner]);
+      const ownerDb = shopDb(createShopScope(a.shopId, { kind: "owner", ownerId: owner }), locked);
+      const ownerLedger = await currentLedger(ownerDb);
+      if (!ownerLedger) throw new Error("missing fixture ledger");
+      expect(await renderLedger(ownerDb, ownerLedger)).toMatchObject({ rollbackWaiting: [a.orderId] });
+      const alerts = operatorAlertDirectory(locked, createOperatorScope(crypto.randomUUID(), "시험 운영자"));
+      expect(await alerts.list({ limit: 10, after: null })).toMatchObject([
+        { kind: "ledger_rollback_waiting", order_id: a.orderId, count: 1 },
+      ]);
+      await makeDue();
+      const due = () => locked.query(DUE_SOURCES.ledger_rollback.find, [new Date(), 10]);
+      expect((await due()).rowCount).toBe(0);
+      const putLink = async (sheet: number) => {
+        const link = crypto.randomUUID();
+        await locked.query(
+          "SELECT * FROM siljang_ledger_private.create_owner_ledger($1,$2,$3,$4,'장부',$5::jsonb,$6,now())",
+          [a.shopId, owner, link, "synthetic_sheet_1234567890", JSON.stringify({ sheetId: sheet }), `${a.link}.u`],
+        );
+        return link;
+      };
+      const otherTab = await putLink(43);
+      expect((await due()).rowCount).toBe(0);
+      expect(
+        (await locked.query("SELECT siljang_ledger_private.ledger_rollback_link($1,$2) AS link", [a.shopId, job])).rows,
+      ).toEqual([{ link: null }]);
+      await db.db.query("UPDATE ledger_links SET status='unlinked',unlinked_at=now() WHERE id=$1", [otherTab]);
+      const sameTab = crypto.randomUUID();
+      await locked.query(
+        "SELECT * FROM siljang_ledger_private.create_owner_ledger($1,$2,$3,$4,'이름을 바꾼 장부',$5::jsonb,$6,now())",
+        [a.shopId, owner, sameTab, "synthetic_sheet_1234567890", JSON.stringify({ sheetId: 42 }), `${otherTab}.u`],
+      );
+      expect((await due()).rowCount).toBe(1);
+      expect(await alerts.list({ limit: 10, after: null })).toEqual([]);
+      expect(
+        (
+          await locked.query("SELECT link_id FROM siljang_ledger_private.lease_ledger_rollback($1,$2,$3)", [
+            a.shopId,
+            job,
+            nextLease,
+          ])
+        ).rows,
+      ).toEqual([{ link_id: sameTab }]);
+      await locked.query("SELECT siljang_ledger_private.finish_ledger_rollback($1,$2,$3,$4,true)", [
+        a.shopId,
+        job,
+        nextLease,
+        sameTab,
+      ]);
+      expect((await db.db.query("SELECT status FROM ledger_rollbacks WHERE id=$1", [job])).rows).toEqual([
+        { status: "done" },
+      ]);
     } finally {
       await sending.close();
       await deleting.close();
@@ -547,3 +643,39 @@ it.skipIf(!TEST_DATABASE_URL).each(["ledger_write", "ledger_audit"] as const)(
   },
   15000,
 );
+
+it.skipIf(!TEST_DATABASE_URL)("쓰기의 불확실한 응답 기록은 삭제 표시가 생기면 되돌리기 작업이 된다", async () => {
+  const db = await isolatedTestDb();
+  try {
+    const a = await fixture(db);
+    const lease = new Date(Date.now() + 120000);
+    const version = "A".repeat(43);
+    const digest = "B".repeat(43);
+    const eventId = a.write.replaceAll("-", "");
+    const prepare = async () =>
+      db.db.query("SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,42,$5,$5,$5,$6::jsonb,$7) AS id", [
+        a.shopId,
+        a.link,
+        a.write,
+        lease,
+        version,
+        JSON.stringify([{ orderId: a.orderId, eventId, digest }]),
+        crypto.randomUUID(),
+      ]);
+    await db.db.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [a.shopId, a.write, lease]);
+    await db.db.query("UPDATE ledger_writes SET checkpoint_hashes=$2::jsonb WHERE id=$1", [
+      a.write,
+      JSON.stringify({ keyVersion: version, sentDigest: digest }),
+    ]);
+    expect((await prepare()).rows).toEqual([{ id: a.orderId }]);
+    expect((await prepare()).rows).toEqual([{ id: a.orderId }]);
+    // 요청으로 삭제할 때 사용하는 것과 같은 주문별 표시를 별도 트랜잭션에서 남긴다.
+    await db.db.query("UPDATE orders SET personal_data_purged_at=now() WHERE id=$1", [a.orderId]);
+    expect((await prepare()).rowCount).toBe(0);
+    expect(
+      (await db.db.query("SELECT status,order_id,event_id FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId])).rows,
+    ).toEqual([{ status: "pending", order_id: a.orderId, event_id: eventId }]);
+  } finally {
+    await db.close();
+  }
+});

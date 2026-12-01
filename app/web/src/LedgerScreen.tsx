@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { newRequestKey, request } from "./api";
+import { UUID_PATTERN } from "./api-response";
 import { acceptLedgerReturn, beginLedgerReturn, takeLedgerReturn } from "./ledger-callback";
 import { googleLedgerPickerSdk, type LedgerPickerSdk, pickLedgerFile } from "./ledger-picker";
 import { classifyLedgerLink } from "./problems";
@@ -14,6 +15,7 @@ type Ledger = {
   sheetName: string;
   revision: string;
   unwrittenCount: number;
+  rollbackWaiting?: string[];
   columns: { header: string; column: string }[];
 };
 type Grant = { code: string; state: string; revision: string | null };
@@ -27,6 +29,10 @@ function parseLedger(value: unknown): Ledger | null {
     typeof v.sheetName !== "string" ||
     typeof v.revision !== "string" ||
     !Number.isSafeInteger(v.unwrittenCount) ||
+    (v.rollbackWaiting !== undefined &&
+      (!Array.isArray(v.rollbackWaiting) ||
+        v.rollbackWaiting.length > 100 ||
+        !v.rollbackWaiting.every((id: unknown) => typeof id === "string" && UUID_PATTERN.test(id)))) ||
     !Array.isArray(v.columns) ||
     !v.columns.every(
       (item: unknown) =>
@@ -254,6 +260,17 @@ export function LedgerScreen(props: ShopLicenseProps & { readonly shopId: string
               구글 시트 열기
             </a>
             <p>못 적은 주문 {ledger.unwrittenCount}건</p>
+            {!!ledger.rollbackWaiting?.length && (
+              <Banner tone="warning">
+                장부 연결이 끊겨 삭제한 주문의 장부 되돌리기가 대기 중이에요. 원래 시트에 다시 연결하면 자동으로
+                재시도해요.
+                <ul>
+                  {ledger.rollbackWaiting.map((id) => (
+                    <li key={id}>주문 {id}</li>
+                  ))}
+                </ul>
+              </Banner>
+            )}
             <ul>
               {ledger.columns.map((column) => (
                 <li key={column.column}>

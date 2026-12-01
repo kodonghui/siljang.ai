@@ -93,6 +93,10 @@ export function ledgerSheetSetup(
     return null;
   }
   return {
+    async inspectOwned(access: Secret, shopId: string, file: string, tab: string, sheetId: number) {
+      const snapshot = await sheets.inspect(access, file, tab);
+      return snapshot?.sheetId === sheetId ? existing(snapshot, shopId, file) : null;
+    },
     async connect(
       access: Secret,
       shopId: string,

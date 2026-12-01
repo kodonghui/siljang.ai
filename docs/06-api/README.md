@@ -555,6 +555,8 @@ D1의 참고: `operators.email`·`kakao_channels.bot_id`·`ledger_links.spreadsh
 
 ## 15. 확정한 뒤 고친 것
 
+2026-12-01 TASK-157: API-015에 장부 되돌리기 대기 알림과 주문 ID를 추가했습니다. API-033·035·036은 대기 중인 주문 ID를 선택 필드로 표시합니다.
+
 2026-11-23 TASK-041 리뷰 후속: API-029의 빈 날짜도 GET revision을 보내며 null은409라는 현재 동작을 스키마 설명/DEC-05에 명시했습니다. 입력 형식과 상태 코드는 그대로입니다. 여러 날짜 확인 예시는 API 번호 대신 operation의 multi_day_confirm 속성으로 선택합니다.
 
 2026-11-23 TASK-041 후속: 확인 예시의 capacity_below_held에 개수를 더해 빈 숫자 문구를 고쳤습니다. API-027은 여러 날짜에 걸친 확인이라 day를 빼고 API-029에는 날짜를 유지합니다. 응답 스키마는 그대로이며 생성 원본으로 다시 만듭니다.

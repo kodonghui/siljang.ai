@@ -104,11 +104,17 @@ export async function auditLedgerSheet(
   }
 }
 
-interface LedgerRecoveryRow {
+interface LedgerSendRow {
   readonly orderId: string;
   readonly eventId: string;
   readonly digest: string;
 }
+
+export type LedgerSendGuard = (
+  rows: readonly LedgerSendRow[],
+  checkpointKeyVersion: string,
+  send: (allowed: ReadonlySet<string>, signal: AbortSignal) => Promise<void>,
+) => Promise<void>;
 
 /** 쓰기 전후 우리 열을 비교해 협업 중 사라지거나 바뀐 행을 감지한다. */
 export async function writeLedgerSheet(
@@ -136,11 +142,8 @@ export async function writeLedgerSheet(
   options: {
     readonly fetch?: typeof fetch;
     readonly timeoutMs?: number;
-    readonly recoveryGuard?: (
-      rows: readonly LedgerRecoveryRow[],
-      checkpointKeyVersion: string,
-      restore: (allowed: ReadonlySet<string>, signal: AbortSignal) => Promise<void>,
-    ) => Promise<void>;
+    readonly writeGuard?: LedgerSendGuard;
+    readonly recoveryGuard?: LedgerSendGuard;
   } = {},
 ): Promise<void> {
   if (
@@ -399,7 +402,18 @@ export async function writeLedgerSheet(
               fields: "userEnteredValue",
             },
           };
-    await sendWrite(write);
+    if (checkpoint && options.writeGuard) {
+      await options.writeGuard(
+        [{ orderId: input.orderId, eventId, digest: checkpoint.sentDigest }],
+        checkpoint.keyVersion,
+        async (allowed, signal) => {
+          if (!allowed.has(input.orderId)) throw new LedgerUncertainError();
+          await sendWrite(write, signal);
+        },
+      );
+    } else {
+      await sendWrite(write);
+    }
     let after: Cell[][];
     try {
       after = await snapshot();
@@ -468,36 +482,37 @@ export async function writeLedgerSheet(
         });
         try {
           if (candidates.length) {
-            const rows = await Promise.all(
-              candidates.map(async ({ id, row }) => ({
-                orderId: id,
-                eventId: String(row[12]),
-                digest: await ledgerRowDigest(input.hashKey, row),
-              })),
-            );
+            const latest = await snapshot();
+            const latestIds = new Set(latest.map(ledgerSnapshotOrderId));
+            const latestNumbers = new Set(latest.map((row) => row[0]));
+            const available = candidates.filter(({ id, row }) => !latestIds.has(id) && !latestNumbers.has(row[0]));
             let sent: Cell[][] = [];
-            await options.recoveryGuard(rows, checkpoint.keyVersion, async (allowed, signal) => {
-              const eligible = candidates.filter(({ id }) => allowed.has(id));
-              if (!eligible.length) return;
-              await ensureAppendFits(eligible.length, signal);
-              const latest = await snapshot(signal);
-              const latestIds = new Set(latest.map(ledgerSnapshotOrderId));
-              const latestNumbers = new Set(latest.map((row) => row[0]));
-              sent = eligible.flatMap(({ id, row }) => (latestIds.has(id) || latestNumbers.has(row[0]) ? [] : [row]));
-              if (!sent.length) return;
-              await sendWrite(
-                {
-                  appendCells: {
-                    sheetId: input.setup.sheetId,
-                    rows: sent.map((row) => ({
-                      values: [...Array.from({ length: input.setup.start }, () => ({})), ...cells(row)],
-                    })),
-                    fields: "userEnteredValue",
-                  },
-                },
-                signal,
+            if (available.length) {
+              await ensureAppendFits(available.length);
+              const rows = await Promise.all(
+                available.map(async ({ id, row }) => ({
+                  orderId: id,
+                  eventId: String(row[12]),
+                  digest: await ledgerRowDigest(input.hashKey, row),
+                })),
               );
-            });
+              await options.recoveryGuard(rows, checkpoint.keyVersion, async (allowed, signal) => {
+                sent = available.flatMap(({ id, row }) => (allowed.has(id) ? [row] : []));
+                if (!sent.length) return;
+                await sendWrite(
+                  {
+                    appendCells: {
+                      sheetId: input.setup.sheetId,
+                      rows: sent.map((row) => ({
+                        values: [...Array.from({ length: input.setup.start }, () => ({})), ...cells(row)],
+                      })),
+                      fields: "userEnteredValue",
+                    },
+                  },
+                  signal,
+                );
+              });
+            }
             if (sent.length) {
               const restored = indexed((await snapshot()).filter((row) => row[13] !== orderId));
               if (
