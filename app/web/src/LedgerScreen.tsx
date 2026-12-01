@@ -9,16 +9,37 @@ import type { ShopLicenseProps } from "./ShopLicense";
 import { Banner, Button, OwnerLayout, Skeleton } from "./ui";
 
 const CALLBACK = "/owner/ledger/callback";
+type RollbackWaiting = {
+  orderId: string;
+  target: { eventId: string; tabId: number; paused: boolean } | null;
+};
 type Ledger = {
   status: "linked" | "auth_lost" | "unlinked";
   spreadsheetId: string;
   sheetName: string;
   revision: string;
   unwrittenCount: number;
-  rollbackWaiting?: string[];
+  rollbackWaiting?: RollbackWaiting[];
   columns: { header: string; column: string }[];
 };
 type Grant = { code: string; state: string; revision: string | null };
+function validRollbackWaiting(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const { orderId, target } = value as Record<string, unknown>;
+  if (typeof orderId !== "string" || !UUID_PATTERN.test(orderId)) return false;
+  if (target === null) return true;
+  if (!target || typeof target !== "object") return false;
+  const { eventId, tabId, paused } = target as Record<string, unknown>;
+  return (
+    typeof eventId === "string" &&
+    /^[0-9a-f]{32}$/.test(eventId) &&
+    typeof tabId === "number" &&
+    Number.isInteger(tabId) &&
+    tabId >= 0 &&
+    tabId <= 2147483647 &&
+    typeof paused === "boolean"
+  );
+}
 function parseLedger(value: unknown): Ledger | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
@@ -32,7 +53,7 @@ function parseLedger(value: unknown): Ledger | null {
     (v.rollbackWaiting !== undefined &&
       (!Array.isArray(v.rollbackWaiting) ||
         v.rollbackWaiting.length > 100 ||
-        !v.rollbackWaiting.every((id: unknown) => typeof id === "string" && UUID_PATTERN.test(id)))) ||
+        !v.rollbackWaiting.every(validRollbackWaiting))) ||
     !Array.isArray(v.columns) ||
     !v.columns.every(
       (item: unknown) =>
@@ -261,15 +282,38 @@ export function LedgerScreen(props: ShopLicenseProps & { readonly shopId: string
             </a>
             <p>못 적은 주문 {ledger.unwrittenCount}건</p>
             {!!ledger.rollbackWaiting?.length && (
-              <Banner tone="warning">
-                장부 되돌리기가 대기 중이에요. 원래 시트에 아래 주문의 행이 남아 있으면 장부 열을 직접 비워 주세요.
-                숨겨진 기록 ID와 주문 ID 열도 함께 비우면 다음 확인에서 대기가 해제돼요.
+              <>
+                <Banner tone="warning">개인정보 삭제와 겹친 장부 쓰기를 확인하고 있어요.</Banner>
                 <ul>
-                  {ledger.rollbackWaiting.map((id) => (
-                    <li key={id}>주문 {id}</li>
+                  {ledger.rollbackWaiting.map(({ orderId, target }) => (
+                    <li key={`${orderId}:${target?.eventId ?? ""}:${target?.tabId ?? ""}`}>
+                      <p>주문 {orderId}</p>
+                      {target ? (
+                        <>
+                          <a
+                            href={`https://docs.google.com/spreadsheets/d/${ledger.spreadsheetId}/edit#gid=${target.tabId}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            원래 탭 열기 · {ledger.sheetName}
+                          </a>
+                          <p>
+                            숨겨진 주문 ID {orderId.replaceAll("-", "")}와 기록 ID {target.eventId}가 모두 맞는 행의
+                            이름, 연락처를 포함한 실장님 장부 열을 비워 주세요. 개인정보 값을 먼저 비운 뒤 두 ID를 비워
+                            주세요. 주문 ID만 맞는 기존 기록은 그대로 두세요.
+                          </p>
+                          {target.paused && <p>자동 확인이 멈췄어요. 정리한 뒤 같은 파일과 탭을 다시 연결해 주세요.</p>}
+                        </>
+                      ) : (
+                        <p>
+                          {ledger.status === "linked" && "현재 연결은 이 주문의 원래 파일이나 탭과 달라요. "}이 주문을
+                          확인하려면 원래 파일과 탭에 다시 연결해 주세요.
+                        </p>
+                      )}
+                    </li>
                   ))}
                 </ul>
-              </Banner>
+              </>
             )}
             <ul>
               {ledger.columns.map((column) => (

@@ -523,11 +523,28 @@ it.skipIf(!TEST_DATABASE_URL)(
           )
         ).rows,
       ).toEqual([{ attempts: 1, backed_off: true }]);
+      const owner = (await db.db.query<{ owner_id: string }>("SELECT owner_id FROM shops WHERE id=$1", [a.shopId]))
+        .rows[0]?.owner_id;
+      if (!owner) throw new Error("missing fixture owner");
+      const columns = [{ header: "주문번호", column: "A" }];
+      await db.db.query("UPDATE ledger_links SET our_columns=$2::jsonb WHERE id=$1", [
+        a.link,
+        JSON.stringify({ columns }),
+      ]);
+      const ownerDb = shopDb(createShopScope(a.shopId, { kind: "owner", ownerId: owner }), locked);
+      const ownerView = async () => {
+        const ledger = await currentLedger(ownerDb);
+        if (!ledger) throw new Error("missing fixture ledger");
+        return ledger;
+      };
       await db.db.query(
         "UPDATE ledger_rollbacks SET attempts=6,next_attempt_at=now()-interval '1 second' WHERE id=$1",
         [job],
       );
       expect((await locked.query(DUE_SOURCES.ledger_rollback.find, [new Date(), 10])).rowCount).toBe(0);
+      expect(await renderLedger(ownerDb, { ...(await ownerView()), status: "linked" })).toMatchObject({
+        rollbackWaiting: [{ orderId: a.orderId, target: { eventId, tabId: 42, paused: true } }],
+      });
       await db.db.query("UPDATE ledger_rollbacks SET attempts=1 WHERE id=$1", [job]);
       expect(
         (
@@ -548,18 +565,10 @@ it.skipIf(!TEST_DATABASE_URL)(
         { status: "auth_lost" },
       ]);
       expect((await locked.query(DUE_SOURCES.ledger_rollback.find, [new Date(), 10])).rowCount).toBe(0);
-      const owner = (await db.db.query<{ owner_id: string }>("SELECT owner_id FROM shops WHERE id=$1", [a.shopId]))
-        .rows[0]?.owner_id;
-      if (!owner) throw new Error("missing fixture owner");
-      await db.db.query("UPDATE ledger_links SET our_columns=$2::jsonb WHERE id=$1", [
-        a.link,
-        JSON.stringify({ columns: [{ header: "주문번호", column: "A" }] }),
-      ]);
       await locked.query("SELECT * FROM public.unlink_owner_ledger($1,$2,now())", [a.shopId, owner]);
-      const ownerDb = shopDb(createShopScope(a.shopId, { kind: "owner", ownerId: owner }), locked);
-      const ownerLedger = await currentLedger(ownerDb);
-      if (!ownerLedger) throw new Error("missing fixture ledger");
-      expect(await renderLedger(ownerDb, ownerLedger)).toMatchObject({ rollbackWaiting: [a.orderId] });
+      expect(await renderLedger(ownerDb, await ownerView())).toMatchObject({
+        rollbackWaiting: [{ orderId: a.orderId, target: null }],
+      });
       const alerts = operatorAlertDirectory(locked, createOperatorScope(crypto.randomUUID(), "시험 운영자"));
       expect(await alerts.list({ limit: 10, after: null })).toMatchObject([
         { kind: "ledger_rollback_waiting", order_id: a.orderId, count: 1 },
@@ -571,12 +580,22 @@ it.skipIf(!TEST_DATABASE_URL)(
         const link = crypto.randomUUID();
         await locked.query(
           "SELECT * FROM siljang_ledger_private.create_owner_ledger($1,$2,$3,$4,'장부',$5::jsonb,$6,now())",
-          [a.shopId, owner, link, "synthetic_sheet_1234567890", JSON.stringify({ sheetId: sheet }), `${a.link}.u`],
+          [
+            a.shopId,
+            owner,
+            link,
+            "synthetic_sheet_1234567890",
+            JSON.stringify({ sheetId: sheet, columns }),
+            `${a.link}.u`,
+          ],
         );
         return link;
       };
       const otherTab = await putLink(43);
       expect((await due()).rowCount).toBe(0);
+      expect(await renderLedger(ownerDb, { ...(await ownerView()), status: "linked" })).toMatchObject({
+        rollbackWaiting: [{ orderId: a.orderId, target: null }],
+      });
       expect(
         (await locked.query("SELECT siljang_ledger_private.ledger_rollback_link($1,$2) AS link", [a.shopId, job])).rows,
       ).toEqual([{ link: null }]);
@@ -584,9 +603,19 @@ it.skipIf(!TEST_DATABASE_URL)(
       const sameTab = crypto.randomUUID();
       await locked.query(
         "SELECT * FROM siljang_ledger_private.create_owner_ledger($1,$2,$3,$4,'이름을 바꾼 장부',$5::jsonb,$6,now())",
-        [a.shopId, owner, sameTab, "synthetic_sheet_1234567890", JSON.stringify({ sheetId: 42 }), `${otherTab}.u`],
+        [
+          a.shopId,
+          owner,
+          sameTab,
+          "synthetic_sheet_1234567890",
+          JSON.stringify({ sheetId: 42, columns }),
+          `${otherTab}.u`,
+        ],
       );
       expect((await due()).rowCount).toBe(1);
+      expect(await renderLedger(ownerDb, { ...(await ownerView()), status: "linked" })).toMatchObject({
+        rollbackWaiting: [{ orderId: a.orderId, target: { eventId, tabId: 42, paused: false } }],
+      });
       expect(await alerts.list({ limit: 10, after: null })).toMatchObject([
         { kind: "ledger_rollback_waiting", order_id: a.orderId },
       ]);

@@ -58,13 +58,31 @@ export async function currentLedger(db: ShopDb): Promise<LedgerRow | undefined> 
 }
 export async function renderLedger(db: ShopDb, row: LedgerRow) {
   const zone = (await db.found<{ time_zone: string }>("SELECT s.time_zone FROM shops s WHERE s.id=$1")).time_zone;
-  const waiting = await db.run<{ order_id: string }>(
-    `SELECT DISTINCT q.order_id FROM ledger_rollbacks q WHERE q.shop_id=$1 AND q.status='pending'
-      ORDER BY q.order_id LIMIT 100`,
+  const waiting = await db.run<{ order_id: string; event_id: string | null; sheet_id: number | null; paused: boolean }>(
+    `SELECT q.order_id,target.event_id,target.sheet_id,
+        bool_and($3::boolean OR NOT siljang_ledger_private.ledger_rollback_retryable($1,q.id)) AS paused
+      FROM ledger_rollbacks q
+      LEFT JOIN LATERAL (
+        SELECT q.event_id,q.sheet_id WHERE siljang_ledger_private.ledger_rollback_link($1,q.id)=$2::uuid
+      ) target ON true
+      WHERE q.shop_id=$1 AND q.status='pending'
+      GROUP BY q.order_id,target.event_id,target.sheet_id
+      ORDER BY q.order_id,target.event_id,target.sheet_id LIMIT 100`,
+    [row.id, row.status !== "linked"],
   );
   return {
     status: row.status,
-    ...(waiting.rows.length ? { rollbackWaiting: waiting.rows.map((item) => item.order_id) } : {}),
+    ...(waiting.rows.length
+      ? {
+          rollbackWaiting: waiting.rows.map((item) => ({
+            orderId: item.order_id,
+            target:
+              item.event_id !== null && item.sheet_id !== null
+                ? { eventId: item.event_id, tabId: item.sheet_id, paused: item.paused }
+                : null,
+          })),
+        }
+      : {}),
     spreadsheetId: row.spreadsheet_id,
     sheetName: row.sheet_name,
     ...columns(row.our_columns),

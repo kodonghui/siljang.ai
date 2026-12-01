@@ -1,6 +1,6 @@
 import { readBytesLimited } from "./body";
 import { GoogleLedgerUnavailableError } from "./ledger-google-auth";
-import { LEDGER_INTERNAL_HEADER, LEDGER_ORDER_HEADER, ledgerColumnName } from "./ledger-sheet-columns";
+import { LEDGER_STORAGE_HEADERS, ledgerColumnName } from "./ledger-sheet-columns";
 import type { LedgerSheetSetup } from "./ledger-sheet-setup";
 import type { Secret } from "./settings";
 
@@ -8,8 +8,12 @@ interface LedgerRollbackTarget {
   readonly file: string;
   readonly tab: string;
   readonly orderId: string;
+  readonly orderNo: string;
   readonly eventId: string;
 }
+
+const ID = /^[0-9a-f]{32}$/;
+const ORDER_NO = /^[0-9A-Z]{6,8}$/;
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -23,11 +27,10 @@ export async function verifyLedgerRollback(
   access: Secret,
   setup: LedgerSheetSetup,
   send: typeof fetch,
-): Promise<"cleared" | "manual"> {
+): Promise<"cleared" | "manual" | "unverified"> {
   const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${target.file}`);
   const tab = `'${target.tab.replaceAll("'", "''")}'`;
-  const first = setup.end - 2;
-  url.searchParams.set("ranges", `${tab}!${ledgerColumnName(first)}:${ledgerColumnName(first + 1)}`);
+  url.searchParams.set("ranges", `${tab}!${ledgerColumnName(setup.start)}:${ledgerColumnName(setup.end - 1)}`);
   url.searchParams.set(
     "fields",
     "spreadsheetId,sheets(properties(sheetId),developerMetadata(metadataKey,metadataValue,visibility,location(dimensionRange)),data(startRow,startColumn,rowData(values(userEnteredValue))))",
@@ -68,28 +71,44 @@ export async function verifyLedgerRollback(
   });
   if (!sameColumns || !Array.isArray(sheet.data) || sheet.data.length !== 1) throw new GoogleLedgerUnavailableError();
   const grid = object(sheet.data[0]);
-  if ((grid?.startRow ?? 0) !== 0 || grid?.startColumn !== first || !Array.isArray(grid.rowData))
+  if ((grid?.startRow ?? 0) !== 0 || (grid?.startColumn ?? 0) !== setup.start || !Array.isArray(grid?.rowData))
     throw new GoogleLedgerUnavailableError();
   const rows = grid.rowData;
   if (rows.length < 1 || rows.length > 100001) throw new GoogleLedgerUnavailableError();
-  const identity = (row: unknown) => {
-    const values = object(row)?.values ?? [];
-    if (!object(row) || !Array.isArray(values) || values.length > 2) throw new GoogleLedgerUnavailableError();
+  const enteredValues = (row: unknown) => {
+    const entry = object(row);
+    const values = entry?.values === undefined ? [] : entry.values;
+    if (!entry || !Array.isArray(values) || values.length > LEDGER_STORAGE_HEADERS.length)
+      throw new GoogleLedgerUnavailableError();
     return values.map((cell) => {
-      const entered = object(cell)?.userEnteredValue;
-      if (entered === undefined) return "";
-      const string = object(entered)?.stringValue;
-      if (typeof string !== "string") throw new GoogleLedgerUnavailableError();
-      return string;
+      const entry = object(cell);
+      if (!entry) throw new GoogleLedgerUnavailableError();
+      if (entry.userEnteredValue === undefined) return undefined;
+      const value = object(entry.userEnteredValue);
+      if (!value) throw new GoogleLedgerUnavailableError();
+      return value;
     });
   };
-  const [eventHeader, orderHeader] = identity(rows[0]);
-  if (eventHeader !== LEDGER_INTERNAL_HEADER || orderHeader !== LEDGER_ORDER_HEADER)
+  const headers = enteredValues(rows[0]);
+  if (!LEDGER_STORAGE_HEADERS.every((header, index) => headers[index]?.stringValue === header))
     throw new GoogleLedgerUnavailableError();
   const order = target.orderId.replaceAll("-", "").toLowerCase();
-  for (const row of rows.slice(1)) {
-    const [event, orderId] = identity(row);
-    if (event === target.eventId || orderId === order) return "manual";
+  let unverified = false;
+  for (let i = 1; i < rows.length; i++) {
+    const values = enteredValues(rows[i]);
+    const event = values[LEDGER_STORAGE_HEADERS.length - 2]?.stringValue;
+    const orderId = values[LEDGER_STORAGE_HEADERS.length - 1]?.stringValue;
+    const orderNo = values[0]?.stringValue;
+    if (event === target.eventId && orderId === order && orderNo === target.orderNo) return "manual";
+    if (event === target.eventId || orderId === order || orderNo === target.orderNo) unverified = true;
+    // 식별자가 일부 지워진 행에 장부 값이 남으면 어느 주문인지 확정할 수 없다.
+    const identified = typeof event === "string" && ID.test(event) && typeof orderId === "string" && ID.test(orderId);
+    if ((!identified || typeof orderNo !== "string" || !ORDER_NO.test(orderNo)) && values.some(hasValue))
+      unverified = true;
   }
-  return "cleared";
+  return unverified ? "unverified" : "cleared";
+}
+
+function hasValue(value: Record<string, unknown> | undefined): boolean {
+  return value !== undefined && Object.entries(value).some(([key, entry]) => key !== "stringValue" || entry !== "");
 }

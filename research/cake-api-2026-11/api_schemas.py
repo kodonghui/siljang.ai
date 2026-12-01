@@ -752,7 +752,14 @@ S["LedgerLink"] = obj({
     "columns": arr(all_required({"header": string(1, 40), "column": string(1, 3, r"^[A-Z]{1,3}$")}), 1, 30, desc="우리가 쓰는 열의 헤더와 자리"),
     "movedRight": boolean("같은 이름의 사장님 열이 있어 우리 열을 오른쪽 빈 열에 만듦(REQ-127)"),
     "failingSince": nullable(DT),
-    "rollbackWaiting": arr(UUID, 1, 100),
+    "rollbackWaiting": arr(all_required({
+        "orderId": UUID,
+        "target": nullable(all_required({
+            "eventId": string(32, 32, r"^[0-9a-f]{32}$"),
+            "tabId": integer(0, 2147483647),
+            "paused": boolean("같은 탭에 다시 연결해야 자동 확인을 재개함"),
+        })),
+    }), 1, 100, desc="되돌리기 대기 주문과 현재 연결이 원래 파일·탭일 때의 확인 정보"),
     "unwrittenCount": integer(0, 100000, desc="아직 장부에 못 적은 쓰기 수"),
     "linkedAt": DT,
     "unlinkedAt": nullable(DT),

@@ -3,35 +3,23 @@ import type { LeasedHandler } from "./job-runner";
 import { guardedLedgerFetch } from "./ledger-guarded-fetch";
 import { googleLedgerRefresh } from "./ledger-refresh";
 import { verifyLedgerRollback } from "./ledger-rollback-sheet";
+import { leaseLedgerRollback } from "./ledger-rollback-store";
 import { ledgerSheetSetup } from "./ledger-sheet-setup";
 import type { Services } from "./services";
 import { Secret, type Settings } from "./settings";
-
-interface RollbackLease {
-  readonly link_id: string;
-  readonly spreadsheet_id: string;
-  readonly sheet_name: string;
-  readonly sheet_id: number;
-  readonly order_id: string;
-  readonly event_id: string;
-  readonly column_proof: string;
-  readonly envelope: string | null;
-}
 
 export function ledgerRollbackJob(
   settings: Settings,
   services: Services,
   connect: DbConnector,
-): LeasedHandler<RollbackLease & { shopId: string; jobId: string }, "cleared" | "manual" | "attention" | "auth_lost"> {
+): LeasedHandler<
+  NonNullable<Awaited<ReturnType<typeof leaseLedgerRollback>>>,
+  "cleared" | "manual" | "unverified" | "attention" | "auth_lost"
+> {
   return {
     mode: "leased",
-    async lease(db, item, ctx) {
-      const result = await db.run<RollbackLease>(
-        "SELECT * FROM siljang_ledger_private.lease_ledger_rollback($1,$2,$3)",
-        [item.id, ctx.leaseUntil],
-      );
-      const row = result.rows[0];
-      return row ? { ...row, shopId: db.scope.shopId, jobId: item.id } : null;
+    lease(db, item, ctx) {
+      return leaseLedgerRollback(db, item.id, ctx.leaseUntil);
     },
     async act(row, ctx) {
       const key = settings.secrets.REQUEST_HASH_KEY;
@@ -82,6 +70,7 @@ export function ledgerRollbackJob(
           file: row.spreadsheet_id,
           tab: row.sheet_name,
           orderId: row.order_id,
+          orderNo: row.order_no,
           eventId: row.event_id,
         },
         access,
