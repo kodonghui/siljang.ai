@@ -90,12 +90,17 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
           claimed_at: Date | null;
           claim_rejected_at: Date | null;
           mismatch_at_close: boolean;
+          previous_over_received: boolean;
         }>(
           `SELECT p.status,p.kind,p.close_reason,p.claimed_at,p.claim_rejected_at,coalesce(p.mismatch_at <= p.closed_at,false) AS mismatch_at_close,coalesce(p.arrived_amount,0)::int AS arrived,
         coalesce((SELECT sum(x.amount) FROM payments x WHERE x.shop_id=$1 AND x.payment_request_id=p.id AND x.voided_at IS NULL),0)::int AS confirmed,
-        coalesce((SELECT max(f.counted_arrived_amount) FROM refunds f WHERE f.shop_id=$1 AND f.payment_request_id=p.id),0)::int AS counted
+        coalesce((SELECT max(f.counted_arrived_amount) FROM refunds f WHERE f.shop_id=$1 AND f.payment_request_id=p.id),0)::int AS counted,
+        (coalesce(p.arrived_at <= $4::timestamptz,false) OR EXISTS (
+          SELECT 1 FROM owner_tasks prior_task WHERE prior_task.shop_id=$1 AND prior_task.payment_request_id=p.id
+            AND prior_task.kind='refund_decision' AND prior_task.opened_at <= $4::timestamptz AND prior_task.closed_at IS NULL
+        )) AS previous_over_received
         FROM payment_requests p WHERE p.shop_id=$1 AND p.id=$2 AND p.order_id=$3`,
-          [paymentId, root.id],
+          [paymentId, root.id, requested.cancelled_at],
         )
       ).rows[0];
       if (!row) throw fieldError("query:paymentRequestId", "reference_not_found");
@@ -105,7 +110,10 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
           row.status === "paid" ||
           (row.kind === "difference" &&
             ["closed", "expired"].includes(row.status) &&
-            (requested.cancelled_at === null || row.counted > 0 || row.close_reason === "change_closed")) ||
+            (requested.cancelled_at === null ||
+              row.counted > 0 ||
+              row.close_reason === "change_closed" ||
+              row.previous_over_received)) ||
           (row.status === "closed" &&
             row.close_reason === "superseded" &&
             (requested.cancelled_at === null || row.counted > 0)) ||
@@ -120,7 +128,7 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
         !(
           requested.cancelled_at !== null &&
           row.counted === 0 &&
-          (row.status === "expired" ||
+          ((row.status === "expired" && !(row.kind === "difference" && row.previous_over_received)) ||
             (row.status === "closed" &&
               (row.close_reason === "superseded" ||
                 (row.close_reason === "order_cancelled" &&

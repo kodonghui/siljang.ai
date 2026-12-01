@@ -281,6 +281,6 @@ GRANT EXECUTE ON FUNCTION siljang_ledger_private.prepare_ledger_confirmation(uui
 
 -- TASK-121: 환불 미리보기에 쓰는 입금·환불 근거 열만 읽는다. 계좌와 입금자 정보는 열지 않는다.
 GRANT SELECT (cancelled_at) ON orders TO :"runtime_role";
-GRANT SELECT (arrived_amount, mismatch_amount, mismatch_at, close_reason, closed_at, claim_rejected_at) ON payment_requests TO :"runtime_role";
+GRANT SELECT (arrived_amount, arrived_at, mismatch_amount, mismatch_at, close_reason, closed_at, claim_rejected_at) ON payment_requests TO :"runtime_role";
 GRANT SELECT (payment_request_id) ON payments TO :"runtime_role";
 GRANT SELECT (payment_request_id, change_request_id, counted_arrived_amount) ON refunds TO :"runtime_role";
