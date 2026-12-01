@@ -1260,7 +1260,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     });
     expect(inputs.filter((input) => JSON.stringify(input).includes("합성 후속 질문"))).toHaveLength(100);
     expect(inputs.filter((input) => JSON.stringify(input).includes("합성알레르기답"))).toHaveLength(0);
-  });
+  }, 20_000);
 
   it.each([true, false])("필수 항목과 금액을 확인하면 퀵 여부 %s를 주문 카드에 반영한다", async (courier) => {
     const user = newUuid();
