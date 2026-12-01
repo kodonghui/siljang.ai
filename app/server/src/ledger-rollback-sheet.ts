@@ -30,7 +30,7 @@ export async function verifyLedgerRollback(
   url.searchParams.set("ranges", `${tab}!${ledgerColumnName(first)}:${ledgerColumnName(first + 1)}`);
   url.searchParams.set(
     "fields",
-    "spreadsheetId,sheets(properties(sheetId),developerMetadata(metadataKey,metadataValue,visibility,location(dimensionRange)),data(startRow,startColumn,rowData(values(userEnteredValue)))",
+    "spreadsheetId,sheets(properties(sheetId),developerMetadata(metadataKey,metadataValue,visibility,location(dimensionRange)),data(startRow,startColumn,rowData(values(userEnteredValue))))",
   );
   const response = await send(url.href, {
     method: "GET",
