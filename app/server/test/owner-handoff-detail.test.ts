@@ -113,6 +113,18 @@ describeDb("사장님 인계 상세 API-041", () => {
     expect(body).not.toContain("4111111111111234");
     expect(body).not.toContain("9911221234567");
   });
+  it("마스킹 복원으로 길어진 질문도 계약의 100,000자 상한을 지킨다", async () => {
+    const scoped = shopRequestDb(createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }), isolated.db);
+    const card = await scoped.transaction((tx) => maskValue(tx, fc, shop.consultationId, "card", "4111111111111234"));
+    await isolated.db.query("UPDATE messages SET body_masked=$2 WHERE id=$1", [
+      shop.messageId,
+      "가".repeat(99984) + card,
+    ]);
+    const response = await call(handoff);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expectSchema("Handoff", body);
+  });
   it("한도 건은 그 손님의 결제 기다림 주문만 보여준다", async () => {
     await isolated.db.query("UPDATE handoffs SET reason='order_limit' WHERE id=$1", [handoff]);
     const other = await createShop(isolated.db, "다른 가게 주문");

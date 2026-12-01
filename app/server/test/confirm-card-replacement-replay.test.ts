@@ -349,6 +349,74 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
     );
     expect(rows.rows).toEqual([{ reason: "order_limit", tasks: 1 }]);
   });
+  it("한도가 없으면 실행기 없는 주문을 한도 건으로 잘못 처리하지 않는다", async () => {
+    await isolated.db.query("UPDATE shops SET awaiting_payment_limit=0 WHERE id=$1", [shop.shopId]);
+    const card = await prepare("order_request");
+    const result = await pressConfirmCard(scoped(), {
+      ...identity(),
+      cardKey: card.cardKey,
+      choice: "confirm",
+      now: NOW,
+    });
+    expect(result.outcome).toBe("retry_needed");
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2", [
+          shop.shopId,
+          shop.consultationId,
+        ])
+      ).rows,
+    ).toHaveLength(0);
+  });
+  it("사장님이 한도를 넘겨 받기로 한 상담은 한도 건을 다시 열지 않는다", async () => {
+    await isolated.db.query("UPDATE shops SET awaiting_payment_limit=1 WHERE id=$1", [shop.shopId]);
+    const previous = newUuid();
+    await isolated.db.query(
+      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'기존 한도 질문')",
+      [previous, shop.shopId, shop.consultationId],
+    );
+    await isolated.db.query(
+      "INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason,status,limit_decision,limit_accept_expires_at,answered_at) VALUES($1,$2,$3,'order_limit','answered','accepted',$4,$5)",
+      [shop.shopId, shop.consultationId, previous, new Date(NOW.getTime() + 3600000), NOW],
+    );
+    const card = await prepare("order_request");
+    const result = await pressConfirmCard(scoped(), {
+      ...identity(),
+      cardKey: card.cardKey,
+      choice: "confirm",
+      now: NOW,
+    });
+    expect(result.outcome).toBe("retry_needed");
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND status='open'", [
+          shop.shopId,
+          shop.consultationId,
+        ])
+      ).rows,
+    ).toHaveLength(0);
+  });
+  it("맞춤 주문은 기본 디자인의 결제 기다림 한도로 막지 않는다", async () => {
+    await isolated.db.query("UPDATE shops SET awaiting_payment_limit=1 WHERE id=$1", [shop.shopId]);
+    await isolated.db.query("UPDATE order_drafts SET order_kind='custom' WHERE id=$1", [shop.draftId]);
+    await isolated.db.query("UPDATE quotes SET order_kind='custom' WHERE id=$1", [shop.quoteId]);
+    const card = await prepare("order_request");
+    const result = await pressConfirmCard(scoped(), {
+      ...identity(),
+      cardKey: card.cardKey,
+      choice: "confirm",
+      now: NOW,
+    });
+    expect(result.outcome).toBe("retry_needed");
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2", [
+          shop.shopId,
+          shop.consultationId,
+        ])
+      ).rows,
+    ).toHaveLength(0);
+  });
   it.each(["order_requested", "day_full", "order_limit_reached"])(
     "교체 주문 요청이 끝났으면 예전 버튼도 처음 %s 결과를 보존한다",
     async (outcome) => {
