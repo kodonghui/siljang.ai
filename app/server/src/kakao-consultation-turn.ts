@@ -429,7 +429,10 @@ async function decideConsultation(
       : patchDay === day
         ? availabilityBeforeSave
         : await readPickupAvailability(db, patchDay, input.now);
-  if (patchAvailability !== undefined && patchAvailability.status !== "open") delete patch.pickup_day;
+  if (patchAvailability !== undefined && patchAvailability.status !== "open") {
+    delete patch.pickup_day;
+    delete patch.pickup_time;
+  }
   const screened = await screenConsultationPatch(db, patch, input.sourceText);
   const saved = await updateConsultationDraft(db, { ...input, timeZone: zone }, screened.patch, order, selectedQuote);
   const correction =
@@ -477,18 +480,35 @@ async function decideConsultation(
     if (saved.invalid === "옵션" && output.quote_request !== undefined) return escalate(db, input, "cannot_answer");
     return { text: withDraftNote(""), ...(correction === undefined ? {} : { askedFields: correction.askedFields }) };
   }
+  if (patchAvailability !== undefined && patchAvailability.status !== "open" && !sameDayPolicy) {
+    await recordConsultationTool(db, input, aiCallId, "check_day", patchAvailability.day, "ok");
+    const insist = reason === "closed_day" && patchAvailability.status === "closed";
+    return {
+      text: dayText(patchAvailability),
+      trace: insist
+        ? closedDayNoticeTrace(input.messageId, patchAvailability.day)
+        : `day-answer:${input.messageId}:${patchAvailability.day}`,
+    };
+  }
   if (allergyNotice !== undefined) return { text: withDraftNote("") };
   if (reason === "closed_day" && day === undefined)
     return { text: "확인할 픽업 날짜를 알려 주세요.", askedFields: ["pickup_day"] };
-  const pickupDay = order && reason !== "closed_day" ? saved.draft?.pickup_day : day;
+  const pickupDay =
+    patchAvailability !== undefined && patchAvailability.status !== "open"
+      ? patchAvailability.day
+      : order && reason !== "closed_day"
+        ? saved.draft?.pickup_day
+        : day;
   if (question === "day" && pickupDay == null && !sameDayPolicy)
     return { text: "확인할 픽업 날짜를 알려 주세요.", askedFields: ["pickup_day"] };
   const availability =
     pickupDay == null
       ? undefined
-      : pickupDay === day
-        ? availabilityBeforeSave
-        : await readPickupAvailability(db, pickupDay, input.now);
+      : pickupDay === patchDay
+        ? patchAvailability
+        : pickupDay === day
+          ? availabilityBeforeSave
+          : await readPickupAvailability(db, pickupDay, input.now);
   if (availability !== undefined) {
     await recordConsultationTool(db, input, aiCallId, "check_day", availability.day, "ok");
     if (availability.status !== "open" && !sameDayPolicy) {

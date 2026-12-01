@@ -56,11 +56,17 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     )
   )
     return "legal_medical";
-  if (ALLERGY.test(intent) || /(?:아기|영아).{0,15}(?:먹|섭취|줘도)/u.test(intent)) return "edibility";
+  const allergyRiskQuestion = /먹|섭취|안전|괜찮|표시|성분/u.test(intent);
+  const allergyNegated = /(?:알레르기|알러지|알러기)(?:가|는|도|는요)?\s*없/u.test(intent);
+  const exclusionOnly = explicitIngredientExclusion(intent);
+  if (
+    (ALLERGY.test(intent) && (allergyRiskQuestion || (!allergyNegated && !exclusionOnly))) ||
+    /(?:아기|영아).{0,15}(?:먹|섭취|줘도)/u.test(intent)
+  )
+    return "edibility";
   if (
     REACTION.test(intent) ||
-    ((ALLERGY.test(intent) || /비건|색소|생화/u.test(intent)) &&
-      /먹어|먹을|안전|괜찮|섭취|가능|되나요|돼요/u.test(intent))
+    (/비건|색소|생화/u.test(intent) && /먹어|먹을|안전|괜찮|섭취|가능|되나요|돼요/u.test(intent))
   )
     return "edibility";
   return undefined;
