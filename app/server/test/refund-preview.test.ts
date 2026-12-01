@@ -369,36 +369,34 @@ describeDb("환불 미리보기 API-049", () => {
       const response = await call(shop.orderId, `?cause=over_received&paymentRequestId=${difference}`);
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ receivedAmount: 50000, calculatedAmount: 15000 });
-      if (closed === "expired") {
-        await expectProblem(
-          await call(shop.orderId, `?cause=paid_after_cancel&paymentRequestId=${difference}`),
-          "validation_failed",
-        );
-        await isolated.db.query(
-          `INSERT INTO owner_tasks(id,shop_id,kind,event_key,order_id,payment_request_id,wait_status,wait_due_at,opened_at)
+      await expectProblem(
+        await call(shop.orderId, `?cause=paid_after_cancel&paymentRequestId=${difference}`),
+        "validation_failed",
+      );
+      await isolated.db.query(
+        `INSERT INTO owner_tasks(id,shop_id,kind,event_key,order_id,payment_request_id,wait_status,wait_due_at,opened_at)
          VALUES($1,$2,'refund_decision',$3,$4,$5,'waiting',$6::timestamptz+interval '1 hour',$6)`,
-          [newUuid(), shop.shopId, `task:refund:${difference}:over_received`, shop.orderId, difference, now],
-        );
-        await isolated.db.query("UPDATE payment_requests SET arrived_amount=16000,arrived_at=$2 WHERE id=$1", [
-          difference,
-          new Date(now.getTime() + 60000),
-        ]);
-        const again = await call(shop.orderId, `?cause=over_received&paymentRequestId=${difference}`);
-        expect(again.status).toBe(200);
-        expect(await again.json()).toMatchObject({ calculatedAmount: 16000 });
-        await isolated.db.query("DELETE FROM owner_tasks WHERE shop_id=$1 AND payment_request_id=$2", [
-          shop.shopId,
-          difference,
-        ]);
-        await isolated.db.query("UPDATE payment_requests SET arrived_amount=15000 WHERE id=$1", [difference]);
-        await expectProblem(
-          await call(shop.orderId, `?cause=over_received&paymentRequestId=${difference}`),
-          "validation_failed",
-        );
-        const afterCancel = await call(shop.orderId, `?cause=paid_after_cancel&paymentRequestId=${difference}`);
-        expect(afterCancel.status).toBe(200);
-        expect(await afterCancel.json()).toMatchObject({ calculatedAmount: 15000 });
-      }
+        [newUuid(), shop.shopId, `task:refund:${difference}:over_received`, shop.orderId, difference, now],
+      );
+      await isolated.db.query("UPDATE payment_requests SET arrived_amount=16000,arrived_at=$2 WHERE id=$1", [
+        difference,
+        new Date(now.getTime() + 60000),
+      ]);
+      const again = await call(shop.orderId, `?cause=over_received&paymentRequestId=${difference}`);
+      expect(again.status).toBe(200);
+      expect(await again.json()).toMatchObject({ calculatedAmount: 16000 });
+      await isolated.db.query("DELETE FROM owner_tasks WHERE shop_id=$1 AND payment_request_id=$2", [
+        shop.shopId,
+        difference,
+      ]);
+      await isolated.db.query("UPDATE payment_requests SET arrived_amount=15000 WHERE id=$1", [difference]);
+      await expectProblem(
+        await call(shop.orderId, `?cause=over_received&paymentRequestId=${difference}`),
+        "validation_failed",
+      );
+      const afterCancel = await call(shop.orderId, `?cause=paid_after_cancel&paymentRequestId=${difference}`);
+      expect(afterCancel.status).toBe(200);
+      expect(await afterCancel.json()).toMatchObject({ calculatedAmount: 15000 });
       const cancel = await call(shop.orderId, "?cause=shop_cancel");
       expect(cancel.status).toBe(200);
       expect(await cancel.json()).toMatchObject({ calculatedAmount: 35000 });
