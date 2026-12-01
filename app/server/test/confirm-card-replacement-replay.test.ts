@@ -316,6 +316,39 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
       { reason: "order_limit", tasks: 1 },
     ]);
   });
+  it("실제 API-071 버튼도 결제 기다림 한도에 닿으면 별도 건을 만든다", async () => {
+    await isolated.db.query("UPDATE shops SET awaiting_payment_limit=1 WHERE id=$1", [shop.shopId]);
+    const card = await prepare("order_request");
+    const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
+    const response = await createApp({
+      connect: () => isolated.connect(),
+      services: { now: () => NOW },
+      logSink: () => {},
+    }).request(
+      "/api/kakao/skills/card",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+        body: JSON.stringify({
+          bot: { id: shop.botId },
+          userRequest: {
+            utterance: "확인",
+            block: { id: card.blockId },
+            user: { id: shop.userKey, type: "botUserKey" },
+          },
+          action: { id: "confirm", params: {}, clientExtra: { cardKey: card.cardKey, choice: "confirm" } },
+        }),
+      },
+      testEnv(),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Siljang-Outcome")).toBe("order_limit_reached");
+    const rows = await isolated.db.query(
+      "SELECT h.reason,count(t.id)::int AS tasks FROM handoffs h JOIN owner_tasks t ON t.shop_id=h.shop_id AND t.handoff_id=h.id WHERE h.shop_id=$1 AND h.consultation_id=$2 GROUP BY h.id",
+      [shop.shopId, shop.consultationId],
+    );
+    expect(rows.rows).toEqual([{ reason: "order_limit", tasks: 1 }]);
+  });
   it.each(["order_requested", "day_full", "order_limit_reached"])(
     "교체 주문 요청이 끝났으면 예전 버튼도 처음 %s 결과를 보존한다",
     async (outcome) => {
