@@ -202,6 +202,128 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     expect(await notices()).toEqual([expect.objectContaining({ kind: "delay_notice" })]);
   });
 
+  it("선물 받은 손님의 인계에서 파생된 신고에는 지연 안내와 다시 알림을 더하지 않는다", async () => {
+    const reportAt = new Date("2026-11-21T11:30:00Z");
+    const lateAt = new Date("2026-11-22T01:30:00Z");
+    const recipient = newUuid(),
+      consultation = newUuid(),
+      message = newUuid(),
+      handoff = newUuid();
+    const details = newUuid(),
+      report = newUuid(),
+      reportTask = newUuid(),
+      payment = newUuid();
+    await setPickup(false);
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE payment_requests SET status='paid',paid_at=$2,arrived_at=$2,arrived_amount=amount WHERE id=$1",
+        [shop.paymentRequestId, PICKUP],
+      );
+      await tx.query(
+        "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,$5)",
+        [payment, shop.shopId, shop.orderId, shop.paymentRequestId, PICKUP],
+      );
+      await tx.query(
+        "UPDATE orders SET status='received',confirmed_at=$2,confirmed_payment_id=$3,finished_at=$2 WHERE id=$1",
+        [shop.orderId, PICKUP, payment],
+      );
+      await tx.query(
+        "INSERT INTO productions(shop_id,order_id,handed_over_at,handover_kind) VALUES($1,$2,$3,'pickup')",
+        [shop.shopId, shop.orderId, PICKUP],
+      );
+      await tx.query(
+        "INSERT INTO customers(id,shop_id,kakao_channel_id,kakao_user_key) VALUES($1,$2,$3,$1::uuid::text)",
+        [recipient, shop.shopId, shop.channelId],
+      );
+      await tx.query(
+        "INSERT INTO consultations(id,shop_id,customer_id,status,opened_at,last_customer_message_at) VALUES($1,$2,$3,'awaiting_owner',$4,$4)",
+        [consultation, shop.shopId, recipient, reportAt],
+      );
+      await tx.query(
+        `INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked,trace_id,created_at)
+         VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'선물 받은 케이크를 확인해 주세요','synthetic-wait',$4)`,
+        [message, shop.shopId, consultation, reportAt],
+      );
+      await tx.query(
+        "INSERT INTO handoffs(id,shop_id,consultation_id,source_message_id,order_id,reason,created_at) VALUES($1,$2,$3,$4,$5,'other_user',$6)",
+        [handoff, shop.shopId, consultation, message, shop.orderId, reportAt],
+      );
+      await tx.query(
+        "INSERT INTO issue_details(id,shop_id,consultation_id,order_id,description,status) VALUES($1,$2,$3,$4,'합성 신고 내용','reported')",
+        [details, shop.shopId, consultation, shop.orderId],
+      );
+      await tx.query(
+        "INSERT INTO issue_reports(id,shop_id,order_id,issue_details_id,late,reported_by,handoff_id,reported_at) VALUES($1,$2,$3,$4,false,'owner_from_handoff',$5,$6)",
+        [report, shop.shopId, shop.orderId, details, handoff, reportAt],
+      );
+      await tx.query(
+        `INSERT INTO owner_tasks(id,shop_id,kind,event_key,issue_report_id,wait_status,wait_due_at,opened_at)
+         VALUES($1,$2,'issue_report',$3,$4,'waiting',$5,$6)`,
+        [reportTask, shop.shopId, eventKeys.task("issue_report", report), report, lateAt, reportAt],
+      );
+    });
+    const handoffTask = await scope().transaction((tx) => createHandoffTask(tx, handoff, reportAt));
+
+    await run(lateAt);
+    expect(await taskState(reportTask)).toMatchObject({
+      wait_status: "waiting",
+      late_notice_at: null,
+      realerted_at: null,
+    });
+    expect(await taskState(handoffTask)).toMatchObject({
+      wait_status: "late",
+      late_notice_at: lateAt,
+      realerted_at: lateAt,
+    });
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT event_key,customer_id,consultation_id,order_id FROM notifications WHERE shop_id=$1 AND kind='delay_notice'",
+          [shop.shopId],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        event_key: eventKeys.notice(handoffTask, "delay_notice"),
+        customer_id: recipient,
+        consultation_id: consultation,
+        order_id: null,
+      },
+    ]);
+    expect(
+      (
+        await isolated.db.query("SELECT owner_task_id FROM owner_alerts WHERE shop_id=$1 AND kind='task_realert'", [
+          shop.shopId,
+        ])
+      ).rows,
+    ).toEqual([{ owner_task_id: handoffTask }]);
+  });
+
+  it("앱 역할은 마감 전 맞춤 주문을 직접 취소할 수 없다", async () => {
+    await setPickup(true);
+    const roleDb = isolated.connect();
+    try {
+      await roleDb.query(`SET ROLE "${role}"`);
+      await expect(
+        roleDb.query(
+          "UPDATE orders SET status='cancelled',cancel_kind='no_answer',cancelled_at=$2,finished_at=$2 WHERE id=$1",
+          [shop.orderId, before(CUTOFF)],
+        ),
+      ).rejects.toMatchObject({ code: "42501" });
+      const result = await roleDb.query("SELECT public.close_owner_wait_tasks($1,'custom_order',$2,$3) AS closed", [
+        shop.shopId,
+        shop.orderId,
+        before(CUTOFF),
+      ]);
+      expect(result.rows).toEqual([{ closed: false }]);
+      expect((await isolated.db.query("SELECT status FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+        { status: "requested" },
+      ]);
+    } finally {
+      await roleDb.close();
+    }
+  });
+
   it("#3 픽업일의 현지 주문 마감에 맞춤 주문을 닫고 안내를 한 번 남긴다", async () => {
     await setPickup(true);
     const id = newUuid();

@@ -133,12 +133,6 @@ async function orderRecipient(db: ShopDb, orderId: string) {
 }
 
 async function closeCustomOrder(db: ShopDb, id: string, now: Date) {
-  const changed = await db.run(
-    `UPDATE orders SET status='cancelled',cancel_kind='no_answer',cancelled_at=$3,finished_at=$3,lock_version=lock_version+1
-     WHERE shop_id=$1 AND id=$2 AND status='requested' AND kind='custom' AND accepted_at IS NULL AND remake_of_order_id IS NULL`,
-    [id, now],
-  );
-  if (changed.rowCount === 0) return;
   await closeWaitTasks(db, "custom_order", id, now);
   const recipient = await orderRecipient(db, id);
   if (recipient) await notice(db, recipient, id, now, "custom");

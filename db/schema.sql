@@ -4098,7 +4098,7 @@ BEGIN
 END
 $acl$;
 
--- TASK-075/SPEC-024/A28: 업무 대상과 기한을 확인해 에스컬레이션과 대기 중인 할 일을 닫는다.
+-- TASK-075/SPEC-024/A28: 업무 대상과 기한을 확인해 에스컬레이션·맞춤 주문과 대기 중인 할 일을 닫는다.
 CREATE FUNCTION public.close_owner_wait_tasks(
   target_shop uuid, target_kind text, target_id uuid, transition_at timestamptz
 ) RETURNS boolean
@@ -4128,18 +4128,21 @@ BEGIN
       valid_transition := final_status IS NOT NULL;
       IF final_status = 'answered' THEN closed_time := answered_time; END IF;
     WHEN 'custom_order' THEN
-      SELECT EXISTS (
-        SELECT FROM public.orders o
-        JOIN public.shops s ON s.id=o.shop_id
-        JOIN public.business_calendars b ON b.shop_id=o.shop_id
-        CROSS JOIN LATERAL (
-          SELECT (o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone AS cutoff_at
-        ) deadline
-        WHERE o.shop_id=target_shop AND o.id=target_id AND o.kind='custom' AND o.status='cancelled'
-          AND o.cancel_kind='no_answer' AND o.cancelled_at=transition_at AND o.finished_at=transition_at
-          AND o.accepted_at IS NULL AND o.remake_of_order_id IS NULL
-          AND CASE WHEN o.requested_at>=deadline.cutoff_at THEN o.pickup_at ELSE deadline.cutoff_at END<=transition_at
-      ) INTO valid_transition;
+      UPDATE public.orders o
+         SET status='cancelled',cancel_kind='no_answer',cancelled_at=transition_at,
+             finished_at=transition_at,lock_version=o.lock_version+1
+       WHERE o.shop_id=target_shop AND o.id=target_id AND o.kind='custom' AND o.status='requested'
+         AND o.accepted_at IS NULL AND o.remake_of_order_id IS NULL
+         AND EXISTS (
+           SELECT FROM public.shops s
+           JOIN public.business_calendars b ON b.shop_id=s.id
+           CROSS JOIN LATERAL (
+             SELECT (o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone AS cutoff_at
+           ) deadline
+           WHERE s.id=o.shop_id
+             AND CASE WHEN o.requested_at>=deadline.cutoff_at THEN o.pickup_at ELSE deadline.cutoff_at END<=transition_at
+         );
+      valid_transition := FOUND;
     WHEN 'change_request' THEN
       SELECT EXISTS (
         SELECT FROM public.change_requests cr
