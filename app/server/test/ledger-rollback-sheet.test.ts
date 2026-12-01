@@ -8,7 +8,7 @@ const target = {
   tab: "장부",
   orderId: "22222222-2222-4222-8222-222222222222",
   eventId: "0190aaaabbbbccccddddeeeeffff0000",
-  orderNo: "FIXTURE-ORDER-1",
+  orderNo: "ORDER01",
 };
 const setup = {
   start: 2,
@@ -30,7 +30,7 @@ function orderRow(orderNo: string, identity: readonly string[]) {
   return [...cells.slice(0, -2), ...identity];
 }
 const intended = orderRow(target.orderNo, ids);
-const neighbor = orderRow("FIXTURE-ORDER-2", otherIds);
+const neighbor = orderRow("ORDER02", otherIds);
 
 function reading(
   rows: readonly (readonly string[])[],

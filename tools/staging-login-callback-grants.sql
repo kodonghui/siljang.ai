@@ -280,7 +280,7 @@ GRANT EXECUTE ON FUNCTION siljang_ledger_private.lock_ledger_recovery_orders(uui
 GRANT EXECUTE ON FUNCTION siljang_ledger_private.prepare_ledger_confirmation(uuid,uuid,uuid),siljang_ledger_private.confirm_ledger_order(uuid,uuid,uuid,uuid,text,text,text,text) TO :"runtime_role";
 
 -- TASK-157: 되돌리기 검색·잠금과 알림 메타데이터만 직접 접근한다.
-GRANT SELECT (id,shop_id,order_id,status,next_attempt_at,created_at), UPDATE (next_attempt_at) ON public.ledger_rollbacks TO :"runtime_role";
+GRANT SELECT (id,shop_id,order_id,status,next_attempt_at,created_at,event_id,sheet_id), UPDATE (next_attempt_at) ON public.ledger_rollbacks TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION
   siljang_ledger_private.ledger_write_is_current(uuid,uuid,uuid,timestamptz,text,text),
   siljang_ledger_private.begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid,text),
