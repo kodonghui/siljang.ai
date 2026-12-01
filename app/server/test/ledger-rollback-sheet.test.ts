@@ -36,27 +36,15 @@ function orderRow(orderNo: string, identity: readonly string[]) {
 const intended = orderRow(target.orderNo, ids);
 const neighbor = orderRow("ORDER02", otherIds);
 
-async function proof(previous?: readonly string[]) {
-  const sentDigest = await ledgerRowDigest(hashKey, intended);
+async function proof(previous?: readonly string[], sent = intended, peers: readonly (readonly string[])[] = []) {
+  const sentDigest = await ledgerRowDigest(hashKey, sent);
   return {
     ...target,
     hashKey,
     evidence: {
       sentDigest,
-      previousDigest: previous === undefined ? null : await ledgerRowDigest(hashKey, previous),
       keyVersion: await ledgerCheckpointKeyVersion(hashKey),
-      fields: await Promise.all(
-        [1, 2].map(async (column) => ({
-          column,
-          valueDigest: await ledgerRowDigest(hashKey, [
-            "ledger-rollback-field-v1",
-            sentDigest,
-            column,
-            intended[column] ?? "",
-          ]),
-          peersDigest: await ledgerRowDigest(hashKey, ["ledger-rollback-peers-v1", sentDigest, column, "[]"]),
-        })),
-      ),
+      ...(await ledgerEvidenceForSend(hashKey, sent, sentDigest, previous ?? null, ledgerPrivacyPeers(peers))),
     },
   };
 }
@@ -212,4 +200,48 @@ it("전송 전부터 같은 이름이 있던 다른 주문은 보존하고 값�
 it("장부 확인 한도를 벗어나면 완료 대신 크기 초과로 남긴다", async () => {
   const send = vi.fn<typeof fetch>().mockResolvedValueOnce(reading(Array.from({ length: 5001 }, () => [])));
   await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("oversize");
+});
+
+it("다른 주문의 장부 열로 옮긴 연락처를 확인하고 기존에 같은 값이 있던 셀은 보존한다", async () => {
+  const before = [...neighbor];
+  before[4] = intended[2] ?? "";
+  const moved = [...before];
+  moved[5] = intended[2] ?? "";
+  const check = await proof(undefined, intended, [before]);
+  const send = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(reading([moved]))
+    .mockResolvedValueOnce(reading([before]));
+  await expect(verifyLedgerRollback(check, access, setup, send)).resolves.toBe("unverified");
+  await expect(verifyLedgerRollback(check, access, setup, send)).resolves.toBe("cleared");
+});
+
+// 출시 전에는 정상 쓰기의 출처를 구분할 수 있어야 한다. 지금은 값의 소속을 증명할 수 없으면 대기를 유지한다.
+it.fails("정상적으로 새로 작성된 주문의 같은 케이크가 있더라도 완료한다", async () => {
+  const sent = [...intended];
+  sent[4] = "합성 케이크";
+  const later = [...neighbor];
+  later[4] = sent[4] ?? "";
+  const check = await proof(undefined, sent);
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(reading([later]));
+  await expect(verifyLedgerRollback(check, access, setup, send)).resolves.toBe("cleared");
+});
+
+it.fails("같은 요청에서 정상 복원한 다른 주문이 같은 연락처를 그대로 보관해도 완료한다", async () => {
+  const restored = [...neighbor];
+  restored[2] = intended[2] ?? "";
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(reading([restored]));
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("cleared");
+});
+
+it.fails("주문과 무관한 사장님 메모 행에 숨김 ID가 없어도 완료한다", async () => {
+  const note = ["", "", "", "", "합성 메모"];
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(reading([note]));
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("cleared");
+});
+
+it.fails("해시 키를 교체한 뒤에도 보존한 전송 기록으로 확인을 끝낸다", async () => {
+  const check = { ...(await proof()), hashKey: new Secret("rotated-fixture-key") };
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(reading([]));
+  await expect(verifyLedgerRollback(check, access, setup, send)).resolves.toBe("cleared");
 });
