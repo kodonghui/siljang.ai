@@ -137,7 +137,9 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     "요",
   ];
   const orderRemainder = fixedRemainder.trim();
-  const orderText = orderRemainder.replace(/[?？.!]+$/u, "");
+  let orderEnd = orderRemainder.length;
+  while (orderEnd > 0 && "?？.!".includes(orderRemainder[orderEnd - 1] ?? "")) orderEnd--;
+  const orderText = orderRemainder.slice(0, orderEnd);
   const orderTokens = orderText.split(/\s+/u);
   const orderStem = (word: string): string | undefined => {
     if (/^\d+(?:월|일|시|분|호|개)?$/u.test(word) || orderWords.has(word)) return word;
