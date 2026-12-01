@@ -636,7 +636,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         job,
         consultationModel({
           reply: "",
-          quote_request: { pickup_day: queryDay },
+          handoff: { reason: "closed_day", requested_day: queryDay },
           draft_patch: { pickup_day: patchDay },
         }),
       );
