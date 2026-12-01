@@ -65,9 +65,9 @@ export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
         `SELECT m.id,m.created_at AS at,m.body_masked,h.reason,h.order_id,o.order_no,0 AS seq
       FROM handoffs h JOIN messages m ON m.shop_id=$1 AND m.id=h.source_message_id AND m.consultation_id=h.consultation_id
       LEFT JOIN orders o ON o.shop_id=$1 AND o.id=h.order_id WHERE h.shop_id=$1 AND h.id=$2
-      UNION ALL SELECT m.id,m.created_at,m.body_masked,q.reason,q.order_id,o.order_no,1 AS seq
-      FROM handoff_questions q JOIN messages m ON m.shop_id=$1 AND m.id=q.message_id AND m.consultation_id=$3
-      LEFT JOIN orders o ON o.shop_id=$1 AND o.id=q.order_id WHERE q.shop_id=$1 AND q.handoff_id=$2
+      UNION ALL SELECT qm.id,qm.created_at,qm.body_masked,q.reason,q.order_id,qo.order_no,1 AS seq
+      FROM handoff_questions q JOIN messages qm ON qm.shop_id=$1 AND qm.id=q.message_id AND qm.consultation_id=$3
+      LEFT JOIN orders qo ON qo.shop_id=$1 AND qo.id=q.order_id WHERE q.shop_id=$1 AND q.handoff_id=$2
       ORDER BY seq,at,id LIMIT 50`,
         [id, h.consultation_id],
       )
@@ -111,7 +111,7 @@ export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
       h.reason === "order_limit"
         ? (
             await db.run<{ id: string; order_no: string }>(
-              `SELECT o.id,o.order_no FROM orders o LEFT JOIN LATERAL (SELECT min(p.due_at) AS due FROM payment_requests p WHERE p.shop_id=$1 AND p.order_id=o.id AND p.status IN ('open','claimed','mismatch')) p ON true WHERE o.shop_id=$1 AND o.customer_id=$2 AND o.status='awaiting_payment' ORDER BY p.due NULLS LAST,o.id LIMIT 20`,
+              `SELECT o.id,o.order_no FROM orders o LEFT JOIN LATERAL (SELECT min(pr.due_at) AS due FROM payment_requests pr WHERE pr.shop_id=$1 AND pr.order_id=o.id AND pr.status IN ('open','claimed','mismatch')) due ON true WHERE o.shop_id=$1 AND o.customer_id=$2 AND o.status='awaiting_payment' ORDER BY due.due NULLS LAST,o.id LIMIT 20`,
               [h.customer_id],
             )
           ).rows.map((x) => ref(x.id, x.order_no))
