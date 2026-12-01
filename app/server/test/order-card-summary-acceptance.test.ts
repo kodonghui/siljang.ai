@@ -105,3 +105,39 @@ it.each([
     expect(JSON.stringify(body)).toContain("Happy Birthday 지우");
   },
 );
+
+it("이름 없는 긴 디자인과 긴 문구·알레르기 답도 변경 고지와 함께 표시한다", async () => {
+  const lettering = "문".repeat(50);
+  const allergy = "알".repeat(125);
+  const run = vi
+    .fn()
+    .mockResolvedValue({
+      rows: [
+        {
+          ...row,
+          design_name: null,
+          design_notes: "가".repeat(400),
+          lettering,
+          allergy_consent: "agreed",
+          allergy_answer: allergy,
+        },
+      ],
+    });
+  const summary = await readPreparedOrderSummary({ run } as unknown as ShopDb, {
+    draftId: "draft",
+    consultationId: "consultation",
+    expiresAt: new Date("2026-11-19T06:30:00Z"),
+    quote: { amount: 50000, amountMax: 70000, displayKind: "range", orderKind: "custom", priceListId: "price" },
+  });
+  expect(summary).not.toBeNull();
+  expect(summary?.text.match(/대화 내용 참고/g)).toHaveLength(1);
+  for (const value of [lettering, allergy, "분홍", "50,000~70,000원"]) expect(summary?.text).toContain(value);
+  const body = kakaoOrderRequestMessage({
+    state: "stale",
+    policy,
+    isFriend: false,
+    card: { ...card, description: `${summary?.text}\n15:30까지 눌러 주세요` },
+  });
+  const output = body.template.outputs.at(-1);
+  expect(output).toMatchObject({ textCard: { description: expect.stringContaining("내용이 바뀌었어요") } });
+});
