@@ -137,6 +137,7 @@ export async function writeLedgerSheet(
     readonly checkpoint?: LedgerCheckpoint | null;
     readonly saveCheckpoint?: (checkpoint: LedgerCheckpoint) => Promise<void>;
     readonly purgedOrders?: (ids: readonly string[]) => Promise<ReadonlySet<string>>;
+    readonly reconcileSend?: () => Promise<void>;
     readonly verifiedDigest?: (digest: string) => void;
   },
   options: {
@@ -358,6 +359,7 @@ export async function writeLedgerSheet(
         const found = current.find((row) => row[12] === eventId && row[13] === orderId);
         if (!found || (await ledgerRowDigest(input.hashKey, found)) !== saved.sentDigest)
           throw new LedgerConflictError("uncertain row changed");
+        await input.reconcileSend?.();
         input.verifiedDigest?.(saved.sentDigest);
         return;
       }
@@ -407,7 +409,7 @@ export async function writeLedgerSheet(
         [{ orderId: input.orderId, eventId, digest: checkpoint.sentDigest }],
         checkpoint.keyVersion,
         async (allowed, signal) => {
-          if (!allowed.has(input.orderId)) throw new LedgerUncertainError();
+          if (!allowed.has(input.orderId)) throw new LedgerDefiniteError();
           await sendWrite(write, signal);
         },
       );

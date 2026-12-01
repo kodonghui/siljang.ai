@@ -189,9 +189,9 @@ export const DUE_SOURCES = {
     table: "ledger_rollbacks",
     dueColumn: "next_attempt_at",
     index: "ledger_rollbacks_due_idx",
-    find: "SELECT t.shop_id, t.id, t.next_attempt_at AS due_at FROM ledger_rollbacks t WHERE t.status = 'pending' AND siljang_ledger_private.ledger_rollback_link(t.shop_id,t.id) IS NOT NULL AND t.next_attempt_at <= $1 ORDER BY t.next_attempt_at, t.id LIMIT $2",
+    find: "SELECT t.shop_id, t.id, t.next_attempt_at AS due_at FROM ledger_rollbacks t WHERE t.status = 'pending' AND siljang_ledger_private.ledger_rollback_retryable(t.shop_id,t.id) AND t.next_attempt_at <= $1 ORDER BY t.next_attempt_at, t.id LIMIT $2",
     claim:
-      "SELECT t.id FROM ledger_rollbacks t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'pending' AND siljang_ledger_private.ledger_rollback_link(t.shop_id,t.id) IS NOT NULL AND t.next_attempt_at <= $3 FOR UPDATE SKIP LOCKED",
+      "SELECT t.id FROM ledger_rollbacks t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'pending' AND siljang_ledger_private.ledger_rollback_retryable(t.shop_id,t.id) AND t.next_attempt_at <= $3 FOR UPDATE SKIP LOCKED",
   },
   ledger_audit: {
     table: "ledger_writes",

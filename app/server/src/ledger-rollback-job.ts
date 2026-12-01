@@ -22,7 +22,7 @@ export function ledgerRollbackJob(
   settings: Settings,
   services: Services,
   connect: DbConnector,
-): LeasedHandler<RollbackLease & { shopId: string; jobId: string }, void> {
+): LeasedHandler<RollbackLease & { shopId: string; jobId: string }, "cleared" | "attention" | "auth_lost"> {
   return {
     mode: "leased",
     async lease(db, item, ctx) {
@@ -35,8 +35,7 @@ export function ledgerRollbackJob(
     },
     async act(row, ctx) {
       const key = settings.secrets.REQUEST_HASH_KEY;
-      if (settings.ledgerOAuth === null || key === null || row.envelope === null)
-        throw new Error("rollback credential unavailable");
+      if (settings.ledgerOAuth === null || key === null || row.envelope === null) return "attention";
       const { shopId, jobId } = row;
       const credential = new Secret(
         await services.fieldCrypto().open(row.envelope, {
@@ -68,7 +67,7 @@ export function ledgerRollbackJob(
         deadline,
       );
       const access = await googleLedgerRefresh(settings.ledgerOAuth, credential, { fetch: bounded });
-      if (access === null) throw new Error("rollback access unavailable");
+      if (access === null) return "auth_lost";
       const setup = await ledgerSheetSetup(key, { fetch: bounded }).inspectOwned(
         access,
         shopId,
@@ -77,7 +76,7 @@ export function ledgerRollbackJob(
         row.sheet_id,
         row.column_proof,
       );
-      if (setup === null) throw new Error("rollback target unavailable");
+      if (setup === null) return "attention";
       await clearLedgerWrite(
         {
           file: row.spreadsheet_id,
@@ -89,13 +88,14 @@ export function ledgerRollbackJob(
         setup,
         bounded,
       );
+      return "cleared";
     },
     async record(db, item, row, outcome, ctx) {
       await db.run("SELECT siljang_ledger_private.finish_ledger_rollback($1,$2,$3,$4,$5)", [
         item.id,
         ctx.leaseUntil,
         row.link_id,
-        outcome.ok,
+        outcome.ok ? outcome.value : "retry",
       ]);
     },
   };

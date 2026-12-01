@@ -291,8 +291,10 @@ GRANT EXECUTE ON FUNCTION
   siljang_ledger_private.ledger_write_is_current(uuid,uuid,uuid,timestamptz,text,text),
   siljang_ledger_private.begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid,text),
   siljang_ledger_private.finish_ledger_send(uuid,uuid),
+  siljang_ledger_private.reconcile_ledger_send(uuid,uuid,uuid,timestamptz,integer,text),
   siljang_ledger_private.ledger_rollback_link(uuid,uuid),
+  siljang_ledger_private.ledger_rollback_retryable(uuid,uuid),
   siljang_ledger_private.lease_ledger_rollback(uuid,uuid,timestamptz),
   siljang_ledger_private.ledger_rollback_is_current(uuid,uuid,timestamptz,uuid),
-  siljang_ledger_private.finish_ledger_rollback(uuid,uuid,timestamptz,uuid,boolean)
+  siljang_ledger_private.finish_ledger_rollback(uuid,uuid,timestamptz,uuid,text)
 TO :"runtime_role";
