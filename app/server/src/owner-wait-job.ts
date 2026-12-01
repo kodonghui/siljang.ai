@@ -62,8 +62,7 @@ async function markLate(db: ShopDb, taskId: string, now: Date) {
     )
   ).rows[0];
   if (!subject?.active) {
-    if (subject?.handoff_id && subject.answered_at)
-      await closeWaitTasks(db, "handoff", subject.handoff_id, subject.answered_at);
+    if (subject?.handoff_id && subject.answered_at) await closeWaitTasks(db, "handoff", subject.handoff_id, now);
     return;
   }
   // 어떤 소스가 먼저 실행되어도 닫는 시각에는 지연 안내를 만들지 않는다.
@@ -90,7 +89,11 @@ async function closeWaitTasks(
   id: string,
   at: Date,
 ) {
-  await db.run("SELECT public.close_owner_wait_tasks($1,$2,$3,$4) FROM shops WHERE id=$1", [kind, id, at]);
+  const outcome = await db.found<{ allowed: boolean }>(
+    "SELECT public.close_owner_wait_tasks($1,$2,$3,$4) AS allowed FROM shops WHERE id=$1",
+    [kind, id, at],
+  );
+  if (!outcome.allowed) throw new Error("owner wait transition no longer valid");
 }
 
 async function closeHandoff(db: ShopDb, id: string, now: Date) {
