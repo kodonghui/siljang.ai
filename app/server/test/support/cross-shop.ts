@@ -185,6 +185,22 @@ export type CrossShopCase =
 
 export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
   {
+    method: "GET",
+    path: "/owner/orders/:orderId/refund-preview",
+    kind: "path",
+    ownStatus: 200,
+    request: (_own, target) => ({ url: `/owner/orders/${target.orderId}/refund-preview?cause=customer_cancel` }),
+  },
+  {
+    method: "GET",
+    path: "/owner/orders/:orderId/refund-preview",
+    kind: "reference",
+    ownStatus: 200,
+    request: (own, target) => ({
+      url: `/owner/orders/${own.orderId}/refund-preview?cause=over_received&paymentRequestId=${target.paymentRequestId}`,
+    }),
+  },
+  {
     method: "POST",
     path: "/owner/tasks/:taskId/ledger-confirmation",
     kind: "path",
