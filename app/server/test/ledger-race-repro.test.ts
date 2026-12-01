@@ -699,9 +699,19 @@ it("복구 직전에 삭제된 주문과 식별할 수 없는 행을 전송하�
   const restored: unknown[][] = [];
   const recoveryGuard: typeof allowRecovery = async (rows, version, send) => {
     expect(version).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(rows).toEqual([
-      { orderId: otherId, eventId: purged[12], digest: await ledgerRowDigest(input.hashKey, purged) },
-      { orderId: liveId, eventId: live[12], digest: await ledgerRowDigest(input.hashKey, live) },
+    expect(rows).toMatchObject([
+      {
+        orderId: otherId,
+        eventId: purged[12],
+        digest: await ledgerRowDigest(input.hashKey, purged),
+        evidence: { previousDigest: null },
+      },
+      {
+        orderId: liveId,
+        eventId: live[12],
+        digest: await ledgerRowDigest(input.hashKey, live),
+        evidence: { previousDigest: null },
+      },
     ]);
     await send(new Set([liveId]), new AbortController().signal);
   };

@@ -10,6 +10,7 @@ interface RollbackLease {
   readonly event_id: string;
   readonly column_proof: string;
   readonly envelope: string | null;
+  readonly send_evidence: unknown;
 }
 
 export async function leaseLedgerRollback(db: ShopDb, jobId: string, leaseUntil: Date) {

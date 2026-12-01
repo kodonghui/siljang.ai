@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { ledgerCheckpointKeyVersion } from "../src/ledger-checkpoint";
+import { ledgerEvidenceForSend, ledgerPrivacyPeers } from "../src/ledger-rollback-evidence";
 import { verifyLedgerRollback } from "../src/ledger-rollback-sheet";
 import { LEDGER_STORAGE_HEADERS } from "../src/ledger-sheet-columns";
 import { ledgerRowDigest } from "../src/ledger-sheet-write";
@@ -183,4 +184,32 @@ it("일반 쓰기가 지원하는 4천 행의 장부도 같은 스냅샷으로 �
   expect((await response.clone().arrayBuffer()).byteLength).toBeGreaterThan(2 * 1024 * 1024);
   const send = vi.fn<typeof fetch>().mockResolvedValueOnce(response);
   await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("cleared");
+});
+
+it("전송 전부터 같은 이름이 있던 다른 주문은 보존하고 값이 새 주문으로 옮겨지면 대기를 유지한다", async () => {
+  const peer = [...neighbor];
+  peer[1] = intended[1] ?? "";
+  const moved = [...peer];
+  moved[0] = "ORDER03";
+  moved[13] = "d".repeat(32);
+  const original = await proof();
+  const fields = await ledgerEvidenceForSend(
+    hashKey,
+    intended,
+    original.evidence.sentDigest,
+    null,
+    ledgerPrivacyPeers([peer]),
+  );
+  const evidence = { ...original.evidence, ...fields };
+  const send = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(reading([peer]))
+    .mockResolvedValueOnce(reading([moved]));
+  await expect(verifyLedgerRollback({ ...original, evidence }, access, setup, send)).resolves.toBe("cleared");
+  await expect(verifyLedgerRollback({ ...original, evidence }, access, setup, send)).resolves.toBe("unverified");
+});
+
+it("장부 확인 한도를 벗어나면 완료 대신 크기 초과로 남긴다", async () => {
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(reading(Array.from({ length: 5001 }, () => [])));
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("oversize");
 });

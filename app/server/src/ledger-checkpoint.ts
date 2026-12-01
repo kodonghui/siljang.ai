@@ -41,6 +41,13 @@ async function signer(secret: Secret) {
   return async (value: unknown) =>
     toBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(JSON.stringify(value)))));
 }
+export async function ledgerRowSigner(secret: Secret) {
+  const sign = await signer(secret);
+  return (row: readonly LedgerCell[]) => sign(["ledger-row-v1", row]);
+}
+export async function ledgerRowDigest(secret: Secret, row: readonly LedgerCell[]): Promise<string> {
+  return (await ledgerRowSigner(secret))(row);
+}
 /** 체크포인트 키 버전이다. ledgerRowDigest로 계산한 장부 행 키 버전과 값이 다르다. */
 export async function ledgerCheckpointKeyVersion(secret: Secret): Promise<string> {
   return (await signer(secret))(CHECKPOINT_KEY_VERSION_DOMAIN);

@@ -1,14 +1,15 @@
 import { readBytesLimited } from "./body";
-import { toBase64Url } from "./encoding";
 import { errorFields } from "./error-name";
 import {
   buildLedgerCheckpoint,
   compareLedgerCheckpoint,
   type LedgerCell,
   type LedgerCheckpoint,
+  ledgerRowDigest,
   ledgerSnapshotOrderId,
 } from "./ledger-checkpoint";
 import { GoogleLedgerUnavailableError } from "./ledger-google-auth";
+import { type LedgerSendEvidence, ledgerEvidenceForSend, ledgerPrivacyPeers } from "./ledger-rollback-evidence";
 import { LEDGER_HEADERS, LEDGER_STORAGE_HEADERS, ledgerColumnName } from "./ledger-sheet-columns";
 import type { LedgerSheetSetup } from "./ledger-sheet-setup";
 import { log } from "./log";
@@ -33,20 +34,7 @@ export class LedgerConflictError extends Error {
 class LedgerDefiniteError extends Error {}
 
 export type { LedgerCell, LedgerCheckpoint } from "./ledger-checkpoint";
-export async function ledgerRowDigest(key: Secret, row: readonly LedgerCell[]): Promise<string> {
-  const k = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(key.reveal()),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  return toBase64Url(
-    new Uint8Array(
-      await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(JSON.stringify(["ledger-row-v1", row]))),
-    ),
-  );
-}
+export { ledgerRowDigest } from "./ledger-checkpoint";
 
 /** 중복을 탐지할 뿐 시트의 행을 삭제하거나 수정하지 않는다. */
 export async function auditLedgerSheet(
@@ -108,6 +96,7 @@ interface LedgerSendRow {
   readonly orderId: string;
   readonly eventId: string;
   readonly digest: string;
+  readonly evidence: LedgerSendEvidence;
 }
 
 export type LedgerSendGuard = (
@@ -405,8 +394,11 @@ export async function writeLedgerSheet(
             },
           };
     if (checkpoint && options.writeGuard) {
+      const previous = target === undefined ? null : (before[target] ?? null);
+      const peers = ledgerPrivacyPeers(before.filter((row) => row !== previous));
+      const evidence = await ledgerEvidenceForSend(input.hashKey, values, checkpoint.sentDigest, previous, peers);
       await options.writeGuard(
-        [{ orderId: input.orderId, eventId, digest: checkpoint.sentDigest }],
+        [{ orderId: input.orderId, eventId, digest: checkpoint.sentDigest, evidence }],
         checkpoint.keyVersion,
         async (allowed, signal) => {
           if (!allowed.has(input.orderId)) throw new LedgerDefiniteError();
@@ -491,12 +483,17 @@ export async function writeLedgerSheet(
             let sent: Cell[][] = [];
             if (available.length) {
               await ensureAppendFits(available.length);
+              const peers = ledgerPrivacyPeers(latest);
               const rows = await Promise.all(
-                available.map(async ({ id, row }) => ({
-                  orderId: id,
-                  eventId: String(row[12]),
-                  digest: await ledgerRowDigest(input.hashKey, row),
-                })),
+                available.map(async ({ id, row }) => {
+                  const digest = await ledgerRowDigest(input.hashKey, row);
+                  return {
+                    orderId: id,
+                    eventId: String(row[12]),
+                    digest,
+                    evidence: await ledgerEvidenceForSend(input.hashKey, row, digest, null, peers),
+                  };
+                }),
               );
               await options.recoveryGuard(rows, checkpoint.keyVersion, async (allowed, signal) => {
                 sent = available.flatMap(({ id, row }) => (allowed.has(id) ? [row] : []));

@@ -58,16 +58,26 @@ export async function currentLedger(db: ShopDb): Promise<LedgerRow | undefined> 
 }
 export async function renderLedger(db: ShopDb, row: LedgerRow) {
   const zone = (await db.found<{ time_zone: string }>("SELECT s.time_zone FROM shops s WHERE s.id=$1")).time_zone;
-  const waiting = await db.run<{ order_id: string; event_id: string | null; sheet_id: number | null; paused: boolean }>(
-    `SELECT q.order_id,target.event_id,target.sheet_id,
-        bool_and($3::boolean OR NOT siljang_ledger_private.ledger_rollback_retryable($1,q.id)) AS paused
+  const waiting = await db.run<{
+    order_id: string;
+    reason: "privacy_purge" | "link_changed";
+    event_id: string | null;
+    sheet_id: number | null;
+    paused: boolean;
+    check_state: string;
+  }>(
+    `SELECT q.order_id,q.reason,target.event_id,target.sheet_id,
+        bool_and($3::boolean OR NOT siljang_ledger_private.ledger_rollback_retryable($1,q.id)) AS paused,
+        CASE WHEN count(DISTINCT target.check_state)=1 THEN min(target.check_state) ELSE 'unverified' END AS check_state
       FROM ledger_rollbacks q
       LEFT JOIN LATERAL (
-        SELECT q.event_id,q.sheet_id WHERE siljang_ledger_private.ledger_rollback_link($1,q.id)=$2::uuid
+        SELECT q.event_id,q.sheet_id,
+          CASE WHEN q.retry_link_id=$2::uuid AND NOT $3::boolean THEN q.check_state ELSE 'waiting' END AS check_state
+        WHERE siljang_ledger_private.ledger_rollback_link($1,q.id)=$2::uuid
       ) target ON true
       WHERE q.shop_id=$1 AND q.status='pending'
-      GROUP BY q.order_id,target.event_id,target.sheet_id
-      ORDER BY q.order_id,target.event_id,target.sheet_id LIMIT 100`,
+      GROUP BY q.order_id,q.reason,target.event_id,target.sheet_id
+      ORDER BY q.order_id,q.reason,target.event_id,target.sheet_id LIMIT 100`,
     [row.id, row.status !== "linked"],
   );
   return {
@@ -76,9 +86,10 @@ export async function renderLedger(db: ShopDb, row: LedgerRow) {
       ? {
           rollbackWaiting: waiting.rows.map((item) => ({
             orderId: item.order_id,
+            reason: item.reason,
             target:
               item.event_id !== null && item.sheet_id !== null
-                ? { eventId: item.event_id, tabId: item.sheet_id, paused: item.paused }
+                ? { eventId: item.event_id, tabId: item.sheet_id, paused: item.paused, check: item.check_state }
                 : null,
           })),
         }

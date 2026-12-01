@@ -7,7 +7,7 @@ import { ForgedScopeError } from "./shop-scope";
 
 export interface OperatorAlertRow {
   id: string;
-  kind: OperatorAlertKind | "ledger_rollback_waiting";
+  kind: OperatorAlertKind | "ledger_rollback_waiting" | "ledger_link_changed_send";
   order_id: string | null;
   count: number;
   created_at: Date;
@@ -31,7 +31,8 @@ export function operatorAlertDirectory(db: Queryable, operator: OperatorScope): 
           SELECT id,kind,count,created_at,shop_id,NULL::uuid AS order_id FROM ops_events
           WHERE kind IN ('channel_already_linked','privacy_transfer_missing','ai_failure_burst')
           UNION ALL
-          SELECT id,'ledger_rollback_waiting',1,created_at,shop_id,order_id FROM ledger_rollbacks q
+          SELECT id,CASE WHEN q.reason='link_changed' THEN 'ledger_link_changed_send' ELSE 'ledger_rollback_waiting' END,
+            1,created_at,shop_id,order_id FROM ledger_rollbacks q
           WHERE q.status='pending'
         ) e LEFT JOIN shops s ON s.id=e.shop_id
         WHERE ($1::timestamptz IS NULL OR e.created_at<$1::timestamptz OR (e.created_at=$1::timestamptz AND e.id>$2::uuid))
