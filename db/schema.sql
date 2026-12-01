@@ -3970,6 +3970,8 @@ CREATE FUNCTION siljang_ledger_private.finish_ledger_rollback(
 BEGIN
   UPDATE public.ledger_rollbacks q SET status=CASE WHEN p_result='cleared' AND
     siljang_ledger_private.ledger_rollback_link(p_shop,p_job)=p_link THEN 'done' ELSE 'pending' END,
+    send_evidence=CASE WHEN p_result='cleared' AND
+      siljang_ledger_private.ledger_rollback_link(p_shop,p_job)=p_link THEN NULL ELSE q.send_evidence END,
     check_state=CASE WHEN p_result IN ('manual','unverified','oversize','attention') THEN p_result ELSE 'waiting' END,
     attempts=CASE WHEN p_result IN ('attention','auth_lost','oversize') THEN 6 ELSE q.attempts END,
     next_attempt_at=pg_catalog.statement_timestamp()+
