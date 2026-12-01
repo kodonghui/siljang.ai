@@ -31,14 +31,14 @@ import type { KakaoPaymentClaimCard } from "./kakao-payment-claim-message";
 import type { KakaoPaymentAmountView } from "./kakao-payment-message";
 import { kakaoQuoteText } from "./kakao-quote-text";
 import type { ClauseInput } from "./operating-rules-input";
-import { orderCardDeadline, readPreparedOrderSummary } from "./order-card-presentation";
+import { ORDER_SUMMARY_TOO_LONG, orderCardDeadline, readPreparedOrderSummary } from "./order-card-presentation";
 import {
   type PaymentClaimBinding,
   type PaymentClaimSource,
   readPaymentClaimSource,
 } from "./payment-claim-presentation";
 import { ApiError, fieldError } from "./problem";
-import { pathId, type ShopDb, type ShopRequestDb } from "./shop-scope";
+import { pathId, type ShopDb, type ShopRequestDb, withShopSavepoint } from "./shop-scope";
 
 export const CUSTOMER_COMMAND_KINDS = [
   "order_request",
@@ -127,6 +127,7 @@ interface Source {
   paymentClaim?: PaymentClaimSource;
   orderRequest?: KakaoOrderCardContext;
   orderRequestTimeZone?: string;
+  orderSummaryTooLong?: true;
   orderId: string | null;
   orderVersion: number | null;
   draftId: string | null;
@@ -267,10 +268,14 @@ async function readSource(
           orderVersion: null,
           draftId: row.id,
           draftRevision: row.revision,
-          description: orderRequest.summary.text,
           blockId,
-          orderRequest: orderRequest.context,
-          orderRequestTimeZone: orderRequest.summary.timeZone,
+          ...(orderRequest === "too_long"
+            ? { description: ORDER_SUMMARY_TOO_LONG, orderSummaryTooLong: true }
+            : {
+                description: orderRequest.summary.text,
+                orderRequest: orderRequest.context,
+                orderRequestTimeZone: orderRequest.summary.timeZone,
+              }),
         }
       : null;
   }
@@ -322,7 +327,7 @@ async function readOrderCardContext(
   db: ShopDb,
   input: ShowConfirmCard,
   revision: number,
-): Promise<{ context: KakaoOrderCardContext; summary: { text: string; timeZone: string } } | null> {
+): Promise<{ context: KakaoOrderCardContext; summary: { text: string; timeZone: string } } | "too_long" | null> {
   const selected = (
     await db.run<{
       quote_id: string;
@@ -357,7 +362,7 @@ async function readOrderCardContext(
     },
     expiresAt: cardExpiresAt(input.now),
   });
-  if (!summary) return null;
+  if (summary === null || summary === "too_long") return summary;
   const clauses = (
     await db.run<{
       clause_key: ClauseInput["key"];
@@ -584,6 +589,7 @@ export async function prepareConfirmCardInTransaction(
   const source = await readSource(db, input, undefined, options.deferUnreadablePaymentClaim);
   if (source === null) throw new Error("card source unavailable");
   if (source.cancel?.available === false) return { unavailable: true, text: source.cancel.text };
+  if (source.orderSummaryTooLong) return { unavailable: true, text: source.description };
   if (source.consentWithdrawal?.available === false) return { unavailable: true, text: source.consentWithdrawal.text };
   if (source.issueReport?.available === false) return { unavailable: true, text: source.issueReport.text };
   if (source.paymentClaimBlocked) {
@@ -646,6 +652,7 @@ function unavailablePressAnswer(card: CardRow, source: Source | null): ConfirmCa
   if (source === null) return card.kind === "order_request" ? ORDER_NOT_READY : RETRY_NEEDED;
   if (source.cancel?.available === false)
     return { kind: "cancel", outcome: "not_allowed_now", text: source.cancel.text };
+  if (source.orderSummaryTooLong) return { outcome: "not_allowed_now", text: source.description };
   if (source.consentWithdrawal?.available === false)
     return source.consentWithdrawal.reason === "no_consented_photos"
       ? { kind: "consent_withdrawal", outcome: "not_allowed_now", text: source.consentWithdrawal.text }
@@ -681,6 +688,7 @@ async function allergyOrderCard(
 ) {
   const order = { ...target, kind: "order_request" as const };
   const source = await readSource(tx, order, blockId);
+  if (source?.orderSummaryTooLong) return { text: source.description };
   if (
     source?.orderRequest === undefined ||
     (binding.quoteId !== undefined && source.orderRequest.quoteId !== binding.quoteId)
@@ -688,8 +696,17 @@ async function allergyOrderCard(
     if (previousKey !== undefined || binding.quoteId === undefined) return undefined;
     // 견적 엔진은 에스컬레이션 응답도 참조한다. 카드 표시 번들이 읽힐 때 함께 초기화하지 않는다.
     const { customerQuote, quoteDraftInTransaction } = await import("./quotes");
-    const refreshed = await quoteDraftInTransaction(tx, { ...target, sourceMessageId: binding.sourceMessageId });
-    if (refreshed.kind !== "quoted" || refreshed.quote.id === binding.quoteId) return undefined;
+    const refreshed = await withShopSavepoint(tx, (part) =>
+      quoteDraftInTransaction(part, {
+        ...target,
+        sourceMessageId: binding.sourceMessageId,
+        recordHandoffOnFailure: false,
+      }),
+    ).catch((error: unknown) => {
+      if (!(error instanceof ApiError) || error.code !== "not_found") throw error;
+      return undefined;
+    });
+    if (refreshed?.kind !== "quoted" || refreshed.quote.id === binding.quoteId) return undefined;
     const { time_zone } = await tx.found<{ time_zone: string }>("SELECT time_zone FROM shops WHERE id=$1");
     const quoteText = [
       kakaoQuoteText(customerQuote(refreshed.quote), time_zone, {
@@ -703,7 +720,7 @@ async function allergyOrderCard(
        VALUES ($1,$2,'outbound','system','text',$3,$4,'skill_response',$5,$5)`,
       [target.consultationId, quoteText, `quote:${binding.sourceMessageId}:${refreshed.quote.id}`, target.now],
     );
-    return { quoteText };
+    return { text: quoteText };
   }
   try {
     kakaoOrderTerms(source.orderRequest.policy);
@@ -1116,6 +1133,7 @@ export async function readConfirmCardDelivery(
   const source = await readSource(db, target);
   if (source === null) return initial.kind === "order_request" ? { text: ORDER_NOT_READY.text } : unavailable;
   if (source.cancel?.available === false) return { text: source.cancel.text };
+  if (source.orderSummaryTooLong) return { text: source.description };
   if (source.consentWithdrawal?.available === false) {
     if (source.consentWithdrawal.reason === "not_ready") throw new CustomerNoticeTemporarilyUnavailable();
     return { text: source.consentWithdrawal.text };

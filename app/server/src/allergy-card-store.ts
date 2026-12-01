@@ -26,6 +26,7 @@ export interface AllergyCardRow {
     readonly sourceMessageId: string;
     readonly consentVersion: string | null;
     readonly quoteId?: string;
+    readonly issuedInReply?: true;
     readonly replacedBy?: { readonly cardKey: string };
     readonly result?: Result;
     readonly nextCardKey?: string;
@@ -85,7 +86,7 @@ function view(
 
 async function issue(
   db: ShopDb,
-  target: Target & { readonly sourceMessageId: string; readonly quoteId?: string },
+  target: Target & { readonly sourceMessageId: string; readonly quoteId?: string; readonly issuedInReply?: true },
   source: Source,
   consentVersion: string | null,
 ) {
@@ -105,7 +106,12 @@ async function issue(
       cardKey,
       target.draftId,
       source.revision,
-      JSON.stringify({ sourceMessageId: target.sourceMessageId, consentVersion, quoteId: target.quoteId }),
+      JSON.stringify({
+        sourceMessageId: target.sourceMessageId,
+        consentVersion,
+        quoteId: target.quoteId,
+        issuedInReply: target.issuedInReply,
+      }),
       target.now,
       cardExpiresAt(target.now),
     ],
@@ -137,8 +143,9 @@ async function deliveredAllergyAt(db: ShopDb, target: Target, card: AllergyCardR
   return row?.sent_at ?? null;
 }
 function validUntil(card: AllergyCardRow, deliveredAt: Date | null): Date {
-  // 전송되기 전에 발급된 키는 첫 전달부터 30분, 동기 응답으로 교체된 키는 그 응답부터 30분이다.
-  return deliveredAt !== null && deliveredAt > card.created_at ? cardExpiresAt(deliveredAt) : card.expires_at;
+  return card.payload.issuedInReply !== true && deliveredAt !== null && deliveredAt > card.created_at
+    ? cardExpiresAt(deliveredAt)
+    : card.expires_at;
 }
 
 async function refresh(
@@ -157,13 +164,16 @@ async function refresh(
   );
   if (current.used_at !== null || current.created_at > target.now) throw new Error("allergy replacement unavailable");
   const expired = validUntil(current, deliveredAt) <= target.now;
-  if (!expired && current.payload.consentVersion === consentVersion)
+  // 이전 버튼을 다시 누르면 교체 응답의 수신 여부를 알 수 없다. 이번 응답 시각으로 새 키를 낸다.
+  const retried = current.id !== card.id && current.created_at < target.now;
+  if (!expired && !retried && current.payload.consentVersion === consentVersion)
     return view(source, current.card_key, consentVersion === null ? "answer" : "consent");
   const next = await issue(
     db,
     {
       ...target,
       sourceMessageId: current.payload.sourceMessageId,
+      issuedInReply: true,
       ...(current.payload.quoteId === undefined ? {} : { quoteId: current.payload.quoteId }),
     },
     source,
@@ -200,7 +210,7 @@ type NextCard = (
   target: Target,
   declined: boolean,
   previousKey?: string,
-) => Promise<(Pick<ConfirmCardAnswer, "card"> & { readonly quoteText?: string }) | undefined>;
+) => Promise<(Pick<ConfirmCardAnswer, "card"> & { readonly text?: string }) | undefined>;
 
 export async function pressAllergyCard(
   db: ShopDb,
@@ -239,7 +249,7 @@ export async function pressAllergyCard(
   if (source.answered || source.allergy_consent === "declined")
     return { outcome: "card_used", text: source.allergy_consent === "declined" ? ALLERGY_DECLINED : SAVED };
   const currentVersion = submission.consentRequired ? ALLERGY_CONSENT_VERSION : null;
-  const deliveredAt = await deliveredAllergyAt(db, target, card);
+  const deliveredAt = card.payload.issuedInReply === true ? null : await deliveredAllergyAt(db, target, card);
   const expired = validUntil(card, deliveredAt) <= input.now;
   if (card.used_at !== null || expired || consentVersion !== currentVersion) {
     return {
@@ -271,7 +281,7 @@ export async function pressAllergyCard(
     text:
       next?.card !== undefined
         ? summary
-        : `${summary}\n${next?.quoteText ?? (source.orderer_ready ? CONTINUE : ORDERER_INFO_CONTINUE)}`,
+        : `${summary}\n${next?.text ?? (source.orderer_ready ? CONTINUE : ORDERER_INFO_CONTINUE)}`,
   };
   await db.run(
     `UPDATE confirm_cards SET used_at=$3,outcome='done',payload=payload || $4::jsonb WHERE shop_id=$1 AND id=$2`,

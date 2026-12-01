@@ -1234,6 +1234,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
             const replayed = await press(first, "땅콩");
             expect(replayed.headers.get("Siljang-Outcome")).toBe("card_used");
             first = JSON.parse(await replayed.text()).template.outputs[1].textCard.buttons[0];
+            expect(first.extra.cardKey).not.toBe(replacement.extra.cardKey);
             now = new Date(now.getTime() + 29 * 60_000 + 59_999);
           } else {
             first = replacement;
@@ -1251,7 +1252,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
               (await draft()).id,
               lettering,
               colors,
-              mode === "compact_summary" ? exclusions : exclusions.repeat(5),
+              mode === "compact_summary" ? exclusions : exclusions.repeat(3),
               "바".repeat(200),
             ],
           );
@@ -1328,8 +1329,16 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         const nextText = await sentText(required(jobs[2]), nextModel);
         if (mode === "agreed") expect(nextText).toContain("규정에 동의하고 주문 요청");
         if (mode === "oversized_summary") {
-          expect(nextText).toContain("대화 내용 참고");
-          expect(nextText).not.toContain("규정에 동의하고 주문 요청");
+          // 시험에서 더한 디자인 설명으로 주문 종류가 바뀌었으므로 새 견적도 확인한다.
+          expect(nextText).toContain("새 견적이에요");
+          now = new Date(now.getTime() + 3000);
+          await send(user, "이 금액으로 주문할게요.", true);
+          const checked = await sentText(
+            required(jobs[3]),
+            consultationModel({ reply: "주문 요청", card: { kind: "order_request" } }),
+          );
+          expect(checked).toContain("대화 내용 참고");
+          expect(checked).not.toContain("규정에 동의하고 주문 요청");
         }
         if (mode === "declined") {
           expect(nextText).toContain("알레르기 정보 동의 안 함");
