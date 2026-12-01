@@ -146,6 +146,23 @@ function allowedCrossShop(file: string, sql: string): boolean {
     const dayBefore = found?.[2] === "orders" && found[1] === "confirmed_at";
     const customWait = found?.[2] === "orders" && found[1] === "requested_at";
     const changeWait = found?.[2] === "change_requests" && found[1] === "created_at";
+    if (found?.[2] === "owner_tasks" && found[1] === "wait_due_at") {
+      const expanded = FIND_SHAPE.exec(DUE_SOURCES.owner_task_wait.find)?.[3] ?? "";
+      return (
+        found[3]?.replace(/\s+/g, " ").trim() === `t.wait_status = 'waiting' AND ${EXPR.trim()}` &&
+        expanded.startsWith("t.wait_status = 'waiting' AND EXISTS (SELECT 1 FROM owner_tasks wait_task ") &&
+        !/\b(insert|update|delete|union|intersect|except|returning)\b/i.test(expanded) &&
+        [...expanded.matchAll(/\bSELECT (.*?) FROM\b/gi)].every((m) => m[1] === "1") &&
+        scopeViolations(DUE_SOURCES.owner_task_wait.claim).length === 0
+      );
+    }
+    if (found?.[2] === "payment_requests" && found[1] === "due_cap_at" && found[3]?.includes("claim_order")) {
+      return (
+        found[3] ===
+          "t.status = 'claimed' AND t.kind <> 'difference' AND EXISTS (SELECT 1 FROM orders claim_order WHERE claim_order.shop_id=t.shop_id AND claim_order.id=t.order_id AND claim_order.status IN ('awaiting_payment', 'payment_overdue') AND claim_order.personal_data_purged_at IS NULL)" &&
+        scopeViolations(DUE_SOURCES.payment_claim_cap.claim).length === 0
+      );
+    }
     if (customWait || changeWait) {
       const where = found?.[3] ?? "";
       const expected = customWait

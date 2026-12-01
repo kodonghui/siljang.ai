@@ -13,8 +13,8 @@ import { consultationIdleHandler } from "./consultation-idle";
 import { dayBeforeNoticeHandler } from "./day-before-notice";
 import type { DueSourceName } from "./due-sources";
 import type { JobHandler, RunnableJob } from "./job-runner";
-import { ownerWaitHandler } from "./owner-wait-job";
-import { HANDOFF_WAIT_MS } from "./owner-wait-subject";
+import { createOwnerWaitHandler } from "./owner-wait-job";
+import { HANDOFF_WAIT_MS, OWNER_WAIT_CLOSURE_ENABLED } from "./owner-wait-subject";
 import { runPurge } from "./purge-runner";
 
 export type JobCadence =
@@ -39,13 +39,21 @@ export interface JobEntry {
 const MINUTE = { every: "minute" } as const;
 const SHOP_TIME = { every: "shop_time" } as const;
 
+const OWNER_WAIT_SOURCES = [
+  "owner_task_wait",
+  "handoff_open",
+  "custom_order_wait_end",
+  "change_wait_end",
+  "payment_claim_cap",
+] as const;
+
 export const JOBS: readonly JobEntry[] = [
   {
     spec: "SPEC-024",
     name: "owner_wait",
     task: "TASK-075",
     runs: MINUTE,
-    sources: ["owner_task_wait", "handoff_open", "custom_order_wait_end", "change_wait_end", "payment_claim_cap"],
+    sources: OWNER_WAIT_SOURCES,
     note: "지연 안내·다시 알림과 에스컬레이션, 맞춤 주문, 변경 요청, 일반 결제 확인 요청의 마감 처리",
   },
   {
@@ -159,17 +167,28 @@ export type JobName = string;
 /** 처리. 맡는 작업이 이름으로 더한다(cutoff는 지난 시간으로 세는 곳의 기준 시각). */
 export interface JobHandlerEntry {
   readonly handler: JobHandler;
+  readonly sources?: readonly DueSourceName[];
   readonly cutoff?: (source: DueSourceName, now: Date) => Date;
+}
+
+export function ownerWaitJobHandler(closureEnabled = OWNER_WAIT_CLOSURE_ENABLED): JobHandlerEntry {
+  return {
+    handler: createOwnerWaitHandler(closureEnabled),
+    sources: closureEnabled ? OWNER_WAIT_SOURCES : ["owner_task_wait"],
+    ...(closureEnabled
+      ? {
+          cutoff: (source: DueSourceName, now: Date) =>
+            source === "handoff_open" ? new Date(now.getTime() - HANDOFF_WAIT_MS) : now,
+        }
+      : {}),
+  };
 }
 
 /** TASK-158: 하루 한 번 지우기는 전역 키와 임시 파일을 포함한 여덟 차례로 처리한다. */
 export const JOB_HANDLERS: Readonly<Record<JobName, JobHandlerEntry>> = {
   consultation_idle: { handler: consultationIdleHandler },
   day_before_notice: { handler: dayBeforeNoticeHandler },
-  owner_wait: {
-    handler: ownerWaitHandler,
-    cutoff: (source, now) => (source === "handoff_open" ? new Date(now.getTime() - HANDOFF_WAIT_MS) : now),
-  },
+  owner_wait: ownerWaitJobHandler(),
   purge: { handler: { mode: "sweep", run: (db, ctx) => runPurge(db, ctx) } },
 };
 
@@ -184,7 +203,7 @@ export function runnableJobs(
     if (h === undefined || e.runs.every === "request") continue;
     const common = {
       name: e.name,
-      sources: e.sources,
+      sources: h.sources ?? e.sources,
       handler: h.handler,
       ...(h.cutoff !== undefined ? { cutoff: h.cutoff } : {}),
     };

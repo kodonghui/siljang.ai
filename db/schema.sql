@@ -4098,7 +4098,7 @@ BEGIN
 END
 $acl$;
 
--- TASK-075/SPEC-024/A28: 업무 대상과 기한을 본 뒤 대기 중인 할 일만 닫는다.
+-- TASK-075/SPEC-024/A28: 업무 대상과 기한을 확인해 에스컬레이션과 대기 중인 할 일을 닫는다.
 CREATE FUNCTION public.close_owner_wait_tasks(
   target_shop uuid, target_kind text, target_id uuid, transition_at timestamptz
 ) RETURNS boolean
@@ -4110,11 +4110,15 @@ DECLARE
   closed_time timestamptz := transition_at;
   answered_time timestamptz;
 BEGIN
-  IF target_shop IS NULL OR target_id IS NULL OR transition_at IS NULL OR NOT isfinite(transition_at) THEN
+  IF target_shop IS NULL OR target_id IS NULL OR transition_at IS NULL OR NOT isfinite(transition_at)
+    OR transition_at>statement_timestamp()+interval '2 minutes' THEN
     RETURN false;
   END IF;
   CASE target_kind
     WHEN 'handoff' THEN
+      UPDATE public.handoffs h SET status='closed_no_answer',closed_at=transition_at
+       WHERE h.shop_id=target_shop AND h.id=target_id AND h.status='open'
+         AND h.created_at+interval '168 hours'<=transition_at;
       SELECT CASE
           WHEN h.status='answered' AND h.answered_at<=transition_at THEN 'answered'
           WHEN h.status='closed_no_answer' AND h.closed_at=transition_at
