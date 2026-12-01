@@ -250,6 +250,36 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(replies[0]).toEqual(replies[1]);
   });
 
+  it("다른 사람 주문 취소만 요청하면 없는 주문과 같은 응답이고 인계하지 않는다", async () => {
+    const number = required(
+      (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0],
+    ).order_no;
+    const replies: string[] = [];
+    for (const value of [number, "ZZZZZZZZ"]) {
+      jobs.length = 0;
+      await send(newUuid(), `${value} 주문 취소해 주세요`);
+      const job = required(jobs[0]);
+      const callback = await consume(
+        job,
+        consultationModel({ reply: "확인할게요", card: { kind: "cancel", order_no: value } }),
+      );
+      const body = String(required(callback.mock.calls[0])[1]?.body);
+      expect(body).toContain("찾을 수 없는 주문");
+      expect(body).not.toContain(value);
+      replies.push(body);
+      expect(
+        (
+          await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1 AND source_message_id=$2", [
+            shop.shopId,
+            job.messageId,
+          ])
+        ).rows,
+      ).toHaveLength(0);
+    }
+    expect(replies[0]).toEqual(replies[1]);
+  });
+
   it("수신에서 날짜·시간·옵션을 초안에 저장하고 계산한 견적만 전송한다", async () => {
     const ai = consultationModel({
       reply: "예약 확정, 10,000원입니다.",
