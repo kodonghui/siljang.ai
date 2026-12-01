@@ -292,7 +292,7 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
     const general = newUuid();
     const previousMessage = newUuid();
     await isolated.db.query(
-      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::text,'일반 질문')",
+      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'일반 질문')",
       [previousMessage, shop.shopId, shop.consultationId],
     );
     await isolated.db.query(
