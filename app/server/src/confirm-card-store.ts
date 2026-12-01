@@ -38,7 +38,6 @@ import {
   readPaymentClaimSource,
 } from "./payment-claim-presentation";
 import { ApiError, fieldError } from "./problem";
-import { customerQuote, quoteDraftInTransaction } from "./quotes";
 import { pathId, type ShopDb, type ShopRequestDb } from "./shop-scope";
 
 export const CUSTOMER_COMMAND_KINDS = [
@@ -687,6 +686,8 @@ async function allergyOrderCard(
     (binding.quoteId !== undefined && source.orderRequest.quoteId !== binding.quoteId)
   ) {
     if (previousKey !== undefined || binding.quoteId === undefined) return undefined;
+    // 견적 엔진은 에스컬레이션 응답도 참조한다. 카드 표시 번들이 읽힐 때 함께 초기화하지 않는다.
+    const { customerQuote, quoteDraftInTransaction } = await import("./quotes");
     const refreshed = await quoteDraftInTransaction(tx, { ...target, sourceMessageId: binding.sourceMessageId });
     if (refreshed.kind !== "quoted" || refreshed.quote.id === binding.quoteId) return undefined;
     const { time_zone } = await tx.found<{ time_zone: string }>("SELECT time_zone FROM shops WHERE id=$1");
