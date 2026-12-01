@@ -95,13 +95,13 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
           `SELECT p.status,p.kind,p.close_reason,p.claimed_at,p.claim_rejected_at,coalesce(p.mismatch_at <= p.closed_at,false) AS mismatch_at_close,coalesce(p.arrived_amount,0)::int AS arrived,
         coalesce((SELECT sum(x.amount) FROM payments x WHERE x.shop_id=$1 AND x.payment_request_id=p.id AND x.voided_at IS NULL),0)::int AS confirmed,
         coalesce((SELECT max(f.counted_arrived_amount) FROM refunds f WHERE f.shop_id=$1 AND f.payment_request_id=p.id),0)::int AS counted,
-        (coalesce(p.arrived_at <= requested_order.cancelled_at,false) OR EXISTS (
+        (coalesce(p.arrived_at <= payment_order.cancelled_at,false) OR EXISTS (
           SELECT 1 FROM owner_tasks prior_task WHERE prior_task.shop_id=$1 AND prior_task.payment_request_id=p.id
-            AND prior_task.kind='refund_decision' AND prior_task.opened_at <= requested_order.cancelled_at AND prior_task.closed_at IS NULL
+            AND prior_task.kind='refund_decision' AND prior_task.opened_at <= payment_order.cancelled_at AND prior_task.closed_at IS NULL
         )) AS previous_over_received
-        FROM payment_requests p JOIN orders requested_order ON requested_order.shop_id=$1 AND requested_order.id=$4
+        FROM payment_requests p JOIN orders payment_order ON payment_order.shop_id=$1 AND payment_order.id=p.order_id
         WHERE p.shop_id=$1 AND p.id=$2 AND p.order_id=$3`,
-          [paymentId, root.id, requested.id],
+          [paymentId, root.id],
         )
       ).rows[0];
       if (!row) throw fieldError("query:paymentRequestId", "reference_not_found");
@@ -111,22 +111,22 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
           row.status === "paid" ||
           (row.kind === "difference" &&
             ["closed", "expired"].includes(row.status) &&
-            (requested.cancelled_at === null ||
+            (root.cancelled_at === null ||
               row.counted > 0 ||
               (row.close_reason !== "order_cancelled" && row.previous_over_received))) ||
           (row.status === "closed" &&
             row.close_reason === "superseded" &&
-            (requested.cancelled_at === null || row.counted > 0 || row.previous_over_received)) ||
+            (root.cancelled_at === null || row.counted > 0 || row.previous_over_received)) ||
           (row.counted > 0 &&
             (row.status === "expired" ||
-              (row.status === "closed" && row.close_reason === "order_cancelled" && requested.cancelled_at !== null)))
+              (row.status === "closed" && row.close_reason === "order_cancelled" && root.cancelled_at !== null)))
         )
       )
         throw fieldError("query:paymentRequestId", "not_allowed");
       if (
         cause === "paid_after_cancel" &&
         !(
-          requested.cancelled_at !== null &&
+          root.cancelled_at !== null &&
           row.counted === 0 &&
           ((row.status === "expired" && !(row.kind === "difference" && row.previous_over_received)) ||
             (row.status === "closed" &&
