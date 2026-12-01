@@ -46,7 +46,7 @@ describeDb("사장님 인계 상세 API-041", () => {
   it("원래 질문과 덧붙은 질문을 계약대로 반환한다", async () => {
     const message = newUuid();
     await isolated.db.query(
-      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::text,'추가 질문')",
+      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'추가 질문')",
       [message, shop.shopId, shop.consultationId],
     );
     await isolated.db.query(
