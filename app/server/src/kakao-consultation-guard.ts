@@ -132,10 +132,12 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     "만",
     "요",
   ];
+  const orderRemainder = (fixedOrder?.[1] ?? "").trim();
+  const orderText = orderRemainder.replace(/[?？.!]$/u, "");
   const orderOnly =
     fixedOrder !== null &&
-    (fixedOrder[1] ?? "").trim().split(/\s+/u).every((token) => {
-      const word = token.replace(/[?？.!]+$/u, "");
+    !/[.!?？…~]/u.test(orderText) &&
+    orderText.split(/\s+/u).every((word) => {
       if (!word) return false;
       if (/^\d+(?:월|일|시|분|호|개)?$/u.test(word) || orderWords.has(word)) return true;
       const suffix = orderSuffixes.find((ending) => word.endsWith(ending));
