@@ -806,6 +806,7 @@ it.skipIf(!TEST_DATABASE_URL).each(["unlink", "replace", "lost-response", "confi
         attempt = crypto.randomUUID();
       const eventId = a.write.replaceAll("-", "");
       const columns = [{ header: "주문번호", column: "A" }];
+      const evidence = { previousDigest: null, fields: [{ column: 1, valueDigest: digest, peersDigest: keyVersion }] };
       await db.db.query("UPDATE ledger_links SET our_columns=$2::jsonb WHERE id=$1", [
         a.link,
         JSON.stringify({ columns }),
@@ -829,7 +830,7 @@ it.skipIf(!TEST_DATABASE_URL).each(["unlink", "replace", "lost-response", "confi
               a.write,
               lease,
               keyVersion,
-              JSON.stringify([{ orderId: a.orderId, eventId, digest }]),
+              JSON.stringify([{ orderId: a.orderId, eventId, digest, evidence }]),
               attempt,
               `c1.0.0.${"A".repeat(43)}`,
             ],
@@ -884,6 +885,9 @@ it.skipIf(!TEST_DATABASE_URL).each(["unlink", "replace", "lost-response", "confi
       const ledger = await currentLedger(ownerDb);
       if (!ledger) throw new Error("missing fixture ledger");
       if (queued) {
+        expect(
+          (await db.db.query("SELECT send_evidence FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId])).rows,
+        ).toEqual([{ send_evidence: { ...evidence, sentDigest: digest, keyVersion } }]);
         expect(await renderLedger(ownerDb, ledger)).toMatchObject({
           rollbackWaiting: [{ orderId: a.orderId, reason: "link_changed", target: null }],
         });

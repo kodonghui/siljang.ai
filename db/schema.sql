@@ -3689,6 +3689,9 @@ CREATE TABLE ledger_rollbacks (
   event_id text NOT NULL CHECK (event_id ~ '^[0-9a-f]{32}$'), -- 시트에서 대조할 이벤트 키
   attempt_id uuid NOT NULL, -- 외부 쓰기 시도 ID
   status text NOT NULL CHECK (status IN ('sending','pending','done')), -- 전송 중·되돌리기 대기·완료
+  reason text NOT NULL DEFAULT 'privacy_purge' CHECK (reason IN ('privacy_purge','link_changed')), -- 대기를 등록한 이유
+  check_state text NOT NULL DEFAULT 'waiting' CHECK (check_state IN ('waiting','manual','unverified','oversize','attention')), -- 원래 장부의 최근 확인 상태
+  send_evidence jsonb, -- 전송과 이전 행 및 개인정보 열의 대조용 HMAC만 보관
   attempts smallint NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 6), -- 현재 연결에서 시작한 되돌리기 시도 수
   retry_link_id uuid, -- 시도 수가 적용되는 연결 ID
   next_attempt_at timestamptz NOT NULL, -- 다음 재시도 또는 작업 임대 만료 시각
@@ -3698,7 +3701,8 @@ CREATE TABLE ledger_rollbacks (
 );
 CREATE INDEX ledger_rollbacks_due_idx ON ledger_rollbacks (next_attempt_at) WHERE status = 'pending';
 CREATE INDEX ledger_rollbacks_attempt_idx ON ledger_rollbacks (shop_id,attempt_id);
-COMMENT ON TABLE ledger_rollbacks IS 'TBL-064 장부 되돌리기 작업: 전송과 삭제가 겹친 시트의 이벤트 식별자만 보관';
+CREATE INDEX ledger_rollbacks_sending_link_idx ON ledger_rollbacks (shop_id,link_id) WHERE status='sending';
+COMMENT ON TABLE ledger_rollbacks IS 'TBL-064 장부 되돌리기 작업: 전송과 삭제·연결 변경이 겹친 시트의 식별자와 대조용 서명만 보관';
 
 CREATE FUNCTION public.set_ledger_connected_sheet() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog AS $fn$
@@ -3729,13 +3733,30 @@ CREATE TRIGGER orders_queue_ledger_rollback AFTER UPDATE OF personal_data_purged
 FOR EACH ROW WHEN (OLD.personal_data_purged_at IS NULL AND NEW.personal_data_purged_at IS NOT NULL)
 EXECUTE FUNCTION public.queue_ledger_rollback();
 
-REVOKE ALL ON FUNCTION public.set_ledger_connected_sheet(),public.queue_ledger_rollback() FROM PUBLIC;
+-- 연결 해제와 교체는 원래 연결 행을 갱신한다. 외부 호출과 독립적으로 짧게 대기를 보존한다.
+CREATE FUNCTION public.queue_unlinked_ledger_send() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+BEGIN
+  UPDATE public.ledger_rollbacks SET status='pending',reason='link_changed'
+  WHERE shop_id=NEW.shop_id AND link_id=NEW.id AND status='sending'
+    AND next_attempt_at>pg_catalog.statement_timestamp();
+  DELETE FROM public.ledger_rollbacks
+  WHERE shop_id=NEW.shop_id AND link_id=NEW.id AND status='sending'
+    AND next_attempt_at<=pg_catalog.statement_timestamp();
+  RETURN NEW;
+END
+$fn$;
+CREATE TRIGGER ledger_links_queue_unlinked_send AFTER UPDATE OF status ON public.ledger_links
+FOR EACH ROW WHEN (OLD.status<>'unlinked' AND NEW.status='unlinked')
+EXECUTE FUNCTION public.queue_unlinked_ledger_send();
+
+REVOKE ALL ON FUNCTION public.set_ledger_connected_sheet(),public.queue_ledger_rollback(),public.queue_unlinked_ledger_send() FROM PUBLIC;
 DO $revoke_triggers$
 DECLARE role_name text;
 BEGIN
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=role_name) THEN
-      EXECUTE 'REVOKE ALL ON FUNCTION public.set_ledger_connected_sheet(),public.queue_ledger_rollback() FROM '
+      EXECUTE 'REVOKE ALL ON FUNCTION public.set_ledger_connected_sheet(),public.queue_ledger_rollback(),public.queue_unlinked_ledger_send() FROM '
         ||pg_catalog.quote_ident(role_name);
     END IF;
   END LOOP;
@@ -3762,27 +3783,47 @@ CREATE FUNCTION siljang_ledger_private.ledger_write_is_current(
 $fn$;
 
 -- 일반 쓰기와 복원이 보내기 직전에 원문 없는 전송 기록을 남긴다.
--- 주문 잠금은 이 문장 안에서만 유지한다. 삭제가 먼저 끝나면 그 주문을 전송하지 않는다.
+-- 연결과 주문 잠금은 이 문장 안에서만 유지한다. 연결 변경 또는 삭제가 먼저 끝나면 전송하지 않는다.
 CREATE FUNCTION siljang_ledger_private.begin_ledger_send(
   p_shop uuid,p_link uuid,p_write uuid,p_lease timestamptz,p_sheet integer,
   p_key_version text,p_checkpoint_key_version text,p_target text,p_rows jsonb,p_attempt uuid,p_column_proof text
 ) RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='3s' AS $fn$
-  WITH eligible AS MATERIALIZED (
-    SELECT o.id AS order_id, l.spreadsheet_id, candidate."eventId" AS event_id
+  WITH connection AS MATERIALIZED (
+    SELECT l.spreadsheet_id FROM public.ledger_links l
+    WHERE l.shop_id=p_shop AND l.id=p_link AND l.status IN ('linked','auth_lost')
+      AND l.write_lease_id=p_write AND l.write_lease_until=p_lease
+      AND (l.connected_sheet_id IS NULL OR l.connected_sheet_id=p_sheet)
+    FOR SHARE OF l
+  ), eligible AS MATERIALIZED (
+    SELECT o.id AS order_id,l.spreadsheet_id,candidate."eventId" AS event_id,
+      CASE WHEN candidate.evidence IS NOT NULL THEN pg_catalog.jsonb_build_object(
+        'sentDigest',candidate.digest,'keyVersion',p_checkpoint_key_version,
+        'previousDigest',candidate.evidence->>'previousDigest','fields',COALESCE((
+          SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('column',(field->>'column')::integer,
+            'valueDigest',field->>'valueDigest','peersDigest',field->>'peersDigest'))
+          FROM pg_catalog.jsonb_array_elements(candidate.evidence->'fields') AS f(field)
+        ),'[]'::jsonb)) END AS evidence
     FROM public.orders o
     JOIN public.ledger_rows r ON r.shop_id=o.shop_id AND r.order_id=o.id
     JOIN pg_catalog.jsonb_to_recordset(CASE WHEN pg_catalog.jsonb_typeof(p_rows)='array'
       THEN CASE WHEN pg_catalog.jsonb_array_length(p_rows)<=5000 THEN p_rows ELSE '[]'::jsonb END
-      ELSE '[]'::jsonb END) candidate("orderId" uuid,"eventId" text,digest text) ON candidate."orderId"=o.id
+      ELSE '[]'::jsonb END) candidate("orderId" uuid,"eventId" text,digest text,evidence jsonb) ON candidate."orderId"=o.id
     JOIN public.ledger_writes w ON w.shop_id=o.shop_id AND w.id=p_write
-    JOIN public.ledger_links l ON l.shop_id=o.shop_id AND l.id=p_link
+    CROSS JOIN connection l
     JOIN public.shops s ON s.id=o.shop_id
     WHERE o.shop_id=p_shop AND o.personal_data_purged_at IS NULL
       AND s.ledger_write_enabled AND p_lease>pg_catalog.statement_timestamp()
-      AND l.status IN ('linked','auth_lost') AND l.write_lease_id=p_write AND l.write_lease_until=p_lease
-      AND (l.connected_sheet_id IS NULL OR l.connected_sheet_id=p_sheet)
       AND w.status IN ('pending','retrying','alerted') AND w.next_attempt_at=p_lease AND w.write_in_flight
       AND candidate."eventId" ~ '^[0-9a-f]{32}$' AND candidate.digest ~ '^[A-Za-z0-9_-]{43}$'
+      AND (candidate.evidence IS NULL OR CASE
+        WHEN pg_catalog.jsonb_typeof(candidate.evidence->'fields')='array' THEN
+          pg_catalog.jsonb_array_length(candidate.evidence->'fields')<=4
+          AND (candidate.evidence->>'previousDigest' IS NULL OR candidate.evidence->>'previousDigest' ~ '^[A-Za-z0-9_-]{43}$')
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.jsonb_array_elements(candidate.evidence->'fields') AS f(field)
+            WHERE (field->>'column' IN ('1','2','4','5') AND field->>'valueDigest' ~ '^[A-Za-z0-9_-]{43}$'
+              AND field->>'peersDigest' ~ '^[A-Za-z0-9_-]{43}$') IS NOT TRUE
+          ) ELSE false END)
       AND w.checkpoint_hashes->>'keyVersion'=p_checkpoint_key_version
       AND (
         (w.ledger_row_id=r.id AND candidate."eventId"=replace(p_write::text,'-','')
@@ -3798,13 +3839,16 @@ CREATE FUNCTION siljang_ledger_private.begin_ledger_send(
     ORDER BY o.id FOR SHARE OF o
   )
   INSERT INTO public.ledger_rollbacks AS q
-    (shop_id,order_id,link_id,spreadsheet_id,sheet_id,column_proof,event_id,attempt_id,status,next_attempt_at)
-  SELECT p_shop,e.order_id,p_link,e.spreadsheet_id,p_sheet,p_column_proof,e.event_id,p_attempt,'sending',
+    (shop_id,order_id,link_id,spreadsheet_id,sheet_id,column_proof,event_id,attempt_id,status,send_evidence,next_attempt_at)
+  SELECT p_shop,e.order_id,p_link,e.spreadsheet_id,p_sheet,p_column_proof,e.event_id,p_attempt,'sending',e.evidence,
     greatest(p_lease,pg_catalog.statement_timestamp())+interval '5 minutes'
   FROM eligible e
   ON CONFLICT ON CONSTRAINT ledger_rollbacks_event_key DO UPDATE
-    SET attempt_id=excluded.attempt_id, next_attempt_at=greatest(q.next_attempt_at,excluded.next_attempt_at)
-    WHERE q.status='sending'
+    SET attempt_id=excluded.attempt_id,link_id=excluded.link_id,status='sending',reason='privacy_purge',
+      send_evidence=excluded.send_evidence,check_state='waiting',attempts=0,retry_link_id=NULL,
+      next_attempt_at=greatest(q.next_attempt_at,excluded.next_attempt_at)
+    WHERE (q.status='sending' AND q.link_id=excluded.link_id)
+       OR (q.status='done' AND q.reason='link_changed' AND q.link_id<>excluded.link_id)
   RETURNING q.order_id
 $fn$;
 
@@ -3812,14 +3856,22 @@ $fn$;
 CREATE FUNCTION siljang_ledger_private.finish_ledger_send(p_shop uuid,p_attempt uuid)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='3s' AS $fn$
 BEGIN
+  PERFORM l.id FROM public.ledger_links l
+  WHERE l.shop_id=p_shop AND EXISTS (
+    SELECT 1 FROM public.ledger_rollbacks q WHERE q.shop_id=l.shop_id AND q.link_id=l.id
+      AND q.attempt_id=p_attempt AND q.status='sending'
+  ) ORDER BY l.id FOR SHARE OF l;
   PERFORM o.id FROM public.orders o
   WHERE o.shop_id=p_shop AND EXISTS (
     SELECT 1 FROM public.ledger_rollbacks q WHERE q.shop_id=o.shop_id AND q.order_id=o.id AND q.attempt_id=p_attempt
   ) ORDER BY o.id FOR SHARE OF o;
-  UPDATE public.ledger_rollbacks q SET status='pending'
-  FROM public.orders o WHERE q.shop_id=p_shop AND q.attempt_id=p_attempt AND q.status='sending'
-    AND o.shop_id=q.shop_id AND o.id=q.order_id AND o.personal_data_purged_at IS NOT NULL
-    AND q.next_attempt_at>pg_catalog.statement_timestamp();
+  UPDATE public.ledger_rollbacks q SET status='pending',
+    reason=CASE WHEN l.status='unlinked' THEN 'link_changed' ELSE 'privacy_purge' END
+  FROM public.orders o JOIN public.ledger_links l ON l.shop_id=o.shop_id
+  WHERE q.shop_id=p_shop AND q.attempt_id=p_attempt AND q.status='sending'
+    AND o.shop_id=q.shop_id AND o.id=q.order_id AND l.id=q.link_id
+    AND ((l.status='unlinked' AND l.unlinked_at<q.next_attempt_at)
+      OR (o.personal_data_purged_at IS NOT NULL AND q.next_attempt_at>pg_catalog.statement_timestamp()));
   DELETE FROM public.ledger_rollbacks WHERE shop_id=p_shop AND attempt_id=p_attempt AND status='sending';
 END
 $fn$;
@@ -3830,6 +3882,9 @@ CREATE FUNCTION siljang_ledger_private.reconcile_ledger_send(
 ) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET lock_timeout='3s' AS $fn$
 DECLARE v_order uuid; v_file text;
 BEGIN
+  PERFORM l.id FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.id=p_link
+    AND l.status IN ('linked','auth_lost') FOR SHARE OF l;
+  IF NOT FOUND THEN RETURN; END IF;
   SELECT o.id,l.spreadsheet_id INTO v_order,v_file FROM public.ledger_writes w
   JOIN public.ledger_rows r ON r.shop_id=w.shop_id AND r.id=w.ledger_row_id
   JOIN public.orders o ON o.shop_id=r.shop_id AND o.id=r.order_id
@@ -3839,7 +3894,7 @@ BEGIN
   FOR SHARE OF o;
   IF FOUND THEN
     DELETE FROM public.ledger_rollbacks q WHERE q.shop_id=p_shop AND q.order_id=v_order
-      AND q.spreadsheet_id=v_file AND q.sheet_id=p_sheet AND q.column_proof=p_column_proof
+      AND q.link_id=p_link AND q.spreadsheet_id=v_file AND q.sheet_id=p_sheet AND q.column_proof=p_column_proof
       AND q.event_id=replace(p_write::text,'-','') AND q.status='sending';
   END IF;
 END
@@ -3865,7 +3920,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog 
 $fn$;
 
 CREATE FUNCTION siljang_ledger_private.lease_ledger_rollback(p_shop uuid,p_job uuid,p_lease timestamptz)
-RETURNS TABLE(link_id uuid,spreadsheet_id text,sheet_name text,sheet_id integer,order_id uuid,event_id text,column_proof text,envelope text)
+RETURNS TABLE(link_id uuid,spreadsheet_id text,sheet_name text,sheet_id integer,order_id uuid,event_id text,column_proof text,envelope text,send_evidence jsonb)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
 DECLARE v_link public.ledger_links%ROWTYPE; v_envelope text;
 v_now timestamptz := pg_catalog.statement_timestamp();
@@ -3879,7 +3934,7 @@ BEGIN
   PERFORM pg_catalog.pg_advisory_xact_lock(157,1);
   DELETE FROM siljang_ledger_private.ledger_call_slots WHERE started_at<=v_now-interval '60 seconds';
   IF (SELECT count(*) FROM siljang_ledger_private.ledger_call_slots)>=5 THEN RETURN; END IF;
-  UPDATE public.ledger_rollbacks q SET next_attempt_at=p_lease, retry_link_id=v_link.id,
+  UPDATE public.ledger_rollbacks q SET next_attempt_at=p_lease, retry_link_id=v_link.id,check_state='waiting',
     attempts=CASE WHEN q.retry_link_id=v_link.id THEN q.attempts+1 ELSE 1 END
   WHERE q.shop_id=p_shop AND q.id=p_job AND q.status='pending' AND q.next_attempt_at<=v_now
     AND (q.attempts<6 OR q.retry_link_id IS DISTINCT FROM v_link.id);
@@ -3892,7 +3947,8 @@ BEGIN
       INTO v_envelope USING v_link.credential_ref, 'siljang-ledger:'||p_shop::text||':'||v_link.id::text;
   END IF;
   RETURN QUERY SELECT v_link.id,q.spreadsheet_id,v_link.sheet_name,q.sheet_id,q.order_id,q.event_id,q.column_proof,
-    CASE WHEN v_envelope ~ '^v[1-9][0-9]{0,2}:[A-Za-z0-9_-]{39,}$' AND length(v_envelope)<=12000 THEN v_envelope END
+    CASE WHEN v_envelope ~ '^v[1-9][0-9]{0,2}:[A-Za-z0-9_-]{39,}$' AND length(v_envelope)<=12000 THEN v_envelope END,
+    q.send_evidence
     FROM public.ledger_rollbacks q WHERE q.shop_id=p_shop AND q.id=p_job;
 END
 $fn$;
@@ -3914,9 +3970,10 @@ CREATE FUNCTION siljang_ledger_private.finish_ledger_rollback(
 BEGIN
   UPDATE public.ledger_rollbacks q SET status=CASE WHEN p_result='cleared' AND
     siljang_ledger_private.ledger_rollback_link(p_shop,p_job)=p_link THEN 'done' ELSE 'pending' END,
-    attempts=CASE WHEN p_result IN ('attention','auth_lost') THEN 6 ELSE q.attempts END,
+    check_state=CASE WHEN p_result IN ('manual','unverified','oversize','attention') THEN p_result ELSE 'waiting' END,
+    attempts=CASE WHEN p_result IN ('attention','auth_lost','oversize') THEN 6 ELSE q.attempts END,
     next_attempt_at=pg_catalog.statement_timestamp()+
-      CASE WHEN p_result IN ('attention','auth_lost') OR q.attempts>=6
+      CASE WHEN p_result IN ('attention','auth_lost','oversize') OR q.attempts>=6
         OR siljang_ledger_private.ledger_rollback_link(p_shop,p_job) IS DISTINCT FROM p_link THEN interval '0'
         ELSE CASE q.attempts WHEN 1 THEN interval '30 minutes' WHEN 2 THEN interval '2 hours'
           WHEN 3 THEN interval '6 hours' ELSE interval '1 day' END
@@ -4748,6 +4805,9 @@ COMMENT ON COLUMN ledger_rollbacks.column_proof IS '전송한 장부 열의 소�
 COMMENT ON COLUMN ledger_rollbacks.event_id IS '시트에서 대조할 이벤트 키';
 COMMENT ON COLUMN ledger_rollbacks.attempt_id IS '외부 쓰기 시도 ID';
 COMMENT ON COLUMN ledger_rollbacks.status IS '전송 중·되돌리기 대기·완료';
+COMMENT ON COLUMN ledger_rollbacks.reason IS '대기를 등록한 이유';
+COMMENT ON COLUMN ledger_rollbacks.check_state IS '원래 장부의 최근 확인 상태';
+COMMENT ON COLUMN ledger_rollbacks.send_evidence IS '전송과 이전 행 및 개인정보 열의 대조용 HMAC만 보관';
 COMMENT ON COLUMN ledger_rollbacks.attempts IS '현재 연결에서 시작한 되돌리기 시도 수';
 COMMENT ON COLUMN ledger_rollbacks.retry_link_id IS '시도 수가 적용되는 연결 ID';
 COMMENT ON COLUMN ledger_rollbacks.next_attempt_at IS '다음 재시도 또는 작업 임대 만료 시각';

@@ -1,5 +1,7 @@
 import { readBytesLimited } from "./body";
+import { type LedgerCell, ledgerCheckpointKeyVersion, ledgerRowSigner } from "./ledger-checkpoint";
 import { GoogleLedgerUnavailableError } from "./ledger-google-auth";
+import { isLedgerRollbackEvidence, ledgerPrivacyMatches } from "./ledger-rollback-evidence";
 import { LEDGER_STORAGE_HEADERS, ledgerColumnName } from "./ledger-sheet-columns";
 import type { LedgerSheetSetup } from "./ledger-sheet-setup";
 import type { Secret } from "./settings";
@@ -10,10 +12,13 @@ interface LedgerRollbackTarget {
   readonly orderId: string;
   readonly orderNo: string;
   readonly eventId: string;
+  readonly hashKey: Secret;
+  readonly evidence: unknown;
 }
 
 const ID = /^[0-9a-f]{32}$/;
 const ORDER_NO = /^[0-9A-Z]{6,8}$/;
+class LedgerVerificationSizeError extends Error {}
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -27,7 +32,7 @@ export async function verifyLedgerRollback(
   access: Secret,
   setup: LedgerSheetSetup,
   send: typeof fetch,
-): Promise<"cleared" | "manual" | "unverified"> {
+): Promise<"cleared" | "manual" | "unverified" | "oversize"> {
   const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${target.file}`);
   const tab = `'${target.tab.replaceAll("'", "''")}'`;
   url.searchParams.set("ranges", `${tab}!${ledgerColumnName(setup.start)}:${ledgerColumnName(setup.end - 1)}`);
@@ -45,7 +50,14 @@ export async function verifyLedgerRollback(
     await response.body?.cancel().catch(() => {});
     throw new GoogleLedgerUnavailableError();
   }
-  const bytes = await readBytesLimited(response, 2 * 1024 * 1024, () => new GoogleLedgerUnavailableError());
+  let bytes: Uint8Array;
+  try {
+    // GridData wraps each cell. Allow the same 5,000 rows as writes even with that overhead.
+    bytes = await readBytesLimited(response, 8 * 1024 * 1024, () => new LedgerVerificationSizeError());
+  } catch (error) {
+    if (error instanceof LedgerVerificationSizeError) return "oversize";
+    throw error;
+  }
   const spreadsheet = object(JSON.parse(new TextDecoder().decode(bytes)));
   if (
     spreadsheet?.spreadsheetId !== target.file ||
@@ -74,7 +86,8 @@ export async function verifyLedgerRollback(
   if ((grid?.startRow ?? 0) !== 0 || (grid?.startColumn ?? 0) !== setup.start || !Array.isArray(grid?.rowData))
     throw new GoogleLedgerUnavailableError();
   const rows = grid.rowData;
-  if (rows.length < 1 || rows.length > 100001) throw new GoogleLedgerUnavailableError();
+  if (rows.length > 5001) return "oversize";
+  if (rows.length < 1) throw new GoogleLedgerUnavailableError();
   const enteredValues = (row: unknown) => {
     const entry = object(row);
     const values = entry?.values === undefined ? [] : entry.values;
@@ -92,23 +105,49 @@ export async function verifyLedgerRollback(
   const headers = enteredValues(rows[0]);
   if (!LEDGER_STORAGE_HEADERS.every((header, index) => headers[index]?.stringValue === header))
     throw new GoogleLedgerUnavailableError();
+  const { evidence, hashKey } = target;
+  if (!isLedgerRollbackEvidence(evidence) || evidence.keyVersion !== (await ledgerCheckpointKeyVersion(hashKey)))
+    return "unverified";
+  const sign = await ledgerRowSigner(hashKey);
   const order = target.orderId.replaceAll("-", "").toLowerCase();
-  let unverified = false;
+  const peers: LedgerCell[][] = [];
+  let previous = false;
+  let sent = false;
   for (let i = 1; i < rows.length; i++) {
-    const values = enteredValues(rows[i]);
-    const event = values[LEDGER_STORAGE_HEADERS.length - 2]?.stringValue;
-    const orderId = values[LEDGER_STORAGE_HEADERS.length - 1]?.stringValue;
-    const orderNo = values[0]?.stringValue;
-    if (event === target.eventId && orderId === order && orderNo === target.orderNo) return "manual";
-    if (event === target.eventId || orderId === order || orderNo === target.orderNo) unverified = true;
-    // 식별자가 일부 지워진 행에 장부 값이 남으면 어느 주문인지 확정할 수 없다.
+    const entered = enteredValues(rows[i]);
+    const values = Array.from({ length: LEDGER_STORAGE_HEADERS.length }, (_, column) => parseCell(entered[column]));
+    if (values.every((cell) => cell === "")) continue;
+    const orderNo = values[0],
+      event = values[12],
+      orderId = values[13];
+    if (event === target.eventId || orderId === order || orderNo === target.orderNo) {
+      const digest = await sign(values);
+      if (!previous && digest === evidence.previousDigest) previous = true;
+      else if (
+        !sent &&
+        event === target.eventId &&
+        orderId === order &&
+        orderNo === target.orderNo &&
+        digest === evidence.sentDigest
+      )
+        sent = true;
+      else return "unverified";
+      continue;
+    }
     const identified = typeof event === "string" && ID.test(event) && typeof orderId === "string" && ID.test(orderId);
-    if ((!identified || typeof orderNo !== "string" || !ORDER_NO.test(orderNo)) && values.some(hasValue))
-      unverified = true;
+    // 식별자가 일부 지워진 행에 장부 값이 남으면 어느 주문인지 확정할 수 없다.
+    if (!identified || typeof orderNo !== "string" || !ORDER_NO.test(orderNo)) return "unverified";
+    peers.push(values);
   }
-  return unverified ? "unverified" : "cleared";
+  if (!(await ledgerPrivacyMatches(sign, evidence, peers))) return "unverified";
+  return sent ? "manual" : "cleared";
 }
 
-function hasValue(value: Record<string, unknown> | undefined): boolean {
-  return value !== undefined && Object.entries(value).some(([key, entry]) => key !== "stringValue" || entry !== "");
+function parseCell(value: Record<string, unknown> | undefined): LedgerCell {
+  if (!value || Object.keys(value).length === 0) return "";
+  if (typeof value.stringValue === "string") return value.stringValue;
+  if (typeof value.numberValue === "number") return value.numberValue;
+  if (typeof value.boolValue === "boolean") return value.boolValue;
+  if (typeof value.formulaValue === "string") return { formula: value.formulaValue };
+  throw new GoogleLedgerUnavailableError();
 }

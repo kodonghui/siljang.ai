@@ -441,7 +441,7 @@ S["LicenseReviewResult"] = all_required({"outcome": outcome(), "shop": ref("Revi
 
 S["OperatorAlert"] = obj({
     "alertId": UUID,
-    "kind": enum(["channel_already_linked", "privacy_transfer_missing", "ai_failure_burst", "ledger_rollback_waiting"],
+    "kind": enum(["channel_already_linked", "privacy_transfer_missing", "ai_failure_burst", "ledger_rollback_waiting", "ledger_link_changed_send"],
                  desc="이미 다른 가게에 묶인 채널(SPEC-008)·처리방침 국외 이전 항목 빔(SPEC-010)·5분에 AI 실패 5번(AI-1)"),
     "shop": nullable(all_required({"shopId": UUID, "name": string(1, 40)})),
     "orderId": UUID,
@@ -754,10 +754,12 @@ S["LedgerLink"] = obj({
     "failingSince": nullable(DT),
     "rollbackWaiting": arr(all_required({
         "orderId": UUID,
+        "reason": enum(["privacy_purge", "link_changed"]),
         "target": nullable(all_required({
             "eventId": string(32, 32, r"^[0-9a-f]{32}$"),
             "tabId": integer(0, 2147483647),
             "paused": boolean("같은 탭에 다시 연결해야 자동 확인을 재개함"),
+            "check": enum(["waiting", "manual", "unverified", "oversize", "attention"]),
         })),
     }), 1, 100, desc="되돌리기 대기 주문과 현재 연결이 원래 파일·탭일 때의 확인 정보"),
     "unwrittenCount": integer(0, 100000, desc="아직 장부에 못 적은 쓰기 수"),

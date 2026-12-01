@@ -14,7 +14,7 @@ export function ledgerRollbackJob(
   connect: DbConnector,
 ): LeasedHandler<
   NonNullable<Awaited<ReturnType<typeof leaseLedgerRollback>>>,
-  "cleared" | "manual" | "unverified" | "attention" | "auth_lost"
+  "cleared" | "manual" | "unverified" | "oversize" | "attention" | "auth_lost"
 > {
   return {
     mode: "leased",
@@ -72,6 +72,8 @@ export function ledgerRollbackJob(
           orderId: row.order_id,
           orderNo: row.order_no,
           eventId: row.event_id,
+          hashKey: key,
+          evidence: row.send_evidence,
         },
         access,
         setup,
