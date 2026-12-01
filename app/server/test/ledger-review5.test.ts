@@ -919,16 +919,19 @@ it
       if (!job) throw new Error("missing rollback fixture");
       const nextLease = new Date(Date.now() + 120000);
       if (scenario === "relink-retry" || scenario === "relink-reconciled") {
-        await db.db.query("UPDATE ledger_writes SET next_attempt_at=now()-interval '1 second' WHERE id=$1", [a.write]);
-        expect(
-          (
-            await sending.query("SELECT link_id FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
-              a.shopId,
-              a.write,
-              nextLease,
-            ])
-          ).rows,
-        ).toEqual([{ link_id: link }]);
+        const makeWriteDue = () =>
+          db.db.query("UPDATE ledger_writes SET next_attempt_at=now()-interval '1 second' WHERE id=$1", [a.write]);
+        const claim = () =>
+          sending.query("SELECT link_id FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
+            a.shopId,
+            a.write,
+            nextLease,
+          ]);
+        await makeWriteDue();
+        // 첫 실행은 중단된 임대를 전송 결과 불확실로 바꾸고 재시도를 예약한다.
+        expect((await claim()).rows).toEqual([]);
+        await makeWriteDue();
+        expect((await claim()).rows).toEqual([{ link_id: link }]);
         if (scenario === "relink-retry") {
           const nextAttempt = crypto.randomUUID();
           expect((await register(link, nextLease, nextAttempt)).rows).toEqual([{ id: a.orderId }]);
