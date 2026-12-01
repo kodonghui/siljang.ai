@@ -191,12 +191,17 @@ it("실제 AI는 매 전송마다 선택하며 초안·인계·비용을 표시�
   ]);
 });
 
-
 it("선택한 손님의 새 상담을 시작한다", async () => {
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) => json(seeded));
   vi.stubGlobal("fetch", fetch);
   render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
   fireEvent.change(await screen.findByLabelText("시연 손님"), { target: { value: "1" } });
   fireEvent.click(screen.getByRole("button", { name: "새 상담 시작" }));
-  await waitFor(() => expect(fetch.mock.calls.some(([url, init]) => url.endsWith("/new-consultation") && init?.body === JSON.stringify({ guest: 1 }))).toBe(true));
+  await waitFor(() =>
+    expect(
+      fetch.mock.calls.some(
+        ([url, init]) => url.endsWith("/new-consultation") && init?.body === JSON.stringify({ guest: 1 }),
+      ),
+    ).toBe(true),
+  );
 });
