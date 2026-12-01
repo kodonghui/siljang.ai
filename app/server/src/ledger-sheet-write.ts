@@ -1,5 +1,6 @@
 import { readBytesLimited } from "./body";
 import { toBase64Url } from "./encoding";
+import { errorFields } from "./error-name";
 import {
   buildLedgerCheckpoint,
   compareLedgerCheckpoint,
@@ -10,6 +11,7 @@ import {
 import { GoogleLedgerUnavailableError } from "./ledger-google-auth";
 import { LEDGER_HEADERS, LEDGER_STORAGE_HEADERS, ledgerColumnName } from "./ledger-sheet-columns";
 import type { LedgerSheetSetup } from "./ledger-sheet-setup";
+import { log } from "./log";
 import type { Secret } from "./settings";
 import { isUuid } from "./shop-scope";
 
@@ -509,8 +511,22 @@ export async function writeLedgerSheet(
                 if (!sameRows(restored.get(id), previous)) throw new Error("restore changed");
             }
           }
-        } catch {
-          /* 복원 실패도 할 일로 알린다. */
+        } catch (error) {
+          const fields = errorFields(error);
+          const recoveryErrorKind = [
+            "DatabaseError",
+            "TypeError",
+            "GoogleLedgerUnavailableError",
+            "LedgerUncertainError",
+          ].includes(fields.errorName)
+            ? fields.errorName
+            : "RecoveryError";
+          log("error", {
+            event: "ledger_recovery_failed",
+            errorName: recoveryErrorKind,
+            itemId: input.eventId,
+            ...(fields.dbCode === undefined ? {} : { dbCode: fields.dbCode }),
+          });
         }
       }
       throw new LedgerConflictError("ledger changed", [...affected]);

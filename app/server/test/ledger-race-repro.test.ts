@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { buildLedgerCheckpoint } from "../src/ledger-checkpoint";
 import { type LedgerCheckpoint, ledgerRowDigest, writeLedgerSheet } from "../src/ledger-sheet-write";
 import { Secret } from "../src/settings";
@@ -764,4 +764,40 @@ it.each(["duplicate-before", "present-after", "reappeared"])("복구로 중복�
     affectedOrderIds: [otherId],
   });
   expect(posts).toBe(1);
+});
+
+it("복원 실패의 종류만 운영 로그에 남기고 충돌을 알린다", async () => {
+  const target = prior("ABC123", orderId);
+  const victim = prior("XYZ789", otherId);
+  const sent = [...input.values, eventId.replaceAll("-", ""), orderId.replaceAll("-", "")];
+  let written = false;
+  const send: typeof fetch = async (raw, init) => {
+    if (init?.method === "POST") {
+      written = true;
+      return Response.json({ spreadsheetId: file, replies: [{}] });
+    }
+    if (decodeURIComponent(String(raw)).includes("!A2:N2")) return Response.json({ values: [target] });
+    return Response.json({ values: [["header"], ...(written ? [sent] : [target, victim])] });
+  };
+  const recoveryGuard: typeof allowRecovery = async () => {
+    throw new TypeError("개인정보가 들어갈 수 있는 원문");
+  };
+  const logger = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await expect(writeLedgerSheet(await withDigest(), { fetch: send, recoveryGuard })).rejects.toMatchObject({
+      name: "LedgerConflictError",
+      affectedOrderIds: [otherId],
+    });
+    expect(logger).toHaveBeenCalledOnce();
+    const line = String(logger.mock.calls[0]?.[0]);
+    expect(JSON.parse(line)).toEqual({
+      level: "error",
+      event: "ledger_recovery_failed",
+      errorName: "TypeError",
+      itemId: eventId,
+    });
+    expect(line).not.toContain("개인정보가 들어갈 수 있는 원문");
+  } finally {
+    logger.mockRestore();
+  }
 });
