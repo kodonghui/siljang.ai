@@ -30,6 +30,7 @@ describe("운영자 시연 기능 접근", () => {
       ["POST", "/api/operator/demo/message"],
       ["POST", "/api/operator/demo/deposit"],
       ["POST", "/api/operator/demo/job"],
+      ["POST", "/api/operator/demo/new-consultation"],
       ["DELETE", "/api/operator/demo"],
       ["GET", "/api/operator/demo/"],
       ["POST", "/api/operator/demo%2Fseed"],
@@ -444,6 +445,21 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
           ])
         ).rowCount,
       ).toBe(1);
+      const previous = await isolated.db.query<{ id: string; customer_id: string }>(
+        `SELECT c.id,c.customer_id FROM consultations c JOIN customers u ON u.id=c.customer_id
+         WHERE c.shop_id=$1 AND u.kakao_user_key=$2 AND c.status NOT IN ('ended','deleted')`,
+        [DEMO_SHOP_ID, "siljang-demo-guest-0"],
+      );
+      expect(previous.rowCount).toBe(1);
+      await ok(await post("new-consultation", { guest: 0 }));
+      const history = await isolated.db.query<{ id: string; customer_id: string; status: string }>(
+        "SELECT id,customer_id,status FROM consultations WHERE shop_id=$1 AND customer_id=$2 ORDER BY opened_at,id",
+        [DEMO_SHOP_ID, previous.rows[0]?.customer_id],
+      );
+      expect(history.rows).toHaveLength(2);
+      expect(history.rows.find((row) => row.id === previous.rows[0]?.id)?.status).toBe("ended");
+      expect(history.rows.filter((row) => row.status === "open")).toHaveLength(1);
+      await ok(await post("message", { utterance: "새 상담 문의", guest: 0 }));
       const deposit = { paymentRequestId: state.orders[0]?.paymentRequestId, amount: 34000 };
       const key = newRequestKey();
       expect((await ok(await post("deposit", deposit, key))).deposits).toHaveLength(1);
@@ -452,6 +468,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(await ok(replay)).toMatchObject({ replayed: true, deposits: [{ amount: 34000 }] });
       expect((await post("deposit", { ...deposit, amount: 35000 }, key)).status).toBe(422);
       expect((await post("deposit", { ...deposit, paymentRequestId: realShop.paymentRequestId })).status).toBe(404);
+      expect((await post("job", { job: "unregistered" })).status).toBe(422);
       const overdue = await ok(await post("job", { job: "payment_due" }));
       expect(overdue.result).toEqual({ job: "payment_due", changed: 1 });
       expect(overdue.orders[0]).toMatchObject({ status: "payment_overdue", paymentStatus: "expired" });
