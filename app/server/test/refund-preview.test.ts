@@ -190,8 +190,8 @@ describeDb("환불 미리보기 API-049", () => {
       now,
     ]);
     await isolated.db.query(
-      "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason='superseded',arrived_amount=40000,arrived_at=$2 WHERE id=$1",
-      [shop.paymentRequestId, now],
+      "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason='superseded',arrived_amount=40000,arrived_at=$3 WHERE id=$1",
+      [shop.paymentRequestId, now, new Date(now.getTime() + 60000)],
     );
     const after = `?cause=paid_after_cancel&paymentRequestId=${shop.paymentRequestId}`;
     const extra = `?cause=over_received&paymentRequestId=${shop.paymentRequestId}`;
@@ -206,11 +206,28 @@ describeDb("환불 미리보기 API-049", () => {
     );
     await isolated.db.query("UPDATE payment_requests SET arrived_amount=80000,arrived_at=$2 WHERE id=$1", [
       shop.paymentRequestId,
-      now,
+      new Date(now.getTime() + 120000),
     ]);
     const second = await call(shop.orderId, extra);
     expect(second.status).toBe(200);
     expect(await second.json()).toMatchObject({ calculatedAmount: 40000 });
+  });
+  it("다시 낸 안내로 닫힌 첫 안내의 취소 전 입금은 주문 취소 뒤에도 기존 초과 입금으로 계산한다", async () => {
+    await isolated.db.query("UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2 WHERE id=$1", [
+      shop.orderId,
+      now,
+    ]);
+    await isolated.db.query(
+      "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason='superseded',arrived_amount=40000,arrived_at=$3 WHERE id=$1",
+      [shop.paymentRequestId, new Date(now.getTime() - 120000), new Date(now.getTime() - 60000)],
+    );
+    const extra = await call(shop.orderId, `?cause=over_received&paymentRequestId=${shop.paymentRequestId}`);
+    expect(extra.status).toBe(200);
+    expect(await extra.json()).toMatchObject({ calculatedAmount: 40000 });
+    await expectProblem(
+      await call(shop.orderId, `?cause=paid_after_cancel&paymentRequestId=${shop.paymentRequestId}`),
+      "validation_failed",
+    );
   });
   it("맞추는 중인 입금은 초과 입금 환불 미리보기로 처리하지 않는다", async () => {
     await isolated.db.query(
