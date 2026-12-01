@@ -53,18 +53,51 @@ describeDb("취소 카드 원본, 갱신과 재사용", () => {
     expect(body).toContain("내용이 바뀌었어요. 새 카드를 확인해 주세요");
     expect(body).toContain("31,000원");
   });
-  it("30분이 지난 거절 버튼도 새 카드를 반환하고 명령을 실행하지 않는다", async () => {
-    const card = await show(),
-      execute = vi.fn();
-    const answer = await pressConfirmCard(
-      db(),
-      { ...identity(), cardKey: card.cardKey, choice: "decline", now: new Date(NOW.getTime() + 1800000) },
-      execute,
-    );
-    expect(answer.outcome).toBe("card_expired");
-    expect(execute).not.toHaveBeenCalled();
-    expect(JSON.stringify(await render(answer))).toContain("시간이 지나 새 카드를 보내 드려요");
-  });
+  it.each(["expired", "stale", "unavailable", "replaced"])(
+    "%s 취소 카드의 거절은 추가 기록 없이 끝낸다",
+    async (state) => {
+      const card = await show(),
+        execute = vi.fn();
+      if (state === "stale" || state === "replaced") {
+        await isolated.db.query(
+          "UPDATE payment_requests SET status='mismatch',mismatch_amount=31000,mismatch_at=now(),arrived_amount=31000,arrived_at=now() WHERE id=$1",
+          [shop.paymentRequestId],
+        );
+      }
+      if (state === "unavailable")
+        await isolated.db.query(
+          "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2 WHERE id=$1",
+          [shop.orderId, NOW],
+        );
+      if (state === "replaced")
+        await pressConfirmCard(db(), { ...identity(), cardKey: card.cardKey, choice: "confirm", now: NOW }, execute);
+      const before = (
+        await isolated.db.query("SELECT id, used_at, payload FROM confirm_cards WHERE shop_id=$1 ORDER BY id", [
+          shop.shopId,
+        ])
+      ).rows;
+      const answer = await pressConfirmCard(
+        db(),
+        {
+          ...identity(),
+          cardKey: card.cardKey,
+          choice: "decline",
+          now: new Date(NOW.getTime() + (state === "expired" ? 1800000 : 1000)),
+        },
+        execute,
+      );
+      expect(answer.outcome).toBe("declined");
+      expect(execute).not.toHaveBeenCalled();
+      expect(JSON.stringify(await render(answer))).toContain("알겠어요");
+      expect(
+        (
+          await isolated.db.query("SELECT id, used_at, payload FROM confirm_cards WHERE shop_id=$1 ORDER BY id", [
+            shop.shopId,
+          ])
+        ).rows,
+      ).toEqual(before);
+    },
+  );
   it("같은 카드를 다시 누르면 첫 결과만 표시한다", async () => {
     const card = await show(),
       execute = vi.fn(async () => ({ outcome: "order_cancelled", text: "주문을 취소했어요" }));
