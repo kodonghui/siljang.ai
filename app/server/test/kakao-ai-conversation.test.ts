@@ -1138,8 +1138,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       required(jobs[2]),
       consultationModel({ reply: "확인", card: { kind: "order_request" } }),
     );
-    expect(confirmed).toContain("알레르기 정보 단계");
-    expect(confirmed).not.toContain("textCard");
+    expect(confirmed).toContain("동의하고 알려 주기");
+    expect(confirmed).not.toContain("규정에 동의하고 주문 요청");
   });
 
   it("발신 실패로 이월한 마감 안내를 다음 실제 전달로 확정하고 할 일과 알림을 한 건만 남긴다", async () => {
