@@ -61,7 +61,7 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
   )
     return "legal_medical";
   const withoutNegatedAllergy = intent.replace(
-    /(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*|같은\s*(?:건|것은|것도)\s*)?없(?:어요|습니다|음|고|는데|다고)?/gu,
+    /(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*|같은\s*(?:건|것은|것도)\s*)?없(?:어요|습니다|음|고|는데|다고)?(?![가-힣])/gu,
     " ",
   );
   const allergyNegated = withoutNegatedAllergy !== intent;
