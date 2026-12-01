@@ -1,5 +1,6 @@
 /** SCR004 표시 전용. 동의·주문자 정보 저장과 주문/자리 확보는 서버 업무 처리기가 담당한다. */
 import { type ConfirmCardAnswer, type ConfirmCardView, NOT_YOURS, RETRY_NEEDED } from "./confirm-card-store";
+import { kakaoCancelCardMessage } from "./kakao-cancel-card-message";
 import { changeRequestResultText, kakaoChangeRequestMessage } from "./kakao-change-request-message";
 import { kakaoChannelIdentifierError } from "./kakao-channel-input";
 import { kakaoConsentWithdrawalMessage } from "./kakao-consent-withdrawal-message";
@@ -95,6 +96,22 @@ function inputCard(
   return { version: "2.0" as const, template: { outputs: [{ textCard: { title, description, buttons } }] } };
 }
 export function kakaoConfirmAnswerMessage(answer: ConfirmCardAnswer) {
+  if (answer.card?.kind === "cancel" && answer.card.cancel !== undefined)
+    return kakaoCancelCardMessage({
+      ...answer.card.cancel,
+      state:
+        answer.replacementState ??
+        (answer.outcome === "card_expired" ? "expired" : answer.outcome === "card_stale" ? "stale" : "normal"),
+      cardKey: answer.card.cardKey,
+      blockId: answer.card.blockId,
+    });
+  if (
+    answer.kind === "cancel" &&
+    answer.outcome === "card_used" &&
+    answer.firstResult !== undefined &&
+    ["order_cancelled", "declined"].includes(answer.firstResult.outcome)
+  )
+    return template([answer.firstResult.text]);
   if (answer.kind === "consent_withdrawal") {
     const result = answer.outcome === "card_used" ? answer.firstResult : answer;
     if (result?.outcome === "consent_withdrawn" || result?.outcome === "declined")

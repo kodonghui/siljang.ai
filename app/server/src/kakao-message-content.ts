@@ -1,5 +1,6 @@
 /** 카카오 발신 내용. 확인 카드는 서버가 저장한 표시 값만 받습니다. */
 import type { ConfirmCardView } from "./confirm-card-store";
+import { type KakaoCancelCardView, kakaoCancelCardMessage } from "./kakao-cancel-card-message";
 import { type KakaoChangeRequestView, kakaoChangeRequestMessage } from "./kakao-change-request-message";
 import { type KakaoConsentWithdrawalView, kakaoConsentWithdrawalMessage } from "./kakao-consent-withdrawal-message";
 import {
@@ -38,6 +39,11 @@ export interface KakaoChangeRequestContent {
   readonly view: KakaoChangeRequestView;
   readonly part?: number;
 }
+export interface KakaoCancelCardContent {
+  readonly kind: "cancel_card";
+  readonly view: KakaoCancelCardView;
+  readonly part?: number;
+}
 export interface KakaoIssueReportContent {
   readonly kind: "issue_card";
   readonly view: KakaoIssueReportView;
@@ -60,6 +66,7 @@ export type KakaoMessageContent =
   | KakaoMyOrderContent
   | KakaoCustomerNoticeContent
   | KakaoChangeRequestContent
+  | KakaoCancelCardContent
   | KakaoConsentWithdrawalContent
   | KakaoIssueReportContent
   | KakaoPickupDayContent;
@@ -110,6 +117,7 @@ type Presentation =
   | KakaoMyOrderContent
   | KakaoCustomerNoticeContent
   | KakaoChangeRequestContent
+  | KakaoCancelCardContent
   | KakaoConsentWithdrawalContent
   | KakaoIssueReportContent;
 function isPresentation(content: KakaoMessageContent): content is Presentation {
@@ -119,11 +127,13 @@ function isPresentation(content: KakaoMessageContent): content is Presentation {
       content.kind === "my_order" ||
       content.kind === "customer_notice" ||
       content.kind === "change_card" ||
+      content.kind === "cancel_card" ||
       content.kind === "consent_withdrawal_card" ||
       content.kind === "issue_card")
   );
 }
 function presentationBody(content: Presentation): PresentationBody {
+  if (content.kind === "cancel_card") return kakaoCancelCardMessage(content.view);
   if (content.kind === "consent_withdrawal_card") return kakaoConsentWithdrawalMessage(content.view);
   if (content.kind === "issue_card") return kakaoIssueReportMessage(content.view);
   if (content.kind === "change_card") return kakaoChangeRequestMessage(content.view);
@@ -140,6 +150,23 @@ const text = (value: unknown, max: number): value is string =>
 
 function expandContents(contents: readonly KakaoMessageContent[], render = presentationBody): KakaoMessageContent[] {
   return contents.flatMap<KakaoMessageContent>((content) => {
+    if (typeof content !== "string" && content.kind === "cancel" && content.cancel === undefined)
+      throw new RangeError("cancellation card data missing");
+    if (typeof content !== "string" && content.kind === "cancel" && content.cancel !== undefined)
+      return expandContents(
+        [
+          {
+            kind: "cancel_card",
+            view: {
+              ...content.cancel,
+              state: content.cancelState ?? "normal",
+              cardKey: content.cardKey,
+              blockId: content.blockId,
+            },
+          },
+        ],
+        render,
+      );
     if (typeof content !== "string" && content.kind === "consent_withdrawal" && content.consentWithdrawal !== undefined)
       return expandContents(
         [

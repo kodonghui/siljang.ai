@@ -155,15 +155,20 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
       { ...identity(), cardKey: original.cardKey, choice: "decline", now: new Date(NOW.getTime() + 30 * 60000) },
       execute,
     );
-    expect(result.outcome).toBe("declined");
-    expect(result.card).toBeUndefined();
-    expect(
-      (
-        await isolated.db.query("SELECT id,payload,used_at,outcome FROM confirm_cards WHERE shop_id=$1 ORDER BY id", [
-          shop.shopId,
-        ])
-      ).rows,
-    ).toEqual(before);
+    if (kind === "cancel") {
+      expect(result.replacementState).toBe("expired");
+      expect(result.card?.cancel).toBeDefined();
+    } else {
+      expect(result.outcome).toBe("declined");
+      expect(result.card).toBeUndefined();
+      expect(
+        (
+          await isolated.db.query("SELECT id,payload,used_at,outcome FROM confirm_cards WHERE shop_id=$1 ORDER BY id", [
+            shop.shopId,
+          ])
+        ).rows,
+      ).toEqual(before);
+    }
     expect(execute).not.toHaveBeenCalled();
   });
   it.each(kinds)("%s의 예전 버튼은 교체 카드가 다시 만료돼도 현재 카드만 갱신한다", async (kind) => {
@@ -185,8 +190,8 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
     expect(repeated.card?.cardKey).toBe(expired.card?.cardKey);
     expect(await render(repeated)).toEqual(await render(expired));
     if (kind === "cancel") {
-      expect(JSON.stringify(await render(expired))).toContain("시간이 지났어요. 새 카드에서 눌러 주세요");
-      expect(JSON.stringify(await render(expired))).not.toContain("내용이 바뀌었어요. 새 카드에서 눌러 주세요");
+      expect(JSON.stringify(await render(expired))).toContain("시간이 지나 새 카드를 보내 드려요");
+      expect(JSON.stringify(await render(expired))).not.toContain("내용이 바뀌었어요. 새 카드를 확인해 주세요");
     }
     expect(
       (
