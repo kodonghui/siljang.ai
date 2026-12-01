@@ -296,11 +296,12 @@ it("반복된 부정과 긴 공백도 빠르게 처리한다", () => {
   expect(performance.now() - start).toBeLessThan(500);
 });
 
-it.each([`알레르기 없어요. ${" ".repeat(30000)}x\nx`, `알레르기 없어요. ${"가능해요".repeat(25)}x`])(
-  "긴 고정 틀 입력을 빠르게 판정한다",
-  (input) => {
-    const start = performance.now();
-    inferredHandoff(input);
-    expect(performance.now() - start).toBeLessThan(50);
-  },
-);
+it.each([
+  `알레르기 없어요. ${" ".repeat(30000)}x\nx`,
+  `알레르기 없어요. ${"가능해요".repeat(25)}x`,
+  `알레르기 없어요. ${"?".repeat(50000)}x`,
+])("긴 고정 틀 입력을 빠르게 판정한다", (input) => {
+  const start = performance.now();
+  inferredHandoff(input);
+  expect(performance.now() - start).toBeLessThan(50);
+});
