@@ -6,7 +6,7 @@ import { JOB_HANDLERS, JOBS, runnableJobs } from "../src/jobs";
 import { OPS_EVENT_KINDS } from "../src/ops-events";
 import { contract } from "./support/contract";
 
-// 서버 안의 일 등록부(TASK-023)가 06 README 10절(openapi components.x-corthex.jobs)의 13개와 같고, 맡는 작업이 WBS에 있는지 본다.
+// 서버 안의 일 등록부(TASK-023)가 06 README 10절(openapi components.x-corthex.jobs)의 14개와 같고, 맡는 작업이 WBS에 있는지 본다.
 // 06에 일이 더해지거나 빠지면 이 시험이 실패한다(등록부를 함께 고침).
 
 const readme06 = readFileSync(new URL("../../../docs/06-api/README.md", import.meta.url), "utf8");
@@ -58,8 +58,8 @@ function reaches(tasks: Map<string, TaskRow>, from: string, target: string): boo
 }
 
 describe("서버 안의 일 등록부(06 10절과 견줌)", () => {
-  it("06 계약과 README 10절의 13개가 등록부와 같은 차례로 같음", () => {
-    expect(contractJobs).toHaveLength(13);
+  it("06 계약과 README 10절의 14개가 등록부와 같은 차례로 같음", () => {
+    expect(contractJobs).toHaveLength(14);
     expect(JOBS.map((j) => j.spec)).toEqual(contractJobs);
     expect(readmeJobs()).toEqual(contractJobs);
   });
