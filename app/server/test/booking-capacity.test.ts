@@ -32,6 +32,33 @@ describeDb("날짜 판정·가까운 날과 마감 질문(TASK-068)", () => {
   });
   const scoped = () => shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "kakao_callback" }), isolated.db);
   const ask = (day: string, now = NOW) => assessPickupDay(scoped(), day, now);
+  it("다른 상담의 수신 글은 열린 건에 덧붙일 수 없다(A34)", async () => {
+    const customer = newUuid(),
+      consultation = newUuid(),
+      message = newUuid();
+    await isolated.db.query("INSERT INTO customers(id,shop_id,kakao_channel_id,kakao_user_key) VALUES($1,$2,$3,$4)", [
+      customer,
+      shop.shopId,
+      shop.channelId,
+      `synthetic-${customer}`,
+    ]);
+    await isolated.db.query("INSERT INTO consultations(id,shop_id,customer_id) VALUES($1,$2,$3)", [
+      consultation,
+      shop.shopId,
+      customer,
+    ]);
+    await isolated.db.query(
+      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,body_masked,kakao_message_id) VALUES($1,$2,$3,'inbound','customer','text','합성 질문',$4)",
+      [message, shop.shopId, consultation, `synthetic-${message}`],
+    );
+    await scoped().transaction((tx) => recordKakaoHandoff(tx, shop.consultationId, shop.messageId, "edibility", NOW));
+    await expect(
+      scoped().transaction((tx) => recordKakaoHandoff(tx, shop.consultationId, message, "cannot_answer", NOW)),
+    ).rejects.toThrow();
+    expect((await isolated.db.query("SELECT id FROM handoff_questions WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(
+      0,
+    );
+  });
   async function fullDay() {
     await isolated.db.transaction(async (tx) => {
       await tx.query(

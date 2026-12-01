@@ -65,6 +65,7 @@ export function kakaoReply(
     readonly silent?: boolean;
     readonly contactPhone?: string | undefined;
     readonly previous?: readonly KakaoMessageContent[];
+    readonly handoffText?: string;
     /** API-072는 반복 요청에도 처음의 감사 답을 보낸다. API-070의 빈 출력과 구분한다. */
     readonly repeatReview?: boolean;
     /** 사진 후기의 반복은 저장한 첫 실패도 그대로 전하며, 진행 중에는 저장됐다고 말하지 않는다. */
@@ -100,7 +101,7 @@ export function kakaoReply(
     const text =
       outcome === "not_accepting" && options.contactPhone !== undefined
         ? `${TEXT.not_accepting}. 가게로 연락해 주세요: ${options.contactPhone}`
-        : TEXT[outcome];
+        : (options.handoffText ?? TEXT[outcome]);
     contents.push(text);
   }
   return r.json(kakaoConsultationMessage({ state: "normal", contents, silent: contents.length === 0 }), 200, headers);

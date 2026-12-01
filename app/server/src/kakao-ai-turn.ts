@@ -16,7 +16,7 @@ import { consultationQuestion, inferredHandoff } from "./kakao-consultation-guar
 import { KAKAO_CONSULTATION_TEXT } from "./kakao-consultation-message";
 import { consultationReplyTrace, pickupDayNotice } from "./kakao-consultation-trace";
 import { prepareConsultationDecision, readConsultationTool } from "./kakao-consultation-turn";
-import { recordKakaoHandoff } from "./kakao-handoff";
+import { handoffText, recordKakaoHandoff } from "./kakao-handoff";
 import type { KakaoMessageContent, KakaoPickupDayContent } from "./kakao-message-content";
 import type { KakaoOrderReference } from "./kakao-order-reference";
 import { MaskingFailedError } from "./masked-values";
@@ -424,7 +424,7 @@ export async function runKakaoAiTurn(
       const unavailable = prepared != null && "unavailable" in prepared ? prepared : undefined;
       const storedCard = card !== undefined || unavailable?.deferredCard === true;
       const deferredCard = unavailable?.deferredCard === true && unavailable.contents === undefined;
-      const text =
+      let text =
         unavailable?.text ??
         card?.title ??
         ("text" in decision
@@ -432,6 +432,11 @@ export async function runKakaoAiTurn(
           : decision.next === "order_card"
             ? "주문 내용을 확인할 수 없어요. 잠시 뒤 다시 말씀해 주세요."
             : "질문을 확인했어요.");
+      if (emptyHandoff || ("outcome" in decision && decision.outcome === "handed_over")) {
+        const recommendation = await handoffText(tx, claim.consultation_id);
+        if (recommendation !== KAKAO_CONSULTATION_TEXT.handoff)
+          text = `${text} ${KAKAO_CONSULTATION_TEXT.recommendChannel}`;
+      }
       const author = "author" in decision ? (decision.author ?? "system") : "system";
       const trace =
         "text" in decision && author !== "ai"

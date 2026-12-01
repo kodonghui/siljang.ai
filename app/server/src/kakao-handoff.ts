@@ -8,6 +8,7 @@ import {
   markKakaoAiDisclosure,
   prependKakaoDisclosure,
 } from "./kakao-ai-disclosure";
+import { KAKAO_CONSULTATION_TEXT } from "./kakao-consultation-message";
 import {
   deferredKakaoBatch,
   deferredKakaoTexts,
@@ -21,6 +22,18 @@ import type { ShopDb, ShopRequestDb } from "./shop-scope";
 import { toShopLocal } from "./time";
 
 type FailureReason = "callback_timeout" | "ai_failure" | "ai_cost_limit" | "masking_failed" | "cannot_answer";
+export function handoffTextForFriend(friend: boolean | null): string {
+  return friend === true ? KAKAO_HANDOFF_TEXT : `${KAKAO_HANDOFF_TEXT} ${KAKAO_CONSULTATION_TEXT.recommendChannel}`;
+}
+
+export async function handoffText(db: ShopDb, consultationId: string): Promise<string> {
+  const customer = await db.found<{ channel_friend: boolean | null }>(
+    `SELECT c.channel_friend FROM customers c JOIN consultations s ON s.shop_id=$1 AND s.customer_id=c.id
+     WHERE c.shop_id=$1 AND s.id=$2`,
+    [consultationId],
+  );
+  return handoffTextForFriend(customer.channel_friend);
+}
 export type KakaoHandoffReason =
   | FailureReason
   | "edibility"
@@ -34,7 +47,7 @@ export async function replyWithKakaoHandoff(
   db: ShopRequestDb,
   receipt: Extract<InboundReceipt, { kind: "received" }>,
   now: Date,
-  render: (previous: readonly KakaoMessageContent[]) => Response,
+  render: (previous: readonly KakaoMessageContent[], text: string) => Response,
   fields?: () => FieldCrypto,
 ): Promise<Response> {
   return db.transaction((tx) =>
@@ -47,7 +60,7 @@ export async function replyKakaoHandoffInTransaction(
   tx: ShopDb,
   receipt: Extract<InboundReceipt, { kind: "received" }>,
   now: Date,
-  render: (previous: readonly KakaoMessageContent[]) => Response,
+  render: (previous: readonly KakaoMessageContent[], text: string) => Response,
   reason: FailureReason = "ai_failure",
   policy?: KakaoDisclosurePolicy,
   fields?: () => FieldCrypto,
@@ -64,6 +77,7 @@ export async function replyKakaoHandoffInTransaction(
     [receipt.messageId, receipt.consultationId],
   );
   await recordKakaoHandoff(tx, receipt.consultationId, receipt.messageId, reason, now);
+  const replyText = await handoffText(tx, receipt.consultationId);
   const active = await tx.run(
     `SELECT m.id FROM messages m JOIN consultations c ON c.shop_id = $1 AND c.id = m.consultation_id
        WHERE m.shop_id = $1 AND c.customer_id = $2 AND m.kakao_callback_claim_until > $3 LIMIT 1`,
@@ -83,7 +97,11 @@ export async function replyKakaoHandoffInTransaction(
         })
       : { messages: [], currentBlocked: false };
   const previous = previousBatch.messages;
-  const rendered = renderDeferredKakaoReply(deferredKakaoTexts(previous), render, previousBatch.currentBlocked);
+  const rendered = renderDeferredKakaoReply(
+    deferredKakaoTexts(previous),
+    (texts) => render(texts, replyText),
+    previousBatch.currentBlocked,
+  );
   const disclosed = await prependKakaoDisclosure(rendered.response, disclosure);
   const response = disclosed.response;
   const currentIncluded = rendered.currentIncluded && disclosed.currentIncluded;
@@ -102,7 +120,7 @@ export async function replyKakaoHandoffInTransaction(
        VALUES ($1, $2, 'outbound', 'system', 'text', $3, $4, $5, $6)`,
     [
       receipt.consultationId,
-      KAKAO_HANDOFF_TEXT,
+      replyText,
       currentIncluded ? "skill_response" : "deferred",
       currentIncluded ? now : null,
       now,
@@ -119,6 +137,10 @@ export async function recordKakaoHandoff(
   reason: KakaoHandoffReason,
   now: Date,
 ): Promise<void> {
+  await db.found("SELECT id FROM messages WHERE shop_id=$1 AND id=$2 AND consultation_id=$3 AND direction='inbound'", [
+    messageId,
+    consultationId,
+  ]);
   const previous = await db.run<{ id: string }>(
     `SELECT h.id FROM handoffs h WHERE h.shop_id = $1 AND h.consultation_id = $2 AND ${handoffSourceMatch("$3")}`,
     [consultationId, messageId],

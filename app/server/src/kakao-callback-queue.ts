@@ -24,6 +24,7 @@ import {
   releaseDeferredKakaoClaim,
   validateDeferredKakaoCallback,
 } from "./kakao-deferred";
+import { handoffText } from "./kakao-handoff";
 import { mergeKakaoAmountConfirmations } from "./kakao-message-content";
 import { runKakaoPhotoTurn } from "./kakao-photo-turn";
 import { KAKAO_HANDOFF_TEXT, kakaoAiFailureOutcome } from "./kakao-reply";
@@ -286,7 +287,7 @@ export async function consumeKakaoCallback(
       }
       if (fresh !== undefined) preparedReply = { id: preparedReply.id, delivered: preparedReply.delivered, ...fresh };
     }
-    const text = preparedReply?.text ?? KAKAO_HANDOFF_TEXT;
+    const text = preparedReply?.text ?? (await db.transaction((tx) => handoffText(tx, claim.consultation_id)));
     let transmittedContents = previousTexts;
     if (replyIncluded) {
       const combined = mergeKakaoAmountConfirmations(

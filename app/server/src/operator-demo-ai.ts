@@ -87,7 +87,7 @@ export async function reserveDemoAi(r: ShopRequest & { kakaoSkill: AuthorizedKak
         tx,
         receipt,
         services.now(),
-        (previous) => kakaoReply(r, outcome, { previous }),
+        (previous, handoffText) => kakaoReply(r, outcome, { previous, handoffText }),
         admission,
         disclosurePolicy,
         () => services.fieldCrypto(),
