@@ -206,6 +206,7 @@ it("내일 당일 주문 질문을 날짜 문의로 분류한다", () => {
 });
 
 const allergyNegationOrders = [
+  "알레르기 없어요.\n내일 픽업 가능할까요?",
   "저는 알레르기가 없어요. 내일 픽업 가능할까요?",
   "전 알레르기 없어요. 내일 주문할게요",
   "저도 알러지 없어요. 내일 픽업 가능해요?",
@@ -220,6 +221,8 @@ const allergyNegationOrders = [
   "알러기 도 없고 케이크 주문할게요",
 ];
 const allergyNegationRisks = [
+  "알레르기 없어요\n혹시? 생크림 케이크 내일 픽업 가능할까요?",
+  "알레르기 없어요\n정말 혹시? 내일 픽업 가능할까요?",
   "알레르기 없어요, 혹시…? 내일 픽업 가능할까요?",
   "알레르기 없어요, 혹시!? 내일 픽업 가능할까요?",
   "알레르기 없어요, 혹시?. 내일 픽업 가능할까요?",
@@ -265,5 +268,11 @@ it.each(allergyNegationRisks)("부정 뒤의 건강 위험은 인계한다: %s",
 it("긴 허용 조각 입력도 빠르게 인계한다", () => {
   const start = performance.now();
   expect(inferredHandoff(`알레르기는 없어요. ${"주문".repeat(1000)}끝`)).toBe("edibility");
+  expect(performance.now() - start).toBeLessThan(500);
+});
+
+it("반복된 부정과 긴 공백도 빠르게 처리한다", () => {
+  const start = performance.now();
+  inferredHandoff(`${"알레르기 없어요\n".repeat(1000)}혹시?`);
   expect(performance.now() - start).toBeLessThan(500);
 });
