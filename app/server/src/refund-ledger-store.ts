@@ -27,7 +27,9 @@ export async function readRefundLedger(db: ShopDb, orderId: string, includeClaim
     coalesce((SELECT max(f.counted_arrived_amount) FROM refunds f WHERE f.shop_id=$1 AND f.payment_request_id=p.id),0)::int AS counted,p.amount,
     CASE WHEN p.status='closed' AND p.close_reason='order_cancelled' THEN
       CASE WHEN p.mismatch_at <= p.closed_at THEN coalesce(p.mismatch_amount,0)
-           WHEN p.claimed_at IS NOT NULL AND p.claim_rejected_at IS NULL THEN least(p.amount,coalesce(p.arrived_amount,0))
+           WHEN p.claimed_at IS NOT NULL AND p.claim_rejected_at IS NULL AND NOT EXISTS (
+             SELECT 1 FROM refunds f WHERE f.shop_id=$1 AND f.payment_request_id=p.id AND f.counted_arrived_amount IS NOT NULL
+           ) THEN coalesce(p.arrived_amount,0)
            ELSE 0 END
     ELSE 0 END AS retained
     FROM payment_requests p WHERE p.shop_id=$1 AND p.order_id=$2 ORDER BY p.id`,

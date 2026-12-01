@@ -98,7 +98,14 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
       if (!row) throw fieldError("query:paymentRequestId", "reference_not_found");
       if (
         cause === "over_received" &&
-        !(row.status === "paid" || (row.kind === "difference" && ["closed", "expired"].includes(row.status)))
+        !(
+          row.status === "paid" ||
+          (row.kind === "difference" && ["closed", "expired"].includes(row.status)) ||
+          (row.status === "closed" && row.close_reason === "superseded") ||
+          (row.counted > 0 &&
+            (row.status === "expired" ||
+              (row.status === "closed" && row.close_reason === "order_cancelled" && requested.cancelled_at !== null)))
+        )
       )
         throw fieldError("query:paymentRequestId", "not_allowed");
       if (
