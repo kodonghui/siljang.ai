@@ -545,6 +545,66 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     }
   });
 
+  it("새 상담은 닫은 인계 안내만 폐기하고 주문 알림은 보존한다", async () => {
+    await ok(await post("seed"));
+    try {
+      await ok(await post("message", { guest: 2, utterance: "합성 문의" }));
+      const old = await isolated.db.query<{ id: string; customer_id: string }>(
+        `SELECT c.id,c.customer_id FROM consultations c JOIN customers u ON u.id=c.customer_id
+         WHERE c.shop_id=$1 AND u.kakao_user_key='siljang-demo-guest-2' AND c.status NOT IN ('ended','deleted')`,
+        [DEMO_SHOP_ID],
+      );
+      const previous = old.rows[0];
+      const handoffNotice = await isolated.db.query<{ id: string }>(
+        `INSERT INTO messages(shop_id,consultation_id,direction,author,kind,body_masked,delivery,created_at)
+         VALUES($1,$2,'outbound','system','text',$3,'deferred',$4) RETURNING id`,
+        [DEMO_SHOP_ID, previous?.id, KAKAO_HANDOFF_TEXT, now],
+      );
+      const orderNotice = await isolated.db.query<{ id: string }>(
+        `INSERT INTO notifications(shop_id,customer_id,consultation_id,order_id,kind,event_key,template_key,body,status,created_at)
+         SELECT $1,$2,$3,o.id,'order_confirmed','demo-review-order-notice','order_confirmed','합성 주문 안내','deferred',$4
+         FROM orders o WHERE o.shop_id=$1 AND o.customer_id=$2 AND o.status='confirmed' RETURNING id`,
+        [DEMO_SHOP_ID, previous?.customer_id, previous?.id, now],
+      );
+      expect(orderNotice.rowCount).toBe(1);
+      await ok(await post("new-consultation", { guest: 2 }));
+      const saved = await isolated.db.query<{ delivery: string; body_masked: string }>(
+        "SELECT delivery,body_masked FROM messages WHERE id=$1",
+        [handoffNotice.rows[0]?.id],
+      );
+      expect(saved.rows).toEqual([{ delivery: "failed", body_masked: KAKAO_HANDOFF_TEXT }]);
+      expect(
+        (await isolated.db.query("SELECT status FROM notifications WHERE id=$1", [orderNotice.rows[0]?.id])).rows,
+      ).toEqual([{ status: "deferred" }]);
+      await ok(await post("message", { guest: 2, utterance: "새 문의" }));
+      expect(
+        (await isolated.db.query("SELECT status FROM notifications WHERE id=$1", [orderNotice.rows[0]?.id])).rows,
+      ).toEqual([{ status: "delivered_on_reply" }]);
+    } finally {
+      await post("clear");
+    }
+  });
+
+  it("새 상담에서 같은 문구를 새 요청 키로 받고 같은 키 재전송은 한 번만 처리한다", async () => {
+    await ok(await post("seed"));
+    try {
+      const body = { guest: 0, utterance: "같은 합성 문의" };
+      await ok(await post("message", body));
+      await ok(await post("new-consultation", { guest: 0 }));
+      const key = newRequestKey();
+      await ok(await post("message", body, key));
+      expect((await post("message", body, key)).headers.get("Idempotency-Replayed")).toBe("true");
+      const messages = await isolated.db.query<{ consultation_id: string }>(
+        "SELECT consultation_id FROM messages WHERE shop_id=$1 AND direction='inbound' AND body_masked=$2",
+        [DEMO_SHOP_ID, body.utterance],
+      );
+      expect(messages.rowCount).toBe(2);
+      expect(new Set(messages.rows.map((row) => row.consultation_id)).size).toBe(2);
+    } finally {
+      await post("clear");
+    }
+  });
+
   it("실제 AI의 중복 요청·인계·재시도·초기화에서 추가 모델 호출과 카카오 발신을 막는다", async () => {
     const model = "claude-haiku-5-5";
     let start = () => {};

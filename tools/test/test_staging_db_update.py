@@ -174,6 +174,28 @@ class PostgresTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "demo_runtime_grants_missing"):
                 runner.verify_demo_grants(ROOT, pg)
 
+    def test_existing_staging_demo_grants_carry_forward_to_new_function(self):
+        runner = load_runner()
+        self.pg = {name: os.environ[name] for name in ("PATH", "PGHOST", "PGPORT", "PGUSER")}
+        self.assertEqual(self.pg["PGHOST"], "127.0.0.1")
+        role = "siljang_runtime"
+        if self.run_psql("-c", f"SELECT 1 FROM pg_roles WHERE rolname = '{role}'") != "1":
+            self.run_psql("-c", f"CREATE ROLE {role} NOLOGIN")
+            self.addCleanup(self.run_psql, "-c", f"DROP ROLE {role}")
+        database = "staging_demo_upgrade_fixture"
+        self.run_psql("-c", f"CREATE DATABASE {database} TEMPLATE template0")
+        self.addCleanup(self.run_psql, "-c", f"DROP DATABASE {database}")
+        files = sorted((ROOT / "db/migrations").glob("*.sql"))
+        new_migration = next(file for file in files if file.name.endswith("_operator_demo_new_consultation.sql"))
+        previous = [file for file in files if file.name < new_migration.name]
+        self.run_psql("--single-transaction", *(item for file in previous for item in ("-f", str(file))), database=database)
+        self.run_psql("-c", "GRANT EXECUTE ON FUNCTION public.operator_demo_lock(uuid), "
+                      "public.operator_demo_fixtures(uuid,text,timestamptz,boolean) TO siljang_runtime; "
+                      "GRANT SELECT, INSERT ON public.operator_demo_deposits TO siljang_runtime; "
+                      "GRANT SELECT (finished_at) ON public.orders TO siljang_runtime", database=database)
+        self.run_psql("-f", str(new_migration), database=database)
+        runner.verify_demo_grants(ROOT, {**self.pg, "PGDATABASE": database})
+
     def test_pending_hashes_and_atomic_rollback(self):
         runner = load_runner()
         with tempfile.TemporaryDirectory() as folder:
