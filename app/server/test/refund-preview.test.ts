@@ -99,4 +99,75 @@ describeDb("환불 미리보기 API-049", () => {
       "validation_failed",
     );
   });
+  it("확인 요청 중 취소한 뒤 확인된 입금은 취소 환불에서 빠지지 않는다", async () => {
+    await isolated.db.query(
+      "UPDATE payment_requests SET amount=50000,status='closed',claimed_at=$2,closed_at=$2,close_reason='order_cancelled',arrived_amount=50000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, now],
+    );
+    await isolated.db.query("UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2 WHERE id=$1", [
+      shop.orderId,
+      now,
+    ]);
+    const response = await call(shop.orderId);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ receivedAmount: 50000, calculatedAmount: 50000, minAmount: 50000 });
+  });
+  it("맞추는 중인 입금은 초과 입금 환불 미리보기로 처리하지 않는다", async () => {
+    await isolated.db.query(
+      "UPDATE payment_requests SET status='mismatch',mismatch_amount=10000,mismatch_at=$2,arrived_amount=10000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, now],
+    );
+    await expectProblem(
+      await call(shop.orderId, `?cause=over_received&paymentRequestId=${shop.paymentRequestId}`),
+      "validation_failed",
+    );
+  });
+  it("SPEC-016 #3 맞추는 중 31000원은 가게 사정 취소에 전액 반영한다", async () => {
+    await isolated.db.query(
+      "UPDATE payment_requests SET status='mismatch',mismatch_amount=31000,mismatch_at=$2,arrived_amount=31000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, now],
+    );
+    const response = await call(shop.orderId, "?cause=shop_cancel");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ receivedAmount: 31000, calculatedAmount: 31000 });
+  });
+  it("SPEC-016 #8 수수료가 바탕보다 커서 0원인 근거를 응답한다", async () => {
+    await isolated.db.query("UPDATE operating_rules SET cancellation_fee_krw=5000 WHERE id=$1", [
+      shop.operatingRulesId,
+    ]);
+    await isolated.db.query(
+      "UPDATE payment_requests SET status='mismatch',mismatch_amount=3000,mismatch_at=$2,arrived_amount=3000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, now],
+    );
+    const response = await call(shop.orderId);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      calculatedAmount: 0,
+      basis: { receivedAmount: 3000, excludedAmount: 0, cancellationFeeKrw: 5000 },
+    });
+  });
+  it("여러 결제 안내의 합계가 1억 원을 넘으면 직접 처리 안내와 422다", async () => {
+    const nextId = newUuid();
+    await isolated.db.query(
+      "UPDATE payment_requests SET amount=10000000,status='closed',closed_at=$2,close_reason='superseded',arrived_amount=100000000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, now],
+    );
+    await isolated.db.query(
+      `INSERT INTO payment_requests(id,shop_id,order_id,kind,event_key,status,amount,payment_account_id,issued_at,due_at,due_cap_at,paid_at,arrived_amount,arrived_at)
+      VALUES($1,$2,$3,'reissue',$4,'paid',10000000,$5,$6,$6::timestamptz+interval '1 hour',$6::timestamptz+interval '1 hour',$6,10000000,$6)`,
+      [nextId, shop.shopId, shop.orderId, `pay:${nextId}:reissue`, shop.paymentAccountId, now],
+    );
+    await isolated.db.query(
+      "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,10000000,$5)",
+      [newUuid(), shop.shopId, shop.orderId, nextId, now],
+    );
+    const response = await call(shop.orderId);
+    expect(response.status).toBe(422);
+    const body = await response.json();
+    expect(body).toMatchObject({
+      code: "validation_failed",
+      detail: "금액이 커서 자동 계산할 수 없어요. 직접 처리해 주세요",
+    });
+    expectSchema("Problem", body);
+  });
 });
