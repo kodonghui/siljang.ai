@@ -401,7 +401,7 @@ async function decideConsultation(
     output,
     current,
   );
-  const patch = {
+  const patch: Record<string, unknown> = {
     ...inputs.patch,
     ...(!context.comparison &&
     question === "day" &&
