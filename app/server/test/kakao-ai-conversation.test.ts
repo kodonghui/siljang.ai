@@ -212,6 +212,32 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ]);
   });
 
+  it("다른 가게 주문번호와 없는 번호는 같은 안내이며 주문을 연결하지 않는다", async () => {
+    const other = await createShop(isolated.db, "다른 합성 가게");
+    const otherOrder = (
+      await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [other.orderId])
+    ).rows[0];
+    const replies: string[] = [];
+    for (const number of [required(otherOrder).order_no, "ZZZZZZZZ"]) {
+      jobs.length = 0;
+      await send(newUuid(), `선물 받은 ${number} 케이크가 상했어요`);
+      const job = required(jobs[0]);
+      const callback = await consume(
+        job,
+        consultationModel({ reply: "확인할게요", card: { kind: "issue_report", order_no: number } }),
+      );
+      const body = String(required(callback.mock.calls[0])[1]?.body);
+      expect(body).not.toContain(number);
+      replies.push(body);
+      const rows = await isolated.db.query(
+        "SELECT reason,order_id FROM handoffs WHERE shop_id=$1 AND source_message_id=$2",
+        [shop.shopId, job.messageId],
+      );
+      expect(rows.rows).toEqual([{ reason: "other_user", order_id: null }]);
+    }
+    expect(replies[0]).toEqual(replies[1]);
+  });
+
   it("수신에서 날짜·시간·옵션을 초안에 저장하고 계산한 견적만 전송한다", async () => {
     const ai = consultationModel({
       reply: "예약 확정, 10,000원입니다.",

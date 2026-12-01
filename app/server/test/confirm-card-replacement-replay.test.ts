@@ -30,6 +30,7 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
   });
   beforeEach(async () => {
     shop = await createShop(isolated.db, "합성 교체 응답 가게");
+    await issueTestBookingLink(isolated.db, shop);
     await linkTestChannel(isolated.db, shop.channelId);
     await prepareOrderCardSource(isolated.db, shop, NOW);
     await isolated.db.query("UPDATE order_drafts SET status='active' WHERE id=$1", [shop.draftId]);
