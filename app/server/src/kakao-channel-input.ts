@@ -67,6 +67,8 @@ export function parseChannelInput(raw: unknown): ChannelInput {
     unknownKeys(blocks, CHANNEL_BLOCKS, "/blockIds", errors);
     for (const key of CHANNEL_BLOCKS) blockIds[key] = text(blocks, key, 100, true, "/blockIds", errors);
   }
+  if (blockIds.card !== null && blockIds.card === blockIds.ordererInfo)
+    errors.push({ field: "/blockIds/ordererInfo", code: "not_allowed" });
   if (errors.length) throw new ApiError("validation_failed", { errors: errors.slice(0, 50) });
   return { baseRevision, botId, channelPublicId, blockIds };
 }

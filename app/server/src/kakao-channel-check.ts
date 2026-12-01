@@ -28,6 +28,10 @@ const TRIAL_BLOCKS = [
   { name: "review", column: "review_block_id", label: "후기" },
 ] as const;
 
+function hasConflictingOrdererBlock(channel: Channel): boolean {
+  return channel.card_block_id !== null && channel.card_block_id === channel.orderer_block_id;
+}
+
 function trialReply(
   r: ShopRequest,
   channel: Channel,
@@ -85,6 +89,7 @@ export async function receiveKakaoChannelCheck(
       const current = await currentKakaoChannelAfterExpiry(db, request.receivedAt);
       if (current?.id !== channel.id || current.status !== "pending") return reject();
       channel = current;
+      if (hasConflictingOrdererBlock(channel)) return reject();
     }
     if (kind === "message") {
       if (check !== undefined || channel.status !== "pending" || channel.check_started_at === null) return reject();
@@ -146,7 +151,7 @@ export async function startKakaoChannelCheck(r: ShopRequest): Promise<Response> 
         const now = r.services.now();
         const channel = await currentKakaoChannelAfterExpiry(db, now);
         if (!channel) throw new ApiError("not_set");
-        if (TRIAL_BLOCKS.some((block) => channel[block.column] === null))
+        if (TRIAL_BLOCKS.some((block) => channel[block.column] === null) || hasConflictingOrdererBlock(channel))
           throw new ApiError("channel_setup_incomplete");
         if (channel.status === "linked" || (channel.status === "pending" && channel.check_started_at !== null))
           return {

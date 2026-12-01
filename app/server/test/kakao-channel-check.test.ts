@@ -134,6 +134,26 @@ async function firstButton(h: Awaited<ReturnType<typeof fixture>>, userId = "syn
 
 describeDb("TASK-043 연결 확인 시작과 시험 버튼", () => {
   afterAll(async () => db.close());
+  it("기존 설정의 중복 블록으로 연결 확인을 시작하지 않는다", async () => {
+    const h = await fixture();
+    await db.query("UPDATE kakao_channels SET orderer_block_id=card_block_id WHERE shop_id=$1", [h.shop.shopId]);
+    await expectProblem(await h.call(), "channel_setup_incomplete");
+    expect(
+      (await db.query("SELECT check_started_at FROM kakao_channels WHERE shop_id=$1", [h.shop.shopId])).rows,
+    ).toEqual([{ check_started_at: null }]);
+  });
+  it("확인 중 중복된 블록은 시험 버튼을 눌러도 연결하지 않는다", async () => {
+    const h = await fixture();
+    const button = await firstButton(h);
+    await db.query("UPDATE kakao_channels SET orderer_block_id=card_block_id WHERE shop_id=$1", [h.shop.shopId]);
+    const response = await h.skill("card", "", button.blockId, button.extra);
+    expect(response.headers.get("Siljang-Outcome")).toBe("not_accepting");
+    const result = await db.query<{ status: string; verified_blocks: string[] }>(
+      "SELECT status,verified_blocks FROM kakao_channels WHERE shop_id=$1",
+      [h.shop.shopId],
+    );
+    expect(result.rows[0]).toEqual({ status: "pending", verified_blocks: [] });
+  });
   it("블록 다섯이 있으면 본문 없이10분 확인과30분 선점을 시작하며 키는 보이지 않음", async () => {
     const h = await fixture(),
       result = await h.start();

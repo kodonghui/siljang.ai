@@ -82,6 +82,12 @@ function area(extra: { sessionChecking?: boolean; sessionFailed?: boolean } = {}
 }
 const main = () => within(screen.getByRole("main"));
 const loaded = () => screen.findByLabelText("봇 ID");
+it("이미 연결된 채널의 중복 블록 ID를 고치는 방법을 안내한다", async () => {
+  current.blockIds.ordererInfo = current.blockIds.card;
+  area();
+  await loaded();
+  expect(main().getByText(/확인 카드와 주문자 정보 블록 ID가 같아요/)).toBeTruthy();
+});
 it("채널 필드의 첫 초점 실패는 같은 화면 반영에서 한 번 복구한다", async () => {
   empty = true;
   area();
