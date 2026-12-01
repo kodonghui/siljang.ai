@@ -144,6 +144,32 @@ function allowedCrossShop(file: string, sql: string): boolean {
     const found = FIND_SHAPE.exec(sql);
     const consultation = found?.[2] === "consultations";
     const dayBefore = found?.[2] === "orders" && found[1] === "confirmed_at";
+    const customWait = found?.[2] === "orders" && found[1] === "requested_at";
+    const changeWait = found?.[2] === "change_requests" && found[1] === "created_at";
+    if (found?.[2] === "owner_tasks" && found[1] === "wait_due_at") {
+      const expanded = FIND_SHAPE.exec(DUE_SOURCES.owner_task_wait.find)?.[3] ?? "";
+      return (
+        found[3]?.replace(/\s+/g, " ").trim() === `t.wait_status = 'waiting' AND ${EXPR.trim()}` &&
+        expanded.startsWith("t.wait_status = 'waiting' AND EXISTS (SELECT 1 FROM owner_tasks wait_task ") &&
+        !/\b(insert|update|delete|union|intersect|except|returning)\b/i.test(expanded) &&
+        [...expanded.matchAll(/\bSELECT (.*?) FROM\b/gi)].every((m) => m[1] === "1") &&
+        scopeViolations(DUE_SOURCES.owner_task_wait.claim).length === 0
+      );
+    }
+    if (found?.[2] === "payment_requests" && found[1] === "due_cap_at" && found[3]?.includes("claim_order")) {
+      return (
+        found[3] ===
+          "t.status = 'claimed' AND t.kind <> 'difference' AND EXISTS (SELECT 1 FROM orders claim_order WHERE claim_order.shop_id=t.shop_id AND claim_order.id=t.order_id AND claim_order.status IN ('awaiting_payment', 'payment_overdue') AND claim_order.personal_data_purged_at IS NULL)" &&
+        scopeViolations(DUE_SOURCES.payment_claim_cap.claim).length === 0
+      );
+    }
+    if (customWait || changeWait) {
+      const where = found?.[3] ?? "";
+      const expected = customWait
+        ? "t.status IN ('requested', 'payment_overdue') AND t.status = 'requested' AND t.kind = 'custom' AND t.accepted_at IS NULL AND t.remake_of_order_id IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN shops s ON s.id=o.shop_id JOIN business_calendars b ON b.shop_id=o.shop_id WHERE o.shop_id=t.shop_id AND o.id=t.id AND (CASE WHEN o.requested_at>=((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) THEN o.pickup_at ELSE ((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) END) <= $1)"
+        : "t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN operating_rules r ON r.shop_id=o.shop_id AND r.id=o.operating_rules_id WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND (o.pickup_at-make_interval(hours=>r.change_deadline_hours)) <= $1)";
+      return where === expected;
+    }
     if (consultation || dayBefore) {
       const where = found[3] ?? "";
       if (

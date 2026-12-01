@@ -15,6 +15,8 @@
  *   때가 정해지는 것(문의 끊김 SPEC-025의 가게별 시간 따위)은 그 작업이 꼴과 함께 정한다(app/README.md 38).
  */
 
+import { ownerWaitCanRunSql } from "./owner-wait-subject";
+
 /** 찾기 SQL의 꼴: 가게 ID·행 ID·때만 돌려주고, 조건 뒤에 `때 <= $1`, 때와 ID 순서, `LIMIT $2`. 테이블 하나, 별칭 t. */
 export const FIND_SHAPE =
   /^SELECT t\.shop_id, t\.id, t\.([a-z_]+) AS due_at FROM ([a-z_]+) t WHERE (.+) AND t\.\1 <= \$1 ORDER BY t\.\1, t\.id LIMIT \$2$/;
@@ -90,9 +92,8 @@ export const DUE_SOURCES = {
     table: "owner_tasks",
     dueColumn: "wait_due_at",
     index: "owner_tasks_wait_due_idx",
-    find: "SELECT t.shop_id, t.id, t.wait_due_at AS due_at FROM owner_tasks t WHERE t.wait_status = 'waiting' AND t.wait_due_at <= $1 ORDER BY t.wait_due_at, t.id LIMIT $2",
-    claim:
-      "SELECT t.id FROM owner_tasks t WHERE t.shop_id = $1 AND t.id = $2 AND t.wait_status = 'waiting' AND t.wait_due_at <= $3 FOR UPDATE SKIP LOCKED",
+    find: `SELECT t.shop_id, t.id, t.wait_due_at AS due_at FROM owner_tasks t WHERE t.wait_status = 'waiting' AND ${ownerWaitCanRunSql("$1")} AND t.wait_due_at <= $1 ORDER BY t.wait_due_at, t.id LIMIT $2`,
+    claim: `SELECT t.id FROM owner_tasks t WHERE t.shop_id = $1 AND t.id = $2 AND t.wait_status = 'waiting' AND ${ownerWaitCanRunSql("$3")} AND t.wait_due_at <= $3 FOR UPDATE SKIP LOCKED`,
   },
   /** 열린 에스컬레이션 건(남긴 지 7일이면 답 없어 닫힘, REQ-216). 기준 시각은 지금 − 7일. */
   handoff_open: {
@@ -117,9 +118,23 @@ export const DUE_SOURCES = {
     table: "payment_requests",
     dueColumn: "due_cap_at",
     index: "payment_requests_claim_cap_idx",
-    find: "SELECT t.shop_id, t.id, t.due_cap_at AS due_at FROM payment_requests t WHERE t.status = 'claimed' AND t.kind <> 'difference' AND t.due_cap_at <= $1 ORDER BY t.due_cap_at, t.id LIMIT $2",
+    find: "SELECT t.shop_id, t.id, t.due_cap_at AS due_at FROM payment_requests t WHERE t.status = 'claimed' AND t.kind <> 'difference' AND EXISTS (SELECT 1 FROM orders claim_order WHERE claim_order.shop_id=t.shop_id AND claim_order.id=t.order_id AND claim_order.status IN ('awaiting_payment', 'payment_overdue') AND claim_order.personal_data_purged_at IS NULL) AND t.due_cap_at <= $1 ORDER BY t.due_cap_at, t.id LIMIT $2",
     claim:
-      "SELECT t.id FROM payment_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'claimed' AND t.kind <> 'difference' AND t.due_cap_at <= $3 FOR UPDATE SKIP LOCKED",
+      "SELECT t.id FROM payment_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'claimed' AND t.kind <> 'difference' AND EXISTS (SELECT 1 FROM orders claim_order WHERE claim_order.shop_id=t.shop_id AND claim_order.id=t.order_id AND claim_order.status IN ('awaiting_payment', 'payment_overdue') AND claim_order.personal_data_purged_at IS NULL) AND t.due_cap_at <= $3 FOR UPDATE SKIP LOCKED",
+  },
+  custom_order_wait_end: {
+    table: "orders",
+    dueColumn: "requested_at",
+    index: "orders_owner_queue_idx",
+    find: `SELECT t.shop_id, t.id, t.requested_at AS due_at FROM orders t WHERE t.status IN ('requested', 'payment_overdue') AND t.status = 'requested' AND t.kind = 'custom' AND t.accepted_at IS NULL AND t.remake_of_order_id IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN shops s ON s.id=o.shop_id JOIN business_calendars b ON b.shop_id=o.shop_id WHERE o.shop_id=t.shop_id AND o.id=t.id AND (CASE WHEN o.requested_at>=((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) THEN o.pickup_at ELSE ((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) END) <= $1) AND t.requested_at <= $1 ORDER BY t.requested_at, t.id LIMIT $2`,
+    claim: `SELECT t.id FROM orders t WHERE t.shop_id = $1 AND t.id = $2 AND t.status IN ('requested', 'payment_overdue') AND t.status = 'requested' AND t.kind = 'custom' AND t.accepted_at IS NULL AND t.remake_of_order_id IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN shops s ON s.id=o.shop_id JOIN business_calendars b ON b.shop_id=o.shop_id WHERE o.shop_id=t.shop_id AND o.id=t.id AND (CASE WHEN o.requested_at>=((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) THEN o.pickup_at ELSE ((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) END) <= $3) AND t.requested_at <= $3 FOR UPDATE SKIP LOCKED`,
+  },
+  change_wait_end: {
+    table: "change_requests",
+    dueColumn: "created_at",
+    index: "change_requests_one_open_per_order",
+    find: `SELECT t.shop_id, t.id, t.created_at AS due_at FROM change_requests t WHERE t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN operating_rules r ON r.shop_id=o.shop_id AND r.id=o.operating_rules_id WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND (o.pickup_at-make_interval(hours=>r.change_deadline_hours)) <= $1) AND t.created_at <= $1 ORDER BY t.created_at, t.id LIMIT $2`,
+    claim: `SELECT t.id FROM change_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN operating_rules r ON r.shop_id=o.shop_id AND r.id=o.operating_rules_id WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND (o.pickup_at-make_interval(hours=>r.change_deadline_hours)) <= $3) AND t.created_at <= $3 FOR UPDATE SKIP LOCKED`,
   },
   /** 기한이 지난 차액 결제 안내(SPEC-044, REQ-233). */
   difference_due: {

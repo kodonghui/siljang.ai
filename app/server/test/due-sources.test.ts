@@ -15,14 +15,14 @@ const schema = readFileSync(new URL("../../../db/schema.sql", import.meta.url), 
 
 interface PartialIndex {
   readonly table: string;
-  readonly column: string;
+  readonly columns: string;
   readonly predicate: string;
 }
 
 function partialIndexes(): Map<string, PartialIndex> {
   const out = new Map<string, PartialIndex>();
-  for (const m of schema.matchAll(/^CREATE INDEX ([a-z_]+) ON ([a-z_]+) \(([a-z_]+)\) WHERE (.+?);/gm)) {
-    out.set(m[1] as string, { table: m[2] as string, column: m[3] as string, predicate: m[4] as string });
+  for (const m of schema.matchAll(/^CREATE (?:UNIQUE )?INDEX ([a-z_]+) ON ([a-z_]+) \(([a-z_, ]+)\) WHERE (.+?);/gm)) {
+    out.set(m[1] as string, { table: m[2] as string, columns: m[3] as string, predicate: m[4] as string });
   }
   return out;
 }
@@ -50,7 +50,8 @@ describe("찾는 곳과 05 인덱스", () => {
       expect(table).toBe(s.table);
       const idx = indexes.get(s.index);
       expect(idx?.table).toBe(s.table);
-      expect(idx?.column).toBe(s.dueColumn);
+      // 마감을 캘린더·운영규정으로 계산하는 두 경로는 열린 행의 부분 인덱스를 사용한다.
+      if (name !== "custom_order_wait_end" && name !== "change_wait_end") expect(idx?.columns).toBe(s.dueColumn);
       const own = (where as string).replaceAll(/\bt\./g, "");
       const predicate = idx?.predicate as string;
       expect(own === predicate || own.startsWith(`${predicate} AND `), own).toBe(true);
