@@ -162,6 +162,7 @@ export function kakaoConfirmAnswerMessage(answer: ConfirmCardAnswer) {
       ...answer.card.paymentClaim,
     });
   }
+  if (answer.card?.kind === "orderer_info") return template([answer.card]);
   if (answer.card?.kind === "order_request") {
     if (
       !answer.card.orderRequest ||

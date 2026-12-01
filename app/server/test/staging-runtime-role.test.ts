@@ -76,6 +76,15 @@ describeDb("실제 서버 역할의 로그인·콜백 권한(TASK-173)", () => {
     }
   });
 
+  it("제한 서버 역할은 주문자 입력 두 열만 수정할 수 있다", async () => {
+    if (!isolated) throw new Error("시험 DB 없음");
+    const privileges = await isolated.db.query<{ name_update: boolean; phone_update: boolean; scope_update: boolean }>(
+      "SELECT has_column_privilege($1,'order_drafts','customer_name','UPDATE') AS name_update, has_column_privilege($1,'order_drafts','customer_phone','UPDATE') AS phone_update, has_column_privilege($1,'order_drafts','shop_id','UPDATE') AS scope_update",
+      [role],
+    );
+    expect(privileges.rows).toEqual([{ name_update: true, phone_update: true, scope_update: false }]);
+  });
+
   it.each([false, true])(
     "채널 확인 %s의 사장님 생성·30일 연장·내 정보·로그아웃을 같은 제한 역할로 실행",
     async (channelEnabled) => {

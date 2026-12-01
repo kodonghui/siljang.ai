@@ -43,6 +43,8 @@ export async function receiveKakaoConfirmCard(r: ShopRequest, input: KakaoCardPr
           userId: request.payload.userId,
           blockId: request.payload.blockId,
           depositorName: request.payload.action.params.depositor_name,
+          customerName: request.payload.action.params.customer_name,
+          customerPhone: request.payload.action.params.customer_phone,
           now: r.services.now(),
         },
         r.services.confirmCardCommand,

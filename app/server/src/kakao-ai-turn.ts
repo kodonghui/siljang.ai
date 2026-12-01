@@ -4,7 +4,7 @@ import { prepareAiConfirmCard, supportedCardProposal } from "./ai-confirm-card";
 import { hasAiPlaceholders, readAiConversation, stripAiPlaceholders } from "./ai-conversation";
 import { AI_TOTAL_TIMEOUT_MS, type AiFailure, type AiMessage } from "./ai-model";
 import { type AiTurnOutput, checkTurnOutput } from "./ai-turn-output";
-import { type ConfirmCardView, readConfirmCardDelivery } from "./confirm-card-store";
+import { type ConfirmCardView, prepareConfirmCardInTransaction, readConfirmCardDelivery } from "./confirm-card-store";
 import { CustomerNoticeTemporarilyUnavailable } from "./customer-notice-content";
 import { FieldCryptoError } from "./field-crypto";
 import { handoffSourceMatch } from "./handoff-source";
@@ -397,13 +397,13 @@ export async function runKakaoAiTurn(
               ...(rejectedAfterRewrite ? { outcome: "ai_output_rejected" as const } : {}),
             };
       const decision =
-        "next" in next && (next.next === "allergy" || next.next === "orderer")
+        "next" in next && next.next === "allergy"
           ? {
-              text: `금액을 확인했어요. 주문을 이어가려면 ${next.next === "allergy" ? "알레르기 정보" : "주문자 정보"} 단계가 필요해요.`,
+              text: "금액을 확인했어요. 주문을 이어가려면 알레르기 정보 단계가 필요해요.",
             }
           : next;
-      const prepared =
-        "text" in decision || validated.card === undefined
+      let prepared =
+        "text" in decision || validated.card === undefined || ("next" in decision && decision.next === "orderer")
           ? undefined
           : await prepareAiConfirmCard(
               tx,
@@ -416,6 +416,15 @@ export async function runKakaoAiTurn(
               },
               reference,
             );
+      if ("next" in decision && decision.next === "orderer")
+        prepared = await prepareConfirmCardInTransaction(tx, {
+          kind: "orderer_info",
+          draftId: decision.draftId,
+          customerId: claim.customer_id,
+          consultationId: claim.consultation_id,
+          sourceMessageId: messageId,
+          now: now(),
+        });
       if (prepared === null && (!("next" in decision) || decision.next !== "order_card")) {
         await markAiCallUnused(tx, callId, claim.consultation_id, "schema_invalid");
         return { kind: "failure", failure: "schema_invalid" } as const;
