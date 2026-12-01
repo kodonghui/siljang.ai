@@ -1,5 +1,15 @@
 # 실제 환경 확인 기록
 
+## 2026-12-01 13:27~13:35 KST · 스테이징 합성 시연 확인
+
+실장님이 전달한 확인 결과입니다. 기준 main은 `a033e90`이며 스테이징 배포와 이행 0062 적용이 성공했습니다. [시연 도구와 새 상담 PR](https://github.com/kodonghui/siljang.ai/pull/334)
+
+- 시연 데이터 넣기 두 번: 둘 다 200, 응답 내용 해시 같음(`b8d4a7287a59`), 주문 3건으로 같음.
+- 새 상담 시작(합성 손님 3) 같은 요청 키로 두 번: 둘 다 200. 데이터베이스에 새 상담 1개만 열리고 이전 상담은 '끝남', 이전 초안(12-01 날짜)은 그대로 남음.
+- 새 상담에서 실제 AI 한 문장('토요일에 1호 생크림 케이크 주문하고 싶어요'): AI 고지가 다시 나오고 새 초안(12-05·1호·생크림)으로 시작. AI 호출 1번, 1.36원.
+- 거부 경로: 등록 안 된 자동 작업 422, 로그인 없이 401, 없는 손님 번호 422.
+- 확인 못 함: 브라우저 화면에서 버튼 누르기, 운영 설정의 404(운영 배포 없음), Cloudflare 로그의 개인정보 점검.
+
 ## 2026-11-30 · 스테이징 시연용 개인정보 처리방침 설정 근거
 
 - Anthropic 상업 약관은 한국의 직접 API 계약 상대방을 Anthropic, PBC로 두고, API 입력과 출력은 상업 약관에 포함된 데이터 처리 계약의 적용을 받습니다. 개인정보 처리방침에서 미국 및 다른 국가로의 이전 안내를 확인했습니다. 상업 API는 미국에 데이터를 저장하며 기본 추론 경로에는 미국·유럽·아시아·호주의 일부 국가가 포함됩니다. 실제 API 키의 워크스페이스 설정은 미확인입니다. 문서 확인일은 2026-11-30입니다. [상업 약관](https://www.anthropic.com/legal/commercial-terms) · [개인정보 처리방침](https://www.anthropic.com/legal/privacy) · [상업 제품 서버 위치](https://privacy.claude.com/en/articles/7996890-where-are-your-servers-located-do-you-host-your-models-on-eu-servers) · [추론 지역 설정](https://platform.claude.com/docs/en/manage-claude/data-residency)
