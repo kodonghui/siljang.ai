@@ -184,7 +184,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const consultation = required(row).consultation_id;
     const earlier = newUuid();
     await isolated.db.query(
-      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,body_masked) VALUES($1,$2,$3,'inbound','customer','text','먹어도 되나요')",
+      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::text,'먹어도 되나요')",
       [earlier, shop.shopId, consultation],
     );
     await isolated.db.query(
