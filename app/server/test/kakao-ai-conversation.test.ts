@@ -949,6 +949,12 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const invalid = await press(user, "이지우", "1234");
     expect(invalid.headers.get("Siljang-Outcome")).toBe("input_invalid");
     expect(await invalid.text()).toContain("이름·연락처 넣기");
+    const untouched = await isolated.db.query(
+      `SELECT d.customer_name,d.customer_phone FROM order_drafts d JOIN messages m
+      ON m.consultation_id=d.consultation_id WHERE m.id=$1`,
+      [required(jobs[0]).messageId],
+    );
+    expect(untouched.rows).toEqual([{ customer_name: null, customer_phone: null }]);
     now = new Date(NOW.getTime() + 31 * 60_000);
     const expired = await press(user, "이지우", "010-1234-5678");
     expect(expired.headers.get("Siljang-Outcome")).toBe("card_expired");
