@@ -78,6 +78,7 @@ import { createUpload } from "./uploads";
 export type Bindings = {
   readonly APP_ENV?: string;
   readonly ENABLE_OPERATOR_DEMO?: string;
+  readonly ALLERGY_CONSENT_REQUIRED?: string;
   readonly ASSETS?: { fetch(request: Request): Promise<Response> };
   readonly PUBLIC_APP_ORIGIN?: string;
   readonly PRIVACY_TRANSFER_SETTINGS?: string;
