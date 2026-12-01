@@ -3772,7 +3772,6 @@ CREATE FUNCTION siljang_ledger_private.begin_ledger_send(
     JOIN public.ledger_links l ON l.shop_id=o.shop_id AND l.id=p_link
     JOIN public.shops s ON s.id=o.shop_id
     WHERE o.shop_id=p_shop AND o.personal_data_purged_at IS NULL
-      AND (o.finished_at IS NULL OR o.finished_at>pg_catalog.statement_timestamp()-interval '30 days')
       AND s.ledger_write_enabled AND p_lease>pg_catalog.statement_timestamp()
       AND l.status IN ('linked','auth_lost') AND l.write_lease_id=p_write AND l.write_lease_until=p_lease
       AND (l.connected_sheet_id IS NULL OR l.connected_sheet_id=p_sheet)
@@ -3782,7 +3781,8 @@ CREATE FUNCTION siljang_ledger_private.begin_ledger_send(
       AND (
         (w.ledger_row_id=r.id AND candidate."eventId"=replace(p_write::text,'-','')
           AND w.checkpoint_hashes->>'sentDigest'=candidate.digest)
-        OR (r.confirmed_target_key IS NULL AND r.sheet_key_version=p_key_version
+        OR ((o.finished_at IS NULL OR o.finished_at>pg_catalog.statement_timestamp()-interval '30 days')
+          AND r.confirmed_target_key IS NULL AND r.sheet_key_version=p_key_version
           AND r.sheet_hashes->p_target->>candidate."eventId"=candidate.digest
           AND EXISTS (
             SELECT 1 FROM pg_catalog.jsonb_to_recordset(w.checkpoint_hashes->'rows') saved("orderId" uuid,digest text)
