@@ -87,11 +87,16 @@ export async function readPreparedOrderSummary(
       : q.displayKind === "range"
         ? `${q.amount.toLocaleString("ko-KR")}~${q.amountMax?.toLocaleString("ko-KR")}원`
         : `${q.amount.toLocaleString("ko-KR")}원`;
-  const lines = [
-    `픽업 ${row.pickup_day} ${row.pickup_time.slice(0, 5)}${row.courier_pickup ? " · 퀵" : ""}`,
+  const pickupTime = row.pickup_time;
+  const makeLines = (compactDesign: boolean) => [
+    `픽업 ${row.pickup_day} ${pickupTime.slice(0, 5)}${row.courier_pickup ? " · 퀵" : ""}`,
     `크기 ${row.size_name} · 맛 ${row.flavor_name}`,
-    `디자인 ${row.design_name || row.design_notes || (row.has_photos ? "참고 사진" : "미지정")}`,
-    ...(row.design_name && row.design_notes ? [`디자인 설명 ${row.design_notes}`] : []),
+    `디자인 ${row.design_name || (compactDesign && row.design_notes ? "대화 내용 참고" : row.design_notes) || (row.has_photos ? "참고 사진" : "미지정")}`,
+    ...(row.design_notes && compactDesign
+      ? ["디자인 설명은 대화 내용 참고"]
+      : row.design_name && row.design_notes
+        ? [`디자인 설명 ${row.design_notes}`]
+        : []),
     `문구 ${row.lettering || "없음"}`,
     `색 ${row.colors === null ? "미지정" : row.colors || "없음"}`,
     `주문자 ${row.customer_name} · ${row.customer_phone}`,
@@ -102,15 +107,15 @@ export async function readPreparedOrderSummary(
       ? ["사장님이 보고 금액을 정해 수락한 뒤 결제 안내가 가요. 보신 금액보다 높으면 먼저 확인을 받아요"]
       : []),
   ];
-  const text = lines.join("\n");
   // 새 카드의 변경 고지도 자르지 않고 같은 카드에 넣을 수 있어야 한다.
-  if (
+  const fits = (text: string) =>
     [
       ..."주문 요청 확인",
       ...orderCardDeadline(text, row.time_zone, input.expiresAt),
       ..."\n내용이 바뀌었어요. 새 카드를 확인해 주세요",
-    ].length > 400
-  )
-    return null;
+    ].length <= 400;
+  let text = makeLines(false).join("\n");
+  if (!fits(text) && row.design_notes) text = makeLines(true).join("\n");
+  if (!fits(text)) return null;
   return { text, timeZone: row.time_zone };
 }
