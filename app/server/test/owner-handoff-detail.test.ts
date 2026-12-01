@@ -113,6 +113,20 @@ describeDb("사장님 인계 상세 API-041", () => {
     expect(body).not.toContain("4111111111111234");
     expect(body).not.toContain("9911221234567");
   });
+  it("새 질문이 붙으면 인계 버전도 바뀐다", async () => {
+    const before = (await (await call(handoff)).json()) as { revision: string };
+    const message = newUuid();
+    await isolated.db.query(
+      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'새 질문')",
+      [message, shop.shopId, shop.consultationId],
+    );
+    await isolated.db.query(
+      "INSERT INTO handoff_questions(shop_id,handoff_id,message_id,reason) VALUES($1,$2,$3,'cannot_answer')",
+      [shop.shopId, handoff, message],
+    );
+    const after = (await (await call(handoff)).json()) as { revision: string };
+    expect(after.revision).not.toBe(before.revision);
+  });
   it("마스킹 복원으로 길어진 질문도 계약의 100,000자 상한을 지킨다", async () => {
     const scoped = shopRequestDb(createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }), isolated.db);
     const card = await scoped.transaction((tx) => maskValue(tx, fc, shop.consultationId, "card", "4111111111111234"));
