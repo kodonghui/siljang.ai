@@ -136,8 +136,12 @@ it("다른 파일·탭은 정리 대상으로 안내하지 않고 자동 확인�
         unwrittenCount: 0,
         columns: [],
         rollbackWaiting: [
-          { orderId: otherOrder, target: null },
-          { orderId: matchedOrder, target: { eventId, tabId: 42, paused: true } },
+          { orderId: otherOrder, reason: "link_changed", target: null },
+          {
+            orderId: matchedOrder,
+            reason: "privacy_purge",
+            target: { eventId, tabId: 42, paused: true, check: "manual" },
+          },
         ],
       }),
     ),
@@ -154,6 +158,7 @@ it("다른 파일·탭은 정리 대상으로 안내하지 않고 자동 확인�
   );
   const differentTab = (await screen.findByText(`주문 ${otherOrder}`)).closest("li");
   expect(differentTab?.textContent).toContain("현재 연결은 이 주문의 원래 파일이나 탭과 달라요");
+  expect(differentTab?.textContent).toContain("연결 해제·교체 중 전송된 주문이에요");
   expect(differentTab?.querySelector("a")).toBeNull();
   const matchedTab = screen.getByText(`주문 ${matchedOrder}`).closest("li");
   expect(matchedTab?.textContent).toContain("자동 확인이 멈췄어요");

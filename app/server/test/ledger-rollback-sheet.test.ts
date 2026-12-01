@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
+import { ledgerCheckpointKeyVersion } from "../src/ledger-checkpoint";
 import { verifyLedgerRollback } from "../src/ledger-rollback-sheet";
 import { LEDGER_STORAGE_HEADERS } from "../src/ledger-sheet-columns";
+import { ledgerRowDigest } from "../src/ledger-sheet-write";
 import { Secret } from "../src/settings";
 
 const target = {
@@ -20,17 +22,43 @@ const setup = {
   columns: [],
 };
 const access = new Secret("mock-access");
+const hashKey = new Secret("mock-hash-key");
 const ids = [target.eventId, target.orderId.replaceAll("-", "")];
 const otherIds = ["a".repeat(32), "b".repeat(32)];
 function orderRow(orderNo: string, identity: readonly string[]) {
   const cells = Array<string>(LEDGER_STORAGE_HEADERS.length).fill("");
   cells[0] = orderNo;
-  cells[1] = "시험 손님";
-  cells[2] = "시험 연락처";
+  cells[1] = `시험 손님 ${orderNo}`;
+  cells[2] = `시험 연락처 ${orderNo}`;
   return [...cells.slice(0, -2), ...identity];
 }
 const intended = orderRow(target.orderNo, ids);
 const neighbor = orderRow("ORDER02", otherIds);
+
+async function proof(previous?: readonly string[]) {
+  const sentDigest = await ledgerRowDigest(hashKey, intended);
+  return {
+    ...target,
+    hashKey,
+    evidence: {
+      sentDigest,
+      previousDigest: previous === undefined ? null : await ledgerRowDigest(hashKey, previous),
+      keyVersion: await ledgerCheckpointKeyVersion(hashKey),
+      fields: await Promise.all(
+        [1, 2].map(async (column) => ({
+          column,
+          valueDigest: await ledgerRowDigest(hashKey, [
+            "ledger-rollback-field-v1",
+            sentDigest,
+            column,
+            intended[column] ?? "",
+          ]),
+          peersDigest: await ledgerRowDigest(hashKey, ["ledger-rollback-peers-v1", sentDigest, column, "[]"]),
+        })),
+      ),
+    },
+  };
+}
 
 function reading(
   rows: readonly (readonly string[])[],
@@ -71,9 +99,9 @@ it("대상이 남아 있으면 수동 조치를 요청하고 직접 삭제 뒤�
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(reading([intended, neighbor]))
     .mockResolvedValueOnce(reading([neighbor]));
-  await expect(verifyLedgerRollback(target, access, setup, send)).rejects.toThrow();
-  await expect(verifyLedgerRollback(target, access, setup, send)).resolves.toBe("manual");
-  await expect(verifyLedgerRollback(target, access, setup, send)).resolves.toBe("cleared");
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).rejects.toThrow();
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("manual");
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("cleared");
   expect(send.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
 });
 
@@ -90,7 +118,7 @@ it("조회와 적용 사이에 정렬돼도 다른 주문의 장부 열을 건�
     rows.reverse();
     return snapshot;
   });
-  await expect(verifyLedgerRollback(target, access, setup, send)).resolves.toBe("manual");
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("manual");
   expect(send).toHaveBeenCalledOnce();
   expect(rows).toEqual([neighbor, intended]);
 });
@@ -100,8 +128,8 @@ it("다른 탭이나 이동한 열에서는 대상이 사라졌다고 판정하�
     .fn<typeof fetch>()
     .mockResolvedValueOnce(reading([], 43))
     .mockResolvedValueOnce(reading([], setup.sheetId, setup.start + 1));
-  await expect(verifyLedgerRollback(target, access, setup, send)).rejects.toThrow();
-  await expect(verifyLedgerRollback(target, access, setup, send)).rejects.toThrow();
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).rejects.toThrow();
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).rejects.toThrow();
 });
 
 it("숨김 ID를 지워도 이름이나 연락처 등 소속을 확인할 수 없는 값이 남으면 대기를 유지한다", async () => {
@@ -113,14 +141,46 @@ it("숨김 ID를 지워도 이름이나 연락처 등 소속을 확인할 수 �
   const send = vi.fn<typeof fetch>(async (url) =>
     reading(rows.shift() ?? [], setup.sheetId, setup.start, String(url).includes("O%3AP")),
   );
-  await expect(verifyLedgerRollback(target, access, setup, send)).resolves.toBe("unverified");
-  await expect(verifyLedgerRollback(target, access, setup, send)).resolves.toBe("unverified");
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("unverified");
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("unverified");
 });
 
-it("같은 주문의 이전 기록 ID는 이번 전송과 구분한다", async () => {
+it("전송 전의 행 서명이 그대로인 이전 장부 기록만 남으면 대기를 해제한다", async () => {
   const previous = orderRow(target.orderNo, ["c".repeat(32), ids[1] as string]);
   const send = vi.fn<typeof fetch>(async (url) =>
     reading([previous, neighbor], setup.sheetId, setup.start, String(url).includes("O%3AP")),
   );
-  await expect(verifyLedgerRollback(target, access, setup, send)).resolves.toBe("unverified");
+  await expect(verifyLedgerRollback(await proof(previous), access, setup, send)).resolves.toBe("cleared");
+  const tampered = [...previous];
+  tampered[1] = "다른 합성 값";
+  send.mockResolvedValueOnce(reading([tampered, neighbor]));
+  await expect(verifyLedgerRollback(await proof(previous), access, setup, send)).resolves.toBe("unverified");
+});
+
+it("이름·연락처만 정렬하면 정확한 ID 행을 지우라고 하지 않고 다른 행에 남은 값도 확인한다", async () => {
+  const moved = [...neighbor];
+  const mistaken = [...intended];
+  for (const column of [1, 2]) {
+    moved[column] = intended[column] ?? "";
+    mistaken[column] = neighbor[column] ?? "";
+  }
+  const send = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(reading([mistaken, moved]))
+    .mockResolvedValueOnce(reading([moved]));
+  const evidenced = await proof();
+  await expect(verifyLedgerRollback(evidenced, access, setup, send)).resolves.toBe("unverified");
+  await expect(verifyLedgerRollback(evidenced, access, setup, send)).resolves.toBe("unverified");
+});
+
+it("일반 쓰기가 지원하는 4천 행의 장부도 같은 스냅샷으로 확인한다", async () => {
+  const rows = Array.from({ length: 4000 }, (_, index) => {
+    const cells = orderRow(`T${String(index).padStart(5, "0")}`, otherIds);
+    cells[4] = "합성 디자인 값 ".repeat(9);
+    return cells;
+  });
+  const response = reading(rows);
+  expect((await response.clone().arrayBuffer()).byteLength).toBeGreaterThan(2 * 1024 * 1024);
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(response);
+  await expect(verifyLedgerRollback(await proof(), access, setup, send)).resolves.toBe("cleared");
 });
