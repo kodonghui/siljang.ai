@@ -420,6 +420,7 @@ export async function runKakaoAiTurn(
         prepared = await prepareConfirmCardInTransaction(tx, {
           kind: "orderer_info",
           draftId: decision.draftId,
+          ordererQuoteId: decision.quoteId,
           customerId: claim.customer_id,
           consultationId: claim.consultation_id,
           sourceMessageId: messageId,
