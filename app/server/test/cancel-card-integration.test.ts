@@ -1,0 +1,123 @@
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { pressConfirmCard, readConfirmCardDelivery, showConfirmCard } from "../src/confirm-card-store";
+import { kakaoConfirmCardReply } from "../src/kakao-confirm-card";
+import { createShopScope, shopRequestDb } from "../src/shop-scope";
+import { describeDb } from "./support/db";
+import { isolatedTestDb } from "./support/isolated-db";
+import { createShop, linkTestChannel, type ShopFixture } from "./support/shops";
+
+const NOW = new Date("2026-11-24T00:00:00Z");
+describeDb("취소 카드 원본, 갱신과 재사용", () => {
+  let isolated: Awaited<ReturnType<typeof isolatedTestDb>>, shop: ShopFixture;
+  beforeAll(async () => {
+    isolated = await isolatedTestDb();
+  }, 30000);
+  beforeEach(async () => {
+    shop = await createShop(isolated.db, "합성 취소 카드 가게");
+    await linkTestChannel(isolated.db, shop.channelId);
+  });
+  afterAll(async () => {
+    await isolated?.close();
+  });
+  const db = () => shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "cancel" }), isolated.db);
+  const identity = () => ({ customerId: shop.customerId, consultationId: shop.consultationId });
+  const show = () =>
+    showConfirmCard(db(), {
+      ...identity(),
+      kind: "cancel",
+      orderId: shop.orderId,
+      now: NOW,
+      sourceMessageId: shop.messageId,
+    });
+  const render = async (answer: Awaited<ReturnType<typeof pressConfirmCard>>) =>
+    await kakaoConfirmCardReply(
+      { json: (body, status = 200, headers = {}) => Response.json(body, { status, headers }) },
+      answer,
+    ).json();
+  it("환불 금액이 버전 변경 없이 달라지면 명령을 실행하지 않고 새 카드를 보낸다", async () => {
+    const card = await show(),
+      execute = vi.fn();
+    await isolated.db.query(
+      "UPDATE payment_requests SET status='mismatch',mismatch_amount=31000,mismatch_at=now(),arrived_amount=31000,arrived_at=now() WHERE id=$1",
+      [shop.paymentRequestId],
+    );
+    const answer = await pressConfirmCard(
+      db(),
+      { ...identity(), cardKey: card.cardKey, choice: "confirm", now: new Date(NOW.getTime() + 1000) },
+      execute,
+    );
+    expect(answer.outcome).toBe("card_stale");
+    expect(execute).not.toHaveBeenCalled();
+    expect(answer.card?.cancel?.refund?.amount).toBe(31000);
+    const body = JSON.stringify(await render(answer));
+    expect(body).toContain("내용이 바뀌었어요. 새 카드를 확인해 주세요");
+    expect(body).toContain("31,000원");
+  });
+  it("30분이 지난 거절 버튼도 새 카드를 반환하고 명령을 실행하지 않는다", async () => {
+    const card = await show(),
+      execute = vi.fn();
+    const answer = await pressConfirmCard(
+      db(),
+      { ...identity(), cardKey: card.cardKey, choice: "decline", now: new Date(NOW.getTime() + 1800000) },
+      execute,
+    );
+    expect(answer.outcome).toBe("card_expired");
+    expect(execute).not.toHaveBeenCalled();
+    expect(JSON.stringify(await render(answer))).toContain("시간이 지나 새 카드를 보내 드려요");
+  });
+  it("같은 카드를 다시 누르면 첫 결과만 표시한다", async () => {
+    const card = await show(),
+      execute = vi.fn(async () => ({ outcome: "order_cancelled", text: "주문을 취소했어요" }));
+    const input = { ...identity(), cardKey: card.cardKey, choice: "confirm" as const, now: NOW };
+    const first = await pressConfirmCard(db(), input, execute),
+      again = await pressConfirmCard(db(), input, execute);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(again.outcome).toBe("card_used");
+    expect(await render(again)).toEqual(await render(first));
+  });
+  it("수신 메시지 재전달에서도 환불 변경에 따른 새 카드 상태를 보존한다", async () => {
+    await show();
+    await isolated.db.query(
+      "UPDATE payment_requests SET status='mismatch',mismatch_amount=31000,mismatch_at=now(),arrived_amount=31000,arrived_at=now() WHERE id=$1",
+      [shop.paymentRequestId],
+    );
+    const delivery = await db().transaction((tx) =>
+      readConfirmCardDelivery(tx, {
+        ...identity(),
+        sourceMessageId: shop.messageId,
+        now: new Date(NOW.getTime() + 1000),
+      }),
+    );
+    expect(delivery.card?.cancelState).toBe("stale");
+    expect(delivery.card?.cancel?.refund?.amount).toBe(31000);
+  });
+  it.each([
+    "allergy_saved",
+    "allergy_declined",
+    "orderer_saved",
+    "order_requested",
+    "payment_claimed",
+    "amount_confirmed",
+    "amount_declined",
+    "change_requested",
+    "issue_reported",
+    "photo_consent_saved",
+    "consent_withdrawn",
+    "input_invalid",
+    "day_full",
+    "order_limit_reached",
+    "block_verified",
+    "channel_linked",
+  ])("다른 카드의 결과 %s는 취소 결과로 확정하지 않는다", async (outcome) => {
+    const card = await show();
+    await expect(
+      pressConfirmCard(db(), { ...identity(), cardKey: card.cardKey, choice: "confirm", now: NOW }, async () => ({
+        outcome,
+        text: "다른 카드의 결과",
+      })),
+    ).rejects.toThrow("invalid card command result");
+    expect(
+      (await isolated.db.query("SELECT used_at FROM confirm_cards WHERE card_key=$1", [card.cardKey])).rows[0]?.used_at,
+    ).toBeNull();
+  });
+});
