@@ -170,4 +170,44 @@ describeDb("환불 미리보기 API-049", () => {
     });
     expectSchema("Problem", body);
   });
+  it("첫 결제 뒤 차액을 맞추는 중인 입금은 초과 입금으로 보지 않는다", async () => {
+    const paid = newUuid(),
+      card = newUuid(),
+      change = newUuid(),
+      difference = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE payment_requests SET status='paid',paid_at=$2,arrived_amount=35000,arrived_at=$2 WHERE id=$1",
+        [shop.paymentRequestId, now],
+      );
+      await tx.query(
+        "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,$5)",
+        [paid, shop.shopId, shop.orderId, shop.paymentRequestId, now],
+      );
+      await tx.query("UPDATE orders SET status='confirmed',confirmed_at=$2,confirmed_payment_id=$3 WHERE id=$1", [
+        shop.orderId,
+        now,
+        paid,
+      ]);
+      await tx.query(
+        `INSERT INTO confirm_cards(id,shop_id,consultation_id,customer_id,card_key,kind,order_id,order_version,payload,created_at,expires_at)
+        VALUES($1,$2,$3,$4,'synthetic_change_12345678','change_request',$5,1,'{}',$6,$6::timestamptz+interval '30 minutes')`,
+        [card, shop.shopId, shop.consultationId, shop.customerId, shop.orderId, now],
+      );
+      await tx.query(
+        `INSERT INTO change_requests(id,shop_id,order_id,card_id,base_version,changes,status,amount_delta,decided_at)
+        VALUES($1,$2,$3,$4,1,'{}','awaiting_difference',20000,$5)`,
+        [change, shop.shopId, shop.orderId, card, now],
+      );
+      await tx.query(
+        `INSERT INTO payment_requests(id,shop_id,order_id,kind,change_request_id,event_key,status,amount,needs_amount_confirm,payment_account_id,issued_at,due_at,due_cap_at,mismatch_amount,mismatch_at,arrived_amount,arrived_at)
+        VALUES($1,$2,$3,'difference',$4,$5,'mismatch',20000,true,$6,$7,$7::timestamptz+interval '1 hour',$7::timestamptz+interval '1 hour',10000,$7,10000,$7)`,
+        [difference, shop.shopId, shop.orderId, change, `pay:${change}:difference`, shop.paymentAccountId, now],
+      );
+    });
+    await expectProblem(
+      await call(shop.orderId, `?cause=over_received&paymentRequestId=${difference}`),
+      "validation_failed",
+    );
+  });
 });
