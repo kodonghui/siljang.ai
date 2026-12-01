@@ -213,13 +213,13 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ reason: "edibility" }]);
   });
 
-  it("주문 준비에서 빈 항목을 묻고 퀵을 저장한다", async () => {
+  it.each([true, false])("주문 준비에서 빈 항목을 묻고 퀵 여부 %s를 저장한다", async (courier) => {
     const ai = consultationModel({
       reply: "알레르기와 연락처를 알려 주세요.",
-      draft_patch: { pickup_day: "2026-11-30", size: "1호", flavor: "생크림", courier_pickup: true },
+      draft_patch: { pickup_day: "2026-11-30", size: "1호", flavor: "생크림", ...(courier ? { courier_pickup: true } : {}) },
       card: { kind: "order_request" },
     });
-    await send(newUuid(), "11/30에 1호 생크림 주문할게요. 퀵으로 받을게요.");
+    await send(newUuid(), `11/30에 1호 생크림 주문할게요.${courier ? " 퀵으로 받을게요." : ""}`);
     const job = required(jobs[0]);
     const callback = await consume(job, ai);
     const body = String(required(callback.mock.calls[0])[1]?.body);
@@ -234,7 +234,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           [job.messageId],
         )
       ).rows,
-    ).toEqual([{ courier_pickup: true, pickup_time: null }]);
+    ).toEqual([{ courier_pickup: courier, pickup_time: null }]);
   });
 
   it("주문 준비 중 알레르기 없다는 답은 인계하지 않고 주문 준비를 계속한다", async () => {
