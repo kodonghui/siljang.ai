@@ -37,16 +37,19 @@ import {
   orderCardDeadline,
   readPreparedOrderSummary,
 } from "./order-card-presentation";
+import { validateOrdererInput } from "./orderer-input";
 import {
   type PaymentClaimBinding,
   type PaymentClaimSource,
   readPaymentClaimSource,
 } from "./payment-claim-presentation";
 import { ApiError, fieldError } from "./problem";
+import { quoteDraftInTransaction } from "./quotes";
 import { pathId, type ShopDb, type ShopRequestDb, withShopSavepoint } from "./shop-scope";
 
 export const CUSTOMER_COMMAND_KINDS = [
   "order_request",
+  "orderer_info",
   "payment_claim",
   "change_request",
   "cancel",
@@ -167,11 +170,13 @@ interface CardRow {
     consentWithdrawalBinding?: ConsentWithdrawalBinding;
     cancelBinding?: string;
     proposedChanges?: Readonly<Record<string, unknown>>;
+    nextOrderCardKey?: string;
   };
   outcome: "done" | "stale" | "expired" | null;
 }
 const LABELS: Record<CustomerCommandKind, string> = {
   order_request: "주문 요청",
+  orderer_info: "이름·연락처 넣기",
   payment_claim: "결제 확인 요청",
   change_request: "변경 요청",
   cancel: "주문 취소",
@@ -231,6 +236,7 @@ function usedDelivery(card: CardRow) {
 }
 const SUCCESS_OUTCOMES: Record<CustomerCommandKind, string> = {
   order_request: "order_requested",
+  orderer_info: "orderer_saved",
   payment_claim: "payment_claimed",
   change_request: "change_requested",
   cancel: "order_cancelled",
@@ -268,6 +274,27 @@ async function readSource(
       )
     ).rows[0]?.card_block_id;
   if (!blockId) return null;
+  if (input.kind === "orderer_info") {
+    if (input.draftId === undefined || input.orderId !== undefined) return null;
+    const draft = (
+      await db.run<{ id: string; revision: number; orderer_block_id: string }>(
+        `SELECT d.id,d.revision,k.orderer_block_id FROM order_drafts d
+       JOIN customers c ON c.shop_id=$1 AND c.id=$3
+       JOIN kakao_channels k ON k.shop_id=$1 AND k.id=c.kakao_channel_id AND k.status='linked'
+       WHERE d.shop_id=$1 AND d.id=$2 AND d.consultation_id=$4 AND d.status='active' FOR UPDATE OF d`,
+        [pathId(input.draftId), input.customerId, input.consultationId],
+      )
+    ).rows[0];
+    if (!draft?.orderer_block_id) return null;
+    return {
+      orderId: null,
+      orderVersion: null,
+      draftId: draft.id,
+      draftRevision: draft.revision,
+      description: "픽업과 급한 연락에 써요",
+      blockId: draft.orderer_block_id,
+    };
+  }
   if (input.kind === "order_request") {
     if (input.draftId === undefined || input.orderId !== undefined) return null;
     const draft = await db.run<{ id: string; revision: number }>(
@@ -529,7 +556,7 @@ async function insertCard(
     kind: input.kind,
     ...(source.orderRequest === undefined ? {} : { orderRequest: source.orderRequest }),
     cardKey: `ck_${crypto.randomUUID().replaceAll("-", "")}`,
-    title: `${LABELS[input.kind]} 확인`,
+    title: input.kind === "orderer_info" ? "주문자 정보" : `${LABELS[input.kind]} 확인`,
     description: source.description,
     confirmLabel: input.kind === "order_request" ? "규정에 동의하고 주문 요청" : LABELS[input.kind],
     blockId: source.blockId,
@@ -783,6 +810,7 @@ async function processVerifiedCard(
     readonly consentRequired: boolean;
     readonly answerBlock: boolean;
   },
+  orderer?: { readonly name: unknown; readonly phone: unknown; readonly blockId: string },
 ): Promise<ConfirmCardAnswer> {
   const initial = (
     await tx.run<CardRow | AllergyCardRow>(
@@ -799,6 +827,11 @@ async function processVerifiedCard(
         );
   if (allergy?.answerBlock) return NOT_YOURS;
   if (!CUSTOMER_COMMAND_KINDS.includes(initial.kind)) return RETRY_NEEDED;
+  if (initial.kind === "orderer_info") {
+    if (orderer === undefined || input.choice !== "confirm") return NOT_YOURS;
+    return processOrdererCard(tx, initial, input, orderer);
+  }
+  if (orderer !== undefined && depositor === undefined) return NOT_YOURS;
   if (depositor !== undefined && initial.kind !== "payment_claim") return NOT_YOURS;
   const depositorName =
     depositor !== undefined &&
@@ -932,6 +965,93 @@ async function processVerifiedCard(
       ? { kind: card.kind }
       : {}),
   };
+}
+
+/** 입력은 초안과 카드 잠금 아래 한 번만 저장하고 카드 payload에는 다음 카드 키만 남긴다. */
+async function processOrdererCard(
+  tx: ShopDb,
+  initial: CardRow,
+  input: PressConfirmCard,
+  orderer: { readonly name: unknown; readonly phone: unknown; readonly blockId: string },
+): Promise<ConfirmCardAnswer> {
+  if (initial.draft_id === null) return NOT_YOURS;
+  const target: ShowConfirmCard = {
+    ...input,
+    kind: "orderer_info",
+    draftId: initial.draft_id,
+    ...(initial.payload.sourceMessageId === undefined ? {} : { sourceMessageId: initial.payload.sourceMessageId }),
+  };
+  const source = await readSource(tx, target);
+  if (source === null || source.blockId !== orderer.blockId) return NOT_YOURS;
+  const card = await tx.found<CardRow>("SELECT * FROM confirm_cards WHERE shop_id=$1 AND id=$2 FOR UPDATE", [
+    initial.id,
+  ]);
+  if (card.used_at !== null) {
+    if (card.payload.replacedBy !== undefined) return replayCardReplacement(tx, card, input);
+    const nextKey = card.payload.nextOrderCardKey;
+    if (!nextKey) return card.payload.result ?? RETRY_NEEDED;
+    const next = (
+      await tx.run<CardRow>(
+        "SELECT * FROM confirm_cards WHERE shop_id=$1 AND card_key=$2 AND customer_id=$3 AND consultation_id=$4 AND kind='order_request'",
+        [nextKey, input.customerId, input.consultationId],
+      )
+    ).rows[0];
+    if (!next || !next.payload.presentation) return RETRY_NEEDED;
+    const current = await readSource(tx, { ...input, kind: "order_request", draftId: initial.draft_id });
+    if (!current) return RETRY_NEEDED;
+    return {
+      outcome: "card_used",
+      text: "이미 처리했어요",
+      card: withCardPresentation(next.payload.presentation, current, next.expires_at),
+    };
+  }
+  if (input.now.getTime() >= card.expires_at.getTime()) return replaceCard(tx, card, target, source, "expired");
+  const values = validateOrdererInput(orderer.name, orderer.phone);
+  if (!card.payload.presentation) return RETRY_NEEDED;
+  if (!values)
+    return {
+      outcome: "input_invalid",
+      text: "이름은 30자까지, 연락처는 전화번호로 넣어 주세요",
+      card: {
+        ...withCardPresentation(card.payload.presentation, source, card.expires_at),
+        description: "이름은 30자까지, 연락처는 전화번호로 넣어 주세요",
+      },
+    };
+  await tx.run(
+    "UPDATE order_drafts SET customer_name=$3,customer_phone=$4,updated_at=$5 WHERE shop_id=$1 AND id=$2 AND status='active'",
+    [initial.draft_id, values.name, values.phone, input.now],
+  );
+  const nextTarget: ShowConfirmCard = { ...input, kind: "order_request", draftId: initial.draft_id };
+  let nextSource = await readSource(tx, nextTarget);
+  if (nextSource === null && target.sourceMessageId !== undefined) {
+    const quote = await quoteDraftInTransaction(tx, {
+      draftId: initial.draft_id,
+      sourceMessageId: target.sourceMessageId,
+      now: input.now,
+    });
+    if (quote.kind === "quoted") {
+      await tx.run(
+        "UPDATE order_drafts SET order_kind=$3 WHERE shop_id=$1 AND id=$2 AND order_kind IS DISTINCT FROM $3",
+        [initial.draft_id, quote.quote.orderKind],
+      );
+      nextSource = await readSource(tx, nextTarget);
+    }
+  }
+  if (nextSource === null) {
+    const result = { outcome: "orderer_saved", text: "주문자 정보를 받았어요. 주문 내용과 견적을 다시 확인해 주세요" };
+    await tx.run(
+      "UPDATE confirm_cards SET used_at=$3,outcome='done',payload=jsonb_set(payload,'{result}',$4::jsonb) WHERE shop_id=$1 AND id=$2 AND used_at IS NULL",
+      [card.id, input.now, JSON.stringify(result)],
+    );
+    return result;
+  }
+  const next = await prepareConfirmCardInTransaction(tx, nextTarget);
+  if ("unavailable" in next) throw new Error("order card unavailable");
+  await tx.run(
+    "UPDATE confirm_cards SET used_at=$3,outcome='done',payload=jsonb_set(payload,'{nextOrderCardKey}',to_jsonb($4::text)) WHERE shop_id=$1 AND id=$2 AND used_at IS NULL",
+    [card.id, input.now, next.cardKey],
+  );
+  return { outcome: "orderer_saved", text: "주문자 정보를 받았어요", card: next };
 }
 
 /** 예전 버튼은 새 카드의 확인으로 쓰지 않는다. 같은 대상의 현재 카드만 다시 보인다. */
@@ -1338,6 +1458,8 @@ export interface KakaoCardIdentityInput extends Pick<PressConfirmCard, "cardKey"
   readonly depositorName?: unknown;
   readonly allergyAnswer?: unknown;
   readonly allergyConsentRequired?: boolean;
+  readonly customerName?: unknown;
+  readonly customerPhone?: unknown;
 }
 /** 인증된 채널 사용자와 현재 상담을 같은 트랜잭션에서 한 번만 잠급니다. */
 export async function pressKakaoConfirmCardInTransaction(
@@ -1347,15 +1469,21 @@ export async function pressKakaoConfirmCardInTransaction(
 ): Promise<ConfirmCardAnswer | null> {
   validatePress(input);
   const channel = (
-    await db.run<{ card_block_id: string; depositor_block_id: string | null; allergy_block_id: string | null }>(
-      "SELECT card_block_id,depositor_block_id,allergy_block_id FROM kakao_channels WHERE shop_id=$1 AND id=$2 AND status='linked' FOR SHARE",
+    await db.run<{
+      card_block_id: string;
+      depositor_block_id: string | null;
+      allergy_block_id: string | null;
+      orderer_block_id: string | null;
+    }>(
+      "SELECT card_block_id,depositor_block_id,allergy_block_id,orderer_block_id FROM kakao_channels WHERE shop_id=$1 AND id=$2 AND status='linked' FOR SHARE",
       [input.channelId],
     )
   ).rows[0];
   if (channel === undefined) return null;
   const isDepositor = channel.card_block_id !== input.blockId && channel.depositor_block_id === input.blockId;
   const isAllergy = channel.card_block_id !== input.blockId && channel.allergy_block_id === input.blockId;
-  if (channel.card_block_id !== input.blockId && !isDepositor && !isAllergy) return NOT_YOURS;
+  const isOrderer = channel.card_block_id !== input.blockId && channel.orderer_block_id === input.blockId;
+  if (channel.card_block_id !== input.blockId && !isDepositor && !isAllergy && !isOrderer) return NOT_YOURS;
   const customer = (
     await db.run<{ id: string }>(
       "SELECT id FROM customers WHERE shop_id=$1 AND kakao_channel_id=$2 AND kakao_user_key=$3 FOR UPDATE",
@@ -1386,7 +1514,8 @@ export async function pressKakaoConfirmCardInTransaction(
       blockId: input.blockId,
       answer: input.allergyAnswer,
       consentRequired: input.allergyConsentRequired ?? true,
-      answerBlock: isAllergy && !isDepositor,
+      answerBlock: isAllergy && !isDepositor && !isOrderer,
     },
+    isOrderer ? { name: input.customerName, phone: input.customerPhone, blockId: input.blockId } : undefined,
   );
 }

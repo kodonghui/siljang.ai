@@ -1517,6 +1517,137 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ n: 1 }]);
   });
 
+  it("주문자 정보를 전용 카드로 받아 확인 카드에 표시하고 다른 사용자는 거절한다 (SPEC-072)", async () => {
+    const user = newUuid();
+    await send(user, "11/30 오후 3시 1호 생크림 주문할게요. 문구와 뺄 재료는 없어요.", true);
+    await sentText(
+      required(jobs[0]),
+      consultationModel({
+        reply: "주문 요청",
+        draft_patch: {
+          pickup_day: "2026-11-30",
+          pickup_time: "15:00",
+          size: "1호",
+          flavor: "생크림",
+          lettering: "없음",
+          excluded_ingredients: "없음",
+        },
+        card: { kind: "order_request" },
+      }),
+    );
+    await isolated.db.query(
+      `UPDATE order_drafts d SET allergy_consent='declined',allergy_consent_version='allergy-v1',allergy_consent_at=$2
+      FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId, now],
+    );
+    await isolated.db.query(
+      `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+      VALUES($1,$2,'pre_production_cancel',1,'제작 전 취소','시작 전','수수료를 빼고 환불')`,
+      [shop.shopId, shop.operatingRulesId],
+    );
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "이 금액으로 주문할게요.", true);
+    const cardBody = await sentText(
+      required(jobs[1]),
+      consultationModel({ reply: "주문 요청", card: { kind: "order_request" } }),
+    );
+    const card = JSON.parse(cardBody).template.outputs.find(
+      (output: { textCard?: { title: string } }) => output.textCard?.title === "주문자 정보",
+    ).textCard;
+    let button = card.buttons[0];
+    expect(button.blockId).toBe("orderer");
+    const logs: string[] = [];
+    const press = (who: string, name: string, phone: string) =>
+      createApp({
+        connect: () => isolated.connect(),
+        services: { now: () => now },
+        logSink: (line) => logs.push(line),
+      }).request(
+        "/api/kakao/skills/card",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+          body: JSON.stringify({
+            bot: { id: shop.botId },
+            userRequest: { utterance: "", block: { id: "orderer" }, user: { id: who, type: "botUserKey" } },
+            action: {
+              id: "orderer",
+              params: { customer_name: name, customer_phone: phone },
+              clientExtra: button.extra,
+            },
+          }),
+        },
+        env,
+      );
+    now = new Date(NOW.getTime() + 7000);
+    const foreign = await press(newUuid(), "다른 손님", "010-0000-0000");
+    expect(foreign.headers.get("Siljang-Outcome")).toBe("card_not_yours");
+    const evidence = await isolated.db.query(
+      `SELECT cc.kind,cc.card_key=$2 AS matching,cc.customer_id=c.id AS recipient,
+      cc.consultation_id=cn.id AS session_matches,k.card_block_id,k.orderer_block_id FROM confirm_cards cc
+      JOIN customers c ON c.kakao_user_key=$1 AND c.shop_id=cc.shop_id JOIN consultations cn ON cn.id=cc.consultation_id
+      JOIN kakao_channels k ON k.id=c.kakao_channel_id WHERE cc.card_key=$2`,
+      [user, button.extra.cardKey],
+    );
+    expect(evidence.rows).toEqual([
+      {
+        kind: "orderer_info",
+        matching: true,
+        recipient: true,
+        session_matches: true,
+        card_block_id: "blk-card",
+        orderer_block_id: "orderer",
+      },
+    ]);
+    const invalid = await press(user, "이지우", "1234");
+    expect(invalid.headers.get("Siljang-Outcome")).toBe("input_invalid");
+    expect(await invalid.text()).toContain("이름·연락처 넣기");
+    now = new Date(NOW.getTime() + 31 * 60_000);
+    const expired = await press(user, "이지우", "010-1234-5678");
+    expect(expired.headers.get("Siljang-Outcome")).toBe("card_expired");
+    const expiredBody = (await expired.json()) as {
+      template: { outputs: Array<{ textCard?: { buttons: (typeof button)[] } }> };
+    };
+    button = expiredBody.template.outputs.find((output) => output.textCard)?.textCard?.buttons[0];
+    expect(button).toBeDefined();
+    await isolated.db.query(
+      `UPDATE order_drafts d SET lettering='변경된 문구', revision=revision+1 FROM messages m
+      WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId],
+    );
+    const success = await press(user, "이지우", "010-1234-5678");
+    expect(success.headers.get("Siljang-Outcome")).toBe("orderer_saved");
+    const successBody = await success.text();
+    expect(successBody).toContain("변경된 문구");
+    expect(successBody).toContain("이지우");
+    expect(successBody).toContain("010-1234-5678");
+    expect(successBody).toContain("규정에 동의하고 주문 요청");
+    const again = await press(user, "다른 이름", "010-9999-9999");
+    expect(await again.text()).toContain("이지우");
+    const stored = await isolated.db.query(
+      `SELECT d.customer_name,d.customer_phone FROM order_drafts d JOIN messages m
+      ON m.consultation_id=d.consultation_id WHERE m.id=$1`,
+      [required(jobs[0]).messageId],
+    );
+    expect(stored.rows).toEqual([{ customer_name: "이지우", customer_phone: "010-1234-5678" }]);
+    const persisted = await isolated.db.query(
+      `SELECT body_masked AS value FROM messages WHERE consultation_id=(SELECT consultation_id FROM messages WHERE id=$1)
+      UNION ALL SELECT payload::text FROM confirm_cards WHERE consultation_id=(SELECT consultation_id FROM messages WHERE id=$1)`,
+      [required(jobs[0]).messageId],
+    );
+    expect(JSON.stringify(persisted.rows)).not.toContain("이지우");
+    expect(JSON.stringify(persisted.rows)).not.toContain("010-1234-5678");
+    expect(logs.join("\n")).not.toContain("이지우");
+    expect(logs.join("\n")).not.toContain("010-1234-5678");
+    now = new Date(now.getTime() + 1000);
+    await send(user, "추가로 궁금한 게 있어요.");
+    const ai = model();
+    await consume(required(jobs[2]), ai);
+    const aiInput = JSON.stringify(required(ai.call.mock.calls[0])[0].messages);
+    expect(aiInput).not.toContain("이지우");
+    expect(aiInput).not.toContain("010-1234-5678");
+  }, 30_000);
+
   it.each(["price", "kind", "expiry"])("현재 견적 재계산까지 주문 버튼을 보이지 않는다(%s)", async (change) => {
     const user = newUuid();
     const draft_patch = {

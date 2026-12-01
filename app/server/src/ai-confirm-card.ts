@@ -11,6 +11,7 @@ import type { ShopDb } from "./shop-scope";
 export function supportedCardProposal(card: AiTurnOutput["card"]): boolean {
   return (
     card !== undefined &&
+    card.kind !== "orderer_info" &&
     CUSTOMER_COMMAND_KINDS.includes(card.kind as CustomerCommandKind) &&
     card.changes === undefined &&
     (card.order_no === undefined || /^[0-9A-Z]{6,12}$/.test(card.order_no)) &&

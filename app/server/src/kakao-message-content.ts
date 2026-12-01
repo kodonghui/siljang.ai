@@ -305,6 +305,24 @@ export function kakaoMessageOutputs(contents: readonly KakaoMessageContent[]): K
         cardKey: content.cardKey,
         cardBlockId: content.blockId,
       });
+    if (content.kind === "orderer_info") {
+      if (!text(content.blockId, 100) || !/^[A-Za-z0-9_-]{16,64}$/.test(content.cardKey))
+        throw new RangeError("invalid orderer card");
+      return {
+        textCard: {
+          title: "주문자 정보",
+          description: content.description,
+          buttons: [
+            {
+              label: "이름·연락처 넣기",
+              action: "block" as const,
+              blockId: content.blockId,
+              extra: { cardKey: content.cardKey, choice: "confirm" as const },
+            },
+          ],
+        },
+      };
+    }
     if (
       !content ||
       !text(content.title, 50) ||
