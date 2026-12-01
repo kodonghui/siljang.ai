@@ -1,4 +1,4 @@
-import { handoffRevision } from "./handoff-revision";
+import { handoffRevisionFromQuestions } from "./handoff-revision";
 /** API-041: 가게 범위 안의 인계 질문과 관련 주문을 사장님께 보여준다. */
 import { maskedValuePlaceholderPattern, openStoredMaskedValue, type StoredMaskedValue } from "./masked-values";
 import { ApiError } from "./problem";
@@ -40,6 +40,18 @@ interface Line {
   order_id: string | null;
   order_no: string | null;
 }
+interface JoinedHandoff extends HandoffRow {
+  source_at: Date;
+  source_body: string | null;
+  question_id: string | null;
+  question_version: string | null;
+  question_message_id: string | null;
+  question_at: Date | null;
+  question_body: string | null;
+  question_reason: string | null;
+  question_order_id: string | null;
+  question_order_no: string | null;
+}
 const ref = (id: string | null, no: string | null) =>
   id !== null && no !== null ? { orderId: id, orderNo: no } : null;
 export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
@@ -50,29 +62,61 @@ export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
   const id = r.pathId("handoffId"),
     owner = r.scope.via.ownerId;
   return r.read(async (db) => {
-    const h = await db.found<HandoffRow>(
-      `SELECT h.*,h.requested_day::text,h.xmin::text AS revision,c.customer_id,u.channel_friend,s.time_zone,
-      o.order_no, d.order_no AS day_order_no, l.order_no AS limit_order_no
-      FROM handoffs h JOIN consultations c ON c.shop_id=$1 AND c.id=h.consultation_id
-      JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id JOIN shops s ON s.id=$1 AND s.owner_id=$3
-      LEFT JOIN orders o ON o.shop_id=$1 AND o.id=h.order_id
-      LEFT JOIN orders d ON d.shop_id=$1 AND d.id=h.day_used_order_id
-      LEFT JOIN orders l ON l.shop_id=$1 AND l.id=h.limit_used_order_id
-      WHERE h.shop_id=$1 AND h.id=$2`,
-      [id, owner],
-    );
-    const lines = (
-      await db.run<Line>(
-        `SELECT m.id,m.created_at AS at,m.body_masked,h.reason,h.order_id,o.order_no,0 AS seq
-      FROM handoffs h JOIN messages m ON m.shop_id=$1 AND m.id=h.source_message_id AND m.consultation_id=h.consultation_id
-      LEFT JOIN orders o ON o.shop_id=$1 AND o.id=h.order_id WHERE h.shop_id=$1 AND h.id=$2
-      UNION ALL SELECT qm.id,qm.created_at,qm.body_masked,q.reason,q.order_id,qo.order_no,1 AS seq
-      FROM handoff_questions q JOIN messages qm ON qm.shop_id=$1 AND qm.id=q.message_id AND qm.consultation_id=$3
-      LEFT JOIN orders qo ON qo.shop_id=$1 AND qo.id=q.order_id WHERE q.shop_id=$1 AND q.handoff_id=$2
-      ORDER BY seq,at,id LIMIT 50`,
-        [id, h.consultation_id],
+    // 인계 행·원본 메시지·질문 및 각 버전을 한 쿼리에서 읽어 동일 스냅샷을 보장한다.
+    const rows = (
+      await db.run<JoinedHandoff>(
+        `SELECT h.*,h.requested_day::text,h.xmin::text AS revision,c.customer_id,u.channel_friend,s.time_zone,
+       o.order_no,d.order_no AS day_order_no,l.order_no AS limit_order_no,
+       m.created_at AS source_at,m.body_masked AS source_body,
+       q.id AS question_id,q.xmin::text AS question_version,qm.id AS question_message_id,
+       qm.created_at AS question_at,qm.body_masked AS question_body,q.reason AS question_reason,
+       q.order_id AS question_order_id,qo.order_no AS question_order_no
+       FROM handoffs h JOIN consultations c ON c.shop_id=$1 AND c.id=h.consultation_id
+       JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id JOIN shops s ON s.id=$1 AND s.owner_id=$3
+       JOIN messages m ON m.shop_id=$1 AND m.id=h.source_message_id AND m.consultation_id=h.consultation_id
+       LEFT JOIN orders o ON o.shop_id=$1 AND o.id=h.order_id
+       LEFT JOIN orders d ON d.shop_id=$1 AND d.id=h.day_used_order_id
+       LEFT JOIN orders l ON l.shop_id=$1 AND l.id=h.limit_used_order_id
+       LEFT JOIN handoff_questions q ON q.shop_id=$1 AND q.handoff_id=h.id
+       LEFT JOIN messages qm ON qm.shop_id=$1 AND qm.id=q.message_id AND qm.consultation_id=h.consultation_id
+       LEFT JOIN orders qo ON qo.shop_id=$1 AND qo.id=q.order_id
+       WHERE h.shop_id=$1 AND h.id=$2 ORDER BY q.id`,
+        [id, owner],
       )
     ).rows;
+    const h = rows[0];
+    if (h === undefined) throw new ApiError("not_found");
+    const questions = rows.flatMap((row) =>
+      row.question_id !== null && row.question_version !== null
+        ? [{ id: row.question_id, version: row.question_version }]
+        : [],
+    );
+    const extra: Line[] = rows.flatMap((row) =>
+      row.question_message_id !== null && row.question_at !== null && row.question_reason !== null
+        ? [
+            {
+              id: row.question_message_id,
+              at: row.question_at,
+              body_masked: row.question_body,
+              reason: row.question_reason,
+              order_id: row.question_order_id,
+              order_no: row.question_order_no,
+            },
+          ]
+        : [],
+    );
+    extra.sort((a, b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id));
+    const lines: Line[] = [
+      {
+        id: h.source_message_id,
+        at: h.source_at,
+        body_masked: h.source_body,
+        reason: h.reason,
+        order_id: h.order_id,
+        order_no: h.order_no,
+      },
+      ...extra.slice(0, 49),
+    ];
     const tokens = [...new Set(lines.flatMap((x) => x.body_masked?.match(maskedValuePlaceholderPattern()) ?? []))];
     const values = tokens.length
       ? (
@@ -182,7 +226,7 @@ export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
         answeredAt: iso(h.answered_at),
         closedAt: iso(h.closed_at),
         createdAt: iso(h.created_at),
-        revision: await handoffRevision(db, h.id, h.revision),
+        revision: await handoffRevisionFromQuestions(h.revision, questions),
       },
       subjects: [h.customer_id, ...relatedCustomers],
     };

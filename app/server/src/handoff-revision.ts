@@ -9,6 +9,14 @@ export async function handoffRevision(db: ShopDb, handoffId: string, handoffVers
       [handoffId],
     )
   ).rows;
+  return handoffRevisionFromQuestions(handoffVersion, questions);
+}
+
+/** 본문과 같은 조회 결과에서 읽은 버전으로 계산한다. */
+export async function handoffRevisionFromQuestions(
+  handoffVersion: string,
+  questions: readonly { id: string; version: string }[],
+): Promise<string> {
   return toHex(
     new Uint8Array(
       await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([handoffVersion, questions]))),
