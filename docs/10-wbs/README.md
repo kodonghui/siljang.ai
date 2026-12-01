@@ -317,3 +317,91 @@ Claude Code 채팅의 결정 카드로 9-2의 1·2를 확인 요청드렸고, �
 - 정식 출시 전 보안 점검, 운영 계정·카카오 채널·키, 운영 배포와 되돌리기, 12단계 시험 계획(TASK-166·167·168·169)
 - 해외 서버 지연 측정과 운영 Supabase Pro 전환(TASK-172·175)
 - 스토어 계정, 스토어용 로그인·계정 삭제 결정, iOS·Android 앱, 앱 알림, 스토어 등록 및 심사 제출(TASK-177~181)
+
+## 12. 남은 작업의 의존 관계와 대조 결과
+
+기준: 2026-12-01 원격 main `7479f92c78bd8396e209bc2fb75b7b6b3e098ad0`. 앞선 작업은 WBS의 생성 결과를 그대로 사용하며, 이 표의 착수 가능은 앞선 작업이 모두 끝남 또는 구현됨인지만 판단합니다. 구현됨 표시가 실환경 확인까지 끝났다는 뜻은 아닙니다. 확인 필요는 수락 기준이 빠졌다고 단정하는 뜻이 아니라 전체 증거를 확인하지 못한 상태입니다.
+
+표의 파일 범위는 기존 코드와 화면에 따른 **예상**입니다. 같은 범위의 작업은 공통 라우트·계약·시험 파일에서 충돌할 수 있으므로 착수 전에 실제 변경 파일을 정하고 조율합니다. 진행 중인 [주문 준비 시험 PR](https://github.com/kodonghui/siljang.ai/pull/331)은 기준 main에 포함되지 않았습니다.
+
+| 순서 | ID | 작업 | 앞선 작업 중 미표시 | 바로 시작 | 예상 공통 파일 | 대조한 관련 기반 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | TASK-069 | AI 상담 답 만들기(주문서 초안 채우기·견적 알림·에스컬레이션) | 없음 | 예 | 카카오: `kakao-*`·수신/카드 공통 | [상담 구현](https://github.com/kodonghui/siljang.ai/pull/316) · [상담 시험](../../app/server/test/kakao-ai-conversation.test.ts) |
+| 1 | TASK-127 | SCR-009 취소 카드 카카오 응답 | 없음 | 예 | 카카오: `kakao-*`·수신/카드 공통 | [확인 카드 기반](https://github.com/kodonghui/siljang.ai/pull/234) · [카드 시험](../../app/server/test/confirm-card.test.ts) |
+| 1 | TASK-157 | 장부 쓰기와 다시 적기 | 없음 | 예 | 장부: `ledger-*`, `LedgerScreen*` | [장부 후속 수정](https://github.com/kodonghui/siljang.ai/pull/320) · [쓰기 시험](../../app/server/test/ledger-sheet-write.test.ts) |
+| 1 | TASK-160 | SCR-042 장부 연결 화면 | 없음 | 예 | 장부: `ledger-*`, `LedgerScreen*` | [장부 연결](https://github.com/kodonghui/siljang.ai/pull/312) · [화면 시험](../../app/web/src/LedgerScreen.interaction.test.tsx) |
+| 1 | TASK-185 | 스테이징 시연용 합성 데이터 넣기 | 없음 | 예 | 시연: `operator-demo*`, `OperatorDemoScreen*` | [시연 도구](https://github.com/kodonghui/siljang.ai/pull/317) · [서버 시험](../../app/server/test/operator-demo.test.ts) |
+| 2 | TASK-070 | 다른 가게 디자인 요청에 조문 인용하기 | TASK-069 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [상담 구현](https://github.com/kodonghui/siljang.ai/pull/316) · [상담 시험](../../app/server/test/kakao-ai-conversation.test.ts) |
+| 2 | TASK-071 | 주문 요청 준비: 빈 항목 묻기와 금액 다시 셈 | TASK-069 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [상담 구현](https://github.com/kodonghui/siljang.ai/pull/316) · [상담 시험](../../app/server/test/kakao-ai-conversation.test.ts) |
+| 2 | TASK-073 | 질문을 사장님께 에스컬레이션 | TASK-069 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [상담 구현](https://github.com/kodonghui/siljang.ai/pull/316) · [상담 시험](../../app/server/test/kakao-ai-conversation.test.ts) |
+| 2 | TASK-186 | 스테이징 운영자 데이터 만들기 화면 | TASK-185 | 아니요 | 시연: `operator-demo*`, `OperatorDemoScreen*` | [시연 도구](https://github.com/kodonghui/siljang.ai/pull/317) · [서버 시험](../../app/server/test/operator-demo.test.ts) |
+| 3 | TASK-074 | 에스컬레이션 건에 사장님 답 전하기(한도 넘겨 받기 포함) | TASK-073 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [상담 구현](https://github.com/kodonghui/siljang.ai/pull/316) · [상담 시험](../../app/server/test/kakao-ai-conversation.test.ts) |
+| 3 | TASK-075 | 사장님 답 기다림: 지연 안내·다시 알림·답 없어 닫힘 | TASK-073 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [상담 구현](https://github.com/kodonghui/siljang.ai/pull/316) · [상담 시험](../../app/server/test/kakao-ai-conversation.test.ts) |
+| 3 | TASK-078 | 주문 내용 요약과 취소·환불 규정 따로 알리기 | TASK-071 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [상담 구현](https://github.com/kodonghui/siljang.ai/pull/316) · [상담 시험](../../app/server/test/kakao-ai-conversation.test.ts) |
+| 3 | TASK-138 | 받기 전 문제는 에스컬레이션 건으로 | TASK-073 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [손님 알림 기반](https://github.com/kodonghui/siljang.ai/pull/282) · [알림 시험](../../app/server/test/kakao-customer-notice-message.test.ts) |
+| 4 | TASK-079 | 알레르기 정보 동의와 알레르기 답 받기 | TASK-078 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [상담 구현](https://github.com/kodonghui/siljang.ai/pull/316) · [상담 시험](../../app/server/test/kakao-ai-conversation.test.ts) |
+| 4 | TASK-080 | 주문자 이름·연락처 받기 | TASK-078 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [상담 구현](https://github.com/kodonghui/siljang.ai/pull/316) · [상담 시험](../../app/server/test/kakao-ai-conversation.test.ts) |
+| 4 | TASK-088 | SCR-017 에스컬레이션 건 화면 | TASK-073, TASK-074 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [공통 레이아웃](https://github.com/kodonghui/siljang.ai/pull/73) · [레이아웃 시험](../../app/web/src/ui/layout.test.tsx) |
+| 5 | TASK-083 | 주문 요청하기(한 트랜잭션, 결제 기다림 주문 한도) | TASK-079, TASK-080, TASK-074 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [확인 카드 기반](https://github.com/kodonghui/siljang.ai/pull/234) · [카드 시험](../../app/server/test/confirm-card.test.ts) |
+| 6 | TASK-084 | 기본 디자인 주문의 가예약과 결제 안내로 진행 | TASK-083 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [확인 카드 기반](https://github.com/kodonghui/siljang.ai/pull/234) · [카드 시험](../../app/server/test/confirm-card.test.ts) |
+| 6 | TASK-091 | 주문 목록과 주문 하나(가게 것만) | TASK-083 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [가게 격리 기반](https://github.com/kodonghui/siljang.ai/pull/61) · [가게 범위 시험](../../app/server/test/shop-scope.test.ts) |
+| 6 | TASK-105 | 내 주문 보기와 본인 확인 | TASK-083 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 7 | TASK-092 | 맞춤 주문에 사장님 답하기(수락·금액 바꿔 수락·거절) | TASK-091 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [가게 격리 기반](https://github.com/kodonghui/siljang.ai/pull/61) · [가게 범위 시험](../../app/server/test/shop-scope.test.ts) |
+| 7 | TASK-110 | SCR-020 주문 목록 화면 | TASK-091 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [공통 레이아웃](https://github.com/kodonghui/siljang.ai/pull/73) · [레이아웃 시험](../../app/web/src/ui/layout.test.tsx) |
+| 7 | TASK-111 | SCR-021 주문 상세 화면 | TASK-091 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [공통 레이아웃](https://github.com/kodonghui/siljang.ai/pull/73) · [레이아웃 시험](../../app/web/src/ui/layout.test.tsx) |
+| 7 | TASK-116 | 변경 요청하기 | TASK-105 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 7 | TASK-121 | 환불 계산(가게 규칙)과 미리보기 | TASK-091 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 8 | TASK-093 | 결제 안내 만들고 전하기 | TASK-092, TASK-084 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 8 | TASK-103 | 손님이 새 금액 확인하기 | TASK-092 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 8 | TASK-112 | SCR-022 맞춤 주문 검토 화면 | TASK-091, TASK-092 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [공통 레이아웃](https://github.com/kodonghui/siljang.ai/pull/73) · [레이아웃 시험](../../app/web/src/ui/layout.test.tsx) |
+| 8 | TASK-117 | 변경 요청에 사장님 답하기 | TASK-116 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 8 | TASK-122 | 손님이 주문 취소하기 | TASK-121, TASK-105 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 8 | TASK-123 | 환불 결정·송금 표시와 다시 알림 | TASK-121 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 8 | TASK-124 | 가게 사정 취소 | TASK-121 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 9 | TASK-094 | 손님의 결제 확인 요청 받기(입금했다고 할 때) | TASK-093 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 9 | TASK-098 | 결제 기한 지남: 가예약 풀고 사장님이 고르기 | TASK-093 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 9 | TASK-118 | 차액 결제 | TASK-117, TASK-093 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 9 | TASK-125 | 환불받을 손님 계좌 받기 | TASK-123 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 9 | TASK-128 | SCR-024 변경 요청 화면 | TASK-116, TASK-117 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 9 | TASK-129 | SCR-025 환불 결정 화면 | TASK-121, TASK-123 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 9 | TASK-130 | SCR-026 환불 송금 화면 | TASK-123 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 9 | TASK-131 | SCR-021 주문 상세 화면: 가게 사정 취소 | TASK-111, TASK-124 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 10 | TASK-095 | 입금 대조로 결제 확인 | TASK-094 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 10 | TASK-099 | 결제 기한 연장 | TASK-098 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 10 | TASK-100 | 결제 없어 취소 | TASK-098 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 10 | TASK-113 | SCR-023 결제 기한 지난 주문 화면 | TASK-091, TASK-098 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [공통 레이아웃](https://github.com/kodonghui/siljang.ai/pull/73) · [레이아웃 시험](../../app/web/src/ui/layout.test.tsx) |
+| 10 | TASK-119 | 차액 결제가 기한까지 없을 때 | TASK-118 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 10 | TASK-120 | 변경 반영 | TASK-118 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [내 주문 카드 기반](https://github.com/kodonghui/siljang.ai/pull/285) · [변경 요청 시험](../../app/server/test/kakao-change-request-integration.test.ts) |
+| 11 | TASK-096 | 다르게 들어온 결제 | TASK-095 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 11 | TASK-097 | 주문 확정하기와 주문 확정 안내 | TASK-095 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 11 | TASK-102 | 결제로 확인하지 않은 들어온 입금 남기기 | TASK-095 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 11 | TASK-114 | SCR-028 입금 대조 목록 화면 | TASK-095 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 11 | TASK-115 | SCR-029 입금 대조 화면 | TASK-095 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 12 | TASK-101 | 잘못 누른 결제 확인 취소 | TASK-097 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [결제 안내 기반](https://github.com/kodonghui/siljang.ai/pull/281) · [결제 안내 시험](../../app/server/test/kakao-payment-message.test.ts) |
+| 12 | TASK-132 | 날짜별 제작 목록 | TASK-097 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [손님 알림 기반](https://github.com/kodonghui/siljang.ai/pull/282) · [알림 시험](../../app/server/test/kakao-customer-notice-message.test.ts) |
+| 13 | TASK-133 | 맞춤 재료 주문과 제작 시작 표시(5분 안 되돌리기) | TASK-132 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [손님 알림 기반](https://github.com/kodonghui/siljang.ai/pull/282) · [알림 시험](../../app/server/test/kakao-customer-notice-message.test.ts) |
+| 13 | TASK-136 | 오늘 픽업 목록과 인도 | TASK-132 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [손님 알림 기반](https://github.com/kodonghui/siljang.ai/pull/282) · [알림 시험](../../app/server/test/kakao-customer-notice-message.test.ts) |
+| 14 | TASK-135 | 완성 표시와 완성 사진 보내기 | TASK-133 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [손님 알림 기반](https://github.com/kodonghui/siljang.ai/pull/282) · [알림 시험](../../app/server/test/kakao-customer-notice-message.test.ts) |
+| 14 | TASK-137 | 미수령과 폐기 | TASK-136 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [손님 알림 기반](https://github.com/kodonghui/siljang.ai/pull/282) · [알림 시험](../../app/server/test/kakao-customer-notice-message.test.ts) |
+| 14 | TASK-139 | 신고 내용 모으기 | TASK-136 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [공통 카드 기반](https://github.com/kodonghui/siljang.ai/pull/234) · [신고 메시지 시험](../../app/server/test/kakao-issue-report-integration.test.ts) |
+| 14 | TASK-144 | 후기 부탁 | TASK-136 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [후기 수신 기반](https://github.com/kodonghui/siljang.ai/pull/160) · [후기 시험](../../app/server/test/kakao-review-dedup.test.ts) |
+| 14 | TASK-151 | SCR-030 제작 목록 화면 | TASK-132, TASK-133 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [공통 레이아웃](https://github.com/kodonghui/siljang.ai/pull/73) · [레이아웃 시험](../../app/web/src/ui/layout.test.tsx) |
+| 15 | TASK-140 | 문제 신고하기 | TASK-139 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [공통 카드 기반](https://github.com/kodonghui/siljang.ai/pull/234) · [신고 메시지 시험](../../app/server/test/kakao-issue-report-integration.test.ts) |
+| 15 | TASK-145 | 후기 받기와 사진 게시 동의 | TASK-144 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [후기 수신 기반](https://github.com/kodonghui/siljang.ai/pull/160) · [후기 시험](../../app/server/test/kakao-review-dedup.test.ts) |
+| 15 | TASK-152 | SCR-031 픽업 목록 화면 | TASK-132, TASK-136, TASK-137 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [공통 레이아웃](https://github.com/kodonghui/siljang.ai/pull/73) · [레이아웃 시험](../../app/web/src/ui/layout.test.tsx) |
+| 16 | TASK-141 | 보상 정하기 | TASK-140, TASK-123 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [공통 카드 기반](https://github.com/kodonghui/siljang.ai/pull/234) · [신고 메시지 시험](../../app/server/test/kakao-issue-report-integration.test.ts) |
+| 16 | TASK-143 | 에스컬레이션 건에서 문제 신고로 남기기 | TASK-140, TASK-074 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [공통 카드 기반](https://github.com/kodonghui/siljang.ai/pull/234) · [신고 메시지 시험](../../app/server/test/kakao-issue-report-integration.test.ts) |
+| 16 | TASK-146 | 포트폴리오 올리기와 내리기 | TASK-145 | 아니요 | 카카오: `kakao-*`·수신/카드 공통 | [후기 수신 기반](https://github.com/kodonghui/siljang.ai/pull/160) · [후기 시험](../../app/server/test/kakao-review-dedup.test.ts) |
+| 16 | TASK-154 | SCR-045 후기 화면 | TASK-145 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [후기 수신 기반](https://github.com/kodonghui/siljang.ai/pull/160) · [후기 시험](../../app/server/test/kakao-review-dedup.test.ts) |
+| 16 | TASK-155 | SCR-017 에스컬레이션 건 화면: 문제 신고로 남기기 | TASK-088, TASK-140 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [공통 카드 기반](https://github.com/kodonghui/siljang.ai/pull/234) · [신고 메시지 시험](../../app/server/test/kakao-issue-report-integration.test.ts) |
+| 17 | TASK-142 | 재제작 주문 | TASK-141 | 아니요 | 주문·결제: 서버 주문/정기 작업 공통 | [공통 카드 기반](https://github.com/kodonghui/siljang.ai/pull/234) · [신고 메시지 시험](../../app/server/test/kakao-issue-report-integration.test.ts) |
+| 17 | TASK-150 | SCR-027 문제 신고 화면 | TASK-139, TASK-141 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [공통 카드 기반](https://github.com/kodonghui/siljang.ai/pull/234) · [신고 메시지 시험](../../app/server/test/kakao-issue-report-integration.test.ts) |
+| 17 | TASK-153 | SCR-044 포트폴리오 화면 | TASK-146 | 아니요 | 웹 화면: `app/web/src`·메뉴 | [후기 수신 기반](https://github.com/kodonghui/siljang.ai/pull/160) · [후기 시험](../../app/server/test/kakao-review-dedup.test.ts) |
+
+각 행의 링크는 관련 기반과 시험을 찾는 출발점이며 해당 작업의 전체 수락 통과를 뜻하지 않습니다. 코드·시험에서 전체 조건을 확인하지 못한 71건은 모두 확인 필요로 유지했습니다. 이 중 실제 구현이 확인된 부분과 남은 조건은 WBS 원본의 해당 행에 기록했습니다.
+
+동시에 시작할 후보는 상담 수락 검증(TASK-069)과 장부 연결 화면 대조(TASK-160)입니다. 각각 상담 서버와 장부 웹 화면을 주로 다루므로 충돌 가능성이 낮지만 공통 설정·라우트·기록을 바꾸면 조율해야 합니다. 합성 데이터 실행 확인(TASK-185)은 스테이징 공유 상태를 사용하므로 같은 환경의 시연 조작과 시간을 나눕니다. 장부 쓰기(TASK-157)와 장부 화면은 공통 장부 계약이 겹칠 수 있어 별도로 진행합니다.
+
+| 날짜 | 변경 | 근거 |
+| --- | --- | --- |
+| 2026-12-01 | 병합 검색과 코드·시험의 관련 기반을 대조하고 확인이 남은 조건과 의존 순서를 기록함 | 위 각 행의 링크와 [진행 기록](../records/progress.md) |
