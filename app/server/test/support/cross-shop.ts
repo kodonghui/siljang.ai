@@ -195,7 +195,7 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
     method: "GET",
     path: "/owner/orders/:orderId/refund-preview",
     kind: "reference",
-    ownStatus: 200,
+    ownStatus: 422,
     request: (own, target) => ({
       url: `/owner/orders/${own.orderId}/refund-preview?cause=over_received&paymentRequestId=${target.paymentRequestId}`,
     }),

@@ -278,3 +278,9 @@ GRANT EXECUTE ON FUNCTION siljang_ledger_private.save_ledger_checkpoint(uuid,uui
 GRANT EXECUTE ON FUNCTION siljang_ledger_private.ledger_purged_orders(uuid,uuid,uuid,timestamptz,uuid[]) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION siljang_ledger_private.lock_ledger_recovery_orders(uuid,uuid,uuid,timestamptz,text,text,text,jsonb) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION siljang_ledger_private.prepare_ledger_confirmation(uuid,uuid,uuid),siljang_ledger_private.confirm_ledger_order(uuid,uuid,uuid,uuid,text,text,text,text) TO :"runtime_role";
+
+-- TASK-121: 환불 미리보기에 쓰는 입금·환불 근거 열만 읽는다. 계좌와 입금자 정보는 열지 않는다.
+GRANT SELECT (cancelled_at) ON orders TO :"runtime_role";
+GRANT SELECT (arrived_amount, mismatch_amount, mismatch_at, close_reason, closed_at, claim_rejected_at) ON payment_requests TO :"runtime_role";
+GRANT SELECT (payment_request_id) ON payments TO :"runtime_role";
+GRANT SELECT (payment_request_id, change_request_id, counted_arrived_amount) ON refunds TO :"runtime_role";

@@ -1,12 +1,18 @@
 import { quoteOrderCancellation } from "./order-refund-quote";
-import { fieldError } from "./problem";
-import { unconfirmedRefundAmount } from "./refund-ledger";
+import { ApiError, fieldError } from "./problem";
+import { RefundTotalTooLarge, unconfirmedRefundAmount } from "./refund-ledger";
 import { readRefundLedger } from "./refund-ledger-store";
 import type { AccessRequest } from "./routes";
 import { isUuid } from "./shop-scope";
 
 const causes = ["customer_cancel", "shop_cancel", "change_reduced", "paid_after_cancel", "over_received"] as const;
 type Cause = (typeof causes)[number];
+function totalTooLarge(): ApiError {
+  return new ApiError("validation_failed", {
+    detail: "금액이 커서 자동 계산할 수 없어요. 직접 처리해 주세요",
+    errors: [{ field: "/", code: "out_of_range" }],
+  });
+}
 export async function getRefundPreview(r: AccessRequest): Promise<Response> {
   const cause = r.req.query("cause");
   if (!cause) throw fieldError("query:cause", "required");
@@ -41,7 +47,15 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
             "SELECT id,order_no,customer_id,remake_of_order_id,cancelled_at FROM orders WHERE shop_id=$1 AND id=$2 AND personal_data_purged_at IS NULL FOR UPDATE",
             [requested.remake_of_order_id],
           );
-    const funds = await readRefundLedger(db, orderId, false);
+    let funds: Awaited<ReturnType<typeof readRefundLedger>>;
+    try {
+      funds = await readRefundLedger(db, orderId, false);
+    } catch (error) {
+      if (error instanceof RefundTotalTooLarge) throw totalTooLarge();
+      throw error;
+    }
+    if ((cause === "customer_cancel" || cause === "shop_cancel") && funds.decided + funds.reserved > 100_000_000)
+      throw totalTooLarge();
     const quote = await quoteOrderCancellation(db, {
       orderId,
       cancelledAt: requested.cancelled_at ?? r.services.now(),
@@ -66,8 +80,15 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
     } else if (cause === "paid_after_cancel" || cause === "over_received") {
       if (!paymentId || !isUuid(paymentId)) throw fieldError("query:paymentRequestId", "reference_not_found");
       const row = (
-        await db.run<{ arrived: number; confirmed: number; counted: number }>(
-          `SELECT coalesce(p.arrived_amount,0)::int AS arrived,
+        await db.run<{
+          arrived: number;
+          confirmed: number;
+          counted: number;
+          status: string;
+          kind: string;
+          close_reason: string | null;
+        }>(
+          `SELECT p.status,p.kind,p.close_reason,coalesce(p.arrived_amount,0)::int AS arrived,
         coalesce((SELECT sum(x.amount) FROM payments x WHERE x.shop_id=$1 AND x.payment_request_id=p.id AND x.voided_at IS NULL),0)::int AS confirmed,
         coalesce((SELECT max(f.counted_arrived_amount) FROM refunds f WHERE f.shop_id=$1 AND f.payment_request_id=p.id),0)::int AS counted
         FROM payment_requests p WHERE p.shop_id=$1 AND p.id=$2 AND p.order_id=$3`,
@@ -75,7 +96,23 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
         )
       ).rows[0];
       if (!row) throw fieldError("query:paymentRequestId", "reference_not_found");
-      calculated = Math.min(unconfirmedRefundAmount(row), Math.max(0, funds.received - funds.decided));
+      if (
+        cause === "over_received" &&
+        !(row.status === "paid" || (row.kind === "difference" && ["closed", "expired"].includes(row.status)))
+      )
+        throw fieldError("query:paymentRequestId", "not_allowed");
+      if (
+        cause === "paid_after_cancel" &&
+        !(
+          requested.cancelled_at !== null &&
+          (row.status === "expired" || (row.status === "closed" && row.close_reason === "order_cancelled"))
+        )
+      )
+        throw fieldError("query:paymentRequestId", "not_allowed");
+      calculated = Math.min(
+        unconfirmedRefundAmount({ arrived: row.arrived, confirmed: row.confirmed, counted: row.counted }),
+        Math.max(0, funds.received - funds.decided),
+      );
       excluded = Math.max(0, row.counted - row.confirmed);
     }
     const basis = quote.basis;

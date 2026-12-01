@@ -1,3 +1,7 @@
+export class RefundTotalTooLarge extends Error {
+  override readonly name = "RefundTotalTooLarge";
+}
+
 /** 서버에서 읽은 금액만 사용한다. 별도 환불을 기다리는 몫은 취소 바탕에서 뺀다. */
 export interface RefundLedgerFacts {
   readonly payments: readonly {
@@ -39,7 +43,10 @@ export function refundLedgerAmounts(facts: RefundLedgerFacts) {
   }
   const decided = facts.refunds.reduce((sum, refund) => sum + amount(refund.amount), 0);
   reserved += facts.changes.reduce((sum, change) => sum + (change.refunded ? 0 : amount(change.amount)), 0);
-  for (const value of [received, confirmed, decided, reserved]) amount(value);
+  for (const value of [received, confirmed, decided, reserved]) {
+    if (!Number.isSafeInteger(value) || value < 0) throw new RangeError("invalid refund ledger total");
+    if (value > 100_000_000) throw new RefundTotalTooLarge();
+  }
   if (decided > received) throw new RangeError("decided refunds exceed received funds");
   return { received, confirmed, unconfirmed: received - confirmed, decided, reserved };
 }
