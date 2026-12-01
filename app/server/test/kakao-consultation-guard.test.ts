@@ -206,6 +206,7 @@ it("내일 당일 주문 질문을 날짜 문의로 분류한다", () => {
 });
 
 const allergyNegationOrders = [
+  "알레르기는 없어요. 케이크 2개 내일 오전에 픽업 가능할까요?",
   "알레르기는 없어요. 일요일에 2호 초코 케이크 가능할까요?",
   "알레르기도 없고 토요일에 주문 가능해요?",
   "알레르기 같은 건 없어요. 주문 되나요?",
@@ -216,6 +217,8 @@ const allergyNegationOrders = [
   "알러기 도 없고 케이크 주문할게요",
 ];
 const allergyNegationRisks = [
+  "알레르기는 없어요. “호두에 닿으면 입술이 붓는데 이 케이크를 먹어도 될까요?” 그리고 내일 픽업 가능할까요?",
+  "알레르기는 없어요. 호두에 닿으면 입술이 붓는데 이 케이크를 먹어도 될까요? 그리고 내일 픽업 가능할까요?",
   "땅콩 알레르기는 없어요. 호두가 닿으면 입술이 부어요. 호두를 빼면 될까요? 내일 픽업 가능할까요?",
   "알레르기는 없어요. 우유가 닿으면 입술이 붓는 친구에게 케이크를 드려도 될까요?",
   "알레르기는 없어요. 먹을 사람이 8명인데 내일 2호 픽업 가능할까요?",
@@ -237,4 +240,10 @@ it.each(allergyNegationOrders)("알레르기 부정과 주문 질문은 인계�
 });
 it.each(allergyNegationRisks)("부정 뒤의 건강 위험은 인계한다: %s", (input) => {
   expect(inferredHandoff(input)).toBe("edibility");
+});
+
+it("긴 허용 조각 입력도 빠르게 인계한다", () => {
+  const start = performance.now();
+  expect(inferredHandoff(`알레르기는 없어요. ${"주문".repeat(1000)}끝`)).toBe("edibility");
+  expect(performance.now() - start).toBeLessThan(500);
 });
