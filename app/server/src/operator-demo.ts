@@ -1,4 +1,5 @@
 import { readJsonBody } from "./body";
+import { sqlStateOf } from "./db";
 import { DEMO_API_ID, DEMO_BOT_ID, DEMO_CHANNEL_ID, DEMO_MESSAGE_API_ID, DEMO_SHOP_ID } from "./demo-config";
 import { isKakaoPhotoUtterance } from "./kakao-photo-inbound";
 import { handleSkill } from "./kakao-skill";
@@ -17,14 +18,14 @@ import {
   snapshot,
 } from "./operator-demo-store";
 import { ApiError, fieldError } from "./problem";
-import { MissingSettingError, runCommand } from "./request-key";
+import { MissingSettingError, readRequestKey, runCommand } from "./request-key";
 import { operatorDemoRoute, shopRequest, startRouteAccessLog } from "./routes";
 import type { Services } from "./services";
 import { createShopScope, isUuid, type ShopDb, shopDb, shopRequestDb, shopTransactionDb } from "./shop-scope";
 
 const API = "/operator/demo";
 
-type Action = "seed" | "clear" | "message" | "deposit" | "job";
+type Action = "seed" | "clear" | "message" | "deposit" | "job" | "new-consultation";
 
 function aiAvailable(services: Services): boolean {
   return services.aiConfigured && services.privacyPolicy !== null && services.publicAppOrigin !== null;
@@ -32,12 +33,19 @@ function aiAvailable(services: Services): boolean {
 
 type DemoInput =
   | { readonly kind: "seed" | "clear" }
+  | { readonly kind: "new-consultation"; readonly guest: number }
   | { readonly kind: "message"; readonly guest: number; readonly utterance: string; readonly realAi?: true }
   | { readonly kind: "deposit"; readonly paymentRequestId: string; readonly amount: number }
   | { readonly kind: "job"; readonly job: Job };
 
 function inputFor(action: Action, body: unknown): DemoInput {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw fieldError("/", "bad_format");
+  if (action === "new-consultation") {
+    const { guest } = body as Record<string, unknown>;
+    if (typeof guest !== "number" || ![0, 1, 2, 3].includes(guest)) throw fieldError("/guest", "not_allowed");
+    if (Object.keys(body).some((key) => key !== "guest")) throw fieldError("/", "not_allowed");
+    return { kind: action, guest };
+  }
   if (action === "message") {
     const { utterance, guest, realAi } = body as Record<string, unknown>;
     if (typeof guest !== "number" || ![0, 1, 2, 3].includes(guest)) throw fieldError("/guest", "not_allowed");
@@ -79,7 +87,7 @@ export const operatorDemoRoutes = [
     });
     return c.json(data, 200, { "cache-control": "no-store" });
   }),
-  ...(["seed", "clear", "message", "deposit", "job"] as const).map((action) =>
+  ...(["seed", "clear", "message", "deposit", "job", "new-consultation"] as const).map((action) =>
     operatorDemoRoute("POST", `${API}/${action}`, async (c, { operatorId }) => {
       const actor = { kind: "operator", id: operatorId } as const;
       const scope = createShopScope(DEMO_SHOP_ID, { kind: "operator", operatorId });
@@ -122,7 +130,18 @@ export const operatorDemoRoutes = [
                 : await changeFixtures(db, operatorId, account, now, false);
           } else {
             if (!seeded) throw new ApiError("not_found");
-            if (input.kind === "message") {
+            if (input.kind === "new-consultation") {
+              if (await demoAiPending(db)) throw new ApiError("invalid_state");
+              const customers = await demoSubjects(db, `siljang-demo-guest-${input.guest}`);
+              if (customers.length !== 1) throw new ApiError("not_found");
+              try {
+                await db.run("SELECT public.operator_demo_new_consultation($2,$1,$3)", [operatorId, input.guest]);
+              } catch (error) {
+                if (sqlStateOf(error) === "55000") throw new ApiError("invalid_state");
+                throw error;
+              }
+              subjects = customers;
+            } else if (input.kind === "message") {
               const secret = c.get("settings").secrets.REQUEST_HASH_KEY;
               if (secret === null) throw new MissingSettingError("REQUEST_HASH_KEY is not set");
               const customerScope = createShopScope(DEMO_SHOP_ID, { kind: "customer", channelId: DEMO_CHANNEL_ID });
@@ -131,7 +150,7 @@ export const operatorDemoRoutes = [
                 bot: { id: DEMO_BOT_ID, name: "Siljang Test" },
                 userRequest: {
                   user: { id: userId, type: "botUserKey", properties: { isFriend: true } },
-                  block: { id: "demo-message" },
+                  block: { id: `demo-message-${operatorId}-${readRequestKey(c.req.raw.headers)}` },
                   utterance: input.utterance,
                 },
                 action: { id: "demo-message", params: {}, clientExtra: {} },
@@ -182,7 +201,7 @@ export const operatorDemoRoutes = [
           const db = shopDb(scope, tx);
           const seeded = await active(db, operatorId);
           const subjects =
-            realAi && input.kind === "message" && seeded
+            ((realAi && input.kind === "message") || input.kind === "new-consultation") && seeded
               ? await demoSubjects(db, `siljang-demo-guest-${input.guest}`)
               : [];
           await recorder.record(db, { action: "read", subjects }, { replay: true });

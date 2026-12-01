@@ -8,7 +8,8 @@ SELECT 1 / (NOT has_schema_privilege('siljang_runtime', 'public', 'CREATE') AND 
   WHERE n.nspname = 'public' AND a.grantee = 0 AND a.privilege_type = 'CREATE'
 ))::integer AS demo_schema_is_protected;
 GRANT EXECUTE ON FUNCTION public.operator_demo_lock(uuid),
-  public.operator_demo_fixtures(uuid,text,timestamptz,boolean) TO siljang_runtime;
+  public.operator_demo_fixtures(uuid,text,timestamptz,boolean),
+  public.operator_demo_new_consultation(uuid,uuid,integer) TO siljang_runtime;
 GRANT SELECT, INSERT ON public.operator_demo_deposits TO siljang_runtime;
 -- 주문 생성 시 커밋에서 재제작 상태 제약을 검사한다. 상태 시각 한 열만 추가한다.
 GRANT SELECT (finished_at) ON public.orders TO siljang_runtime;
@@ -24,6 +25,7 @@ BEGIN
       OR has_any_column_privilege(api_role,'public.operator_demo_deposits','SELECT,INSERT,UPDATE,REFERENCES')
       OR has_function_privilege(api_role,'public.operator_demo_lock(uuid)','EXECUTE')
       OR has_function_privilege(api_role,'public.operator_demo_fixtures(uuid,text,timestamptz,boolean)','EXECUTE')
+      OR has_function_privilege(api_role,'public.operator_demo_new_consultation(uuid,uuid,integer)','EXECUTE')
     THEN
       RAISE insufficient_privilege USING MESSAGE = '시연 자료를 읽거나 바꾸는 기본 API 역할 권한이 남아 있습니다';
     END IF;

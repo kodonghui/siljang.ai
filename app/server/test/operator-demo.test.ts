@@ -30,6 +30,7 @@ describe("운영자 시연 기능 접근", () => {
       ["POST", "/api/operator/demo/message"],
       ["POST", "/api/operator/demo/deposit"],
       ["POST", "/api/operator/demo/job"],
+      ["POST", "/api/operator/demo/new-consultation"],
       ["DELETE", "/api/operator/demo"],
       ["GET", "/api/operator/demo/"],
       ["POST", "/api/operator/demo%2Fseed"],
@@ -285,10 +286,13 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       const rights = await isolated.db.query(
         `SELECT has_any_column_privilege($1,'public.operator_demo_deposits','SELECT,INSERT,UPDATE,REFERENCES') AS table_access,
           has_function_privilege($1,'public.operator_demo_lock(uuid)','EXECUTE') AS lock_access,
-          has_function_privilege($1,'public.operator_demo_fixtures(uuid,text,timestamptz,boolean)','EXECUTE') AS fixture_access`,
+          has_function_privilege($1,'public.operator_demo_fixtures(uuid,text,timestamptz,boolean)','EXECUTE') AS fixture_access,
+          has_function_privilege($1,'public.operator_demo_new_consultation(uuid,uuid,integer)','EXECUTE') AS new_access`,
         [name],
       );
-      expect(rights.rows).toEqual([{ table_access: false, lock_access: false, fixture_access: false }]);
+      expect(rights.rows).toEqual([
+        { table_access: false, lock_access: false, fixture_access: false, new_access: false },
+      ]);
     }
   });
 
@@ -444,6 +448,54 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
           ])
         ).rowCount,
       ).toBe(1);
+      const previous = await isolated.db.query<{ id: string; customer_id: string }>(
+        `SELECT c.id,c.customer_id FROM consultations c JOIN customers u ON u.id=c.customer_id
+         WHERE c.shop_id=$1 AND u.kakao_user_key=$2 AND c.status NOT IN ('ended','deleted')`,
+        [DEMO_SHOP_ID, "siljang-demo-guest-0"],
+      );
+      expect(previous.rowCount).toBe(1);
+      const handoffs = await isolated.db.query<{ id: string }>(
+        "SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND status='open'",
+        [DEMO_SHOP_ID, previous.rows[0]?.id],
+      );
+      expect(handoffs.rowCount).toBeGreaterThan(0);
+      await isolated.db.query("UPDATE consultations SET turn_trace_id=$2,turn_started_at=$3 WHERE id=$1", [
+        previous.rows[0]?.id,
+        "synthetic-busy",
+        now,
+      ]);
+      expect((await post("new-consultation", { guest: 0 })).status).toBe(409);
+      await isolated.db.query("UPDATE consultations SET turn_trace_id=NULL,turn_started_at=NULL WHERE id=$1", [
+        previous.rows[0]?.id,
+      ]);
+      const newKey = newRequestKey();
+      await ok(await post("new-consultation", { guest: 0 }, newKey));
+      expect((await post("new-consultation", { guest: 0 }, newKey)).headers.get("Idempotency-Replayed")).toBe("true");
+      expect((await post("new-consultation", { guest: 4 })).status).toBe(422);
+      await expect(
+        isolated.db.query("SELECT public.operator_demo_new_consultation($1,$2,$3)", [operatorId, realShop.shopId, 0]),
+      ).rejects.toThrow();
+      await expect(
+        isolated.db.query("SELECT public.operator_demo_new_consultation($1,$2,$3)", [operatorId, DEMO_SHOP_ID, 4]),
+      ).rejects.toThrow();
+      const audit = await isolated.db.query<{ subject_ids: string[] }>(
+        "SELECT subject_ids FROM access_logs WHERE shop_id=$1 AND operator_id=$2 AND api_id='API-085' AND action='change' AND request_path='/api/operator/demo/new-consultation' ORDER BY accessed_at DESC LIMIT 1",
+        [DEMO_SHOP_ID, operatorId],
+      );
+      expect(audit.rows[0]?.subject_ids).toEqual([previous.rows[0]?.customer_id]);
+      const history = await isolated.db.query<{ id: string; customer_id: string; status: string }>(
+        "SELECT id,customer_id,status FROM consultations WHERE shop_id=$1 AND customer_id=$2 ORDER BY opened_at,id",
+        [DEMO_SHOP_ID, previous.rows[0]?.customer_id],
+      );
+      const closedHandoffs = await isolated.db.query(
+        "SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND status='closed_no_answer' AND closed_at IS NOT NULL",
+        [DEMO_SHOP_ID, previous.rows[0]?.id],
+      );
+      expect(closedHandoffs.rowCount).toBe(handoffs.rowCount);
+      expect(history.rows).toHaveLength(2);
+      expect(history.rows.find((row) => row.id === previous.rows[0]?.id)?.status).toBe("ended");
+      expect(history.rows.filter((row) => row.status === "open")).toHaveLength(1);
+      await ok(await post("message", { utterance: "새 상담 문의", guest: 0 }));
       const deposit = { paymentRequestId: state.orders[0]?.paymentRequestId, amount: 34000 };
       const key = newRequestKey();
       expect((await ok(await post("deposit", deposit, key))).deposits).toHaveLength(1);
@@ -452,6 +504,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(await ok(replay)).toMatchObject({ replayed: true, deposits: [{ amount: 34000 }] });
       expect((await post("deposit", { ...deposit, amount: 35000 }, key)).status).toBe(422);
       expect((await post("deposit", { ...deposit, paymentRequestId: realShop.paymentRequestId })).status).toBe(404);
+      expect((await post("job", { job: "unregistered" })).status).toBe(422);
       const overdue = await ok(await post("job", { job: "payment_due" }));
       expect(overdue.result).toEqual({ job: "payment_due", changed: 1 });
       expect(overdue.orders[0]).toMatchObject({ status: "payment_overdue", paymentStatus: "expired" });
@@ -485,10 +538,70 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(queueText).toContain(realShop.shopId);
       expect(queueText).not.toContain(DEMO_SHOP_ID);
       expect(await snapshotShop(isolated.db, realShop)).toEqual(before);
-      expect(await countDemoLogs()).toBe(logsBefore + 11);
+      expect(await countDemoLogs()).toBe(logsBefore + 14);
       expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();
+    }
+  });
+
+  it("새 상담은 닫은 인계 안내만 폐기하고 주문 알림은 보존한다", async () => {
+    await ok(await post("seed"));
+    try {
+      await ok(await post("message", { guest: 2, utterance: "합성 문의" }));
+      const old = await isolated.db.query<{ id: string; customer_id: string }>(
+        `SELECT c.id,c.customer_id FROM consultations c JOIN customers u ON u.id=c.customer_id
+         WHERE c.shop_id=$1 AND u.kakao_user_key='siljang-demo-guest-2' AND c.status NOT IN ('ended','deleted')`,
+        [DEMO_SHOP_ID],
+      );
+      const previous = old.rows[0];
+      const handoffNotice = await isolated.db.query<{ id: string }>(
+        `INSERT INTO messages(shop_id,consultation_id,direction,author,kind,body_masked,delivery,created_at)
+         VALUES($1,$2,'outbound','system','text',$3,'deferred',$4) RETURNING id`,
+        [DEMO_SHOP_ID, previous?.id, KAKAO_HANDOFF_TEXT, now],
+      );
+      const orderNotice = await isolated.db.query<{ id: string }>(
+        `INSERT INTO notifications(shop_id,customer_id,consultation_id,order_id,kind,event_key,template_key,body,status,created_at)
+         SELECT $1,$2,$3,o.id,'order_confirmed','demo-review-order-notice','order_confirmed','합성 주문 안내','deferred',$4
+         FROM orders o WHERE o.shop_id=$1 AND o.customer_id=$2 AND o.status='confirmed' RETURNING id`,
+        [DEMO_SHOP_ID, previous?.customer_id, previous?.id, now],
+      );
+      expect(orderNotice.rowCount).toBe(1);
+      await ok(await post("new-consultation", { guest: 2 }));
+      const saved = await isolated.db.query<{ delivery: string; body_masked: string }>(
+        "SELECT delivery,body_masked FROM messages WHERE id=$1",
+        [handoffNotice.rows[0]?.id],
+      );
+      expect(saved.rows).toEqual([{ delivery: "failed", body_masked: KAKAO_HANDOFF_TEXT }]);
+      expect(
+        (await isolated.db.query("SELECT status FROM notifications WHERE id=$1", [orderNotice.rows[0]?.id])).rows,
+      ).toEqual([{ status: "deferred" }]);
+      await ok(await post("message", { guest: 2, utterance: "새 문의" }));
+      expect(
+        (await isolated.db.query("SELECT status FROM notifications WHERE id=$1", [orderNotice.rows[0]?.id])).rows,
+      ).toEqual([{ status: "delivered_on_reply" }]);
+    } finally {
+      await post("clear");
+    }
+  });
+
+  it("새 상담에서 같은 문구를 새 요청 키로 받고 같은 키 재전송은 한 번만 처리한다", async () => {
+    await ok(await post("seed"));
+    try {
+      const body = { guest: 0, utterance: "같은 합성 문의" };
+      await ok(await post("message", body));
+      await ok(await post("new-consultation", { guest: 0 }));
+      const key = newRequestKey();
+      await ok(await post("message", body, key));
+      expect((await post("message", body, key)).headers.get("Idempotency-Replayed")).toBe("true");
+      const messages = await isolated.db.query<{ consultation_id: string }>(
+        "SELECT consultation_id FROM messages WHERE shop_id=$1 AND direction='inbound' AND body_masked=$2",
+        [DEMO_SHOP_ID, body.utterance],
+      );
+      expect(messages.rowCount).toBe(2);
+      expect(new Set(messages.rows.map((row) => row.consultation_id)).size).toBe(2);
+    } finally {
+      await post("clear");
     }
   });
 
@@ -631,6 +744,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
         expect(await ok(replay)).toMatchObject({ result: { ai: { status: "pending" } } });
         expect((await send(newRequestKey())).status).toBe(409);
+        expect((await post("new-consultation", { guest: 0 })).status).toBe(409);
         const clearing = await post("clear");
         expect(clearing.status).toBe(409);
         expect(await clearing.json()).toMatchObject({ detail: DEMO_AI_PENDING_DETAIL });
@@ -777,7 +891,18 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         expect(clearing.status).toBe(409);
         expect(await clearing.json()).toMatchObject({ detail: DEMO_AI_RESET_DETAIL });
       }
-      expect((await isolated.db.query("SELECT id FROM ai_calls WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(6);
+      const aiBefore = await isolated.db.query<{ id: string; consultation_id: string }>(
+        "SELECT id,consultation_id FROM ai_calls WHERE shop_id=$1 ORDER BY id",
+        [DEMO_SHOP_ID],
+      );
+      expect(aiBefore.rowCount).toBe(6);
+      expect((await post("new-consultation", { guest: 0 })).status).toBe(200);
+      const aiAfter = await isolated.db.query<{ id: string; consultation_id: string }>(
+        "SELECT id,consultation_id FROM ai_calls WHERE shop_id=$1 ORDER BY id",
+        [DEMO_SHOP_ID],
+      );
+      expect(aiAfter.rows).toEqual(aiBefore.rows);
+      expect(vendor.seen).toHaveLength(6);
     } finally {
       outside.mockRestore();
     }

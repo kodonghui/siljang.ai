@@ -90,6 +90,7 @@ def verify_demo_grants(root, pg):
         SET LOCAL statement_timeout = '10s';
         SELECT pg_catalog.has_function_privilege(r.oid, 'public.operator_demo_lock(uuid)', 'EXECUTE')
            AND pg_catalog.has_function_privilege(r.oid, 'public.operator_demo_fixtures(uuid,text,timestamptz,boolean)', 'EXECUTE')
+           AND pg_catalog.has_function_privilege(r.oid, 'public.operator_demo_new_consultation(uuid,uuid,integer)', 'EXECUTE')
            AND pg_catalog.has_table_privilege(r.oid, 'public.operator_demo_deposits', 'SELECT')
            AND pg_catalog.has_table_privilege(r.oid, 'public.operator_demo_deposits', 'INSERT')
            AND pg_catalog.has_column_privilege(r.oid, 'public.orders', 'finished_at', 'SELECT')

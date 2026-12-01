@@ -9,6 +9,7 @@ export const OPERATOR_DEMO_PATH = "/operator/demo";
 
 type DemoCommand =
   | { action: "seed" | "clear"; body: Record<string, never> }
+  | { action: "new-consultation"; body: { guest: number } }
   | { action: "message"; body: { guest: number; utterance: string; realAi?: true } }
   | { action: "deposit"; body: { paymentRequestId: string; amount: number } }
   | { action: "job"; body: { job: "payment_due" | "day_before_notice" } };
@@ -278,6 +279,9 @@ export function OperatorDemoScreen({
                 </select>
               </label>
             </p>
+            <Button disabled={disabled} onClick={() => command.submit({ action: "new-consultation", body: { guest } })}>
+              새 상담 시작
+            </Button>
             <p>
               <label>
                 메시지{" "}
