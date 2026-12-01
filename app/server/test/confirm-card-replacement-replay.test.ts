@@ -155,20 +155,15 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
       { ...identity(), cardKey: original.cardKey, choice: "decline", now: new Date(NOW.getTime() + 30 * 60000) },
       execute,
     );
-    if (kind === "cancel") {
-      expect(result.replacementState).toBe("expired");
-      expect(result.card?.cancel).toBeDefined();
-    } else {
-      expect(result.outcome).toBe("declined");
-      expect(result.card).toBeUndefined();
-      expect(
-        (
-          await isolated.db.query("SELECT id,payload,used_at,outcome FROM confirm_cards WHERE shop_id=$1 ORDER BY id", [
-            shop.shopId,
-          ])
-        ).rows,
-      ).toEqual(before);
-    }
+    expect(result.outcome).toBe("declined");
+    expect(result.card).toBeUndefined();
+    expect(
+      (
+        await isolated.db.query("SELECT id,payload,used_at,outcome FROM confirm_cards WHERE shop_id=$1 ORDER BY id", [
+          shop.shopId,
+        ])
+      ).rows,
+    ).toEqual(before);
     expect(execute).not.toHaveBeenCalled();
   });
   it.each(kinds)("%s의 예전 버튼은 교체 카드가 다시 만료돼도 현재 카드만 갱신한다", async (kind) => {

@@ -1,5 +1,6 @@
 import type { KakaoCancelCard } from "./kakao-cancel-card-message";
 import { quoteOrderCancellation } from "./order-refund-quote";
+import { RefundTotalTooLarge } from "./refund-ledger";
 import { readRefundLedger } from "./refund-ledger-store";
 import { pathId, type ShopDb } from "./shop-scope";
 
@@ -41,7 +42,14 @@ export async function readPreparedCancelCard(
         [moneyOrder],
       )
     ).rows[0]?.claimed === true;
-  const funds = await readRefundLedger(db, input.orderId, true);
+  let funds: Awaited<ReturnType<typeof readRefundLedger>>;
+  try {
+    funds = await readRefundLedger(db, input.orderId, true);
+  } catch (error) {
+    if (error instanceof RefundTotalTooLarge)
+      return { available: false, text: "금액이 커서 자동 계산할 수 없어요. 가게에 문의해 주세요" };
+    throw error;
+  }
   const quote = await quoteOrderCancellation(db, {
     orderId: input.orderId,
     cancelledAt: input.now,
