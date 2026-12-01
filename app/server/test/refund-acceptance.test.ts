@@ -26,8 +26,14 @@ async function quote(
   } = {},
 ) {
   const rule = { ...defaults, ...input.rule };
+  const pickup = rule.date_change_refund_basis === "original_pickup" ? rule.original_pickup_at : rule.pickup_at;
+  const marks: readonly unknown[] = [rule.custom_material_ordered_at, rule.production_started_at];
   const db = {
-    found: async () => rule,
+    found: async () => ({
+      ...rule,
+      hours_before: Math.max(0, Math.floor((pickup.getTime() - now.getTime()) / 3600000)),
+      started: marks.some((at) => at instanceof Date && at.getTime() <= now.getTime()),
+    }),
     run: async (sql: string) => ({
       rows: sql.includes("refund_tiers")
         ? (input.tiers ?? [])

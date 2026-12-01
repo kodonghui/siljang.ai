@@ -111,7 +111,9 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
           row.status === "paid" ||
           (row.kind === "difference" &&
             ["closed", "expired"].includes(row.status) &&
-            (requested.cancelled_at === null || row.counted > 0 || row.previous_over_received)) ||
+            (requested.cancelled_at === null ||
+              row.counted > 0 ||
+              (row.close_reason !== "order_cancelled" && row.previous_over_received))) ||
           (row.status === "closed" &&
             row.close_reason === "superseded" &&
             (requested.cancelled_at === null || row.counted > 0 || row.previous_over_received)) ||

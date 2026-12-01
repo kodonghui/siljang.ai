@@ -11,6 +11,8 @@ interface Rule {
   original_pickup_at: Date;
   custom_material_ordered_at: Date | null;
   production_started_at: Date | null;
+  hours_before: number;
+  started: boolean;
 }
 
 /** funds는 호출자가 원장 배분으로 검증한 금액이다. 외부 요청 본문을 그대로 넘기지 않는다. */
@@ -28,19 +30,23 @@ export async function quoteOrderCancellation(
   if (!Number.isFinite(input.cancelledAt.getTime())) throw new RangeError("invalid cancellation time");
   const rule = await db.found<Rule>(
     `SELECT r.id AS rule_id,r.version,r.cancellation_fee_krw,r.pre_production_refund_pct,r.date_change_refund_basis,
-      o.pickup_at,d.pickup_at AS original_pickup_at,p.custom_material_ordered_at,p.production_started_at
+      o.pickup_at,d.pickup_at AS original_pickup_at,p.custom_material_ordered_at,p.production_started_at,
+      floor(greatest(0,extract(epoch FROM (
+        (CASE WHEN r.date_change_refund_basis='original_pickup' THEN d.pickup_at ELSE o.pickup_at END) -
+        (CASE WHEN date_trunc('milliseconds',o.cancelled_at)=$3::timestamptz THEN o.cancelled_at ELSE $3::timestamptz END)
+      ))/3600))::int AS hours_before,
+      (coalesce(p.custom_material_ordered_at <= (CASE WHEN date_trunc('milliseconds',o.cancelled_at)=$3::timestamptz THEN o.cancelled_at ELSE $3::timestamptz END),false)
+       OR coalesce(p.production_started_at <= (CASE WHEN date_trunc('milliseconds',o.cancelled_at)=$3::timestamptz THEN o.cancelled_at ELSE $3::timestamptz END),false)) AS started
      FROM orders o LEFT JOIN orders original ON original.shop_id=$1 AND original.id=o.remake_of_order_id
      JOIN operating_rules r ON r.shop_id=$1 AND r.id=coalesce(original.operating_rules_id,o.operating_rules_id)
      JOIN order_details d ON d.shop_id=$1 AND d.order_id=o.id AND d.version=1
      LEFT JOIN productions p ON p.shop_id=$1 AND p.order_id=o.id WHERE o.shop_id=$1 AND o.id=$2`,
-    [pathId(input.orderId)],
+    [pathId(input.orderId), input.cancelledAt],
   );
   const base = Math.max(0, Math.max(0, input.funds.received - input.funds.decided) - input.funds.reserved);
   const pickup = rule.date_change_refund_basis === "original_pickup" ? rule.original_pickup_at : rule.pickup_at;
-  const hoursBefore = Math.max(0, Math.floor((pickup.getTime() - input.cancelledAt.getTime()) / 3600000));
-  const started = [rule.custom_material_ordered_at, rule.production_started_at].some(
-    (at) => at !== null && at.getTime() <= input.cancelledAt.getTime(),
-  );
+  const hoursBefore = rule.hours_before;
+  const started = rule.started;
   const tiers = (
     await db.run<{ hours_before_min: number; hours_before_max: number | null; refund_pct: number }>(
       "SELECT hours_before_min,hours_before_max,refund_pct FROM refund_tiers WHERE shop_id=$1 AND operating_rules_id=$2 ORDER BY hours_before_min",
