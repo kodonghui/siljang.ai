@@ -3676,7 +3676,8 @@ BEGIN
   END IF;
 END
 $demo_acl$;
--- TBL-064 ledger_rollbacks (CTX-009) ← none | terms: none
+
+-- TBL-064 ledger_rollbacks (CTX-009) ← SPEC-064, SPEC-065 | terms: none
 CREATE TABLE ledger_rollbacks (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- 작업 ID
   shop_id uuid NOT NULL, -- 가게 ID
