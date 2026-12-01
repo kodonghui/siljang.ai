@@ -66,6 +66,9 @@ it("조회와 적용 사이에 정렬돼도 다른 주문의 장부 열을 건�
   const send = vi.fn<typeof fetch>(async (url, init) => {
     const request = new URL(String(url));
     expect(request.searchParams.get("ranges")).toBe("'장부'!O:P");
+    const fields = request.searchParams.get("fields") ?? "";
+    expect(fields).toContain("properties(sheetId)");
+    expect(fields.match(/\(/g)?.length).toBe(fields.match(/\)/g)?.length);
     expect(init?.method).toBe("GET");
     const snapshot = reading(rows);
     rows.reverse();
