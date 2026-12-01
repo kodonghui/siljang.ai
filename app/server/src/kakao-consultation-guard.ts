@@ -141,7 +141,7 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     const stem = suffix === undefined ? "" : word.slice(0, -suffix.length);
     return orderWords.has(stem) || /^\d+(?:월|일|시|분|호|개)$/u.test(stem) ? stem : undefined;
   };
-  const contextWords = new Set([
+  const dateWords = new Set([
     "오늘",
     "내일",
     "모레",
@@ -149,10 +149,6 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     "다음",
     "오전",
     "오후",
-    "주문",
-    "예약",
-    "픽업",
-    "수령",
     "월요일",
     "화요일",
     "수요일",
@@ -166,7 +162,13 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     fixedOrder !== null &&
     !/[.!?？…~]/u.test(orderText) &&
     stems.every((stem) => stem !== undefined) &&
-    stems.some((stem) => stem !== undefined && (contextWords.has(stem) || /^\d+(?:월|일|시)$/u.test(stem)));
+    stems.some((stem) => stem !== undefined && (dateWords.has(stem) || /^\d+(?:월|일|시)$/u.test(stem))) &&
+    (stems.some((stem) => stem !== undefined && ["주문", "예약", "픽업", "수령"].includes(stem)) ||
+      (stems.includes("케이크") &&
+        stems.some(
+          (stem) =>
+            stem !== undefined && (/^\d+호$/u.test(stem) || ["초코", "생크림", "딸기", "바닐라"].includes(stem)),
+        )));
   const allergyRiskQuestion = /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
   const allergyNegated = /(?:알레르기|알러지|알러기)(?:가|는|도|는요)?\s*없/u.test(intent);
   const allergyAttribution = /(?:알레르기|알러지|알러기)\s*없(?:는|게|이)/u.test(intent);
