@@ -29,7 +29,8 @@ export async function quoteOrderCancellation(
   const rule = await db.found<Rule>(
     `SELECT r.id AS rule_id,r.version,r.cancellation_fee_krw,r.pre_production_refund_pct,r.date_change_refund_basis,
       o.pickup_at,d.pickup_at AS original_pickup_at,p.custom_material_ordered_at,p.production_started_at
-     FROM orders o JOIN operating_rules r ON r.shop_id=$1 AND r.id=o.operating_rules_id
+     FROM orders o LEFT JOIN orders original ON original.shop_id=$1 AND original.id=o.remake_of_order_id
+     JOIN operating_rules r ON r.shop_id=$1 AND r.id=coalesce(original.operating_rules_id,o.operating_rules_id)
      JOIN order_details d ON d.shop_id=$1 AND d.order_id=o.id AND d.version=1
      LEFT JOIN productions p ON p.shop_id=$1 AND p.order_id=o.id WHERE o.shop_id=$1 AND o.id=$2`,
     [pathId(input.orderId)],
@@ -77,6 +78,8 @@ export async function quoteOrderCancellation(
       ...input.funds,
       base,
       fee,
+      configuredFee: input.reason === "shop" ? 0 : rule.cancellation_fee_krw,
+      tierUsed: input.reason === "customer" && started && tiers.length > 0,
       refundPct,
       hoursBefore,
       pickupAt: pickup.toISOString(),
