@@ -989,8 +989,8 @@ describeDb("스테이징 권한 파일로 제한한 카카오 실패 처리(TASK
       {
         handoff_update: true,
         handoff_day_use_update: true,
-        handoff_day_decision_update: false,
-        handoff_answer_update: false,
+        handoff_day_decision_update: true,
+        handoff_answer_update: true,
         handoff_delete: false,
         question_update: false,
         question_delete: false,

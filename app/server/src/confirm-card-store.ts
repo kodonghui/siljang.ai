@@ -56,6 +56,8 @@ export interface ShowConfirmCard extends Identity {
   readonly now: Date;
   /** 서버 수신 메시지와 보낼 카드의 연결. AI 출력이나 clientExtra에서는 받지 않습니다. */
   readonly sourceMessageId?: string;
+  /** 한도 초과 이전 카드와 새 카드의 전달 대상을 구분한다. */
+  readonly retryHandoffId?: string;
   /** 서버에서 준비한 변경 제안. 카카오 params/clientExtra와 AI 출력에서 직접 받지 않는다. */
   readonly proposedChanges?: Readonly<Record<string, unknown>>;
 }
@@ -139,6 +141,7 @@ interface CardRow {
   payload: {
     presentation?: ConfirmCardView;
     sourceMessageId?: string;
+    retryHandoffId?: string;
     result?: ConfirmCardCommandResult;
     replacedBy?: { cardKey: string };
     paymentClaimBinding?: PaymentClaimBinding;
@@ -522,6 +525,7 @@ async function insertCard(
       JSON.stringify({
         presentation: input.kind === "order_request" ? { ...card, description: "주문 요청 확인" } : card,
         ...(input.sourceMessageId === undefined ? {} : { sourceMessageId: pathId(input.sourceMessageId) }),
+        ...(input.retryHandoffId === undefined ? {} : { retryHandoffId: pathId(input.retryHandoffId) }),
         ...(source.paymentClaim?.available === true ? { paymentClaimBinding: source.paymentClaim.binding } : {}),
         ...(source.issueReport?.available === true ? { issueReportBinding: source.issueReport.binding } : {}),
         ...(source.consentWithdrawal?.available === true
@@ -668,6 +672,7 @@ async function processVerifiedCard(
     ...(initial.order_id === null ? {} : { orderId: initial.order_id }),
     ...(initial.draft_id === null ? {} : { draftId: initial.draft_id }),
     ...(initial.payload.sourceMessageId === undefined ? {} : { sourceMessageId: initial.payload.sourceMessageId }),
+    ...(initial.payload.retryHandoffId === undefined ? {} : { retryHandoffId: initial.payload.retryHandoffId }),
     ...(initial.payload.proposedChanges === undefined ? {} : { proposedChanges: initial.payload.proposedChanges }),
   };
   const source = await readSource(tx, target, knownBlockId);
@@ -857,6 +862,7 @@ async function replayCardReplacement(
     ...(original.order_id === null ? {} : { orderId: original.order_id }),
     ...(original.draft_id === null ? {} : { draftId: original.draft_id }),
     ...(current.payload.sourceMessageId === undefined ? {} : { sourceMessageId: current.payload.sourceMessageId }),
+    ...(current.payload.retryHandoffId === undefined ? {} : { retryHandoffId: current.payload.retryHandoffId }),
     ...(current.payload.proposedChanges === undefined ? {} : { proposedChanges: current.payload.proposedChanges }),
   };
   const source = await readSource(tx, target, knownBlockId);
@@ -965,9 +971,37 @@ function checkIssueDelivery(view: KakaoIssueReportView): void {
   }
 }
 
+/** 한도 건을 연 카드의 주문서로만 새 카드의 내용을 준비한다. */
+export async function prepareLimitRetryCard(
+  db: ShopDb,
+  input: Identity & { readonly handoffId: string; readonly sourceMessageId: string; readonly now: Date },
+): Promise<boolean> {
+  const original = (
+    await db.run<{ draft_id: string }>(
+      `SELECT draft_id FROM confirm_cards WHERE shop_id=$1 AND consultation_id=$2 AND customer_id=$3
+        AND kind='order_request' AND outcome='done' AND used_at IS NOT NULL AND draft_id IS NOT NULL
+        AND payload->>'sourceMessageId'=$4 AND payload->'result'->>'outcome'='order_limit_reached'
+        ORDER BY used_at DESC,id LIMIT 1`,
+      [input.consultationId, input.customerId, input.sourceMessageId],
+    )
+  ).rows[0];
+  if (!original || !(await identityAvailable(db, input))) return false;
+  const target: ShowConfirmCard = {
+    ...input,
+    kind: "order_request",
+    draftId: original.draft_id,
+    retryHandoffId: input.handoffId,
+  };
+  const source = await readSource(db, target);
+  if (source === null) return false;
+  await insertCard(db, target, source);
+  return true;
+}
+
 export async function readConfirmCardDelivery(
   db: ShopDb,
-  input: Identity & { readonly sourceMessageId: string; readonly now: Date },
+  input: Identity &
+    ({ readonly sourceMessageId: string } | { readonly retryHandoffId: string }) & { readonly now: Date },
 ): Promise<{
   readonly text: string;
   readonly card?: ConfirmCardView;
@@ -975,17 +1009,26 @@ export async function readConfirmCardDelivery(
 }> {
   const unavailable = { text: "내용을 다시 확인해 주세요" };
   if (!(await identityAvailable(db, input))) return unavailable;
-  const rows = await db.run<CardRow>(
-    `SELECT * FROM confirm_cards WHERE shop_id=$1 AND consultation_id=$2 AND customer_id=$3
-      AND payload->>'sourceMessageId'=$4 AND NOT (payload ? 'replacedBy') LIMIT 2`,
-    [input.consultationId, input.customerId, pathId(input.sourceMessageId)],
-  );
+  const rows =
+    "retryHandoffId" in input
+      ? await db.run<CardRow>(
+          `SELECT * FROM confirm_cards WHERE shop_id=$1 AND consultation_id=$2 AND customer_id=$3
+          AND kind='order_request' AND payload->>'retryHandoffId'=$4 AND NOT (payload ? 'replacedBy') LIMIT 2`,
+          [input.consultationId, input.customerId, pathId(input.retryHandoffId)],
+        )
+      : await db.run<CardRow>(
+          `SELECT * FROM confirm_cards WHERE shop_id=$1 AND consultation_id=$2 AND customer_id=$3
+          AND payload->>'sourceMessageId'=$4 AND NOT (payload ? 'retryHandoffId') AND NOT (payload ? 'replacedBy') LIMIT 2`,
+          [input.consultationId, input.customerId, pathId(input.sourceMessageId)],
+        );
   const initial = rows.rows[0];
   if (rows.rows.length !== 1 || initial === undefined || initial.created_at > input.now) return unavailable;
   if (initial.used_at !== null) return usedDelivery(initial);
   const target: ShowConfirmCard = {
     ...input,
     kind: initial.kind,
+    ...(initial.payload.sourceMessageId === undefined ? {} : { sourceMessageId: initial.payload.sourceMessageId }),
+    ...(initial.payload.retryHandoffId === undefined ? {} : { retryHandoffId: initial.payload.retryHandoffId }),
     ...(initial.order_id === null ? {} : { orderId: initial.order_id }),
     ...(initial.draft_id === null ? {} : { draftId: initial.draft_id }),
     ...(initial.payload.proposedChanges === undefined ? {} : { proposedChanges: initial.payload.proposedChanges }),

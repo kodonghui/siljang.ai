@@ -1,3 +1,9 @@
+### 2026-12-01 17:30 무렵 KST · TASK-074 에스컬레이션 건 답변과 주문 예외
+
+PR #342의 `fa8f36a21487ee6b28d2a6fc2fe10ccc8dd6641d`를 기준으로 시작했습니다. 기준 main의 [app 검사](https://github.com/kodonghui/siljang.ai/actions/runs/46582348710)와 [데이터베이스 검사](https://github.com/kodonghui/siljang.ai/actions/runs/46582348834)는 통과했습니다. 상세 조회의 버전을 재사용해 사장님 답변, 할 일 종료, 접속기록, 손님 안내를 한 트랜잭션에 저장합니다. 날짜 추가 수락과 한도 예외는 각각 24시간 유지합니다. 한도 예외 수락은 준비된 주문서의 새 확인 카드를 남기고 기존 버튼의 결과를 보존합니다.
+
+로컬 PostgreSQL과 모의 카카오로 확인합니다. TASK-083은 실제 주문 생성과 예외 소비를 연결하고, PR #345 병합 뒤 후속 변경에서 답 없어 닫힘과 답변의 경합을 확인합니다. 실제 발송과 스테이징 확인이 남아 끝남으로 표시하지 않습니다.
+
 ### 2026-12-01 · TASK-073 인계 상세와 별도 건
 
 [PR #342](https://github.com/kodonghui/siljang.ai/pull/342)는 main `78c60fa63ebdb29f12d09aa2c9092795094d30ac`에서 API-041과 다른 손님 주문·한도 별도 인계를 준비합니다. [수정 전 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46591963422)은 세 조건의 누락을 확인했습니다. 다른 사용자 사정은 현재 손님이 쓴 문제 표현으로 판별하므로 표현의 다양성은 추가 확인이 필요합니다. 격리 CI [재검증](https://github.com/kodonghui/siljang.ai/actions/runs/46593945892)이 통과했습니다. 단계 검사에서 mockup C11은 page-check 모듈을 찾지 못해 실패했고 API 검사는 건너뛰었습니다. 실제 카카오 발송·유료 호출·스테이징 확인은 하지 않았습니다. 일반 인계의 [PR #341](https://github.com/kodonghui/siljang.ai/pull/341)과 이 PR의 병합 및 전체 수락 대조가 남아 완료로 표시하지 않습니다.

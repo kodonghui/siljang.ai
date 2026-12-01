@@ -1,5 +1,6 @@
 /** 안내 키의 업무 자료는 같은 손님·가게에서만 읽고, 계좌는 표시 직전에만 풉니다. */
 import { openAccountNumber } from "./account-number";
+import { readConfirmCardDelivery } from "./confirm-card-store";
 import { confirmedNoticeContents, reviewNoticeContents } from "./customer-notice-presentation";
 import { TEXT_CUSTOMER_NOTICE_KINDS } from "./customer-notice-store";
 import type { FieldCrypto } from "./field-crypto";
@@ -7,7 +8,7 @@ import { kakaoCustomerNoticeMessage } from "./kakao-customer-notice-message";
 import type { KakaoMessageContent } from "./kakao-message-content";
 import type { KakaoPaymentNormalView } from "./kakao-payment-message";
 import { paymentChangeSummary } from "./payment-change-presentation";
-import type { ShopDb } from "./shop-scope";
+import { isUuid, type ShopDb } from "./shop-scope";
 
 export const READABLE_CUSTOMER_NOTICE_KINDS = [...TEXT_CUSTOMER_NOTICE_KINDS, "payment_request"] as const;
 /** JavaScript trim과 같은 공백 문자. SQL 정리와 표시 가능 여부가 서로 어긋나지 않게 한다. */
@@ -18,6 +19,7 @@ export interface CustomerNoticeView {
   readonly customerId: string;
   readonly kind: string;
   readonly body: string;
+  readonly templateKey?: string;
 }
 interface Payment {
   kind: string;
@@ -81,6 +83,37 @@ export async function customerNoticeContents(
   now: Date,
   fields?: () => FieldCrypto,
 ): Promise<readonly KakaoMessageContent[] | null> {
+  if (notice.kind === "owner_reply") {
+    if (notice.templateKey === "handoff_answer:v1") return [notice.body];
+    if (notice.templateKey === "handoff_answer:v1:decision_and_text") {
+      const line = notice.body.indexOf("\n");
+      return [notice.body.slice(0, line), notice.body.slice(line + 1)];
+    }
+    const handoffId = notice.templateKey?.startsWith("handoff_limit_card:v1:")
+      ? notice.templateKey.slice("handoff_limit_card:v1:".length)
+      : undefined;
+    if (isUuid(handoffId)) {
+      // 안내를 연 손님·상담에 묶인 미사용 예외만 카드로 표시한다.
+      const handoff = (
+        await db.run<{ consultation_id: string }>(
+          `SELECT h.consultation_id FROM notifications n
+            JOIN handoffs h ON h.shop_id=$1 AND h.id=$4 AND h.consultation_id=n.consultation_id
+            WHERE n.shop_id=$1 AND n.id=$2 AND n.customer_id=$3 AND n.status<>'dropped'
+              AND h.reason='order_limit' AND h.status='answered' AND h.limit_decision='accepted'
+              AND h.limit_used_order_id IS NULL AND h.limit_accept_expires_at>$5`,
+          [notice.id, notice.customerId, handoffId, now],
+        )
+      ).rows[0];
+      if (!handoff) return ["주문 요청 확인 시간이 지났어요. 다시 한번 주문을 요청해 주세요"];
+      const output = await readConfirmCardDelivery(db, {
+        retryHandoffId: handoffId,
+        customerId: notice.customerId,
+        consultationId: handoff.consultation_id,
+        now,
+      });
+      return output.card === undefined ? [output.text] : [output.card];
+    }
+  }
   if (notice.kind === "order_confirmed") {
     try {
       const contents = await confirmedNoticeContents(db, notice);

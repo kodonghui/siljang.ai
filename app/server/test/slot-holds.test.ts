@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { createApp } from "../src/app";
 import { calendarBookingDays } from "../src/calendar";
 import { shiftDate } from "../src/calendar-input";
 import { pgConnector, type RequestDb } from "../src/db";
@@ -18,7 +19,7 @@ import {
   reserveRemakeSlot,
 } from "../src/slot-holds";
 import { shopLocalToUtc, toShopLocal } from "../src/time";
-import { describeDb, newUuid, TEST_DATABASE_URL, testDb } from "./support/db";
+import { describeDb, newUuid, TEST_DATABASE_URL, testDb, testEnv } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
 import { createShop, issueTestBookingLink, type ShopFixture } from "./support/shops";
 
@@ -298,8 +299,9 @@ describeDb("가예약의 날짜 잠금·중복·추가 수락(TASK-082)", () => 
       ["orders", "amount"],
       ["orders", "version"],
       ["change_requests", "changes"],
-      ["handoffs", "day_decision"],
-      ["handoffs", "day_accept_expires_at"],
+      // TASK-074는 결정과 기한을 기록한다. 날짜와 상담의 연결은 수정할 수 없다.
+      ["handoffs", "requested_day"],
+      ["handoffs", "consultation_id"],
     ];
     for (const [table, column] of checks)
       expect(
@@ -795,7 +797,32 @@ describeDb("가예약의 날짜 잠금·중복·추가 수락(TASK-082)", () => 
       day,
       now,
     ]);
-    const approval = await dayApproval();
+    const inserted = await isolated.db.query<{ id: string }>(
+      "INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason,requested_day) VALUES($1,$2,$3,'closed_day',$4) RETURNING id",
+      [shop.shopId, shop.consultationId, shop.messageId, day],
+    );
+    const approval = inserted.rows[0]?.id;
+    const app = createApp({
+      connect: isolated.connect,
+      scopes: { owner: async () => scope(isolated.db, true).scope },
+      services: { now: () => now },
+      logSink: () => {},
+    });
+    const path = `https://siljang.example/api/owner/handoffs/${approval}`;
+    const headers = { "CF-Connecting-IP": "203.0.113.24" };
+    const detail = await app.request(path, { headers }, testEnv());
+    expect(detail.status).toBe(200);
+    const { revision } = (await detail.json()) as { revision: string };
+    const answer = await app.request(
+      `${path}/answer`,
+      {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": newUuid() },
+        body: JSON.stringify({ baseRevision: revision, dayDecision: "accepted" }),
+      },
+      testEnv(),
+    );
+    expect(answer.status, await answer.text()).toBe(200);
     const a = isolated.connect(),
       b = isolated.connect();
     try {
