@@ -286,10 +286,13 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       const rights = await isolated.db.query(
         `SELECT has_any_column_privilege($1,'public.operator_demo_deposits','SELECT,INSERT,UPDATE,REFERENCES') AS table_access,
           has_function_privilege($1,'public.operator_demo_lock(uuid)','EXECUTE') AS lock_access,
-          has_function_privilege($1,'public.operator_demo_fixtures(uuid,text,timestamptz,boolean)','EXECUTE') AS fixture_access`,
+          has_function_privilege($1,'public.operator_demo_fixtures(uuid,text,timestamptz,boolean)','EXECUTE') AS fixture_access,
+          has_function_privilege($1,'public.operator_demo_new_consultation(uuid,uuid,integer)','EXECUTE') AS new_access`,
         [name],
       );
-      expect(rights.rows).toEqual([{ table_access: false, lock_access: false, fixture_access: false }]);
+      expect(rights.rows).toEqual([
+        { table_access: false, lock_access: false, fixture_access: false, new_access: false },
+      ]);
     }
   });
 
@@ -451,11 +454,44 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         [DEMO_SHOP_ID, "siljang-demo-guest-0"],
       );
       expect(previous.rowCount).toBe(1);
-      await ok(await post("new-consultation", { guest: 0 }));
+      const handoffs = await isolated.db.query<{ id: string }>(
+        "SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND status='open'",
+        [DEMO_SHOP_ID, previous.rows[0]?.id],
+      );
+      expect(handoffs.rowCount).toBeGreaterThan(0);
+      await isolated.db.query("UPDATE consultations SET turn_trace_id=$2,turn_started_at=$3 WHERE id=$1", [
+        previous.rows[0]?.id,
+        "synthetic-busy",
+        now,
+      ]);
+      expect((await post("new-consultation", { guest: 0 })).status).toBe(409);
+      await isolated.db.query("UPDATE consultations SET turn_trace_id=NULL,turn_started_at=NULL WHERE id=$1", [
+        previous.rows[0]?.id,
+      ]);
+      const newKey = newRequestKey();
+      await ok(await post("new-consultation", { guest: 0 }, newKey));
+      expect((await post("new-consultation", { guest: 0 }, newKey)).headers.get("Idempotency-Replayed")).toBe("true");
+      expect((await post("new-consultation", { guest: 4 })).status).toBe(422);
+      await expect(
+        isolated.db.query("SELECT public.operator_demo_new_consultation($1,$2,$3)", [operatorId, realShop.shopId, 0]),
+      ).rejects.toThrow();
+      await expect(
+        isolated.db.query("SELECT public.operator_demo_new_consultation($1,$2,$3)", [operatorId, DEMO_SHOP_ID, 4]),
+      ).rejects.toThrow();
+      const audit = await isolated.db.query<{ subject_ids: string[] }>(
+        "SELECT subject_ids FROM access_logs WHERE shop_id=$1 AND operator_id=$2 AND api_id='API-085' AND action='change' AND request_path='/api/operator/demo/new-consultation' ORDER BY accessed_at DESC LIMIT 1",
+        [DEMO_SHOP_ID, operatorId],
+      );
+      expect(audit.rows[0]?.subject_ids).toEqual([previous.rows[0]?.customer_id]);
       const history = await isolated.db.query<{ id: string; customer_id: string; status: string }>(
         "SELECT id,customer_id,status FROM consultations WHERE shop_id=$1 AND customer_id=$2 ORDER BY opened_at,id",
         [DEMO_SHOP_ID, previous.rows[0]?.customer_id],
       );
+      const closedHandoffs = await isolated.db.query(
+        "SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND status='closed_no_answer' AND closed_at IS NOT NULL",
+        [DEMO_SHOP_ID, previous.rows[0]?.id],
+      );
+      expect(closedHandoffs.rowCount).toBe(handoffs.rowCount);
       expect(history.rows).toHaveLength(2);
       expect(history.rows.find((row) => row.id === previous.rows[0]?.id)?.status).toBe("ended");
       expect(history.rows.filter((row) => row.status === "open")).toHaveLength(1);
