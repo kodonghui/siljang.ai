@@ -22,6 +22,15 @@ BEGIN
                 AND status NOT IN ('ended','deleted') AND turn_trace_id IS NOT NULL) THEN
     RAISE EXCEPTION 'demo_busy' USING ERRCODE = '55000';
   END IF;
+  -- 닫을 인계의 미전달 시스템 안내만 폐기 상태로 두고 본문·주문 알림은 보존합니다.
+  UPDATE public.messages m SET delivery = 'failed'
+   FROM public.consultations c
+   WHERE m.shop_id=demo_shop AND c.shop_id=demo_shop AND m.consultation_id=c.id
+     AND c.customer_id=v_customer AND c.status NOT IN ('ended','deleted')
+     AND m.direction='outbound' AND m.author='system' AND m.kind='text'
+     AND m.delivery='deferred' AND m.sent_at IS NULL AND m.body_masked='사장님 확인 뒤 답드릴게요.'
+     AND EXISTS (SELECT 1 FROM public.handoffs h WHERE h.shop_id=demo_shop
+                 AND h.consultation_id=c.id AND h.status='open');
   UPDATE public.owner_tasks SET wait_status = 'closed_no_answer', closed_at = v_now
    WHERE shop_id = demo_shop AND kind = 'handoff' AND closed_at IS NULL AND handoff_id IN (
      SELECT h.id FROM public.handoffs h JOIN public.consultations c

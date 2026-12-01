@@ -18,7 +18,7 @@ import {
   snapshot,
 } from "./operator-demo-store";
 import { ApiError, fieldError } from "./problem";
-import { MissingSettingError, runCommand } from "./request-key";
+import { MissingSettingError, readRequestKey, runCommand } from "./request-key";
 import { operatorDemoRoute, shopRequest, startRouteAccessLog } from "./routes";
 import type { Services } from "./services";
 import { createShopScope, isUuid, type ShopDb, shopDb, shopRequestDb, shopTransactionDb } from "./shop-scope";
@@ -150,7 +150,7 @@ export const operatorDemoRoutes = [
                 bot: { id: DEMO_BOT_ID, name: "Siljang Test" },
                 userRequest: {
                   user: { id: userId, type: "botUserKey", properties: { isFriend: true } },
-                  block: { id: "demo-message" },
+                  block: { id: `demo-message-${operatorId}-${readRequestKey(c.req.raw.headers)}` },
                   utterance: input.utterance,
                 },
                 action: { id: "demo-message", params: {}, clientExtra: {} },
