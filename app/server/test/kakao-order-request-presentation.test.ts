@@ -2,6 +2,7 @@ import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import {
   type ConfirmCardCommand,
+  prepareConfirmCardInTransaction,
   pressConfirmCard,
   readConfirmCardDelivery,
   showConfirmCard,
@@ -31,11 +32,13 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
   });
   afterAll(() => db.close());
   const scoped = () => shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "kakao_callback" }), db);
-  async function send(cardKey: string, blockId: string, fail = false, command?: ConfirmCardCommand) {
+  async function send(cardKey: string, blockId: string, fail = false, commandOrNow?: ConfirmCardCommand | Date) {
+    const now = commandOrNow instanceof Date ? commandOrNow : NOW;
+    const command = typeof commandOrNow === "function" ? commandOrNow : undefined;
     const skillKey = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
     return createApp({
       services: {
-        now: () => NOW,
+        now: () => now,
         ...(command ? { confirmCardCommand: command } : {}),
         ...(fail
           ? {
@@ -117,6 +120,78 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
       ...(sourceMessageId ? { sourceMessageId } : {}),
     });
   }
+  const cases = ["normal", "stale", "expired", "deferred-expired"] as const;
+  const boundaries = [399, 400, 401];
+  const variants = cases.flatMap((mode) => boundaries.map((length) => ({ mode, length })));
+  it.each(variants)("SPEC-028 주문 요청 카드 길이 $length 자 ($mode)", async ({ mode, length }) => {
+    const sourceMessageId = crypto.randomUUID();
+    const first = await activeOrderCard(sourceMessageId);
+    const notice =
+      mode === "stale"
+        ? "내용이 바뀌었어요. 새 카드를 확인해 주세요\n"
+        : mode === "normal"
+          ? ""
+          : "시간이 지나 새 카드를 보내 드려요\n";
+    const lettering = "Happy 🎂 Day";
+    const colors = "가".repeat(30);
+    const answer = "🍰".repeat(185);
+    const base = first.description
+      .replace("알레르기 정보 동의 안 함", `알레르기 ${answer}\n빼야 할 재료 `)
+      .replace("색 분홍", `색 ${colors}`);
+    const exclusions = "나".repeat(length - [...first.title, ...notice, ...base].length);
+    const expected = base.replace("빼야 할 재료 ", `빼야 할 재료 ${exclusions}`);
+    await db.query(
+      `UPDATE order_drafts SET allergy_consent='agreed',allergy_answer=$3,colors=$4,excluded_ingredients=$5
+       WHERE shop_id=$1 AND id=$2`,
+      [shop.shopId, shop.draftId, answer, colors, exclusions],
+    );
+    if (mode === "stale") {
+      await db.query("UPDATE order_drafts SET revision=revision+1 WHERE shop_id=$1 AND id=$2", [
+        shop.shopId,
+        shop.draftId,
+      ]);
+      await prepareOrderCardSource(db, shop, NOW);
+    }
+    const recipient = { customerId: shop.customerId, consultationId: shop.consultationId };
+    const now = mode === "expired" || mode === "deferred-expired" ? new Date(NOW.getTime() + 1800000) : NOW;
+    let outputs: ReturnType<typeof kakaoMessageOutputs>;
+    if (mode === "normal") {
+      const card = await scoped().transaction((tx) =>
+        prepareConfirmCardInTransaction(tx, { ...recipient, kind: "order_request", draftId: shop.draftId, now }),
+      );
+      expect(card).toHaveProperty("cardKey");
+      if ("unavailable" in card) throw new Error(card.text);
+      outputs = kakaoMessageOutputs([card]);
+    } else if (mode === "deferred-expired") {
+      const content = await scoped().transaction((tx) =>
+        readConfirmCardDelivery(tx, { ...recipient, sourceMessageId, now }),
+      );
+      expect(content.card).toBeDefined();
+      if (content.card === undefined) throw new Error(content.text);
+      outputs = kakaoMessageOutputs([content.card]);
+    } else {
+      const response = await send(first.cardKey, first.blockId, false, now);
+      expect(response.headers.get("Siljang-Outcome")).toBe(`card_${mode}`);
+      outputs = (await response.json()).template.outputs;
+      const replay = await send(first.cardKey, first.blockId, false, now);
+      expect(replay.headers.get("Siljang-Outcome")).toBe("card_used");
+      expect((await replay.json()).template.outputs).toEqual(outputs);
+    }
+    const output = outputs.at(-1);
+    expect(output).toHaveProperty("textCard");
+    if (output === undefined || !("textCard" in output)) throw new Error("주문 요청 카드가 없어요");
+    const { title, description, buttons } = output.textCard;
+    const deadline = now === NOW ? "12:30" : "13:00";
+    const expectedDescription = notice + expected.replace("12:30까지", `${deadline}까지`);
+    expect([...title, ...expectedDescription]).toHaveLength(length);
+    expect([...title, ...description].length).toBeLessThanOrEqual(400);
+    expect(buttons[0]?.label).toBe("규정에 동의하고 주문 요청");
+    if (length <= 400) expect(description).toBe(expectedDescription);
+    else expect(description).toContain("일부 항목은 줄여 표시했어요");
+    expect(description.startsWith(notice)).toBe(true);
+    for (const line of [`문구 ${lettering}`, `색 ${colors}`, `알레르기 ${answer}`, `빼야 할 재료 ${exclusions}`])
+      expect(description.split("\n")).toContain(line);
+  });
   it("저장 카드의 실제 재조회와 콜백 경로가 규정 조문/두 법률 고지를 카드보다 먼저 전한다", async () => {
     const sourceMessageId = crypto.randomUUID();
     await activeOrderCard(sourceMessageId);
