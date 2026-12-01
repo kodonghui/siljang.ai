@@ -308,6 +308,26 @@ describeDb("사장님 답변 API-042", () => {
       firstResult: { outcome: "order_limit_reached" },
     });
     expect((await notices()).rows.every((row) => row.status === "delivered_on_reply")).toBe(true);
+    const retry = await db.db.query<{ payload: Record<string, unknown> }>(
+      "SELECT payload FROM confirm_cards WHERE shop_id=$1 AND card_key=$2",
+      [shop.shopId, nextKey],
+    );
+    // 새 카드는 원래 한도 건의 원본 메시지를 물려받지 않는다(handoffs_source_uq).
+    expect(retry.rows[0]?.payload).not.toHaveProperty("sourceMessageId");
+    expect(retry.rows[0]?.payload).toMatchObject({ retryHandoffId: id });
+    // 다른 주문 요청이 예외를 먼저 쓴 뒤 새 카드를 눌러도 500 없이 다시 요청을 안내한다.
+    await db.db.query("UPDATE handoffs SET limit_used_order_id=$2 WHERE id=$1", [id, shop.orderId]);
+    expect(await press(nextKey)).toMatchObject({
+      outcome: "order_limit_reached",
+      text: "결제를 기다리는 주문이 있어요. 주문을 다시 요청해 주시면 사장님께 여쭤볼게요",
+    });
+    expect(
+      (await db.db.query("SELECT id FROM handoffs WHERE shop_id=$1 ORDER BY created_at", [shop.shopId])).rows,
+    ).toEqual([{ id }]);
+    expect(await press(nextKey)).toMatchObject({
+      outcome: "card_used",
+      firstResult: { outcome: "order_limit_reached" },
+    });
   });
   it("#5 한도를 넘겨 받지 않으면 안내 한 건을 남기고 주문을 만들지 않는다", async () => {
     await kind("order_limit");
