@@ -814,6 +814,131 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ pickup_day: "2026-11-30", pickup_time: repeatTool ? "15:00:00" : null, amount: 35000 }]);
   });
 
+  it.each(["agreed", "declined", "not_required"] as const)(
+    "SPEC-075 알레르기 전용 카드 제출과 재사용 (%s)",
+    async (mode) => {
+      if (mode === "not_required") env.ALLERGY_CONSENT_REQUIRED = "false";
+      try {
+        const user = newUuid();
+        const ai = consultationModel({
+          reply: "주문 요청",
+          draft_patch: {
+            pickup_day: "2026-11-30",
+            pickup_time: "15:00",
+            size: "1호",
+            flavor: "생크림",
+            lettering: "없음",
+            excluded_ingredients: "없음",
+          },
+          card: { kind: "order_request" },
+        });
+        await send(user, "11/30 오후 3시 1호 생크림 주문할게요. 문구와 뺄 재료는 없어요.", true);
+        expect(await sentText(required(jobs[0]), ai)).toContain("35,000원");
+        await isolated.db.query(
+          `UPDATE order_drafts d SET customer_name='합성 주문자',customer_phone='010-0000-0000'
+           FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+          [required(jobs[0]).messageId],
+        );
+        await isolated.db.query(
+          `INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text)
+           VALUES($1,$2,'pre_production_cancel',1,'제작 전 취소','시작 전','수수료를 빼고 환불')`,
+          [shop.shopId, shop.operatingRulesId],
+        );
+        now = new Date(NOW.getTime() + 5000);
+        await send(user, "이 금액으로 주문할게요.", true);
+        const callback = await consume(
+          required(jobs[1]),
+          consultationModel({ reply: "주문 요청", card: { kind: "order_request" } }),
+        );
+        const body = JSON.parse(String(required(callback.mock.calls[0])[1]?.body));
+        const card = body.template.outputs[0].textCard;
+        expect(card?.title).toBe("알레르기 정보");
+        expect(card.buttons.map((button: { label: string }) => button.label)).toEqual(
+          mode === "not_required" ? ["알레르기 알려 주기"] : ["동의하고 알려 주기", "동의 안 함"],
+        );
+        if (mode !== "not_required")
+          for (const text of ["쓰는 목적", "받는 항목", "보는 사람", "지우는 때", "동의하지 않아도"])
+            expect(card.description).toContain(text);
+        const first = card.buttons[mode === "declined" ? 1 : 0];
+        async function press(button = first, answer: unknown = undefined, actor = user, suppliedKey = key) {
+          return createApp({
+            connect: () => isolated.connect(),
+            services: { now: () => now },
+            logSink: () => {},
+          }).request(
+            "/api/kakao/skills/card",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "Siljang-Skill-Key": suppliedKey },
+              body: JSON.stringify({
+                bot: { id: shop.botId },
+                userRequest: { utterance: "", block: { id: button.blockId }, user: { id: actor, type: "botUserKey" } },
+                action: { id: "allergy", clientExtra: button.extra, params: { allergy_answer: answer } },
+              }),
+            },
+            env,
+          );
+        }
+        async function draft() {
+          return required(
+            (
+              await isolated.db.query(
+                `SELECT d.id,d.allergy_consent,d.allergy_consent_version,d.allergy_consent_at,d.allergy_answer
+                 FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1`,
+                [required(jobs[0]).messageId],
+              )
+            ).rows[0],
+          );
+        }
+        expect((await draft()).allergy_consent).toBe(mode === "not_required" ? "not_required" : null);
+        expect((await press(first, "땅콩", user, "invalid-key")).status).toBe(401);
+        expect((await press(first, "땅콩", shop.userKey)).headers.get("Siljang-Outcome")).toBe("card_not_yours");
+        expect(
+          (
+            await press({ ...first, blockId: card.buttons[mode === "declined" ? 0 : 1]?.blockId ?? "wrong" }, "땅콩")
+          ).headers.get("Siljang-Outcome"),
+        ).toBe("card_not_yours");
+        if (mode !== "declined") {
+          for (const value of [undefined, " ", "🍰".repeat(201), "땅\0콩"]) {
+            const invalid = await press(first, value);
+            expect(invalid.headers.get("Siljang-Outcome")).toBe("input_invalid");
+            expect(await invalid.text()).toContain("200자까지");
+            expect((await draft()).allergy_answer).toBeNull();
+          }
+        }
+        now = new Date(now.getTime() + 500);
+        if (mode === "agreed") {
+          await isolated.db.query("UPDATE order_drafts SET revision=revision+1 WHERE id=$1", [(await draft()).id]);
+        }
+        const saved = await press(first, mode === "not_required" ? "없음" : "땅콩");
+        expect(saved.headers.get("Siljang-Outcome")).toBe(mode === "declined" ? "allergy_declined" : "allergy_saved");
+        const result = await saved.text();
+        if (mode !== "agreed") expect(result).toContain("규정에 동의하고 주문 요청");
+        if (mode === "declined") expect(result).toContain("알레르기 정보 동의 안 함");
+        expect(await draft()).toMatchObject({
+          allergy_consent: mode,
+          allergy_consent_version: mode === "not_required" ? null : "allergy-v1",
+          allergy_consent_at: expect.any(Date),
+          allergy_answer: mode === "declined" ? null : mode === "not_required" ? "없음" : "땅콩",
+        });
+        const replay = await press(first, "우유");
+        expect(replay.headers.get("Siljang-Outcome")).toBe("card_used");
+        expect(await replay.text()).toBe(result);
+        const savedTexts = await isolated.db.query(
+          "SELECT payload::text AS value FROM confirm_cards WHERE shop_id=$1 UNION ALL SELECT body_masked FROM messages WHERE shop_id=$1",
+          [shop.shopId],
+        );
+        expect(JSON.stringify(savedTexts.rows)).not.toContain("땅콩");
+        await send(user, "새로운 합성 질문입니다.", true);
+        const nextModel = model();
+        await consume(required(jobs[2]), nextModel);
+        expect(JSON.stringify(required(nextModel.call.mock.calls[0])[0].messages)).not.toContain("땅콩");
+      } finally {
+        delete env.ALLERGY_CONSENT_REQUIRED;
+      }
+    },
+  );
+
   it.each([true, false])("필수 항목과 금액을 확인하면 퀵 여부 %s를 주문 카드에 반영한다", async (courier) => {
     const user = newUuid();
     const ai = consultationModel({
