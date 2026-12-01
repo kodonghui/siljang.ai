@@ -2,6 +2,8 @@
 
 [PR #342](https://github.com/kodonghui/siljang.ai/pull/342)는 main `78c60fa63ebdb29f12d09aa2c9092795094d30ac`에서 API-041과 다른 손님 주문·한도 별도 인계를 준비합니다. [수정 전 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46591963422)은 세 조건의 누락을 확인했습니다. 다른 사용자 사정은 현재 합성 표현과 모델 제안을 이용해 판별하므로 표현의 다양성은 추가 확인이 필요합니다. 격리 CI [재검증](https://github.com/kodonghui/siljang.ai/actions/runs/46593945892)이 통과했습니다. 단계 검사에서 mockup C11은 page-check 모듈을 찾지 못해 실패했고 API 검사는 건너뛰었습니다. 실제 카카오 발송·유료 호출·스테이징 확인은 하지 않았습니다. 일반 인계의 [PR #341](https://github.com/kodonghui/siljang.ai/pull/341)과 이 PR의 병합 및 전체 수락 대조가 남아 완료로 표시하지 않습니다.
 
+검토 뒤 배포 역할의 신고 사진·신고 요약 최소 열 권한, 선물 표현이 없는 다른 손님 주문 문제와 빈 답 우선순위, API-071 한도 초과 버튼, 추가 질문의 버전 변경을 보완했습니다. [수정 전 회귀 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46595548986)과 [버전 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46597410496)의 실패 및 [수정 후 격리 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46598261363)의 통과를 확인했습니다. 한도 미만의 실제 주문 생성은 TASK-083에 남습니다.
+
 ### 2026-12-01 13:27~13:35 KST · 합성 시연 스테이징 확인
 
 실장님이 main `a033e90`의 스테이징 배포와 0062 이행 적용 성공, 합성 자료 두 번 실행의 동일 결과, 새 상담의 중복 방지와 실제 AI 상담 한 번, 거부 경로를 확인해 전달했습니다. 결과와 비용은 [실제 환경 확인 기록](hands-on.md#2026-12-01-13271335-kst--스테이징-합성-시연-확인)에 적었습니다. 합성 데이터 작업(TASK-185)은 구현됨으로 표시하고, 운영자 화면 작업(TASK-186)은 브라우저 버튼과 Cloudflare 로그의 개인정보 점검, 운영 미배포로 실제 운영 404 확인이 남았습니다. 이 기록 작성자는 스테이징을 직접 실행하지 않았습니다.
