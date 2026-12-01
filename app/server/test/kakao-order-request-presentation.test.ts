@@ -280,6 +280,26 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
       expect(serialized).toContain(expected);
     expect(serialized).not.toContain("견적 기한 조문");
   });
+  it("미전달 주문 카드를 다시 읽을 때 변경 금액의 주문 버튼을 만들지 않는다", async () => {
+    const sourceMessageId = crypto.randomUUID();
+    await activeOrderCard(sourceMessageId);
+    await db.query(
+      `INSERT INTO quotes(shop_id,draft_id,draft_revision,price_list_id,operating_rules_id,order_kind,display_kind,amount,amount_max,basis,valid_until,quoted_at)
+       SELECT shop_id,draft_id,draft_revision,price_list_id,operating_rules_id,order_kind,display_kind,amount+1000,amount_max,basis,valid_until,$3
+       FROM quotes WHERE shop_id=$1 AND draft_id=$2 ORDER BY quoted_at DESC LIMIT 1`,
+      [shop.shopId, shop.draftId, new Date(NOW.getTime() + 1000)],
+    );
+    const content = await scoped().transaction((tx) =>
+      readConfirmCardDelivery(tx, {
+        customerId: shop.customerId,
+        consultationId: shop.consultationId,
+        sourceMessageId,
+        now: new Date(NOW.getTime() + 2000),
+      }),
+    );
+    expect(content.card === undefined).toBe(true);
+    expect(content.text).toContain("견적");
+  });
   it("실제 만료 갱신의 API071 응답도 규정과 두 고지를 새 카드 앞에 보낸다", async () => {
     const card = await activeOrderCard();
     const answer = await pressConfirmCard(scoped(), {

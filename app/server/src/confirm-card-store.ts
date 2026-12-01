@@ -1622,6 +1622,17 @@ export async function readConfirmCardDelivery(
     initial.id,
   ]);
   if (card.used_at !== null) return usedDelivery(card);
+  if (card.kind === "order_request" && card.draft_id !== null) {
+    const quote = await requireShownQuoteIsCurrentAndAccepted(db, {
+      draftId: card.draft_id,
+      shownId: card.payload.acceptedQuoteId ?? card.payload.presentation?.orderRequest?.quoteId,
+      currentId: source.orderRequest?.quoteId,
+      accepted: true,
+      now: input.now,
+    });
+    // 지연 전송 준비만으로 손님이 새 견적을 봤다고 기록하지 않는다.
+    if (!quote.accepted) return { text: ORDER_NOT_READY.text };
+  }
   await refreshPaymentClaimClock(db, card, source);
   const expired = input.now.getTime() >= card.expires_at.getTime();
   const stale =
