@@ -908,7 +908,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     }
     const extra = await issue();
     now = new Date(NOW.getTime() + 7000);
-    async function press(clientExtra: unknown, name = "이지우", phone = "010-1234-5678") {
+    async function press(clientExtra: unknown, name = "이지우", phone = "010-1234-5678", block = "orderer") {
       return createApp({ connect: () => isolated.connect(), services: { now: () => now }, logSink: () => {} }).request(
         "/api/kakao/skills/card",
         {
@@ -916,8 +916,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
           body: JSON.stringify({
             bot: { id: shop.botId },
-            userRequest: { utterance: "", block: { id: "orderer" }, user: { id: user, type: "botUserKey" } },
-            action: { id: "orderer", params: { customer_name: name, customer_phone: phone }, clientExtra },
+            userRequest: { utterance: "", block: { id: block }, user: { id: user, type: "botUserKey" } },
+            action: { id: block, params: { customer_name: name, customer_phone: phone }, clientExtra },
           }),
         },
         env,
@@ -1019,6 +1019,78 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       [required(jobs[0]).messageId],
     );
     expect(copies.rows).toEqual([{ n: 1 }]);
+  }, 30_000);
+
+  it("교체된 주문 카드의 옛 주문자 입력을 다시 보내도 변경 견적부터 확인한다", async () => {
+    const h = await ordererReviewSetup();
+    const first = (await (await h.press(h.extra)).json()) as {
+      template: { outputs: Array<{ textCard?: { buttons: Array<{ extra: { cardKey: string; choice: string } }> } }> };
+    };
+    const orderExtra = first.template.outputs.find((o) => o.textCard)?.textCard?.buttons[0]?.extra;
+    expect(orderExtra).toBeDefined();
+    now = new Date(NOW.getTime() + 31 * 60_000);
+    const replaced = await h.press(orderExtra, "", "", "blk-card");
+    expect(replaced.headers.get("Siljang-Outcome")).toBe("card_expired");
+    await isolated.db.query(
+      `UPDATE order_drafts d SET revision=revision+1 FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId],
+    );
+    await isolated.db.query(
+      `INSERT INTO quotes(shop_id,draft_id,draft_revision,price_list_id,operating_rules_id,order_kind,display_kind,amount,amount_max,basis,valid_until,quoted_at)
+      SELECT q.shop_id,q.draft_id,d.revision,q.price_list_id,q.operating_rules_id,q.order_kind,q.display_kind,40000,q.amount_max,q.basis,q.valid_until,$2
+      FROM quotes q JOIN order_drafts d ON d.id=q.draft_id JOIN messages m ON m.consultation_id=d.consultation_id
+      WHERE m.id=$1 ORDER BY q.quoted_at DESC LIMIT 1`,
+      [required(jobs[0]).messageId, now],
+    );
+    const body = await (await h.press(h.extra)).text();
+    expect(body).toContain("새 견적");
+    expect(body).toContain("40,000원");
+    expect(body).not.toContain("규정에 동의하고 주문 요청");
+  }, 30_000);
+
+  it.each([false, true])(
+    "가격표 교체 뒤 새 견적을 계산하면 금액과 재확인을 바로 안내한다(재전송 %s)",
+    async (submitted) => {
+      const h = await ordererReviewSetup();
+      if (submitted) expect(await (await h.press(h.extra)).text()).toContain("규정에 동의하고 주문 요청");
+      const newPrice = newUuid();
+      await isolated.db.query("UPDATE price_lists SET superseded_at=$2 WHERE id=$1", [shop.priceListId, now]);
+      await isolated.db.query("INSERT INTO price_lists(id,shop_id,version) VALUES($1,$2,2)", [newPrice, shop.shopId]);
+      await isolated.db.query(
+        `INSERT INTO price_options(shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position)
+      SELECT shop_id,$2,option_group,name,price_kind,CASE WHEN option_group='size' THEN 40000 ELSE amount END,in_standard,position
+      FROM price_options WHERE price_list_id=$1`,
+        [shop.priceListId, newPrice],
+      );
+      const body = await (await h.press(h.extra)).text();
+      expect(body).toContain("새 견적");
+      expect(body).toContain("40,000원");
+      expect(body).not.toContain("규정에 동의하고 주문 요청");
+      now = new Date(now.getTime() + 3000);
+      const index = jobs.length;
+      await send(h.user, "이 금액으로 주문할게요.", true);
+      const afterAcceptance = await sentText(
+        required(jobs[index]),
+        consultationModel({ reply: "주문 요청", card: { kind: "order_request" } }),
+      );
+      expect(afterAcceptance).toContain("규정에 동의하고 주문 요청");
+      expect(afterAcceptance).toContain("40,000원");
+    },
+    30_000,
+  );
+
+  it("만료된 주문자 카드가 교체된 뒤 기존 입력 재전송도 처음 확인 카드로 이어진다", async () => {
+    const h = await ordererReviewSetup();
+    now = new Date(NOW.getTime() + 31 * 60_000);
+    const expired = (await (await h.press(h.extra)).json()) as {
+      template: { outputs: Array<{ textCard?: { buttons: Array<{ extra: unknown }> } }> };
+    };
+    const replacement = expired.template.outputs.find((o) => o.textCard)?.textCard?.buttons[0]?.extra;
+    expect(replacement).toBeDefined();
+    expect(await (await h.press(replacement)).text()).toContain("규정에 동의하고 주문 요청");
+    const replay = await h.press(h.extra);
+    expect(replay.headers.get("Siljang-Outcome")).not.toBe("retry_needed");
+    expect(await replay.text()).toContain("규정에 동의하고 주문 요청");
   }, 30_000);
 
   it("주문 요청 뒤 같은 주문자 카드 재전송은 이미 처리됨을 알린다", async () => {

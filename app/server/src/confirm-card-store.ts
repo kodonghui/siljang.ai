@@ -814,7 +814,7 @@ async function processOrdererCard(
     initial.id,
   ]);
   if (card.used_at !== null) {
-    if (card.payload.replacedBy !== undefined) return replayCardReplacement(tx, card, input);
+    if (card.payload.replacedBy !== undefined) return replayCardReplacement(tx, card, input, undefined, true, orderer);
     const nextKey = card.payload.nextOrderCardKey;
     if (!nextKey) return card.payload.result ?? RETRY_NEEDED;
     const next = (
@@ -824,15 +824,22 @@ async function processOrdererCard(
       )
     ).rows[0];
     if (!next?.payload.presentation) return RETRY_NEEDED;
-    if (next.used_at !== null)
-      return next.payload.replacedBy ? replayCardReplacement(tx, next, input) : usedAnswer(next);
+    if (next.used_at !== null && next.payload.replacedBy === undefined) return usedAnswer(next);
     const nextTarget: ShowConfirmCard = { ...input, kind: "order_request", draftId: initial.draft_id };
     const current = await readSource(tx, nextTarget);
-    if (!current) return RETRY_NEEDED;
+    let currentQuoteId = current?.orderRequest?.quoteId;
+    if (currentQuoteId === undefined && target.sourceMessageId !== undefined) {
+      const refreshed = await quoteDraftInTransaction(tx, {
+        draftId: initial.draft_id,
+        sourceMessageId: target.sourceMessageId,
+        now: input.now,
+      });
+      if (refreshed.kind === "quoted") currentQuoteId = refreshed.quote.id;
+    }
     const changedQuote = await ordererChangedQuote(
       tx,
       card.payload.ordererQuoteId,
-      current.orderRequest?.quoteId,
+      currentQuoteId,
       initial.draft_id,
       input,
     );
@@ -844,6 +851,8 @@ async function processOrdererCard(
       );
       return changedQuote;
     }
+    if (!current) return RETRY_NEEDED;
+    if (next.used_at !== null) return replayCardReplacement(tx, next, input);
     const expired = input.now.getTime() >= next.expires_at.getTime();
     if (expired || next.draft_revision !== current.draftRevision || orderCardChanged(next, current)) {
       const replacement = await replaceCard(tx, next, nextTarget, current, expired ? "expired" : "stale");
@@ -889,6 +898,21 @@ async function processOrdererCard(
       now: input.now,
     });
     if (quote.kind === "quoted") {
+      const changedQuote = await ordererChangedQuote(
+        tx,
+        card.payload.ordererQuoteId,
+        quote.quote.id,
+        initial.draft_id,
+        input,
+      );
+      if (changedQuote?.outcome === "retry_needed") return changedQuote;
+      if (changedQuote !== null) {
+        await tx.run(
+          "UPDATE confirm_cards SET used_at=$3,outcome='done',payload=jsonb_set(payload,'{result}',$4::jsonb) WHERE shop_id=$1 AND id=$2 AND used_at IS NULL",
+          [card.id, input.now, JSON.stringify(changedQuote)],
+        );
+        return changedQuote;
+      }
       await tx.run(
         "UPDATE order_drafts SET order_kind=$3 WHERE shop_id=$1 AND id=$2 AND order_kind IS DISTINCT FROM $3",
         [initial.draft_id, quote.quote.orderKind],
@@ -978,6 +1002,7 @@ async function replayCardReplacement(
   input: PressConfirmCard,
   knownBlockId?: string,
   persistPaymentClock = true,
+  orderer?: { readonly name: unknown; readonly phone: unknown; readonly blockId: string },
 ): Promise<ConfirmCardAnswer> {
   // 개인정보 정리도 주문·초안을 먼저 잠근다. 카드 잠금 뒤 원본을 기다리지 않는다.
   if (initial.order_id !== null) {
@@ -1038,7 +1063,9 @@ async function replayCardReplacement(
       current = row;
       break;
     }
-    if (row.payload.replacedBy === undefined)
+    if (row.payload.replacedBy === undefined) {
+      if (row.kind === "orderer_info" && row.outcome === "done" && orderer !== undefined)
+        return processOrdererCard(tx, row, input, orderer);
       return row.outcome === "done" &&
         row.payload.result !== undefined &&
         [
@@ -1048,6 +1075,7 @@ async function replayCardReplacement(
         ].includes(row.payload.result.outcome)
         ? usedAnswer(row)
         : RETRY_NEEDED;
+    }
     parent = row;
   }
   const target: ShowConfirmCard = {
