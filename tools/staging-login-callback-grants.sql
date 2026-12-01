@@ -1,8 +1,8 @@
 -- TASK-173·032: 사장님 세션·카카오 수신/콜백·가게 등록/조회에 필요한 서버 역할 권한.
 -- psql -v runtime_role=<기존 서버 역할> -f tools/staging-login-callback-grants.sql
 -- 실제 역할은 새로 만들지 않는다. 각 작업에 필요한 열 권한만 더한다.
--- 예약 실행의 시간 밖 확인은 운영 기록의 종류/가게/시각만 읽는다. 본문/건수·수정/삭제 권한은 더하지 않는다.
-GRANT SELECT (kind,shop_id,created_at) ON ops_events TO :"runtime_role";
+-- 예약 실행과 운영자 알림에 쓰는 운영 기록의 식별자·종류·가게·건수·시각만 읽는다.
+GRANT SELECT (id,kind,shop_id,count,created_at) ON ops_events TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE ON owners, customers, consultations, messages TO :"runtime_role";
 -- TASK-077: 공통 표시 순번의 기본값에 필요한 USAGE만 허용한다. setval 권한은 열지 않는다.
 GRANT USAGE ON SEQUENCE consultation_timeline_seq TO :"runtime_role";

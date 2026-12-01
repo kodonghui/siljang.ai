@@ -674,7 +674,10 @@ it.skipIf(!TEST_DATABASE_URL)("쓰기의 불확실한 응답 기록은 삭제 �
     expect((await prepare()).rows).toEqual([{ id: a.orderId }]);
     expect((await prepare()).rows).toEqual([{ id: a.orderId }]);
     // 요청으로 삭제할 때 사용하는 것과 같은 주문별 표시를 별도 트랜잭션에서 남긴다.
-    await db.db.query("UPDATE orders SET personal_data_purged_at=now() WHERE id=$1", [a.orderId]);
+    await db.db.query(
+      "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=now(),finished_at=now(),personal_data_purged_at=now() WHERE id=$1",
+      [a.orderId],
+    );
     expect((await prepare()).rowCount).toBe(0);
     expect(
       (await db.db.query("SELECT status,order_id,event_id FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId])).rows,
