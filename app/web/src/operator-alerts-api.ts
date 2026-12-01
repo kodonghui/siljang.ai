@@ -4,7 +4,7 @@ import { REVIEW_CURSOR_PATTERN } from "./operator-shops-api";
 export const OPERATOR_ALERT_LABELS = {
   channel_already_linked: "다른 가게에 이미 연결된 채널",
   privacy_transfer_missing: "처리방침 국외 이전 항목 누락",
-  ledger_rollback_waiting: "장부 되돌리기 대기",
+  ledger_rollback_waiting: "장부 되돌리기 수동 확인",
   ai_failure_burst: "AI 실패 반복(5분에 5번)",
 } as const;
 export interface OperatorAlert {

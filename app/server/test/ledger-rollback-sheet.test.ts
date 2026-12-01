@@ -1,81 +1,86 @@
 import { expect, it, vi } from "vitest";
-import { clearLedgerWrite } from "../src/ledger-rollback-sheet";
+import { verifyLedgerRollback } from "../src/ledger-rollback-sheet";
+import { LEDGER_INTERNAL_HEADER, LEDGER_ORDER_HEADER } from "../src/ledger-sheet-columns";
 import { Secret } from "../src/settings";
 
-it("외부 지우기 응답을 잃어도 다음 시도에서 위치를 찾아 같은 이벤트의 장부 열만 지운다", async () => {
-  const file = "synthetic_sheet_1234567890";
-  const orderId = crypto.randomUUID();
-  const eventId = crypto.randomUUID().replaceAll("-", "");
-  const order = orderId.replaceAll("-", "");
-  const target = { file, tab: "장부", orderId, eventId };
-  const setup = {
-    start: 2,
-    end: 16,
-    sheetId: 42,
-    sheetColumnCount: 20,
-    movedRight: false,
-    ownershipToken: "synthetic",
-    columns: [],
-  };
-  const access = new Secret("mock-access");
-  let rows = [
-    ["previous-event", order],
-    [eventId, order],
-    [eventId, "another-order"],
-  ];
-  let failBeforeClear = true;
-  const send = vi.fn<typeof fetch>(async (_url, init) => {
-    if (init?.method !== "POST") return Response.json({ range: "장부!O2:P1000", values: rows });
-    const body = JSON.parse(String(init.body));
-    expect(body.requests).toEqual([
+const target = {
+  file: "synthetic_sheet_1234567890",
+  tab: "장부",
+  orderId: "22222222-2222-4222-8222-222222222222",
+  eventId: "0190aaaabbbbccccddddeeeeffff0000",
+};
+const setup = {
+  start: 2,
+  end: 16,
+  sheetId: 42,
+  sheetColumnCount: 20,
+  movedRight: false,
+  ownershipToken: "synthetic",
+  columns: [],
+};
+const access = new Secret("mock-access");
+const intended = [target.eventId, target.orderId.replaceAll("-", "")];
+const neighbor = ["other-event", "other-order"];
+
+function reading(rows: readonly (readonly string[])[], sheetId = setup.sheetId, start = setup.start) {
+  return Response.json({
+    spreadsheetId: target.file,
+    sheets: [
       {
-        updateCells: {
-          range: { sheetId: 42, startRowIndex: 2, endRowIndex: 3, startColumnIndex: 2, endColumnIndex: 16 },
-          rows: [],
-          fields: "userEnteredValue",
-        },
+        properties: { sheetId },
+        developerMetadata: [
+          {
+            metadataKey: "siljang_columns_v1",
+            metadataValue: setup.ownershipToken,
+            visibility: "PROJECT",
+            location: { dimensionRange: { dimension: "COLUMNS", sheetId, startIndex: start, endIndex: start + 1 } },
+          },
+        ],
+        data: [
+          {
+            startColumn: setup.end - 2,
+            rowData: [[LEDGER_INTERNAL_HEADER, LEDGER_ORDER_HEADER], ...rows].map((row) => ({
+              values: row.map((stringValue) => ({ userEnteredValue: { stringValue } })),
+            })),
+          },
+        ],
       },
-    ]);
-    if (failBeforeClear) return Response.json({}, { status: 503 });
-    rows = [["previous-event", order], [], [eventId, "another-order"]];
-    throw new Error("응답이 도착하지 않음");
+    ],
   });
-  await expect(clearLedgerWrite(target, access, setup, send)).rejects.toThrow();
-  expect(rows[1]).toEqual([eventId, order]);
-  failBeforeClear = false;
-  await expect(clearLedgerWrite(target, access, setup, send)).rejects.toThrow();
-  await expect(clearLedgerWrite(target, access, setup, send)).resolves.toBeUndefined();
-  expect(send.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
-  expect(rows).toEqual([["previous-event", order], [], [eventId, "another-order"]]);
+}
+
+it("대상이 남아 있으면 수동 조치를 요청하고 직접 삭제 뒤의 읽기에서 완료를 확인한다", async () => {
+  const send = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(reading([intended, neighbor]))
+    .mockResolvedValueOnce(reading([neighbor]));
+  await expect(verifyLedgerRollback(target, access, setup, send)).rejects.toThrow();
+  await expect(verifyLedgerRollback(target, access, setup, send)).resolves.toBe("manual");
+  await expect(verifyLedgerRollback(target, access, setup, send)).resolves.toBe("cleared");
+  expect(send.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
 });
 
 it("조회와 적용 사이에 정렬돼도 다른 주문의 장부 열을 건드리지 않는다", async () => {
-  const target = {
-    file: "synthetic_sheet_1234567890",
-    tab: "장부",
-    orderId: crypto.randomUUID(),
-    eventId: crypto.randomUUID().replaceAll("-", ""),
-  };
-  const setup = {
-    start: 2,
-    end: 16,
-    sheetId: 42,
-    sheetColumnCount: 20,
-    movedRight: false,
-    ownershipToken: "synthetic",
-    columns: [],
-  };
-  const intended = [target.eventId, target.orderId.replaceAll("-", "")];
-  const neighbor = ["other-event", "other-order"];
   const rows = [intended, neighbor];
-  const send = vi.fn<typeof fetch>(async (_url, init) => {
-    if (init?.method !== "POST") return Response.json({ range: "장부!O2:P1000", values: rows });
-    // 사장님의 정렬이 읽기 완료 뒤, mutation 적용 바로 전에 실행된다.
+  const send = vi.fn<typeof fetch>(async (url, init) => {
+    const request = new URL(String(url));
+    expect(request.searchParams.get("ranges")).toBe("'장부'!O:P");
+    expect(init?.method).toBe("GET");
+    const snapshot = reading(rows);
     rows.reverse();
-    const range = JSON.parse(String(init.body)).requests[0].updateCells.range;
-    rows[range.startRowIndex - 1] = [];
-    return Response.json({ spreadsheetId: target.file, replies: [{}] });
+    return snapshot;
   });
-  await clearLedgerWrite(target, new Secret("mock-access"), setup, send).catch(() => {});
-  expect(rows).toContainEqual(neighbor);
+  await expect(verifyLedgerRollback(target, access, setup, send)).resolves.toBe("manual");
+  expect(send).toHaveBeenCalledOnce();
+  expect(rows).toEqual([neighbor, intended]);
+});
+
+it("다른 탭이나 이동한 열에서는 대상이 사라졌다고 판정하지 않는다", async () => {
+  const send = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(reading([], 43))
+    .mockResolvedValueOnce(reading([], setup.sheetId, setup.start + 1));
+  await expect(verifyLedgerRollback(target, access, setup, send)).rejects.toThrow();
+  await expect(verifyLedgerRollback(target, access, setup, send)).rejects.toThrow();
 });

@@ -2,7 +2,7 @@ import type { DbConnector } from "./db";
 import type { LeasedHandler } from "./job-runner";
 import { guardedLedgerFetch } from "./ledger-guarded-fetch";
 import { googleLedgerRefresh } from "./ledger-refresh";
-import { clearLedgerWrite } from "./ledger-rollback-sheet";
+import { verifyLedgerRollback } from "./ledger-rollback-sheet";
 import { ledgerSheetSetup } from "./ledger-sheet-setup";
 import type { Services } from "./services";
 import { Secret, type Settings } from "./settings";
@@ -22,7 +22,7 @@ export function ledgerRollbackJob(
   settings: Settings,
   services: Services,
   connect: DbConnector,
-): LeasedHandler<RollbackLease & { shopId: string; jobId: string }, "cleared" | "attention" | "auth_lost"> {
+): LeasedHandler<RollbackLease & { shopId: string; jobId: string }, "cleared" | "manual" | "attention" | "auth_lost"> {
   return {
     mode: "leased",
     async lease(db, item, ctx) {
@@ -77,7 +77,7 @@ export function ledgerRollbackJob(
         row.column_proof,
       );
       if (setup === null) return "attention";
-      await clearLedgerWrite(
+      return verifyLedgerRollback(
         {
           file: row.spreadsheet_id,
           tab: row.sheet_name,
@@ -88,7 +88,6 @@ export function ledgerRollbackJob(
         setup,
         bounded,
       );
-      return "cleared";
     },
     async record(db, item, row, outcome, ctx) {
       await db.run("SELECT siljang_ledger_private.finish_ledger_rollback($1,$2,$3,$4,$5)", [
