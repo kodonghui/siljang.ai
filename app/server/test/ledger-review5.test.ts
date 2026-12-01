@@ -492,6 +492,7 @@ it.skipIf(!TEST_DATABASE_URL)(
       const makeDue = () =>
         db.db.query("UPDATE ledger_rollbacks SET next_attempt_at=now()-interval '1 second' WHERE id=$1", [job]);
       const nextLease = new Date(Date.now() + 120000);
+      await db.db.query("UPDATE ledger_links SET write_lease_until=now()-interval '1 second' WHERE id=$1", [a.link]);
       await makeDue();
       expect(
         (

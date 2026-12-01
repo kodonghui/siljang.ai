@@ -3829,13 +3829,23 @@ CREATE FUNCTION siljang_ledger_private.lease_ledger_rollback(p_shop uuid,p_job u
 RETURNS TABLE(link_id uuid,spreadsheet_id text,sheet_name text,sheet_id integer,order_id uuid,event_id text,envelope text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
 DECLARE v_link public.ledger_links%ROWTYPE; v_envelope text;
+v_now timestamptz := pg_catalog.statement_timestamp();
 BEGIN
   SELECT l.* INTO v_link FROM public.ledger_links l
-    WHERE l.shop_id=p_shop AND l.id=siljang_ledger_private.ledger_rollback_link(p_shop,p_job);
-  IF NOT FOUND OR NOT pg_catalog.isfinite(p_lease) OR p_lease<=pg_catalog.statement_timestamp() THEN RETURN; END IF;
+    WHERE l.shop_id=p_shop AND l.id=siljang_ledger_private.ledger_rollback_link(p_shop,p_job)
+      AND l.status IN ('linked','auth_lost') FOR UPDATE OF l SKIP LOCKED;
+  IF NOT FOUND OR p_lease IS NULL OR p_lease<=v_now OR p_lease>v_now+interval '5 minutes'
+    OR v_link.write_lease_until>v_now THEN RETURN; END IF;
+  -- 일반 쓰기와 같은 구글 호출 한도와 연결의 작업 임대를 사용한다.
+  PERFORM pg_catalog.pg_advisory_xact_lock(157,1);
+  DELETE FROM siljang_ledger_private.ledger_call_slots WHERE started_at<=v_now-interval '60 seconds';
+  IF (SELECT count(*) FROM siljang_ledger_private.ledger_call_slots)>=5 THEN RETURN; END IF;
   UPDATE public.ledger_rollbacks q SET next_attempt_at=p_lease WHERE q.shop_id=p_shop AND q.id=p_job
     AND q.status='pending' AND q.next_attempt_at<=pg_catalog.statement_timestamp();
   IF NOT FOUND THEN RETURN; END IF;
+  INSERT INTO siljang_ledger_private.ledger_call_slots(started_at) VALUES(v_now);
+  UPDATE public.ledger_links SET write_lease_id=p_job,write_lease_until=p_lease
+    WHERE shop_id=p_shop AND id=v_link.id;
   IF pg_catalog.to_regclass('vault.decrypted_secrets') IS NOT NULL THEN
     EXECUTE 'SELECT decrypted_secret FROM vault.decrypted_secrets WHERE id::text=$1 AND name=$2'
       INTO v_envelope USING v_link.credential_ref, 'siljang-ledger:'||p_shop::text||':'||v_link.id::text;
@@ -3853,15 +3863,23 @@ CREATE FUNCTION siljang_ledger_private.ledger_rollback_is_current(
     AND siljang_ledger_private.ledger_rollback_link(p_shop,p_job)=p_link
     AND EXISTS (SELECT 1 FROM public.ledger_rollbacks q WHERE q.shop_id=p_shop AND q.id=p_job
       AND q.next_attempt_at=p_lease)
+    AND EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.id=p_link
+      AND l.write_lease_id=p_job AND l.write_lease_until=p_lease)
 $fn$;
 
 CREATE FUNCTION siljang_ledger_private.finish_ledger_rollback(
   p_shop uuid,p_job uuid,p_lease timestamptz,p_link uuid,p_cleared boolean
-) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+BEGIN
   UPDATE public.ledger_rollbacks q SET status=CASE WHEN p_cleared AND
     siljang_ledger_private.ledger_rollback_link(p_shop,p_job)=p_link THEN 'done' ELSE 'pending' END,
     next_attempt_at=pg_catalog.statement_timestamp()+interval '5 minutes'
-  WHERE q.shop_id=p_shop AND q.id=p_job AND q.status='pending' AND q.next_attempt_at=p_lease
+  WHERE q.shop_id=p_shop AND q.id=p_job AND q.status='pending' AND q.next_attempt_at=p_lease;
+  IF FOUND THEN
+    UPDATE public.ledger_links SET write_lease_id=NULL,write_lease_until=NULL
+      WHERE shop_id=p_shop AND id=p_link AND write_lease_id=p_job AND write_lease_until=p_lease;
+  END IF;
+END
 $fn$;
 
 REVOKE ALL ON TABLE public.ledger_rollbacks FROM PUBLIC;
