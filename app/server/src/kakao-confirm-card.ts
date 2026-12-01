@@ -43,6 +43,8 @@ export async function receiveKakaoConfirmCard(r: ShopRequest, input: KakaoCardPr
           userId: request.payload.userId,
           blockId: request.payload.blockId,
           depositorName: request.payload.action.params.depositor_name,
+          allergyAnswer: request.payload.action.params.allergy_answer,
+          allergyConsentRequired: r.services.allergyConsentRequired,
           now: r.services.now(),
         },
         r.services.confirmCardCommand,

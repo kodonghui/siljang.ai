@@ -11,7 +11,7 @@ import {
   kakaoMessageTemplate,
 } from "./kakao-message-content";
 
-import { type KakaoOrderPolicy, kakaoOrderRequestContents } from "./kakao-order-request-content";
+import { ALLERGY_DECLINED, type KakaoOrderPolicy, kakaoOrderRequestContents } from "./kakao-order-request-content";
 import { kakaoPaymentClaimMessage } from "./kakao-payment-claim-message";
 
 export type { KakaoOrderPolicy } from "./kakao-order-request-content";
@@ -31,7 +31,7 @@ interface InputCard {
 export type KakaoOrderRequestView =
   | ({ readonly state: "normal" | "stale" | "expired" } & Summary)
   | { readonly state: "stale"; readonly currentStatus: string }
-  | ({ readonly state: "allergy"; readonly mode: "consent" | "answer" | "invalid" } & InputCard)
+  | ({ readonly state: "allergy"; readonly mode: "consent" | "answer" | "invalid" | "invalid_consent" } & InputCard)
   | {
       readonly state: "orderer";
       readonly invalid?: boolean;
@@ -56,7 +56,6 @@ export type KakaoOrderRequestView =
   | { readonly state: "done"; readonly kind: "used"; readonly firstResult: ConfirmCardAnswer };
 
 const ALLERGY_ANSWER = "알레르기가 있는 재료를 200자까지 알려 주세요(없으면 없음)";
-const ALLERGY_DECLINED = "알겠어요. 알레르기는 묻지 않고 빼야 할 재료만으로 주문을 이어갈게요";
 const ALLERGY_CONSENT =
   "쓰는 목적: 이 주문의 케이크 만들기\n받는 항목: 알레르기가 있는 재료\n보는 사람: 이 가게 사장님\n지우는 때: 주문이 끝나고 30일 뒤\n동의하지 않아도 돼요. 그러면 알레르기는 묻지 않고 빼야 할 재료만으로 주문해요";
 const length = (value: string) => [...value].length;
@@ -84,7 +83,7 @@ function inputButton(label: string, blockId: string, cardKey: string, choice: "c
     throw new RangeError("invalid order input action");
   return { label: validText(label, 14), action: "block" as const, blockId, extra: { cardKey, choice } };
 }
-function inputCard(
+function inputCardOutput(
   title: string,
   description: string,
   buttons: Extract<KakaoMessageOutput, { textCard: unknown }>["textCard"]["buttons"],
@@ -92,9 +91,34 @@ function inputCard(
   validText(title, 50);
   validText(description, 400);
   if (length(title) + length(description) > 400 || buttons.length > 3) throw new RangeError("invalid order input card");
-  return { version: "2.0" as const, template: { outputs: [{ textCard: { title, description, buttons } }] } };
+  return { textCard: { title, description, buttons } };
+}
+export function kakaoAllergyCardOutput(
+  view: InputCard & { readonly mode: "consent" | "answer" | "invalid" | "invalid_consent" },
+) {
+  const askConsent = view.mode === "consent" || view.mode === "invalid_consent";
+  const description =
+    view.mode === "invalid_consent"
+      ? `${ALLERGY_ANSWER}\n\n${ALLERGY_CONSENT}`
+      : askConsent
+        ? ALLERGY_CONSENT
+        : ALLERGY_ANSWER;
+  return inputCardOutput(
+    "알레르기 정보",
+    description,
+    askConsent
+      ? [
+          inputButton("동의하고 알려 주기", view.answerBlockId, view.cardKey, "confirm"),
+          inputButton("동의 안 함", view.cardBlockId, view.cardKey, "decline"),
+        ]
+      : [inputButton("알레르기 알려 주기", view.answerBlockId, view.cardKey, "confirm")],
+  );
 }
 export function kakaoConfirmAnswerMessage(answer: ConfirmCardAnswer) {
+  if (answer.card?.allergyInput !== undefined)
+    return template(answer.outcome === "input_invalid" ? [answer.card] : [answer.text, answer.card]);
+  if (answer.firstResult?.outcome === "allergy_saved" || answer.firstResult?.outcome === "allergy_declined")
+    return template(answer.card === undefined ? [answer.firstResult.text] : [answer.card]);
   if (answer.kind === "consent_withdrawal") {
     const result = answer.outcome === "card_used" ? answer.firstResult : answer;
     if (result?.outcome === "consent_withdrawn" || result?.outcome === "declined")
@@ -201,25 +225,17 @@ export function kakaoOrderRequestMessage(view: KakaoOrderRequestView): OrderMess
       return template(kakaoOrderRequestContents(view));
     }
     case "allergy":
-      return inputCard(
-        "알레르기 정보",
-        view.mode === "consent" ? ALLERGY_CONSENT : ALLERGY_ANSWER,
-        view.mode === "consent"
-          ? [
-              inputButton("동의하고 알려 주기", view.answerBlockId, view.cardKey, "confirm"),
-              inputButton("동의 안 함", view.cardBlockId, view.cardKey, "decline"),
-            ]
-          : [inputButton("알레르기 알려 주기", view.answerBlockId, view.cardKey, "confirm")],
-      );
+      return { version: "2.0", template: { outputs: [kakaoAllergyCardOutput(view)] } };
     case "orderer": {
-      const body = inputCard(
+      const output = inputCardOutput(
         "주문자 정보",
         view.invalid ? "이름은 1~30자, 연락처는 숫자와 '-'로 8~14자로 넣어 주세요" : "픽업과 급한 연락에 써요",
         [inputButton("이름·연락처 넣기", view.blockId, view.cardKey, "confirm")],
       );
-      return view.afterAllergyDeclined
-        ? { ...body, template: { outputs: [...kakaoMessageOutputs([ALLERGY_DECLINED]), ...body.template.outputs] } }
-        : body;
+      return {
+        version: "2.0",
+        template: { outputs: [...(view.afterAllergyDeclined ? kakaoMessageOutputs([ALLERGY_DECLINED]) : []), output] },
+      };
     }
     case "day-full": {
       const days = view.suggestedDays;
