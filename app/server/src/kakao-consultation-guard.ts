@@ -43,7 +43,8 @@ export function explicitDisplayLettering(source: string, value: string): boolean
 
 export function inferredHandoff(text: string): "edibility" | "legal_medical" | undefined {
   const source = consultationIntent(text);
-  const medicationCombination = /약과\s*(?:함께|같이|먹|섭취|복용)/u.test(source);
+  const medicationCombination =
+    /약과\s*(?:함께|같이)/u.test(source) || /(?:이|그|저|복용\s*중인|먹는)\s*약과\s*(?:먹|섭취|복용)/u.test(source);
   const intent = source
     .replace(/질환\s*연구회/gu, " ")
     .replace(/수유역/gu, " ")
