@@ -325,7 +325,7 @@ op(id="API-014", method="post", path="/operator/shops/{shopId}/license-review", 
 
 op(id="API-015", method="get", path="/operator/alerts", op="listOperatorAlerts", tag="운영자",
    summary="운영자 알림", spec=["SPEC-008", "SPEC-010", "SPEC-017"], auth="operator",
-   desc="이미 다른 가게에 묶인 채널(SPEC-008), 처리방침 국외 이전 항목 빔(SPEC-010), 한 가게에서 5분에 AI 실패 5번(AI-1). 내용 없이 건수만(E10). 순서: 새 알림(createdAt이 늦은 것)이 앞, 같으면 알림 ID 순(DEC-14).",
+   desc="이미 다른 가게에 묶인 채널(SPEC-008), 처리방침 국외 이전 항목 빔(SPEC-010), 한 가게에서 5분에 AI 실패 5번(AI-1). 내용 없이 건수만(E10). 장부 연결 해제로 되돌리기가 대기 중이면 주문 ID를 함께 표시. 순서: 새 알림(createdAt이 늦은 것)이 앞, 같으면 알림 ID 순(DEC-14).",
    params=[CURSOR, LIMIT],
    ok=[(200, "OperatorAlertList", {"alerts": E.OPERATOR_ALERTS, "empty": E.EMPTY_PAGE})],
    fields=[("query:cursor", "bad_format")],
