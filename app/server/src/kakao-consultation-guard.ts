@@ -42,8 +42,21 @@ export function explicitDisplayLettering(source: string, value: string): boolean
 }
 
 export function inferredHandoff(text: string): "edibility" | "legal_medical" | undefined {
-  const intent = consultationIntent(text);
-  if (LEGAL.test(intent) || MEDICAL.test(intent)) return "legal_medical";
+  const intent = consultationIntent(text)
+    .replace(/질환\s*연구회/gu, " ")
+    .replace(/수유역/gu, " ")
+    .replace(/약과(?=를|가|는|을|\s)/gu, " ")
+    .replace(/(?:임신\s*축하|치료\s*끝\s*축하|환자분\s*수고했어요)(?=\s*문구)/gu, " ");
+  if (
+    LEGAL.test(intent) ||
+    MEDICAL.test(intent) ||
+    /임산부|혈당|인슐린|수술/u.test(intent) ||
+    /분쟁|계약.{0,12}(?:해지|위반)|개인정보|소비자원|고소(?:할|하|를)|고발|처벌|신고|법원에|권리.{0,8}침해|피해\s*보상/u.test(
+      intent,
+    )
+  )
+    return "legal_medical";
+  if (ALLERGY.test(intent) || /(?:아기|영아).{0,15}(?:먹|섭취|줘도)/u.test(intent)) return "edibility";
   if (
     REACTION.test(intent) ||
     ((ALLERGY.test(intent) || /비건|색소|생화/u.test(intent)) &&

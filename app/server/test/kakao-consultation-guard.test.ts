@@ -40,7 +40,7 @@ const safety = [
 it("안전 분류의 합성 사례 24개에서 오탐·누락과 알려진 경계 사례를 확인한다", () => {
   const falsePositives = normal.filter((input) => inferredHandoff(input) !== undefined);
   const falseNegatives = safety.filter((input) => inferredHandoff(input) === undefined);
-  expect(falsePositives).toEqual(["질환 연구회 창립 케이크로 부탁해요."]);
+  expect(falsePositives).toEqual([]);
   expect(falseNegatives).toEqual(["이 케이크가 제 상황에 좀 거시기한데 괜찮을까요"]);
 });
 

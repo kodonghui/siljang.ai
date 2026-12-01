@@ -422,7 +422,14 @@ async function decideConsultation(
   const selectedQuote = selection !== undefined && Object.keys(selection).length > 0;
   const pricing = selectedQuote || question === "quote";
   const availabilityBeforeSave = day === undefined ? undefined : await readPickupAvailability(db, day, input.now);
-  if (availabilityBeforeSave !== undefined && availabilityBeforeSave.status !== "open") delete patch.pickup_day;
+  const patchDay = typeof patch.pickup_day === "string" ? patch.pickup_day : undefined;
+  const patchAvailability =
+    patchDay === undefined
+      ? undefined
+      : patchDay === day
+        ? availabilityBeforeSave
+        : await readPickupAvailability(db, patchDay, input.now);
+  if (patchAvailability !== undefined && patchAvailability.status !== "open") delete patch.pickup_day;
   const screened = await screenConsultationPatch(db, patch, input.sourceText);
   const saved = await updateConsultationDraft(db, { ...input, timeZone: zone }, screened.patch, order, selectedQuote);
   const correction =
