@@ -366,6 +366,63 @@ describeDb("환불 미리보기 API-049", () => {
     });
     expectSchema("Problem", body);
   });
+  it("재제작만 취소해도 원래 주문 차액 입금의 초과 입금 사유는 유지된다", async () => {
+    const paid = newUuid(),
+      card = newUuid(),
+      change = newUuid(),
+      difference = newUuid(),
+      remake = newUuid();
+    const later = new Date(now.getTime() + 60000);
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE payment_requests SET status='paid',paid_at=$2,arrived_amount=35000,arrived_at=$2 WHERE id=$1",
+        [shop.paymentRequestId, now],
+      );
+      await tx.query(
+        "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,$5)",
+        [paid, shop.shopId, shop.orderId, shop.paymentRequestId, now],
+      );
+      await tx.query("UPDATE orders SET status='confirmed',confirmed_at=$2,confirmed_payment_id=$3 WHERE id=$1", [
+        shop.orderId,
+        now,
+        paid,
+      ]);
+      await tx.query(
+        `INSERT INTO confirm_cards(id,shop_id,consultation_id,customer_id,card_key,kind,order_id,order_version,payload,created_at,expires_at)
+        VALUES($1,$2,$3,$4,'synthetic_change_12345678','change_request',$5,1,'{}',$6,$6::timestamptz+interval '30 minutes')`,
+        [card, shop.shopId, shop.consultationId, shop.customerId, shop.orderId, now],
+      );
+      await tx.query(
+        `INSERT INTO change_requests(id,shop_id,order_id,card_id,base_version,changes,status,amount_delta,decided_at,closed_at)
+        VALUES($1,$2,$3,$4,1,'{}','closed_no_difference',20000,$5,$5)`,
+        [change, shop.shopId, shop.orderId, card, now],
+      );
+      await tx.query(
+        `INSERT INTO payment_requests(id,shop_id,order_id,kind,change_request_id,event_key,status,amount,needs_amount_confirm,payment_account_id,issued_at,due_at,due_cap_at,closed_at,close_reason,mismatch_amount,mismatch_at,arrived_amount,arrived_at)
+        VALUES($1,$2,$3,'difference',$4,$5,'closed',20000,true,$6,$7,$7::timestamptz+interval '1 hour',$7::timestamptz+interval '1 hour',$7,'change_closed',15000,$8,15000,$8)`,
+        [difference, shop.shopId, shop.orderId, change, `pay:${change}:difference`, shop.paymentAccountId, now, later],
+      );
+      await tx.query(
+        `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,kind,status,version,price_list_id,operating_rules_id,pickup_at,pickup_day,amount,remake_of_order_id,cancelled_at,cancel_kind)
+        SELECT $2,shop_id,'REMAKE1',customer_id,consultation_id,kind,'cancelled',1,price_list_id,operating_rules_id,pickup_at,pickup_day,0,id,$3,'customer' FROM orders WHERE id=$1`,
+        [shop.orderId, remake, now],
+      );
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,amount)
+        SELECT shop_id,$2,1,'remake',price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,0 FROM order_details WHERE order_id=$1 AND version=1`,
+        [shop.orderId, remake],
+      );
+    });
+    for (const id of [shop.orderId, remake]) {
+      const extra = await call(id, `?cause=over_received&paymentRequestId=${difference}`);
+      expect(extra.status).toBe(200);
+      expect(await extra.json()).toMatchObject({ calculatedAmount: 15000 });
+      await expectProblem(
+        await call(id, `?cause=paid_after_cancel&paymentRequestId=${difference}`),
+        "validation_failed",
+      );
+    }
+  });
   it.each(["change_closed", "expired", "order_cancelled"])(
     "%s 차액 안내에 입금된 뒤 주문이 취소돼도 기존 차액 환불을 볼 수 있다",
     async (closed) => {
