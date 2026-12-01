@@ -21,7 +21,7 @@ it("API-015 원본5응답과 알림3종 이름을 빠짐없이 사용한다", ()
   expect(OPERATOR_ALERT_LABELS).toEqual({
     channel_already_linked: "다른 가게에 이미 연결된 채널",
     privacy_transfer_missing: "처리방침 국외 이전 항목 누락",
-    ledger_rollback_waiting: "장부 연결 해제로 되돌리기 대기",
+    ledger_rollback_waiting: "장부 되돌리기 대기",
     ai_failure_burst: "AI 실패 반복(5분에 5번)",
   });
 });

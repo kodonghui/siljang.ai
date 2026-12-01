@@ -206,6 +206,18 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
         await writeLedgerSheet(
           {
             ...input,
+            reconcileSend: async () => {
+              await query((db) =>
+                db.query("SELECT siljang_ledger_private.reconcile_ledger_send($1,$2,$3,$4,$5,$6)", [
+                  row.shopId,
+                  row.linkId,
+                  row.eventId,
+                  row.leaseUntil,
+                  setup.sheetId,
+                  setup.ownershipToken,
+                ]),
+              );
+            },
             verifiedDigest: (digest) => {
               verifiedDigest = digest;
             },

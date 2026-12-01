@@ -60,7 +60,6 @@ export async function renderLedger(db: ShopDb, row: LedgerRow) {
   const zone = (await db.found<{ time_zone: string }>("SELECT s.time_zone FROM shops s WHERE s.id=$1")).time_zone;
   const waiting = await db.run<{ order_id: string }>(
     `SELECT DISTINCT q.order_id FROM ledger_rollbacks q WHERE q.shop_id=$1 AND q.status='pending'
-      AND siljang_ledger_private.ledger_rollback_link($1,q.id) IS NULL
       ORDER BY q.order_id LIMIT 100`,
   );
   return {

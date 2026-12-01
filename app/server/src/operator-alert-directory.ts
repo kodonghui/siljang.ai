@@ -32,7 +32,7 @@ export function operatorAlertDirectory(db: Queryable, operator: OperatorScope): 
           WHERE kind IN ('channel_already_linked','privacy_transfer_missing','ai_failure_burst')
           UNION ALL
           SELECT id,'ledger_rollback_waiting',1,created_at,shop_id,order_id FROM ledger_rollbacks q
-          WHERE q.status='pending' AND siljang_ledger_private.ledger_rollback_link(q.shop_id,q.id) IS NULL
+          WHERE q.status='pending'
         ) e LEFT JOIN shops s ON s.id=e.shop_id
         WHERE ($1::timestamptz IS NULL OR e.created_at<$1::timestamptz OR (e.created_at=$1::timestamptz AND e.id>$2::uuid))
         ORDER BY e.created_at DESC,e.id ASC LIMIT $3`,

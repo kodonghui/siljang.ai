@@ -32,10 +32,12 @@ it.skipIf(!TEST_DATABASE_URL)("기본 권한이 새 함수 실행을 허용해�
       "ledger_write_is_current(uuid,uuid,uuid,timestamptz,text,text)",
       "begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid,text)",
       "finish_ledger_send(uuid,uuid)",
+      "reconcile_ledger_send(uuid,uuid,uuid,timestamptz,integer,text)",
+      "ledger_rollback_retryable(uuid,uuid)",
       "ledger_rollback_link(uuid,uuid)",
       "ledger_rollback_is_current(uuid,uuid,timestamptz,uuid)",
       "lease_ledger_rollback(uuid,uuid,timestamptz)",
-      "finish_ledger_rollback(uuid,uuid,timestamptz,uuid,boolean)",
+      "finish_ledger_rollback(uuid,uuid,timestamptz,uuid,text)",
     ]) {
       const row = (
         await isolated.db.query<{ allowed: boolean }>(
