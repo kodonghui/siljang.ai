@@ -14,6 +14,7 @@ import { DEFAULT_LIMITS, type RunLimits, type RunnableJob, type RunSummary, runD
 import { JOB_HANDLERS, runnableJobs } from "./jobs";
 import { recoverExpiredKakaoCallbacks } from "./kakao-callback-queue";
 import type { KakaoEvents, KakaoOwnerEvents } from "./kakao-event";
+import { ledgerRollbackJob } from "./ledger-rollback-job";
 import { ledgerWriteJob } from "./ledger-write-job";
 import { type LogFields, type LogLevel, type LogSink, log } from "./log";
 import { createOwnerAlertHandler } from "./owner-alerts";
@@ -92,6 +93,7 @@ export async function runScheduled(
         options.jobs ??
         runnableJobs(undefined, {
           ...JOB_HANDLERS,
+          ledger_rollback: { handler: ledgerRollbackJob(settings, services, options.connect ?? pgConnector) },
           ledger_write: { handler: ledgerWriteJob(settings, services, options.connect ?? pgConnector) },
           customer_notice: {
             handler: createCustomerNoticeHandler({

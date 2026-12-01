@@ -19,7 +19,12 @@ interface LoadedPage extends OperatorAlertsPage {
   readonly at: number;
 }
 const columns: readonly ListColumn<OperatorAlert>[] = [
-  { label: "종류", card: "title", cell: (row) => OPERATOR_ALERT_LABELS[row.kind] },
+  {
+    label: "종류",
+    card: "title",
+    cell: (row) =>
+      row.orderId ? `${OPERATOR_ALERT_LABELS[row.kind]} · 주문 ${row.orderId}` : OPERATOR_ALERT_LABELS[row.kind],
+  },
   {
     label: "가게",
     card: "meta",

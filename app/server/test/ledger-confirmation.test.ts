@@ -3,6 +3,7 @@ import { ledgerConfirmation } from "../src/ledger-confirmation";
 import { LEDGER_STORAGE_HEADERS, signLedgerColumns } from "../src/ledger-sheet-columns";
 import { ledgerRowDigest } from "../src/ledger-sheet-write";
 import { Secret } from "../src/settings";
+import { ledgerGridMock } from "./support/ledger-grid-mock";
 
 it("사장님 확인은 읽은 주문·파일·행의 서명만 만들고 시트를 수정하지 않는다", async () => {
   const key = new Secret("synthetic-key"),
@@ -70,7 +71,7 @@ it("사장님 확인은 읽은 주문·파일·행의 서명만 만들고 시트
   const svc = ledgerConfirmation(
     key,
     { clientId: new Secret("id"), clientSecret: new Secret("secret") },
-    { fetch: send },
+    { fetch: ledgerGridMock(send, tab) },
   );
   const result = await svc.inspect({
     shopId,

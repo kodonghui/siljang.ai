@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { newRequestKey, request } from "./api";
+import { UUID_PATTERN } from "./api-response";
 import { acceptLedgerReturn, beginLedgerReturn, takeLedgerReturn } from "./ledger-callback";
 import { googleLedgerPickerSdk, type LedgerPickerSdk, pickLedgerFile } from "./ledger-picker";
 import { classifyLedgerLink } from "./problems";
@@ -8,15 +9,46 @@ import type { ShopLicenseProps } from "./ShopLicense";
 import { Banner, Button, OwnerLayout, Skeleton } from "./ui";
 
 const CALLBACK = "/owner/ledger/callback";
+const ROLLBACK_LIST_LIMIT = 100;
+const ROLLBACK_CHECK = ["waiting", "manual", "unverified", "oversize", "attention"] as const;
+type RollbackWaiting = {
+  orderId: string;
+  reason: "privacy_purge" | "link_changed";
+  target: { eventId: string; tabId: number; paused: boolean; check: (typeof ROLLBACK_CHECK)[number] } | null;
+};
 type Ledger = {
   status: "linked" | "auth_lost" | "unlinked";
   spreadsheetId: string;
   sheetName: string;
   revision: string;
   unwrittenCount: number;
+  rollbackWaiting?: RollbackWaiting[];
   columns: { header: string; column: string }[];
 };
 type Grant = { code: string; state: string; revision: string | null };
+function validRollbackWaiting(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const { orderId, reason, target } = value as Record<string, unknown>;
+  if (
+    typeof orderId !== "string" ||
+    !UUID_PATTERN.test(orderId) ||
+    (reason !== "privacy_purge" && reason !== "link_changed")
+  )
+    return false;
+  if (target === null) return true;
+  if (!target || typeof target !== "object") return false;
+  const { eventId, tabId, paused, check } = target as Record<string, unknown>;
+  return (
+    typeof eventId === "string" &&
+    /^[0-9a-f]{32}$/.test(eventId) &&
+    typeof tabId === "number" &&
+    Number.isInteger(tabId) &&
+    tabId >= 0 &&
+    tabId <= 2147483647 &&
+    typeof paused === "boolean" &&
+    ROLLBACK_CHECK.some((value) => check === value)
+  );
+}
 function parseLedger(value: unknown): Ledger | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
@@ -27,6 +59,10 @@ function parseLedger(value: unknown): Ledger | null {
     typeof v.sheetName !== "string" ||
     typeof v.revision !== "string" ||
     !Number.isSafeInteger(v.unwrittenCount) ||
+    (v.rollbackWaiting !== undefined &&
+      (!Array.isArray(v.rollbackWaiting) ||
+        v.rollbackWaiting.length > ROLLBACK_LIST_LIMIT ||
+        !v.rollbackWaiting.every(validRollbackWaiting))) ||
     !Array.isArray(v.columns) ||
     !v.columns.every(
       (item: unknown) =>
@@ -254,6 +290,63 @@ export function LedgerScreen(props: ShopLicenseProps & { readonly shopId: string
               구글 시트 열기
             </a>
             <p>못 적은 주문 {ledger.unwrittenCount}건</p>
+            {!!ledger.rollbackWaiting?.length && (
+              <>
+                <Banner tone="warning">장부에서 확인할 주문이 있어요.</Banner>
+                {ledger.rollbackWaiting.length === ROLLBACK_LIST_LIMIT && (
+                  <p>최대 {ROLLBACK_LIST_LIMIT}건을 표시해요. 확인할 주문이 더 있을 수 있어요.</p>
+                )}
+                <ul>
+                  {ledger.rollbackWaiting.map(({ orderId, target, reason }) => (
+                    <li key={`${orderId}:${reason}:${target?.eventId ?? ""}:${target?.tabId ?? ""}`}>
+                      <p>주문 {orderId}</p>
+                      {reason === "link_changed" && <p>연결 해제·교체 중 전송 여부를 확인할 주문이에요.</p>}
+                      {target ? (
+                        <>
+                          <a
+                            href={`https://docs.google.com/spreadsheets/d/${ledger.spreadsheetId}/edit#gid=${target.tabId}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            원래 탭 열기 · {ledger.sheetName}
+                          </a>
+                          {target.check === "manual" && (
+                            <p>
+                              전송 당시의 행을 확인했어요. 숨겨진 주문 ID {orderId.replaceAll("-", "")}와 기록 ID{" "}
+                              {target.eventId}가 모두 맞고, 장부 값도 원래 주문과 일치하는 행만 정리해 주세요. 이름과
+                              연락처 등 실장님 장부 값을 먼저 비운 뒤 두 ID를 비워 주세요. 주문 ID만 맞는 기존 기록은
+                              그대로 두세요. 일부 열을 따로 정렬했다면 주문과 행을 다시 대조해 주세요.
+                            </p>
+                          )}
+                          {target.check === "unverified" && (
+                            <p>
+                              행과 주문을 자동으로 대조하지 못했어요. 일부 열이 따로 정렬되었는지 확인하고 원래 주문과
+                              장부 값을 대조해 주세요.
+                            </p>
+                          )}
+                          {target.check === "oversize" && (
+                            <p>장부 크기가 확인 범위를 넘었어요. 원래 탭의 장부 범위를 확인해 주세요.</p>
+                          )}
+                          {target.check === "attention" && <p>전송했을 때의 장부 열을 확인할 수 없어요.</p>}
+                          {target.paused && (
+                            <p>
+                              자동 확인이 멈췄어요. 같은 파일과 탭을 다시 연결해 주세요.
+                              {target.check === "unverified" &&
+                                " 다시 연결해도 대기가 계속되면 운영자에게 확인을 요청해 주세요."}
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <p>
+                          {ledger.status === "linked" && "현재 연결은 이 주문의 원래 파일이나 탭과 달라요. "}이 주문을
+                          확인하려면 원래 파일과 탭에 다시 연결해 주세요.
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
             <ul>
               {ledger.columns.map((column) => (
                 <li key={column.column}>
