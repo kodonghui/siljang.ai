@@ -27,6 +27,7 @@ export async function prepareAiConfirmCard(
     readonly consultationId: string;
     readonly sourceMessageId: string;
     readonly now: Date;
+    readonly acceptedQuoteId?: string;
   },
   reference?: KakaoOrderReference,
 ) {
