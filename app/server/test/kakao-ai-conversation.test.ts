@@ -279,6 +279,48 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(replies[0]).toEqual(replies[1]);
   });
 
+  it.each(["친구가 사준 케이크에서 쉰 냄새가 나요", "지인이 사준 케이크에서 쉰 냄새가 나요"])(
+    "선물 표현이 없거나 주문번호가 없어도 문제 제기는 인계한다: %s",
+    async (text) => {
+      const number = required(
+        (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+          .rows[0],
+      ).order_no;
+      const hasNumber = text.startsWith("친구");
+      const utterance = hasNumber ? `${number} ${text}` : text;
+      await send(newUuid(), utterance);
+      const job = required(jobs[0]);
+      await consume(
+        job,
+        consultationModel({
+          reply: "확인할게요",
+          ...(hasNumber
+            ? { card: { kind: "issue_report" as const, order_no: number } }
+            : { handoff: { reason: "pre_receipt_issue" as const } }),
+        }),
+      );
+      const rows = await isolated.db.query(
+        "SELECT reason,order_id FROM handoffs WHERE shop_id=$1 AND source_message_id=$2",
+        [shop.shopId, job.messageId],
+      );
+      expect(rows.rows).toEqual([{ reason: "other_user", order_id: hasNumber ? shop.orderId : null }]);
+    },
+  );
+  it("빈 모델 답보다 다른 손님 주문 사정의 연결을 우선한다", async () => {
+    const number = required(
+      (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0],
+    ).order_no;
+    await send(newUuid(), `선물 받은 ${number} 케이크가 상했어요`);
+    const job = required(jobs[0]);
+    await consume(job, consultationModel({ reply: "" }));
+    const rows = await isolated.db.query(
+      "SELECT reason,order_id FROM handoffs WHERE shop_id=$1 AND source_message_id=$2",
+      [shop.shopId, job.messageId],
+    );
+    expect(rows.rows).toEqual([{ reason: "other_user", order_id: shop.orderId }]);
+  });
+
   it("수신에서 날짜·시간·옵션을 초안에 저장하고 계산한 견적만 전송한다", async () => {
     const ai = consultationModel({
       reply: "예약 확정, 10,000원입니다.",

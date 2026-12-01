@@ -1,23 +1,47 @@
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { createApp } from "../src/app";
+import { pgConnector } from "../src/db";
 import { maskValue } from "../src/masked-values";
 import { ApiError } from "../src/problem";
+import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { failingAccessInsert } from "./support/access-log";
 import { expectProblem, expectSchema } from "./support/contract";
-import { describeDb, newUuid, testEnv } from "./support/db";
+import { describeDb, newUuid, TEST_DATABASE_URL, testDb, testEnv } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
 import { createShop, type ShopFixture } from "./support/shops";
 
 describeDb("사장님 인계 상세 API-041", () => {
   const { fc } = singleKeyCrypto();
+  const role = `owner073_${newUuid().replaceAll("-", "")}`;
+  let runtimeUrl: string;
   let isolated: Awaited<ReturnType<typeof isolatedTestDb>>, shop: ShopFixture, handoff: string;
   beforeAll(async () => {
     isolated = await isolatedTestDb();
+    await isolated.db.query(`CREATE ROLE "${role}" LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`);
+    await isolated.db.query(
+      readFileSync(new URL("../../../tools/staging-login-callback-grants.sql", import.meta.url), "utf8").replaceAll(
+        ':"runtime_role"',
+        `"${role}"`,
+      ),
+    );
+    const name = (await isolated.db.query<{ name: string }>("SELECT current_database() AS name")).rows[0]?.name;
+    const url = new URL(TEST_DATABASE_URL);
+    url.pathname = `/${name}`;
+    url.username = role;
+    url.password = "";
+    runtimeUrl = url.toString();
   }, 30000);
   afterAll(async () => {
     await isolated?.close();
+    const admin = testDb();
+    try {
+      await admin.query(`DROP ROLE IF EXISTS "${role}"`);
+    } finally {
+      await admin.close();
+    }
   });
   beforeEach(async () => {
     shop = await createShop(isolated.db, "합성 인계 가게");
@@ -28,8 +52,8 @@ describeDb("사장님 인계 상세 API-041", () => {
       [handoff, shop.shopId, shop.consultationId, shop.messageId],
     );
   });
-  function call(id: string, authenticated = true, failLog = false) {
-    const connect = () => isolated.connect();
+  function call(id: string, authenticated = true, failLog = false, runtime = false) {
+    const connect = runtime ? () => pgConnector(new Secret(runtimeUrl)) : () => isolated.connect();
     const app = createApp({
       connect: failLog ? failingAccessInsert(connect) : connect,
       scopes: {
@@ -98,6 +122,11 @@ describeDb("사장님 인계 상세 API-041", () => {
     expectSchema("Handoff", body);
     expect(body.awaitingPaymentOrders.map((order) => order.orderId)).toEqual([shop.orderId]);
     expect(JSON.stringify(body)).not.toContain(other.orderId);
+  });
+  it("배포 역할의 열 권한으로 자기 가게 인계 상세를 조회한다", async () => {
+    const response = await call(handoff, true, false, true);
+    expect(response.status, await response.clone().text()).toBe(200);
+    expectSchema("Handoff", await response.json());
   });
   it("세션이 없으면 401", async () => {
     await expectProblem(await call(handoff, false), "unauthenticated");
