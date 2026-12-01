@@ -17,6 +17,7 @@ export interface KakaoOrderCardContext {
   readonly policy: KakaoOrderPolicy;
   readonly quoteId: string;
   readonly isFriend: boolean;
+  readonly afterAllergyDeclined?: boolean;
 }
 const ACK = "알겠어요. 알레르기는 묻지 않고 빼야 할 재료만으로 주문을 이어갈게요";
 const RECOMMEND = "채널을 추가하면 결제 안내와 사장님 답을 바로 받아요";

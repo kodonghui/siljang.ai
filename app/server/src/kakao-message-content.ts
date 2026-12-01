@@ -12,6 +12,7 @@ import {
 import { type KakaoIssueReportView, kakaoIssueReportMessage } from "./kakao-issue-report-message";
 import { type KakaoMyOrderDisplayView, type KakaoMyOrderOutput, kakaoMyOrderMessage } from "./kakao-my-order-message";
 import { kakaoOrderRequestContents } from "./kakao-order-request-content";
+import { kakaoAllergyCardOutput } from "./kakao-order-request-message";
 import { kakaoPaymentClaimMessage } from "./kakao-payment-claim-message";
 import { type KakaoPaymentButton, type KakaoPaymentView, kakaoPaymentMessage } from "./kakao-payment-message";
 
@@ -271,6 +272,12 @@ export function kakaoMessageOutputs(contents: readonly KakaoMessageContent[]): K
       if (output === undefined) throw new RangeError("missing payment claim output");
       return output;
     }
+    if ("allergyInput" in content && content.allergyInput !== undefined)
+      return kakaoAllergyCardOutput({
+        ...content.allergyInput,
+        cardKey: content.cardKey,
+        cardBlockId: content.blockId,
+      });
     if (
       !content ||
       !text(content.title, 50) ||

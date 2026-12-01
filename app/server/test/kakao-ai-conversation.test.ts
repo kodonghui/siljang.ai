@@ -859,7 +859,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         if (mode !== "not_required")
           for (const text of ["쓰는 목적", "받는 항목", "보는 사람", "지우는 때", "동의하지 않아도"])
             expect(card.description).toContain(text);
-        const first = card.buttons[mode === "declined" ? 1 : 0];
+        let first = card.buttons[mode === "declined" ? 1 : 0];
         async function press(button = first, answer: unknown = undefined, actor = user, suppliedKey = key) {
           return createApp({
             connect: () => isolated.connect(),
@@ -891,6 +891,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           );
         }
         expect((await draft()).allergy_consent).toBe(mode === "not_required" ? "not_required" : null);
+        now = new Date(now.getTime() + 1500);
         expect((await press(first, "땅콩", user, "invalid-key")).status).toBe(401);
         expect((await press(first, "땅콩", shop.userKey)).headers.get("Siljang-Outcome")).toBe("card_not_yours");
         expect(
@@ -906,19 +907,32 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
             expect((await draft()).allergy_answer).toBeNull();
           }
         }
-        now = new Date(now.getTime() + 500);
         if (mode === "agreed") {
+          now = new Date(NOW.getTime() + 6000 + 30 * 60_000);
+          const expired = await press(first, "땅콩");
+          expect(expired.headers.get("Siljang-Outcome")).toBe("card_expired");
+          expect((await draft()).allergy_consent).toBeNull();
+          const replacement = JSON.parse(await expired.text()).template.outputs[1].textCard.buttons[0];
+          expect(replacement.extra.cardKey).not.toBe(first.extra.cardKey);
+          const retried = await press(first, "땅콩");
+          expect(retried.headers.get("Siljang-Outcome")).toBe("card_used");
+          expect(JSON.parse(await retried.text()).template.outputs[1].textCard.buttons[0]).toEqual(replacement);
+          first = replacement;
           await isolated.db.query("UPDATE order_drafts SET revision=revision+1 WHERE id=$1", [(await draft()).id]);
         }
-        const saved = await press(first, mode === "not_required" ? "없음" : "땅콩");
-        expect(saved.headers.get("Siljang-Outcome")).toBe(mode === "declined" ? "allergy_declined" : "allergy_saved");
+        const answer = mode === "not_required" ? "없음" : "땅콩";
+        const outcome = mode === "declined" ? "allergy_declined" : "allergy_saved";
+        const responses = await Promise.all([press(first, answer), press(first, answer)]);
+        const saved = required(responses.find((r) => r.headers.get("Siljang-Outcome") === outcome));
+        const concurrent = required(responses.find((r) => r.headers.get("Siljang-Outcome") === "card_used"));
         const result = await saved.text();
+        expect(await concurrent.text()).toBe(result);
         if (mode !== "agreed") expect(result).toContain("규정에 동의하고 주문 요청");
         if (mode === "declined") expect(result).toContain("알레르기 정보 동의 안 함");
         expect(await draft()).toMatchObject({
           allergy_consent: mode,
           allergy_consent_version: mode === "not_required" ? null : "allergy-v1",
-          allergy_consent_at: expect.any(Date),
+          allergy_consent_at: mode === "not_required" ? new Date(NOW.getTime() + 6000) : now,
           allergy_answer: mode === "declined" ? null : mode === "not_required" ? "없음" : "땅콩",
         });
         const replay = await press(first, "우유");
@@ -929,15 +943,79 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           [shop.shopId],
         );
         expect(JSON.stringify(savedTexts.rows)).not.toContain("땅콩");
-        await send(user, "새로운 합성 질문입니다.", true);
-        const nextModel = model();
-        await consume(required(jobs[2]), nextModel);
+        now = new Date(now.getTime() + 3000);
+        await send(user, mode === "declined" ? "이 금액으로 주문할게요." : "새로운 합성 질문입니다.", true);
+        const nextModel =
+          mode === "declined" ? consultationModel({ reply: "주문 요청", card: { kind: "order_request" } }) : model();
+        const nextText = await sentText(required(jobs[2]), nextModel);
+        if (mode === "declined") {
+          expect(nextText).toContain("알레르기 정보 동의 안 함");
+          expect(nextText).not.toContain("동의하고 알려 주기");
+        }
         expect(JSON.stringify(required(nextModel.call.mock.calls[0])[0].messages)).not.toContain("땅콩");
       } finally {
         delete env.ALLERGY_CONSENT_REQUIRED;
       }
     },
+    20000,
   );
+
+  it("SPEC-075 합성 상담 100개의 알레르기 답을 다음 AI 입력에 포함하지 않는다", async () => {
+    const markers = Array.from({ length: 100 }, (_, index) => `합성알레르기답-${index}-전용입력`);
+    const fixtures = await isolated.db.query<{
+      customer_id: string;
+      consultation_id: string;
+      message_id: string;
+    }>(
+      `WITH customers_added AS (
+         INSERT INTO customers (shop_id,kakao_channel_id,kakao_user_key)
+         SELECT $1,$2,'합성-' || reply FROM unnest($3::text[]) AS reply RETURNING id,kakao_user_key
+       ), consultations_added AS (
+         INSERT INTO consultations (shop_id,customer_id,status)
+         SELECT $1,id,'open' FROM customers_added RETURNING id,customer_id
+       ), drafts_added AS (
+         INSERT INTO order_drafts (shop_id,consultation_id,allergy_consent,allergy_consent_version,allergy_consent_at,allergy_answer)
+         SELECT $1,c.id,'agreed','allergy-v1',$4,substring(u.kakao_user_key from 4)
+         FROM consultations_added c JOIN customers_added u ON u.id=c.customer_id
+       ), messages_added AS (
+         INSERT INTO messages (shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked,created_at)
+         SELECT $1,id,'inbound','customer','text','km-task079-' || id,'합성 후속 질문',$4 FROM consultations_added
+         RETURNING id,consultation_id
+       )
+       SELECT c.customer_id,c.id AS consultation_id,m.id AS message_id FROM consultations_added c
+       JOIN messages_added m ON m.consultation_id=c.id`,
+      [shop.shopId, shop.channelId, markers, now],
+    );
+    expect(fixtures.rows).toHaveLength(100);
+    const draftCount = await isolated.db.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM order_drafts WHERE shop_id=$1 AND allergy_answer=ANY($2::text[])",
+      [shop.shopId, markers],
+    );
+    expect(draftCount.rows).toEqual([{ n: 100 }]);
+    const inputs = await shopRequestDb(
+      createShopScope(shop.shopId, { kind: "job", job: "kakao_callback" }),
+      isolated.db,
+    ).transaction(async (tx) => {
+      const inputs = [];
+      for (const row of fixtures.rows) {
+        inputs.push(
+          await conversation.readAiConversation(
+            tx,
+            { customerId: row.customer_id, consultationId: row.consultation_id, messageId: row.message_id },
+            {
+              now: () => now,
+              fieldCrypto: () => {
+                throw new Error("번호가 없는 합성 입력에서는 암호화 키가 필요하지 않아요");
+              },
+            },
+          ),
+        );
+      }
+      return inputs;
+    });
+    expect(inputs.filter((input) => JSON.stringify(input).includes("합성 후속 질문"))).toHaveLength(100);
+    expect(inputs.filter((input) => JSON.stringify(input).includes("합성알레르기답"))).toHaveLength(0);
+  });
 
   it.each([true, false])("필수 항목과 금액을 확인하면 퀵 여부 %s를 주문 카드에 반영한다", async (courier) => {
     const user = newUuid();
