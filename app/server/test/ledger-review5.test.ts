@@ -515,6 +515,19 @@ it.skipIf(!TEST_DATABASE_URL)(
         (await db.db.query("SELECT status FROM ledger_rollbacks WHERE id=$1 AND next_attempt_at>now()", [job])).rows,
       ).toEqual([{ status: "pending" }]);
 
+      expect(
+        (
+          await db.db.query(
+            "SELECT attempts, next_attempt_at > now()+interval '25 minutes' AS backed_off FROM ledger_rollbacks WHERE id=$1",
+            [job],
+          )
+        ).rows,
+      ).toEqual([{ attempts: 1, backed_off: true }]);
+      await db.db.query(
+        "UPDATE ledger_rollbacks SET attempts=6,next_attempt_at=now()-interval '1 second' WHERE id=$1",
+        [job],
+      );
+      expect((await locked.query(DUE_SOURCES.ledger_rollback.find, [new Date(), 10])).rowCount).toBe(0);
       const owner = (await db.db.query<{ owner_id: string }>("SELECT owner_id FROM shops WHERE id=$1", [a.shopId]))
         .rows[0]?.owner_id;
       if (!owner) throw new Error("missing fixture owner");
@@ -554,7 +567,9 @@ it.skipIf(!TEST_DATABASE_URL)(
         [a.shopId, owner, sameTab, "synthetic_sheet_1234567890", JSON.stringify({ sheetId: 42 }), `${otherTab}.u`],
       );
       expect((await due()).rowCount).toBe(1);
-      expect(await alerts.list({ limit: 10, after: null })).toEqual([]);
+      expect(await alerts.list({ limit: 10, after: null })).toMatchObject([
+        { kind: "ledger_rollback_waiting", order_id: a.orderId },
+      ]);
       expect(
         (
           await locked.query("SELECT link_id FROM siljang_ledger_private.lease_ledger_rollback($1,$2,$3)", [
@@ -647,42 +662,63 @@ it.skipIf(!TEST_DATABASE_URL).each(["ledger_write", "ledger_audit"] as const)(
   15000,
 );
 
-it.skipIf(!TEST_DATABASE_URL)("쓰기의 불확실한 응답 기록은 삭제 표시가 생기면 되돌리기 작업이 된다", async () => {
-  const db = await isolatedTestDb();
-  try {
-    const a = await fixture(db);
-    const lease = new Date(Date.now() + 120000);
-    const version = "A".repeat(43);
-    const digest = "B".repeat(43);
-    const eventId = a.write.replaceAll("-", "");
-    const prepare = async () =>
-      db.db.query("SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,42,$5,$5,$5,$6::jsonb,$7,$8) AS id", [
+it.skipIf(!TEST_DATABASE_URL).each(["concurrent", "confirmed", "expired"] as const)(
+  "응답 유실 뒤 실제 경합만 되돌린다 (%s)",
+  async (scenario) => {
+    const db = await isolatedTestDb();
+    try {
+      const a = await fixture(db);
+      const lease = new Date(Date.now() + 120000);
+      const version = "A".repeat(43);
+      const digest = "B".repeat(43);
+      const eventId = a.write.replaceAll("-", "");
+      const prepare = async () =>
+        db.db.query("SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,42,$5,$5,$5,$6::jsonb,$7,$8) AS id", [
+          a.shopId,
+          a.link,
+          a.write,
+          lease,
+          version,
+          JSON.stringify([{ orderId: a.orderId, eventId, digest }]),
+          crypto.randomUUID(),
+          `c1.0.0.${"A".repeat(43)}`,
+        ]);
+      await db.db.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
         a.shopId,
-        a.link,
         a.write,
         lease,
-        version,
-        JSON.stringify([{ orderId: a.orderId, eventId, digest }]),
-        crypto.randomUUID(),
-        `c1.0.0.${"A".repeat(43)}`,
       ]);
-    await db.db.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [a.shopId, a.write, lease]);
-    await db.db.query("UPDATE ledger_writes SET checkpoint_hashes=$2::jsonb WHERE id=$1", [
-      a.write,
-      JSON.stringify({ keyVersion: version, sentDigest: digest }),
-    ]);
-    expect((await prepare()).rows).toEqual([{ id: a.orderId }]);
-    expect((await prepare()).rows).toEqual([{ id: a.orderId }]);
-    // 요청으로 삭제할 때 사용하는 것과 같은 주문별 표시를 별도 트랜잭션에서 남긴다.
-    await db.db.query(
-      "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=now(),finished_at=now(),personal_data_purged_at=now() WHERE id=$1",
-      [a.orderId],
-    );
-    expect((await prepare()).rowCount).toBe(0);
-    expect(
-      (await db.db.query("SELECT status,order_id,event_id FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId])).rows,
-    ).toEqual([{ status: "pending", order_id: a.orderId, event_id: eventId }]);
-  } finally {
-    await db.close();
-  }
-});
+      await db.db.query("UPDATE ledger_writes SET checkpoint_hashes=$2::jsonb WHERE id=$1", [
+        a.write,
+        JSON.stringify({ keyVersion: version, sentDigest: digest }),
+      ]);
+      expect((await prepare()).rows).toEqual([{ id: a.orderId }]);
+      expect((await prepare()).rows).toEqual([{ id: a.orderId }]);
+      if (scenario === "confirmed") {
+        await db.db.query("SELECT siljang_ledger_private.reconcile_ledger_send($1,$2,$3,$4,42,$5)", [
+          a.shopId,
+          a.link,
+          a.write,
+          lease,
+          `c1.0.0.${"A".repeat(43)}`,
+        ]);
+        expect((await db.db.query("SELECT 1 FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId])).rowCount).toBe(0);
+      } else if (scenario === "expired") {
+        await db.db.query("UPDATE ledger_rollbacks SET next_attempt_at=now()-interval '1 day' WHERE shop_id=$1", [
+          a.shopId,
+        ]);
+      }
+      // 요청으로 삭제할 때 사용하는 것과 같은 주문별 표시를 별도 트랜잭션에서 남긴다.
+      await db.db.query(
+        "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=now(),finished_at=now(),personal_data_purged_at=now() WHERE id=$1",
+        [a.orderId],
+      );
+      expect((await prepare()).rowCount).toBe(0);
+      expect(
+        (await db.db.query("SELECT status,order_id,event_id FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId])).rows,
+      ).toEqual(scenario === "concurrent" ? [{ status: "pending", order_id: a.orderId, event_id: eventId }] : []);
+    } finally {
+      await db.close();
+    }
+  },
+);
