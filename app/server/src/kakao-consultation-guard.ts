@@ -61,24 +61,34 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
   )
     return "legal_medical";
   const negatedAllergy =
-    /(?:^|[.!?？\n])\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*|같은\s*(?:건|것은|것도)\s*)?없(?:어요|습니다|음|고|는데)(?![가-힣]|\s*(?:할\s*수|지\s*않))/gu;
-  const removeNegatedAllergy = (value: string): string =>
-    value.replace(negatedAllergy, (matched: string, offset: number, full: string) => {
-      const rest = full.slice(offset + matched.length);
-      for (let i = 0; i < rest.length; i++) {
-        const char = rest[i];
-        if (char === "?" || char === "？") return matched;
-        if (char === "." && rest[i + 1] === ".") {
-          while (rest[i + 1] === ".") i++;
-          continue;
-        }
-        if (char === "." || char === "!" || char === "\n") {
-          if (/^[\s.…~!]*[?？]/u.test(rest.slice(i))) return matched;
-          return " ";
-        }
+    /(?:^|[.!?？])\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*|같은\s*(?:건|것은|것도)\s*)?없(?:어요|습니다|음|고|는데)(?![가-힣]|\s*(?:할\s*수|지\s*않))/gu;
+  const removeNegatedAllergy = (value: string): string => {
+    const groups: { start: number; question: boolean }[] = [];
+    const punctuation = (char: string) => ".!?？…~".includes(char);
+    for (let i = 0; i < value.length; ) {
+      if (!punctuation(value[i] ?? "")) {
+        i++;
+        continue;
       }
-      return " ";
+      const start = i;
+      let question = false;
+      while (i < value.length) {
+        const char = value[i] ?? "";
+        if (punctuation(char)) {
+          if (char === "?" || char === "？") question = true;
+          i++;
+        } else if (/\s/u.test(char)) {
+          i++;
+        } else break;
+      }
+      groups.push({ start, question });
+    }
+    let group = 0;
+    return value.replace(negatedAllergy, (matched: string, offset: number) => {
+      while (group < groups.length && (groups[group]?.start ?? 0) < offset + matched.length) group++;
+      return groups[group]?.question ? matched : " ";
     });
+  };
   const withoutNegatedAllergy = removeNegatedAllergy(intent);
   const allergyNegated = withoutNegatedAllergy !== intent;
   const orderWords = new Set([
