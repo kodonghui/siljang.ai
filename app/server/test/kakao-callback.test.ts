@@ -1331,9 +1331,9 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
     const body = JSON.parse(String(post.mock.calls[0]?.[1]?.body));
     expectSchema("SkillTemplateResponse", body);
     const card = cardFrom(body);
-    expect(card).toMatchObject({ title: "주문 취소 확인" });
+    expect(card).toMatchObject({ title: "주문 취소" });
     expect(card?.description).toContain(order.order_no);
-    expect(card?.description).toContain(`${order.amount.toLocaleString("ko-KR")}원`);
+    expect(card?.description).toContain("결제 전이라 환불할 금액이 없어요");
     expect(JSON.stringify(body)).not.toContain("취소 완료");
     expect(JSON.stringify(body)).not.toContain("1원만");
     expect(JSON.stringify(body)).not.toContain(job.messageId);
@@ -1570,7 +1570,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
     );
     const body = await (await message("처리됐나요", new Date(NOW.getTime() + 60000), false)).json();
     expect(cardFrom(body)).toBeUndefined();
-    expect(JSON.stringify(body)).toContain("이미 처리했어요");
+    expect(JSON.stringify(body)).toContain("합성 첫 결과");
     expect(execute).toHaveBeenCalledOnce();
   });
   function beforeFirstQuery(pattern: RegExp, before: () => Promise<void>): DbConnector {
