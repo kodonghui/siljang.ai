@@ -4,7 +4,7 @@ import type { RequestDb } from "../src/db";
 import { SKILL_CALLBACK_MS } from "../src/kakao-callback";
 import { recoverExpiredKakaoCallbacks } from "../src/kakao-callback-queue";
 import type { KakaoCallbackJob, KakaoCallbackQueue } from "../src/kakao-callback-store";
-import { KAKAO_HANDOFF_TEXT } from "../src/kakao-reply";
+import { handoffTextForFriend } from "../src/kakao-handoff";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { runScheduled } from "../src/scheduled";
 import { Secret } from "../src/settings";
@@ -144,7 +144,7 @@ describeDb("유실된 카카오 큐 작업의 자동 만료 복구(TASK-028)", (
         alert_status: "pending",
         sent_at: null,
         delivery: "deferred",
-        body_masked: KAKAO_HANDOFF_TEXT,
+        body_masked: handoffTextForFriend(false),
       },
     ]);
     await cron();

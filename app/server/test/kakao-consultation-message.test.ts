@@ -15,6 +15,10 @@ function texts(body: unknown): string {
 }
 
 describe("SCR-003 상담의 카카오 응답(TASK-085)", () => {
+  it("인계 화면의 채널 권유는 별도 줄에 둔다", () => {
+    const body = kakaoConsultationMessage({ state: "handed-over", recommendChannel: true });
+    expect(JSON.stringify(body)).toContain("사장님 확인 뒤 답드릴게요.\\n채널을 추가");
+  });
   it.each([51, 100])("설정이 받은 보조 평면 문자 %s자의 블록 ID를 그대로 전한다", (length) => {
     const id = "🧁".repeat(length);
     const input = {
