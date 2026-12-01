@@ -22,6 +22,7 @@ export interface KakaoSkillPayload {
   readonly callbackUrl: string | undefined;
   readonly isFriend: boolean;
   readonly params: RecordValue;
+  readonly hasAllergyDetail?: true;
   readonly action: { readonly params: RecordValue; readonly clientExtra: RecordValue };
 }
 
@@ -31,6 +32,7 @@ interface ChannelRow {
   readonly status: "linked" | "pending";
   readonly skill_key_version: number;
   readonly previous_key_until: Date | null;
+  readonly allergy_block_id: string | null;
 }
 
 export interface AuthorizedKakaoSkill {
@@ -40,6 +42,7 @@ export interface AuthorizedKakaoSkill {
   readonly payload: KakaoSkillPayload;
   readonly receivedAt: Date;
   readonly requestKeySecret: Secret;
+  readonly allergyBlockId?: string;
 }
 
 function record(value: unknown, field: string): RecordValue {
@@ -77,6 +80,7 @@ export function parseKakaoSkillPayload(body: unknown): KakaoSkillPayload {
 
   const action = record(root.action, "/action");
   text(action.id, "/action/id", 1, 200);
+  const detail = action.detailParams;
   const block = request.block === undefined ? undefined : record(request.block, "/userRequest/block");
   const callbackUrl =
     request.callbackUrl === undefined ? undefined : text(request.callbackUrl, "/userRequest/callbackUrl", 9, 2_048);
@@ -88,6 +92,9 @@ export function parseKakaoSkillPayload(body: unknown): KakaoSkillPayload {
     callbackUrl,
     isFriend: properties.isFriend === true,
     params: optionalRecord(request.params, "/userRequest/params"),
+    ...(detail !== null && typeof detail === "object" && Object.hasOwn(detail, "allergy_answer")
+      ? { hasAllergyDetail: true as const }
+      : {}),
     action: {
       params: optionalRecord(action.params, "/action/params"),
       clientExtra: optionalRecord(action.clientExtra, "/action/clientExtra"),
@@ -160,7 +167,7 @@ async function authorizeKakaoSkill(c: Context<HonoEnv>): Promise<AuthorizedKakao
   const {
     rows: [channel],
   } = await c.get("db").query<ChannelRow>(
-    `SELECT id, shop_id, status, skill_key_version, previous_key_until
+    `SELECT id, shop_id, status, skill_key_version, previous_key_until, allergy_block_id
        FROM kakao_channels WHERE bot_id = $1 AND status IN ('pending', 'linked')`,
     [payload.botId],
   );
@@ -181,6 +188,7 @@ async function authorizeKakaoSkill(c: Context<HonoEnv>): Promise<AuthorizedKakao
     payload,
     receivedAt,
     requestKeySecret: secret,
+    ...(channel.allergy_block_id == null ? {} : { allergyBlockId: channel.allergy_block_id }),
   };
 }
 

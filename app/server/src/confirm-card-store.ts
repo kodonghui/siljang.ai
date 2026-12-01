@@ -26,6 +26,7 @@ import type { KakaoChangeRequestContent } from "./kakao-message-content";
 import { type KakaoOrderCardContext, kakaoOrderTerms } from "./kakao-order-request-content";
 import type { KakaoPaymentClaimCard } from "./kakao-payment-claim-message";
 import type { KakaoPaymentAmountView } from "./kakao-payment-message";
+import { kakaoQuoteText } from "./kakao-quote-text";
 import type { ClauseInput } from "./operating-rules-input";
 import { orderCardDeadline, readPreparedOrderSummary } from "./order-card-presentation";
 import {
@@ -33,7 +34,8 @@ import {
   type PaymentClaimSource,
   readPaymentClaimSource,
 } from "./payment-claim-presentation";
-import { fieldError } from "./problem";
+import { ApiError, fieldError } from "./problem";
+import { customerQuote, quoteDraftInTransaction } from "./quotes";
 import { pathId, type ShopDb, type ShopRequestDb } from "./shop-scope";
 
 export const CUSTOMER_COMMAND_KINDS = [
@@ -61,7 +63,10 @@ export interface ShowConfirmCard extends Identity {
 }
 export interface ConfirmCardView {
   readonly kind?: CustomerCommandKind;
-  readonly allergyInput?: { readonly mode: "consent" | "answer" | "invalid"; readonly answerBlockId: string };
+  readonly allergyInput?: {
+    readonly mode: "consent" | "answer" | "invalid" | "invalid_consent";
+    readonly answerBlockId: string;
+  };
   /** 서버에서 준비한 변경 표시. 업무 명령의 입력으로 사용하지 않는다. */
   readonly changeRequest?: KakaoChangeRequestCard;
   /** 서버가 준비한 신고 표시. 신고 내용 저장·명령의 입력으로 쓰지 않는다. */
@@ -632,22 +637,45 @@ function unavailablePressAnswer(card: CardRow, source: Source | null): ConfirmCa
 }
 async function allergyOrderCard(
   tx: ShopDb,
-  target: Omit<ShowConfirmCard, "kind">,
+  target: Identity & { readonly draftId: string; readonly now: Date },
+  binding: Pick<AllergyCardRow["payload"], "sourceMessageId" | "quoteId">,
   declined: boolean,
   blockId?: string,
   previousKey?: string,
-): Promise<ConfirmCardView | undefined> {
+) {
   const order = { ...target, kind: "order_request" as const };
   const source = await readSource(tx, order, blockId);
-  if (source?.orderRequest === undefined) return undefined;
+  if (
+    source?.orderRequest === undefined ||
+    (binding.quoteId !== undefined && source.orderRequest.quoteId !== binding.quoteId)
+  ) {
+    if (previousKey !== undefined || binding.quoteId === undefined) return undefined;
+    const refreshed = await quoteDraftInTransaction(tx, { ...target, sourceMessageId: binding.sourceMessageId });
+    if (refreshed.kind !== "quoted" || refreshed.quote.id === binding.quoteId) return undefined;
+    const { time_zone } = await tx.found<{ time_zone: string }>("SELECT time_zone FROM shops WHERE id=$1");
+    const quoteText = [
+      kakaoQuoteText(customerQuote(refreshed.quote), time_zone, {
+        renewed: true,
+        custom: refreshed.quote.orderKind === "custom",
+      }),
+      "진행하시려면 “이 금액으로 주문할게요”라고 말씀해 주세요.",
+    ].join("\n");
+    await tx.run(
+      `INSERT INTO messages (shop_id,consultation_id,direction,author,kind,body_masked,trace_id,delivery,created_at,sent_at)
+       VALUES ($1,$2,'outbound','system','text',$3,$4,'skill_response',$5,$5)`,
+      [target.consultationId, quoteText, `quote:${binding.sourceMessageId}:${refreshed.quote.id}`, target.now],
+    );
+    return { quoteText };
+  }
   try {
-    kakaoOrderTerms(source.orderRequest.policy, declined);
+    kakaoOrderTerms(source.orderRequest.policy);
   } catch (error) {
-    if (!(error instanceof RangeError)) throw error;
+    if (!(error instanceof RangeError) && !(error instanceof ApiError && error.code === "validation_failed"))
+      throw error;
     return undefined;
   }
   if (declined) source.orderRequest = { ...source.orderRequest, afterAllergyDeclined: true };
-  if (previousKey === undefined) return insertCard(tx, order, source);
+  if (previousKey === undefined) return { card: await insertCard(tx, order, source) };
   const saved = (
     await tx.run<CardRow>(
       `SELECT * FROM confirm_cards WHERE shop_id=$1 AND card_key=$2 AND customer_id=$3
@@ -663,7 +691,7 @@ async function allergyOrderCard(
     orderCardChanged(saved, source)
   )
     return undefined;
-  return withCardPresentation(saved.payload.presentation, source, saved.expires_at);
+  return { card: withCardPresentation(saved.payload.presentation, source, saved.expires_at) };
 }
 
 async function processVerifiedCard(
@@ -690,7 +718,7 @@ async function processVerifiedCard(
     return allergy === undefined
       ? NOT_YOURS
       : pressAllergyCard(tx, input, initial, allergy, (target, declined, previousKey) =>
-          allergyOrderCard(tx, target, declined, knownBlockId, previousKey),
+          allergyOrderCard(tx, target, initial.payload, declined, knownBlockId, previousKey),
         );
   if (allergy?.answerBlock) return NOT_YOURS;
   if (!CUSTOMER_COMMAND_KINDS.includes(initial.kind)) return RETRY_NEEDED;

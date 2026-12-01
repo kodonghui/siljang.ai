@@ -11,7 +11,7 @@ import {
   kakaoMessageTemplate,
 } from "./kakao-message-content";
 
-import { type KakaoOrderPolicy, kakaoOrderRequestContents } from "./kakao-order-request-content";
+import { ALLERGY_DECLINED, type KakaoOrderPolicy, kakaoOrderRequestContents } from "./kakao-order-request-content";
 import { kakaoPaymentClaimMessage } from "./kakao-payment-claim-message";
 
 export type { KakaoOrderPolicy } from "./kakao-order-request-content";
@@ -31,7 +31,7 @@ interface InputCard {
 export type KakaoOrderRequestView =
   | ({ readonly state: "normal" | "stale" | "expired" } & Summary)
   | { readonly state: "stale"; readonly currentStatus: string }
-  | ({ readonly state: "allergy"; readonly mode: "consent" | "answer" | "invalid" } & InputCard)
+  | ({ readonly state: "allergy"; readonly mode: "consent" | "answer" | "invalid" | "invalid_consent" } & InputCard)
   | {
       readonly state: "orderer";
       readonly invalid?: boolean;
@@ -56,7 +56,6 @@ export type KakaoOrderRequestView =
   | { readonly state: "done"; readonly kind: "used"; readonly firstResult: ConfirmCardAnswer };
 
 const ALLERGY_ANSWER = "알레르기가 있는 재료를 200자까지 알려 주세요(없으면 없음)";
-const ALLERGY_DECLINED = "알겠어요. 알레르기는 묻지 않고 빼야 할 재료만으로 주문을 이어갈게요";
 const ALLERGY_CONSENT =
   "쓰는 목적: 이 주문의 케이크 만들기\n받는 항목: 알레르기가 있는 재료\n보는 사람: 이 가게 사장님\n지우는 때: 주문이 끝나고 30일 뒤\n동의하지 않아도 돼요. 그러면 알레르기는 묻지 않고 빼야 할 재료만으로 주문해요";
 const length = (value: string) => [...value].length;
@@ -94,11 +93,20 @@ function inputCardOutput(
   if (length(title) + length(description) > 400 || buttons.length > 3) throw new RangeError("invalid order input card");
   return { textCard: { title, description, buttons } };
 }
-export function kakaoAllergyCardOutput(view: InputCard & { readonly mode: "consent" | "answer" | "invalid" }) {
+export function kakaoAllergyCardOutput(
+  view: InputCard & { readonly mode: "consent" | "answer" | "invalid" | "invalid_consent" },
+) {
+  const askConsent = view.mode === "consent" || view.mode === "invalid_consent";
+  const description =
+    view.mode === "invalid_consent"
+      ? `${ALLERGY_ANSWER}\n\n${ALLERGY_CONSENT}`
+      : askConsent
+        ? ALLERGY_CONSENT
+        : ALLERGY_ANSWER;
   return inputCardOutput(
     "알레르기 정보",
-    view.mode === "consent" ? ALLERGY_CONSENT : ALLERGY_ANSWER,
-    view.mode === "consent"
+    description,
+    askConsent
       ? [
           inputButton("동의하고 알려 주기", view.answerBlockId, view.cardKey, "confirm"),
           inputButton("동의 안 함", view.cardBlockId, view.cardKey, "decline"),

@@ -3,11 +3,11 @@
 import { cardExpiresAt } from "./confirm-card";
 import type { ConfirmCardAnswer, ConfirmCardView, PressConfirmCard } from "./confirm-card-store";
 import { kakaoChannelIdentifierError } from "./kakao-channel-input";
+import { ALLERGY_DECLINED, ORDERER_INFO_CONTINUE } from "./kakao-order-request-content";
 import type { ShopDb } from "./shop-scope";
 
 export const ALLERGY_CONSENT_VERSION = "allergy-v1";
 export const ALLERGY_ANSWER_PROMPT = "알레르기가 있는 재료를 200자까지 알려 주세요(없으면 없음)";
-export const ALLERGY_DECLINED = "알겠어요. 알레르기는 묻지 않고 빼야 할 재료만으로 주문을 이어갈게요";
 const SAVED = "알레르기 정보를 받았어요";
 const EXPIRED = "시간이 지나 새 카드를 보내 드려요";
 const CONTINUE = "주문을 이어가려면 채널 대화에서 주문 내용을 다시 말씀해 주세요";
@@ -25,6 +25,7 @@ export interface AllergyCardRow {
   readonly payload: {
     readonly sourceMessageId: string;
     readonly consentVersion: string | null;
+    readonly quoteId?: string;
     readonly replacedBy?: { readonly cardKey: string };
     readonly result?: Result;
     readonly nextCardKey?: string;
@@ -45,7 +46,7 @@ interface Source {
   readonly allergy_block_id: string;
 }
 
-async function readSource(db: ShopDb, target: Target): Promise<Source | null> {
+async function readSource(db: ShopDb, target: Target, includeClosed = false): Promise<Source | null> {
   const row = (
     await db.run<Source>(
       `SELECT d.revision,d.allergy_consent,d.allergy_answer IS NOT NULL AS answered,
@@ -54,9 +55,9 @@ async function readSource(db: ShopDb, target: Target): Promise<Source | null> {
        FROM order_drafts d JOIN consultations c ON c.shop_id=$1 AND d.consultation_id=c.id
        JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
        JOIN kakao_channels k ON k.shop_id=$1 AND k.id=u.kakao_channel_id AND k.status='linked'
-       WHERE d.shop_id=$1 AND d.id=$2 AND d.consultation_id=$3 AND c.customer_id=$4 AND d.status='active'
+       WHERE d.shop_id=$1 AND d.id=$2 AND d.consultation_id=$3 AND c.customer_id=$4 AND (d.status='active' OR $5::boolean)
        FOR UPDATE OF d`,
-      [target.draftId, target.consultationId, target.customerId],
+      [target.draftId, target.consultationId, target.customerId, includeClosed],
     )
   ).rows[0];
   return row &&
@@ -67,7 +68,11 @@ async function readSource(db: ShopDb, target: Target): Promise<Source | null> {
     : null;
 }
 
-function view(source: Source, cardKey: string, mode: "consent" | "answer" | "invalid"): ConfirmCardView {
+function view(
+  source: Source,
+  cardKey: string,
+  mode: NonNullable<ConfirmCardView["allergyInput"]>["mode"],
+): ConfirmCardView {
   return {
     cardKey,
     title: "알레르기 정보",
@@ -80,7 +85,7 @@ function view(source: Source, cardKey: string, mode: "consent" | "answer" | "inv
 
 async function issue(
   db: ShopDb,
-  target: Target & { readonly sourceMessageId: string },
+  target: Target & { readonly sourceMessageId: string; readonly quoteId?: string },
   source: Source,
   consentVersion: string | null,
 ) {
@@ -100,7 +105,7 @@ async function issue(
       cardKey,
       target.draftId,
       source.revision,
-      JSON.stringify({ sourceMessageId: target.sourceMessageId, consentVersion }),
+      JSON.stringify({ sourceMessageId: target.sourceMessageId, consentVersion, quoteId: target.quoteId }),
       target.now,
       cardExpiresAt(target.now),
     ],
@@ -110,7 +115,7 @@ async function issue(
 
 export async function prepareAllergyCard(
   db: ShopDb,
-  target: Target & { readonly sourceMessageId: string },
+  target: Target & { readonly sourceMessageId: string; readonly quoteId?: string },
   consentRequired: boolean,
 ) {
   const source = await readSource(db, target);
@@ -119,12 +124,30 @@ export async function prepareAllergyCard(
     : issue(db, target, source, consentRequired ? ALLERGY_CONSENT_VERSION : null);
 }
 
+async function deliveredAllergyAt(db: ShopDb, target: Target, card: AllergyCardRow): Promise<Date | null> {
+  const row = (
+    await db.run<{ sent_at: Date }>(
+      `SELECT sent_at FROM messages WHERE shop_id=$1 AND consultation_id=$2 AND trace_id=$3
+       AND direction='outbound' AND author='system' AND kind='card'
+       AND delivery IN ('callback','delivered_later','skill_response') AND sent_at IS NOT NULL
+       ORDER BY sent_at,id LIMIT 1`,
+      [target.consultationId, card.payload.sourceMessageId],
+    )
+  ).rows[0];
+  return row?.sent_at ?? null;
+}
+function validUntil(card: AllergyCardRow, deliveredAt: Date | null): Date {
+  // 전송되기 전에 발급된 키는 첫 전달부터 30분, 동기 응답으로 교체된 키는 그 응답부터 30분이다.
+  return deliveredAt !== null && deliveredAt > card.created_at ? cardExpiresAt(deliveredAt) : card.expires_at;
+}
+
 async function refresh(
   db: ShopDb,
   target: Target,
   source: Source,
   card: AllergyCardRow,
   consentVersion: string | null,
+  deliveredAt: Date | null,
 ) {
   // 여러 카드를 받은 경우와 이전 만료 버튼 재시도도 같은 원본 초안에만 묶는다.
   const current = await db.found<AllergyCardRow>(
@@ -133,18 +156,23 @@ async function refresh(
     [target.consultationId, target.customerId, target.draftId, card.payload.sourceMessageId],
   );
   if (current.used_at !== null || current.created_at > target.now) throw new Error("allergy replacement unavailable");
-  if (current.expires_at > target.now && current.payload.consentVersion === consentVersion)
+  const expired = validUntil(current, deliveredAt) <= target.now;
+  if (!expired && current.payload.consentVersion === consentVersion)
     return view(source, current.card_key, consentVersion === null ? "answer" : "consent");
-  const next = await issue(db, { ...target, sourceMessageId: card.payload.sourceMessageId }, source, consentVersion);
+  const next = await issue(
+    db,
+    {
+      ...target,
+      sourceMessageId: current.payload.sourceMessageId,
+      ...(current.payload.quoteId === undefined ? {} : { quoteId: current.payload.quoteId }),
+    },
+    source,
+    consentVersion,
+  );
   await db.run(
     `UPDATE confirm_cards SET used_at=$3,outcome=$4,
        payload=jsonb_set(payload,'{replacedBy}',$5::jsonb) WHERE shop_id=$1 AND id=$2`,
-    [
-      current.id,
-      target.now,
-      current.expires_at <= target.now ? "expired" : "stale",
-      JSON.stringify({ cardKey: next.cardKey }),
-    ],
+    [current.id, target.now, expired ? "expired" : "stale", JSON.stringify({ cardKey: next.cardKey })],
   );
   return next;
 }
@@ -159,7 +187,7 @@ export async function readAllergyCardDelivery(
   if (source === null || source.answered || source.allergy_consent === "declined")
     return { text: card.payload.result?.text ?? CONTINUE };
   if (card.created_at > recipient.now) return { text: CONTINUE };
-  const current = await refresh(db, target, source, card, card.payload.consentVersion);
+  const current = view(source, card.card_key, card.payload.consentVersion === null ? "answer" : "consent");
   return { text: current.title, card: current };
 }
 
@@ -168,7 +196,11 @@ interface AllergyInput {
   readonly answer: unknown;
   readonly consentRequired: boolean;
 }
-type NextCard = (target: Target, declined: boolean, previousKey?: string) => Promise<ConfirmCardView | undefined>;
+type NextCard = (
+  target: Target,
+  declined: boolean,
+  previousKey?: string,
+) => Promise<(Pick<ConfirmCardAnswer, "card"> & { readonly quoteText?: string }) | undefined>;
 
 export async function pressAllergyCard(
   db: ShopDb,
@@ -178,7 +210,7 @@ export async function pressAllergyCard(
   nextCard: NextCard,
 ): Promise<ConfirmCardAnswer> {
   const target = { ...input, draftId: card.draft_id };
-  const source = await readSource(db, target);
+  const source = await readSource(db, target, card.payload.result !== undefined);
   if (source === null) return { outcome: "not_allowed_now", text: CONTINUE };
   const consentVersion = card.payload.consentVersion;
   if (
@@ -201,28 +233,29 @@ export async function pressAllergyCard(
     const next =
       done.payload.nextCardKey === undefined
         ? undefined
-        : await nextCard(target, first.outcome === "allergy_declined", done.payload.nextCardKey);
+        : (await nextCard(target, first.outcome === "allergy_declined", done.payload.nextCardKey))?.card;
     return { ...first, outcome: "card_used", firstResult: first, ...(next === undefined ? {} : { card: next }) };
   }
   if (source.answered || source.allergy_consent === "declined")
     return { outcome: "card_used", text: source.allergy_consent === "declined" ? ALLERGY_DECLINED : SAVED };
   const currentVersion = submission.consentRequired ? ALLERGY_CONSENT_VERSION : null;
-  if (card.used_at !== null || card.expires_at <= input.now || consentVersion !== currentVersion) {
+  const deliveredAt = await deliveredAllergyAt(db, target, card);
+  const expired = validUntil(card, deliveredAt) <= input.now;
+  if (card.used_at !== null || expired || consentVersion !== currentVersion) {
     return {
-      outcome:
-        card.payload.replacedBy !== undefined
-          ? "card_used"
-          : card.expires_at <= input.now
-            ? "card_expired"
-            : "card_stale",
-      text: card.expires_at <= input.now ? EXPIRED : "내용이 바뀌었어요. 새 카드를 확인해 주세요",
-      card: await refresh(db, target, source, card, currentVersion),
+      outcome: card.payload.replacedBy !== undefined ? "card_used" : expired ? "card_expired" : "card_stale",
+      text: expired ? EXPIRED : "내용이 바뀌었어요. 새 카드를 확인해 주세요",
+      card: await refresh(db, target, source, card, currentVersion, deliveredAt),
     };
   }
   const declined = input.choice === "decline";
   const value = submission.answer;
   if (!declined && (typeof value !== "string" || !value.trim() || [...value].length > 200 || value.includes("\0")))
-    return { outcome: "input_invalid", text: ALLERGY_ANSWER_PROMPT, card: view(source, card.card_key, "invalid") };
+    return {
+      outcome: "input_invalid",
+      text: ALLERGY_ANSWER_PROMPT,
+      card: view(source, card.card_key, consentVersion === null ? "invalid" : "invalid_consent"),
+    };
 
   const consent = declined ? "declined" : consentVersion === null ? "not_required" : "agreed";
   await db.run(
@@ -236,13 +269,13 @@ export async function pressAllergyCard(
   const result: Result = {
     outcome: declined ? "allergy_declined" : "allergy_saved",
     text:
-      next !== undefined
+      next?.card !== undefined
         ? summary
-        : `${summary}\n${source.orderer_ready ? CONTINUE : "주문을 이어가려면 주문자 정보 단계가 필요해요."}`,
+        : `${summary}\n${next?.quoteText ?? (source.orderer_ready ? CONTINUE : ORDERER_INFO_CONTINUE)}`,
   };
   await db.run(
     `UPDATE confirm_cards SET used_at=$3,outcome='done',payload=payload || $4::jsonb WHERE shop_id=$1 AND id=$2`,
-    [card.id, input.now, JSON.stringify({ result, nextCardKey: next?.cardKey })],
+    [card.id, input.now, JSON.stringify({ result, nextCardKey: next?.card?.cardKey })],
   );
-  return { ...result, ...(next === undefined ? {} : { card: next }) };
+  return { ...result, ...(next?.card === undefined ? {} : { card: next.card }) };
 }
