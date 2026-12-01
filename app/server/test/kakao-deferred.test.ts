@@ -684,7 +684,7 @@ describeDb("카카오 콜백에서 전하지 못한 답의 다음 대화 전달(
     );
     const batch = await scoped.transaction((tx) => deferredKakaoMessages(tx, h.shop.customerId, { now: NOW }));
     expect(batch).toHaveLength(2);
-    expect(batch[0]?.text).toContain("가게에 문의");
+    expect(batch[0]?.text).toBe("지금은 할 수 없어요: 금액이 커서 자동 계산할 수 없어요. 가게에 문의해 주세요");
     expect(batch[1]).toMatchObject({ id: otherId, text: "다른 주문의 안내도 전해요" });
   });
   it("콜백과 다음 수신이 같은 대기 카드를 읽어도 실제 행 잠금이 교착되지 않는다", async () => {
