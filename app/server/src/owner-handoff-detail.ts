@@ -1,9 +1,9 @@
-import { handoffRevisionFromQuestions } from "./handoff-revision";
 /** API-041: 가게 범위 안의 인계 질문과 관련 주문을 사장님께 보여준다. */
+import { handoffRevisionFromQuestions } from "./handoff-revision";
 import { maskedValuePlaceholderPattern, openStoredMaskedValue, type StoredMaskedValue } from "./masked-values";
 import { ApiError } from "./problem";
-import type { AccessRequest } from "./routes";
-import { isUuid } from "./shop-scope";
+import type { AccessRead, AccessRequest } from "./routes";
+import { isUuid, type ShopDb } from "./shop-scope";
 import { toShopIso } from "./time";
 
 interface HandoffRow {
@@ -54,33 +54,41 @@ interface JoinedHandoff extends HandoffRow {
 }
 const ref = (id: string | null, no: string | null) =>
   id !== null && no !== null ? { orderId: id, orderNo: no } : null;
-export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
+export function ownerHandoffScope(r: AccessRequest): string {
   if (r.scope.via.kind !== "owner") throw new ApiError("not_found");
   const expected = r.req.header("X-Expected-Shop-Id");
   if (expected !== undefined && (!isUuid(expected) || expected.toLowerCase() !== r.scope.shopId))
     throw new ApiError("unauthenticated");
-  const id = r.pathId("handoffId"),
-    owner = r.scope.via.ownerId;
-  return r.read(async (db) => {
+  return r.scope.via.ownerId;
+}
+
+export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
+  const owner = ownerHandoffScope(r);
+  const id = r.pathId("handoffId");
+  return r.read(ownerHandoffDetails(r, id, owner));
+}
+
+export function ownerHandoffDetails(r: AccessRequest, id: string, owner: string): (db: ShopDb) => Promise<AccessRead> {
+  return async (db) => {
     // 인계 행·원본 메시지·질문 및 각 버전을 한 쿼리에서 읽어 동일 스냅샷을 보장한다.
     const rows = (
       await db.run<JoinedHandoff>(
         `SELECT h.*,h.requested_day::text,h.xmin::text AS revision,c.customer_id,u.channel_friend,s.time_zone,
-       o.order_no,d.order_no AS day_order_no,l.order_no AS limit_order_no,
-       m.created_at AS source_at,m.body_masked AS source_body,
-       q.id AS question_id,q.xmin::text AS question_version,qm.id AS question_message_id,
-       qm.created_at AS question_at,qm.body_masked AS question_body,q.reason AS question_reason,
-       q.order_id AS question_order_id,qo.order_no AS question_order_no
-       FROM handoffs h JOIN consultations c ON c.shop_id=$1 AND c.id=h.consultation_id
-       JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id JOIN shops s ON s.id=$1 AND s.owner_id=$3
-       JOIN messages m ON m.shop_id=$1 AND m.id=h.source_message_id AND m.consultation_id=h.consultation_id
-       LEFT JOIN orders o ON o.shop_id=$1 AND o.id=h.order_id
-       LEFT JOIN orders d ON d.shop_id=$1 AND d.id=h.day_used_order_id
-       LEFT JOIN orders l ON l.shop_id=$1 AND l.id=h.limit_used_order_id
-       LEFT JOIN handoff_questions q ON q.shop_id=$1 AND q.handoff_id=h.id
-       LEFT JOIN messages qm ON qm.shop_id=$1 AND qm.id=q.message_id AND qm.consultation_id=h.consultation_id
-       LEFT JOIN orders qo ON qo.shop_id=$1 AND qo.id=q.order_id
-       WHERE h.shop_id=$1 AND h.id=$2 ORDER BY q.id`,
+         o.order_no,d.order_no AS day_order_no,l.order_no AS limit_order_no,
+         m.created_at AS source_at,m.body_masked AS source_body,
+         q.id AS question_id,q.xmin::text AS question_version,qm.id AS question_message_id,
+         qm.created_at AS question_at,qm.body_masked AS question_body,q.reason AS question_reason,
+         q.order_id AS question_order_id,qo.order_no AS question_order_no
+         FROM handoffs h JOIN consultations c ON c.shop_id=$1 AND c.id=h.consultation_id
+         JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id JOIN shops s ON s.id=$1 AND s.owner_id=$3
+         JOIN messages m ON m.shop_id=$1 AND m.id=h.source_message_id AND m.consultation_id=h.consultation_id
+         LEFT JOIN orders o ON o.shop_id=$1 AND o.id=h.order_id
+         LEFT JOIN orders d ON d.shop_id=$1 AND d.id=h.day_used_order_id
+         LEFT JOIN orders l ON l.shop_id=$1 AND l.id=h.limit_used_order_id
+         LEFT JOIN handoff_questions q ON q.shop_id=$1 AND q.handoff_id=h.id
+         LEFT JOIN messages qm ON qm.shop_id=$1 AND qm.id=q.message_id AND qm.consultation_id=h.consultation_id
+         LEFT JOIN orders qo ON qo.shop_id=$1 AND qo.id=q.order_id
+         WHERE h.shop_id=$1 AND h.id=$2 ORDER BY q.id`,
         [id, owner],
       )
     ).rows;
@@ -230,5 +238,5 @@ export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
       },
       subjects: [h.customer_id, ...relatedCustomers],
     };
-  });
+  };
 }

@@ -303,8 +303,8 @@ export async function deferredKakaoBatch(
     [customerId, READABLE_CUSTOMER_NOTICE_KINDS, CUSTOMER_NOTICE_WHITESPACE, readAt],
   );
   // 새 열이 필요한 유효한 차액만 뒤로 두어 정상 안내의 셋째 행까지 읽는다.
-  const notices = await db.run<{ id: string; body: string; kind: string; created_order: string }>(
-    `SELECT n.id, n.body,n.kind, (extract(epoch FROM n.created_at) * 1000000)::bigint::text AS created_order FROM notifications n
+  const notices = await db.run<{ id: string; body: string; kind: string; template_key: string; created_order: string }>(
+    `SELECT n.id, n.body,n.kind,n.template_key, (extract(epoch FROM n.created_at) * 1000000)::bigint::text AS created_order FROM notifications n
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=n.customer_id
       JOIN shops s ON s.id=$1
       LEFT JOIN orders o ON o.shop_id=$1 AND o.id=n.order_id
@@ -334,7 +334,7 @@ export async function deferredKakaoBatch(
     try {
       contents = await customerNoticeContents(
         db,
-        { id: row.id, customerId, kind: row.kind, body: row.body },
+        { id: row.id, customerId, kind: row.kind, body: row.body, templateKey: row.template_key },
         options.now ?? new Date(),
         options.fields,
       );
@@ -362,8 +362,17 @@ export async function deferredKakaoBatch(
     if (row.blocked) break;
     const before = merger.contents.length;
     const slots = merger.append(deferredContents(row)) - before;
-    if (slots === 3 && selected.length === 0 && options.allowFullOrderCard && !options.disclosureConsultationId)
-      remaining = 3;
+    // 한도 수락 안내 한 개와 준비된 카드가 함께 들어가면 같은 카카오 응답에 전한다.
+    const includesOrderCard = row.contents?.some(
+      (content) => typeof content !== "string" && content.kind === "order_request",
+    );
+    if (
+      before + slots === 3 &&
+      (selected.length === 0 || includesOrderCard) &&
+      options.allowFullOrderCard &&
+      !options.disclosureConsultationId
+    )
+      remaining = 3 - before;
     if (slots > remaining) break;
     if (row.source === "notification" && options.callbackClaim !== undefined) {
       const claimed = await db.run(

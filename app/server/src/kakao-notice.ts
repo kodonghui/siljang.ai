@@ -14,8 +14,8 @@ export async function receiveKakaoNotice(r: ShopRequest): Promise<Response> {
   if (request.status !== "linked" || !isUuid(key)) return kakaoReply(r, "notice_gone");
   const now = r.services.now();
   const row = (
-    await r.db.run<{ body: string; kind: string; customer_id: string }>(
-      `SELECT n.body,n.kind,n.customer_id FROM notifications n
+    await r.db.run<{ body: string; kind: string; template_key: string; customer_id: string }>(
+      `SELECT n.body,n.kind,n.template_key,n.customer_id FROM notifications n
       JOIN customers u ON u.shop_id=$1 AND u.id=n.customer_id AND u.kakao_channel_id=$3 AND u.kakao_user_key=$4
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=u.id
       JOIN shops s ON s.id=$1
@@ -30,11 +30,13 @@ export async function receiveKakaoNotice(r: ShopRequest): Promise<Response> {
     )
   ).rows[0];
   if (!row?.body.trim()) return kakaoReply(r, "notice_gone");
-  const contents = await customerNoticeContents(
-    r.db,
-    { id: key, customerId: row.customer_id, kind: row.kind, body: row.body },
-    now,
-    () => r.services.fieldCrypto(),
+  const contents = await r.db.transaction((tx) =>
+    customerNoticeContents(
+      tx,
+      { id: key, customerId: row.customer_id, kind: row.kind, body: row.body, templateKey: row.template_key },
+      now,
+      () => r.services.fieldCrypto(),
+    ),
   );
   if (!contents?.length) return kakaoReply(r, "notice_gone");
   return r.json(kakaoConsultationMessage({ state: "normal", contents }), 200, {
