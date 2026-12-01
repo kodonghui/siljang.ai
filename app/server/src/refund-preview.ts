@@ -87,8 +87,10 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
           status: string;
           kind: string;
           close_reason: string | null;
+          claimed_at: Date | null;
+          claim_rejected_at: Date | null;
         }>(
-          `SELECT p.status,p.kind,p.close_reason,coalesce(p.arrived_amount,0)::int AS arrived,
+          `SELECT p.status,p.kind,p.close_reason,p.claimed_at,p.claim_rejected_at,coalesce(p.arrived_amount,0)::int AS arrived,
         coalesce((SELECT sum(x.amount) FROM payments x WHERE x.shop_id=$1 AND x.payment_request_id=p.id AND x.voided_at IS NULL),0)::int AS confirmed,
         coalesce((SELECT max(f.counted_arrived_amount) FROM refunds f WHERE f.shop_id=$1 AND f.payment_request_id=p.id),0)::int AS counted
         FROM payment_requests p WHERE p.shop_id=$1 AND p.id=$2 AND p.order_id=$3`,
@@ -100,8 +102,12 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
         cause === "over_received" &&
         !(
           row.status === "paid" ||
-          (row.kind === "difference" && ["closed", "expired"].includes(row.status)) ||
-          (row.status === "closed" && row.close_reason === "superseded") ||
+          (row.kind === "difference" &&
+            ["closed", "expired"].includes(row.status) &&
+            (requested.cancelled_at === null || row.counted > 0)) ||
+          (row.status === "closed" &&
+            row.close_reason === "superseded" &&
+            (requested.cancelled_at === null || row.counted > 0)) ||
           (row.counted > 0 &&
             (row.status === "expired" ||
               (row.status === "closed" && row.close_reason === "order_cancelled" && requested.cancelled_at !== null)))
@@ -112,7 +118,12 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
         cause === "paid_after_cancel" &&
         !(
           requested.cancelled_at !== null &&
-          (row.status === "expired" || (row.status === "closed" && row.close_reason === "order_cancelled"))
+          row.counted === 0 &&
+          (row.status === "expired" ||
+            (row.status === "closed" &&
+              (row.close_reason === "superseded" ||
+                (row.close_reason === "order_cancelled" &&
+                  (row.claimed_at === null || row.claim_rejected_at !== null)))))
         )
       )
         throw fieldError("query:paymentRequestId", "not_allowed");
