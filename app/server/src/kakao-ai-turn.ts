@@ -20,6 +20,7 @@ import { prepareConsultationDecision, readConsultationTool } from "./kakao-consu
 import { formatHandoffText, handoffFriend, recordKakaoHandoff, recordOtherUserHandoff } from "./kakao-handoff";
 import type { KakaoMessageContent, KakaoPickupDayContent } from "./kakao-message-content";
 import type { KakaoOrderReference } from "./kakao-order-reference";
+import { ORDERER_INFO_CONTINUE } from "./kakao-order-request-content";
 import { MaskingFailedError } from "./masked-values";
 import { messageNumbers } from "./message-masking";
 import type { Services } from "./services";
@@ -426,7 +427,7 @@ export async function runKakaoAiTurn(
       const decision =
         "next" in next && next.next === "orderer"
           ? {
-              text: "금액을 확인했어요. 주문을 이어가려면 주문자 정보 단계가 필요해요.",
+              text: ORDERER_INFO_CONTINUE,
             }
           : next;
       const prepared =
@@ -438,6 +439,7 @@ export async function runKakaoAiTurn(
                 consultationId: claim.consultation_id,
                 sourceMessageId: messageId,
                 draftId: next.draftId,
+                quoteId: next.quoteId,
                 now: now(),
               },
               services.allergyConsentRequired,

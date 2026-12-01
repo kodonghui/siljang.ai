@@ -61,7 +61,11 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     friend?: boolean,
     target = shop,
     suppliedKey = key,
-    blockId = "input",
+    options: {
+      readonly blockId?: string;
+      readonly params?: Record<string, unknown>;
+      readonly detailParams?: Record<string, unknown>;
+    } = {},
   ) {
     return createApp({
       connect: () => isolated.connect(),
@@ -77,14 +81,14 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           userRequest: {
             utterance,
             callbackUrl: "https://bot-api.kakao.com/v1/callback/synthetic_input",
-            block: { id: blockId },
+            block: { id: options.blockId ?? "input" },
             user: {
               id: user,
               type: "botUserKey",
               ...(friend === undefined ? {} : { properties: { isFriend: friend } }),
             },
           },
-          action: { id: "input", params: {} },
+          action: { id: "input", params: options.params ?? {}, detailParams: options.detailParams },
         }),
       },
       env,
@@ -1072,9 +1076,19 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       "SELECT allergy_block_id FROM kakao_channels WHERE id=$1",
       [shop.channelId],
     );
-    const response = await send(user, "합성 주문 문의", true, shop, key, required(rows[0]).allergy_block_id);
+    const response = await send(user, "합성 주문 문의", true, shop, key, {
+      blockId: required(rows[0]).allergy_block_id,
+    });
     expect(response.status).toBe(422);
+    for (const input of [{ params: { allergy_answer: "" } }, { detailParams: { allergy_answer: {} } }]) {
+      const dedicatedSlot = await send(user, "", true, shop, key, input);
+      expect(dedicatedSlot.status).toBe(422);
+    }
     expect(enqueue).not.toHaveBeenCalled();
+    expect(
+      (await isolated.db.query("SELECT id FROM customers WHERE shop_id=$1 AND kakao_user_key=$2", [shop.shopId, user]))
+        .rows,
+    ).toEqual([]);
   });
 
   it.each(["agreed", "declined", "not_required", "long_answer", "missing_orderer", "retry", "delayed"] as const)(
@@ -1186,9 +1200,12 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         if (mode === "delayed") {
           const delayedDeliveryAt = new Date(NOW.getTime() + 6000 + 29 * 60_000);
           await isolated.db.query(
-            "UPDATE messages SET sent_at=$2 WHERE shop_id=$1 AND trace_id=$3 AND direction='outbound' AND kind='card'",
-            [shop.shopId, delayedDeliveryAt, required(jobs[1]).messageId],
+            "UPDATE messages SET delivery='deferred',sent_at=NULL WHERE shop_id=$1 AND trace_id=$2 AND direction='outbound' AND kind='card'",
+            [shop.shopId, required(jobs[1]).messageId],
           );
+          now = delayedDeliveryAt;
+          const delivered = JSON.parse(await (await send(user, "", true)).text()).template.outputs[0].textCard;
+          expect(delivered.buttons[0].extra.cardKey).toBe(first.extra.cardKey);
           now = new Date(NOW.getTime() + 6000 + 30 * 60_000);
           expect((await press(first)).headers.get("Siljang-Outcome")).toBe("input_invalid");
           now = new Date(delayedDeliveryAt.getTime() + 30 * 60_000);
@@ -1259,6 +1276,12 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           expect(nextText).not.toContain("동의하고 알려 주기");
         }
         expect(JSON.stringify(required(nextModel.call.mock.calls[0])[0].messages)).not.toContain("땅콩");
+        if (mode === "retry") {
+          await isolated.db.query("UPDATE order_drafts SET status='submitted' WHERE id=$1", [(await draft()).id]);
+          const submittedReplay = await press(first);
+          expect(submittedReplay.headers.get("Siljang-Outcome")).toBe("card_used");
+          expect(await submittedReplay.text()).toContain("알레르기 정보를 받았어요");
+        }
       } finally {
         delete env.ALLERGY_CONSENT_REQUIRED;
       }

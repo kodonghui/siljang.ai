@@ -19,9 +19,11 @@ export interface KakaoOrderCardContext {
   readonly isFriend: boolean;
   readonly afterAllergyDeclined?: boolean;
 }
-const ACK = "알겠어요. 알레르기는 묻지 않고 빼야 할 재료만으로 주문을 이어갈게요";
+export const ALLERGY_DECLINED = "알겠어요. 알레르기는 묻지 않고 빼야 할 재료만으로 주문을 이어갈게요";
+export const ORDERER_INFO_CONTINUE =
+  "금액을 확인했어요. 주문을 이어가려면 주문자 정보 단계가 필요해요. 채널에서 사장님께 문의해 주세요.";
 const RECOMMEND = "채널을 추가하면 결제 안내와 사장님 답을 바로 받아요";
-export function kakaoOrderTerms(policy: KakaoOrderPolicy, afterAllergyDeclined = false): readonly string[] {
+export function kakaoOrderTerms(policy: KakaoOrderPolicy): readonly string[] {
   if (
     !Number.isSafeInteger(policy.version) ||
     policy.version < 1 ||
@@ -41,7 +43,7 @@ export function kakaoOrderTerms(policy: KakaoOrderPolicy, afterAllergyDeclined =
       effectText: c.effect,
     };
   });
-  return operatingRulesCardTexts(clauses, policy.version, afterAllergyDeclined ? ACK : undefined);
+  return operatingRulesCardTexts(clauses, policy.version);
 }
 export function kakaoOrderRequestContents(input: {
   readonly card: ConfirmCardView;
@@ -57,6 +59,7 @@ export function kakaoOrderRequestContents(input: {
         ? "시간이 지나 새 카드를 보내 드려요"
         : "";
   let description = notice ? `${notice}\n${input.card.description}` : input.card.description;
+  if (input.afterAllergyDeclined) description = `${ALLERGY_DECLINED}\n${description}`;
   const title = "주문 요청 확인";
   if (!input.isFriend && [...title, ...description, ...RECOMMEND].length + 1 <= 400) description += `\n${RECOMMEND}`;
   // 내부 kind/견적 ID/규정 문맥은 다시 펼치거나 SDK에 노출하지 않는다.
@@ -67,5 +70,5 @@ export function kakaoOrderRequestContents(input: {
     blockId: input.card.blockId,
     cardKey: input.card.cardKey,
   };
-  return [...kakaoOrderTerms(input.policy, input.afterAllergyDeclined), card];
+  return [...kakaoOrderTerms(input.policy), card];
 }
