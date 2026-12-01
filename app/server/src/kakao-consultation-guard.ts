@@ -61,15 +61,15 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
   )
     return "legal_medical";
   const withoutNegatedAllergy = intent.replace(
-    /(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*|같은\s*(?:건|것은|것도)\s*)?없(?:어요|습니다|음|고|는데|다고)?(?![가-힣])/gu,
+    /(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*|같은\s*(?:건|것은|것도)\s*)?없(?:어요|습니다|음|고|는데)(?![가-힣]|\s*(?:할\s*수|지\s*않))/gu,
     " ",
   );
   const allergyNegated = withoutNegatedAllergy !== intent;
+  const riskIntent = withoutNegatedAllergy.replace(/먹을\s*(?:사람|인원)|\d+\s*명(?:이|은|은요|이서)?\s*먹/gu, " ");
   const allergyRiskQuestion = allergyNegated
-    ? /먹|섭취|안전|괜찮|표시|성분/u.test(withoutNegatedAllergy)
+    ? /먹|줘도|섭취|안전|괜찮|표시|성분/u.test(riskIntent)
     : /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
-  const affirmedAllergy =
-    allergyNegated && /(?:알레르기|알러지|알러기)\s*(?:가|는|도)?\s*있/u.test(withoutNegatedAllergy);
+  const affirmedAllergy = allergyNegated && ALLERGY.test(withoutNegatedAllergy);
   const exclusionOnly = explicitIngredientExclusion(intent);
   if (
     (ALLERGY.test(intent) && (allergyRiskQuestion || affirmedAllergy || (!allergyNegated && !exclusionOnly))) ||
