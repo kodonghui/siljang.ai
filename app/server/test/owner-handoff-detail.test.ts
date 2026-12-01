@@ -1,14 +1,17 @@
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { createApp } from "../src/app";
+import { maskValue } from "../src/masked-values";
 import { ApiError } from "../src/problem";
-import { createShopScope } from "../src/shop-scope";
+import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { failingAccessInsert } from "./support/access-log";
 import { expectProblem, expectSchema } from "./support/contract";
 import { describeDb, newUuid, testEnv } from "./support/db";
+import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
 import { createShop, type ShopFixture } from "./support/shops";
 
 describeDb("사장님 인계 상세 API-041", () => {
+  const { fc } = singleKeyCrypto();
   let isolated: Awaited<ReturnType<typeof isolatedTestDb>>, shop: ShopFixture, handoff: string;
   beforeAll(async () => {
     isolated = await isolatedTestDb();
@@ -35,6 +38,7 @@ describeDb("사장님 인계 상세 API-041", () => {
           return createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId });
         },
       },
+      services: { fieldCrypto: fc },
       logSink: () => {},
     });
     return app.request(
@@ -64,6 +68,26 @@ describeDb("사장님 인계 상세 API-041", () => {
         { text: "추가 질문", reason: "cannot_answer" },
       ],
     });
+  });
+  it("전화와 계좌만 복원하고 카드 끝 네 자리와 긴 숫자 표시자를 지킨다", async () => {
+    const scoped = shopRequestDb(createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }), isolated.db);
+    const values = await scoped.transaction(async (tx) =>
+      Promise.all([
+        maskValue(tx, fc, shop.consultationId, "phone", "01000005678"),
+        maskValue(tx, fc, shop.consultationId, "account", "110123456789"),
+        maskValue(tx, fc, shop.consultationId, "card", "4111111111111234"),
+        maskValue(tx, fc, shop.consultationId, "long_number", "9911221234567"),
+      ]),
+    );
+    await isolated.db.query("UPDATE messages SET body_masked=$2 WHERE id=$1", [shop.messageId, values.join(" / ")]);
+    const response = await call(handoff);
+    expect(response.status).toBe(200);
+    const body = JSON.stringify(await response.json());
+    expect(body).toContain("01000005678");
+    expect(body).toContain("110123456789");
+    expect(body).toContain("1234");
+    expect(body).not.toContain("4111111111111234");
+    expect(body).not.toContain("9911221234567");
   });
   it("세션이 없으면 401", async () => {
     await expectProblem(await call(handoff, false), "unauthenticated");

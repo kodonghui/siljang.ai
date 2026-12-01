@@ -393,8 +393,10 @@ export async function runKakaoAiTurn(
       let otherUser = false;
       if (
         reference?.kind === "explicit" &&
-        /선물|받았|주문한\s*사람|다른\s*사람/u.test(sourceText) &&
-        /상했|변질|이물|머리카락|문제|잘못|다르|아프/u.test(sourceText)
+        /선물|받았|받은|주문한\s*사람|다른\s*사람/u.test(sourceText) &&
+        (validated.card?.kind === "issue_report" ||
+          validated.handoff?.reason === "pre_receipt_issue" ||
+          /상했|상해|상한|상하|변질|이물|머리카락|문제|잘못|다르|아프|썩|벌레|곰팡|파손|깨졌|녹았/u.test(sourceText))
       ) {
         const order = (
           await tx.run<{ id: string; customer_id: string }>(
