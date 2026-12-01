@@ -71,7 +71,8 @@ describe("기본 Cron의 매분 연결 확인", () => {
         closed += 1;
       },
     };
-    const result = await runScheduled(event(noon), testEnv(), { connect: () => db, logSink: logs.sink });
+    const env = testEnv({ DATABASE_URL: "postgresql://fixture@db.example/fixture" });
+    const result = await runScheduled(event(noon), env, { connect: () => db, logSink: logs.sink });
     expect(result?.jobs.purge?.failed).toBe(1);
     expect(result?.jobs.consultation_idle?.failed).toBe(3);
     expect(result?.jobs.day_before_notice?.failed).toBe(1);

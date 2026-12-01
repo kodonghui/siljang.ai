@@ -171,13 +171,13 @@ export async function writeLedgerSheet(
     body?: string,
     allowMissing = false,
     sizeLimitConflict = false,
-    lockSignal?: AbortSignal,
+    sendSignal?: AbortSignal,
   ): Promise<Record<string, unknown> | null> {
     const timeout = AbortSignal.timeout(options.timeoutMs ?? 5000);
     const response = await send(url, {
       method,
       redirect: "manual",
-      signal: lockSignal ? AbortSignal.any([timeout, lockSignal]) : timeout,
+      signal: sendSignal ? AbortSignal.any([timeout, sendSignal]) : timeout,
       headers: {
         Authorization: `Bearer ${input.access.reveal()}`,
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -204,10 +204,10 @@ export async function writeLedgerSheet(
   const orderId = input.orderId.replaceAll("-", "").toLowerCase();
   const last = ledgerColumnName(input.setup.end - 1);
   type Cell = LedgerCell;
-  async function read(range: string, lockSignal?: AbortSignal): Promise<Cell[][]> {
+  async function read(range: string): Promise<Cell[][]> {
     const url = new URL(`${base}/values/${encodeURIComponent(`${tab}!${range}`)}`);
     url.searchParams.set("valueRenderOption", "FORMULA");
-    const data = await request(url.href, "GET", undefined, false, false, lockSignal);
+    const data = await request(url.href, "GET");
     const rows = data?.values ?? [];
     if (
       !Array.isArray(rows) ||
@@ -226,7 +226,7 @@ export async function writeLedgerSheet(
       const gridUrl = new URL(base);
       gridUrl.searchParams.set("ranges", `${tab}!${range}`);
       gridUrl.searchParams.set("fields", "sheets(data(rowData(values(userEnteredValue))))");
-      const grid = await request(gridUrl.href, "GET", undefined, false, false, lockSignal);
+      const grid = await request(gridUrl.href, "GET");
       const sheets = grid?.sheets;
       if (!Array.isArray(sheets) || sheets.length !== 1) throw new GoogleLedgerUnavailableError();
       const data = sheets[0]?.data;
@@ -245,18 +245,18 @@ export async function writeLedgerSheet(
     }
     return parsed;
   }
-  async function snapshot(lockSignal?: AbortSignal): Promise<Cell[][]> {
-    const rows = await read(`${first}:${last}`, lockSignal);
+  async function snapshot(): Promise<Cell[][]> {
+    const rows = await read(`${first}:${last}`);
     if (rows.length > 5001) throw new LedgerConflictError("ledger row limit");
     return rows.slice(1).map((row) => Array.from({ length: LEDGER_STORAGE_HEADERS.length }, (_, i) => row[i] ?? ""));
   }
-  async function ensureAppendFits(count: number, lockSignal?: AbortSignal): Promise<void> {
+  async function ensureAppendFits(count: number): Promise<void> {
     const lastColumn = ledgerColumnName(input.setup.sheetColumnCount - 1);
     if (count < 1 || count > 4999) throw new LedgerConflictError("ledger row limit");
     if (input.setup.sheetRowCount !== undefined && input.setup.sheetRowCount < 5001 - count) return;
     const url = new URL(`${base}/values/${encodeURIComponent(`${tab}!A${5001 - count}:${lastColumn}`)}`);
     url.searchParams.set("valueRenderOption", "FORMULA");
-    const data = await request(url.href, "GET", undefined, false, true, lockSignal);
+    const data = await request(url.href, "GET", undefined, false, true);
     const rows = data?.values ?? [];
     if (!Array.isArray(rows)) throw new GoogleLedgerUnavailableError();
     if (rows.some((row) => !Array.isArray(row) || row.some((cell: unknown) => cell !== "" && cell !== null)))
@@ -295,7 +295,7 @@ export async function writeLedgerSheet(
       JSON.stringify(right.map((row) => JSON.stringify(row)).sort())
     );
   }
-  async function sendWrite(write: unknown, lockSignal?: AbortSignal): Promise<void> {
+  async function sendWrite(write: unknown, sendSignal?: AbortSignal): Promise<void> {
     let result: Record<string, unknown> | null;
     try {
       result = await request(
@@ -304,7 +304,7 @@ export async function writeLedgerSheet(
         JSON.stringify({ requests: [write] }),
         false,
         false,
-        lockSignal,
+        sendSignal,
       );
     } catch (error) {
       if (error instanceof LedgerDefiniteError) throw error;
