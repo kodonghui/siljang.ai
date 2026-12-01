@@ -16,7 +16,7 @@ import { consultationQuestion, inferredHandoff } from "./kakao-consultation-guar
 import { KAKAO_CONSULTATION_TEXT } from "./kakao-consultation-message";
 import { consultationReplyTrace, pickupDayNotice } from "./kakao-consultation-trace";
 import { prepareConsultationDecision, readConsultationTool } from "./kakao-consultation-turn";
-import { formatHandoffText, handoffText, recordKakaoHandoff } from "./kakao-handoff";
+import { formatHandoffText, handoffFriend, recordKakaoHandoff } from "./kakao-handoff";
 import type { KakaoMessageContent, KakaoPickupDayContent } from "./kakao-message-content";
 import type { KakaoOrderReference } from "./kakao-order-reference";
 import { MaskingFailedError } from "./masked-values";
@@ -439,8 +439,7 @@ export async function runKakaoAiTurn(
           : messageId;
       const closedDay = trace.startsWith("day-closed:");
       if (closedDay || emptyHandoff || ("outcome" in decision && decision.outcome === "handed_over")) {
-        const recommendation = await handoffText(tx, claim.consultation_id);
-        text = formatHandoffText(text, recommendation === KAKAO_CONSULTATION_TEXT.handoff, closedDay);
+        text = formatHandoffText(text, await handoffFriend(tx, claim.consultation_id), closedDay);
       }
       if (left() <= 0) throw deadline;
       const notice = pickupDayNotice(trace, text);
