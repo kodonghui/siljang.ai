@@ -216,7 +216,12 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   it.each([true, false])("주문 준비에서 빈 항목을 묻고 퀵 여부 %s를 저장한다", async (courier) => {
     const ai = consultationModel({
       reply: "알레르기와 연락처를 알려 주세요.",
-      draft_patch: { pickup_day: "2026-11-30", size: "1호", flavor: "생크림", ...(courier ? { courier_pickup: true } : {}) },
+      draft_patch: {
+        pickup_day: "2026-11-30",
+        size: "1호",
+        flavor: "생크림",
+        ...(courier ? { courier_pickup: true } : {}),
+      },
       card: { kind: "order_request" },
     });
     await send(newUuid(), `11/30에 1호 생크림 주문할게요.${courier ? " 퀵으로 받을게요." : ""}`);
@@ -809,7 +814,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ pickup_day: "2026-11-30", pickup_time: repeatTool ? "15:00:00" : null, amount: 35000 }]);
   });
 
-  it("필수 항목과 금액을 확인하면 미지정 디자인·색으로도 주문 카드를 보인다", async () => {
+  it.each([true, false])("필수 항목과 금액을 확인하면 퀵 여부 %s를 주문 카드에 반영한다", async (courier) => {
     const user = newUuid();
     const ai = consultationModel({
       reply: "주문 요청",
@@ -820,10 +825,15 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         flavor: "생크림",
         lettering: "없음",
         excluded_ingredients: "없음",
+        ...(courier ? { courier_pickup: true } : {}),
       },
       card: { kind: "order_request" },
     });
-    await send(user, "11/30 오후 3시 1호 생크림 주문할게요. 문구와 뺄 재료는 없어요.", true);
+    await send(
+      user,
+      `11/30 오후 3시 1호 생크림 주문할게요. 문구와 뺄 재료는 없어요.${courier ? " 퀵으로 받을게요." : ""}`,
+      true,
+    );
     const job = required(jobs[0]);
     expect(await sentText(job, ai)).toContain("35,000원");
     await isolated.db.query(
@@ -847,6 +857,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).toContain("제작 전 취소");
     expect(body).toContain("디자인 미지정");
     expect(body).toContain("색 미지정");
+    if (courier) expect(body).toContain("퀵");
+    else expect(body).not.toContain("퀵");
     expect(
       (await isolated.db.query("SELECT count(*)::int AS n FROM orders WHERE shop_id=$1", [shop.shopId])).rows,
     ).toEqual([{ n: 1 }]);
