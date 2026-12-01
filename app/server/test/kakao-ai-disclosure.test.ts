@@ -8,6 +8,7 @@ import { createOrderConfirmedNotice } from "../src/customer-notice-store";
 import { FieldCryptoError, fieldCrypto } from "../src/field-crypto";
 import { consumeKakaoCallback } from "../src/kakao-callback-queue";
 import type { KakaoCallbackJob, KakaoCallbackQueue } from "../src/kakao-callback-store";
+import { handoffTextForFriend } from "../src/kakao-handoff";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import * as policyCurrent from "../src/privacy-policy-current";
 import { readSettings, Secret } from "../src/settings";
@@ -770,7 +771,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
     await send(newUuid(), "정책이 미래에 게시된 합성 질문");
     const callback = await consume(required(jobs[0]), ai);
     expect(ai.call).not.toHaveBeenCalled();
-    expect(texts(callback)).toEqual(["사장님 확인 뒤 답드릴게요."]);
+    expect(texts(callback)).toEqual([handoffTextForFriend(false)]);
   });
   it("고지 완료는 실제 발신 성공 시각이고 고지 기록은 AI 생성보다 먼저 놓인다", async () => {
     const user = newUuid(),
@@ -824,7 +825,7 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
       return answer;
     });
     await send(newUuid(), "링크가 사라질 합성 질문");
-    expect(texts(await consume(required(jobs[0]), ai))).toEqual(["사장님 확인 뒤 답드릴게요."]);
+    expect(texts(await consume(required(jobs[0]), ai))).toEqual([handoffTextForFriend(false)]);
   });
 
   it.each(["no_callback", "cost_limit", "queue_failure"])(
@@ -898,10 +899,10 @@ describeDb("첫 AI 고지의 전달과 처리방침 버전(TASK-064)", () => {
       expect(out.slice(1)).toEqual(["질문을 확인했어요.", "뒤에 온 합성 안내"]);
       expect(
         (
-          await isolated.db.query(
-            "SELECT delivery,sent_at FROM messages WHERE consultation_id=$1 AND body_masked='사장님 확인 뒤 답드릴게요.'",
-            [row.id],
-          )
+          await isolated.db.query("SELECT delivery,sent_at FROM messages WHERE consultation_id=$1 AND body_masked=$2", [
+            row.id,
+            handoffTextForFriend(false),
+          ])
         ).rows,
       ).toEqual([{ delivery: "deferred", sent_at: null }]);
     },
