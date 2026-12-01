@@ -128,14 +128,13 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     "을",
     "를",
     "에",
-    "도",
     "로",
     "만",
     "요",
   ];
   const orderOnly =
     fixedOrder !== null &&
-    (fixedOrder[1] ?? "").split(/\s+/u).every((token) => {
+    (fixedOrder[1] ?? "").trim().split(/\s+/u).every((token) => {
       const word = token.replace(/[?？.!]+$/u, "");
       if (!word) return false;
       if (/^\d+(?:월|일|시|분|호|개)?$/u.test(word) || orderWords.has(word)) return true;
