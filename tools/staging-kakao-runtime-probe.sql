@@ -97,14 +97,19 @@ BEGIN
   GET DIAGNOSTICS changed = ROW_COUNT;
   IF changed <> 1 THEN RAISE EXCEPTION 'runtime_probe_callback_missing'; END IF;
 
-  -- TASK-086: 자기 카드 표시용 읽기는 허용하고 개인정보의 직접 수정은 계속 막는다.
+  -- TASK-080: 주문자 전용 입력은 두 열만 수정하며 시험 값은 내부 저장점에서 되돌린다.
+  step := 'update_orderer';
+  UPDATE order_drafts SET customer_name = '합성 주문자', customer_phone = '02-000-0000' WHERE id = draft_id;
+  GET DIAGNOSTICS changed = ROW_COUNT;
+  IF changed <> 1 THEN RAISE EXCEPTION 'runtime_probe_orderer_missing'; END IF;
+  -- TASK-086: 자기 카드 표시용 읽기는 허용한다.
   step := 'read_order_card';
   EXECUTE format('SELECT customer_name,customer_phone,allergy_answer FROM order_drafts WHERE id = %L', draft_id);
   step := 'blocked_operations';
   FOREACH operation IN ARRAY ARRAY[
     format('UPDATE ai_calls SET cost_krw = 1 WHERE id = %L', call_id),
     format('DELETE FROM ai_calls WHERE id = %L', call_id),
-    format('UPDATE order_drafts SET customer_phone = ''02-000-0000'' WHERE id = %L', draft_id),
+    format('UPDATE order_drafts SET shop_id = shop_id WHERE id = %L', draft_id),
     format('UPDATE order_drafts SET allergy_answer = allergy_answer WHERE id = %L', draft_id),
     format('DELETE FROM order_drafts WHERE id = %L', draft_id)
   ] LOOP
