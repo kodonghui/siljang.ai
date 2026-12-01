@@ -16,7 +16,7 @@ import {
   markDeferredKakaoMessages,
   releaseDeferredKakaoClaim,
 } from "./kakao-deferred";
-import { handoffText, recordKakaoHandoff } from "./kakao-handoff";
+import { formatHandoffText, handoffText, recordKakaoHandoff } from "./kakao-handoff";
 import type { KakaoOrderReference } from "./kakao-order-reference";
 import { isKakaoPhotoTrace, KAKAO_PHOTO_TEXT, kakaoPhotoTrace } from "./kakao-photo-context";
 import type { ShopDb, ShopRequestDb } from "./shop-scope";
@@ -374,12 +374,7 @@ export async function deferExpiredKakaoCallback(
     await tx.run(
       `INSERT INTO messages (shop_id, consultation_id, direction, author, kind, body_masked, delivery)
         VALUES ($1, $2, 'outbound', 'system', 'text', $3, 'deferred')`,
-      [
-        row.consultation_id,
-        recommendation === KAKAO_CONSULTATION_TEXT.handoff
-          ? text
-          : `${text} ${KAKAO_CONSULTATION_TEXT.recommendChannel}`,
-      ],
+      [row.consultation_id, formatHandoffText(text, recommendation === KAKAO_CONSULTATION_TEXT.handoff)],
     );
     return "deferred";
   });

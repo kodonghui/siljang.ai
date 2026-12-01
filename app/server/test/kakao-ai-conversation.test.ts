@@ -198,6 +198,18 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ]);
   });
 
+  it("일반 질문의 모델 인계는 사유와 할 일 및 채널 권유를 기록한다", async () => {
+    await send(newUuid(), "주차 되나요?", false);
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "확인할게요", handoff: { reason: "cannot_answer" } }));
+    expect(body).toContain("채널을 추가");
+    const rows = await isolated.db.query(
+      `SELECT h.reason,t.kind,a.kind AS alert FROM handoffs h JOIN owner_tasks t ON t.shop_id=h.shop_id AND t.handoff_id=h.id JOIN owner_alerts a ON a.shop_id=t.shop_id AND a.owner_task_id=t.id WHERE h.shop_id=$1 AND h.source_message_id=$2`,
+      [shop.shopId, job.messageId],
+    );
+    expect(rows.rows).toEqual([{ reason: "cannot_answer", kind: "handoff", alert: "new_task" }]);
+  });
+
   it("알레르기 안전 질문을 모델 글과 초안 수정 없이 사장님께 전달한다", async () => {
     const ai = consultationModel({
       reply: "먹어도 안전해요.",
@@ -1022,6 +1034,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const next = required(jobs[2]);
     const deferred = await sentText(next, model());
     expect(deferred).toContain("그날은 마감됐어요.");
+    expect(deferred).toContain("사장님 확인 뒤 답드릴게요.");
+    expect(deferred).toContain("채널을 추가");
     expect(deferred).toContain("quickReplies");
     expect((await notice()).rows[0]?.delivery).toBe("delivered_later");
     expect((await handoffs()).rows).toEqual([{ reason: "closed_day", requested_day: day, tasks: 1, alerts: 1 }]);
@@ -1521,7 +1535,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const body = JSON.parse(await sentText(job, model()));
     const text = body.template.outputs[0]?.simpleText.text;
     expect(text).toBe(
-      draft ? "사장님 확인 뒤 답드릴게요. 채널을 추가하시면 답을 바로 받아 보실 수 있어요" : prefix + effect,
+      draft ? "사장님 확인 뒤 답드릴게요.\n채널을 추가하시면 답을 바로 받아 보실 수 있어요" : prefix + effect,
     );
   });
 
