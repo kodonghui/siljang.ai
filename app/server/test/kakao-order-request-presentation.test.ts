@@ -192,6 +192,40 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
     ).rows;
     expect(JSON.stringify(stored)).not.toContain("010-0000-0000");
   });
+  it("SPEC-028 #6: 카드를 보여 주기만 하면 주문 요청은 추가되지 않는다", async () => {
+    const count = async () =>
+      (await db.query("SELECT count(*)::int AS total FROM orders WHERE shop_id=$1", [shop.shopId])).rows[0]?.total;
+    const before = await count();
+    await activeOrderCard();
+    expect(await count()).toBe(before);
+  });
+  it("SPEC-028 #3: 채널 친구가 아니어도 주문 요청 버튼을 처리한다", async () => {
+    await db.query("UPDATE customers SET channel_friend=false WHERE shop_id=$1 AND id=$2", [
+      shop.shopId,
+      shop.customerId,
+    ]);
+    const card = await activeOrderCard();
+    expect(JSON.stringify(kakaoMessageOutputs([card]))).toContain(
+      "채널을 추가하면 결제 안내와 사장님 답을 바로 받아요",
+    );
+    let called = false;
+    const result = await pressConfirmCard(
+      scoped(),
+      {
+        customerId: shop.customerId,
+        consultationId: shop.consultationId,
+        cardKey: card.cardKey,
+        choice: "confirm",
+        now: NOW,
+      },
+      async () => {
+        called = true;
+        return { outcome: "order_requested", text: "주문을 요청했어요" };
+      },
+    );
+    expect(called).toBe(true);
+    expect(result.outcome).toBe("order_requested");
+  });
   it("요약 필수 항목이 없으면 유효 견적/규정만으로 동의 버튼을 만들지 않는다", async () => {
     await activeOrderCard();
     await db.query("DELETE FROM confirm_cards WHERE shop_id=$1", [shop.shopId]);
