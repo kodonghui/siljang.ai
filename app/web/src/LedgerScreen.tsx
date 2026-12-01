@@ -262,7 +262,8 @@ export function LedgerScreen(props: ShopLicenseProps & { readonly shopId: string
             <p>못 적은 주문 {ledger.unwrittenCount}건</p>
             {!!ledger.rollbackWaiting?.length && (
               <Banner tone="warning">
-                삭제한 주문의 장부 되돌리기가 대기 중이에요. 장부 연결과 원래 시트의 열을 확인해 주세요.
+                장부 되돌리기가 대기 중이에요. 원래 시트에 아래 주문의 행이 남아 있으면 장부 열을 직접 비워 주세요.
+                숨겨진 기록 ID와 주문 ID 열도 함께 비우면 다음 확인에서 대기가 해제돼요.
                 <ul>
                   {ledger.rollbackWaiting.map((id) => (
                     <li key={id}>주문 {id}</li>

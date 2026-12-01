@@ -1,6 +1,6 @@
 import { readBytesLimited } from "./body";
 import { GoogleLedgerUnavailableError } from "./ledger-google-auth";
-import { ledgerColumnName } from "./ledger-sheet-columns";
+import { LEDGER_INTERNAL_HEADER, LEDGER_ORDER_HEADER, ledgerColumnName } from "./ledger-sheet-columns";
 import type { LedgerSheetSetup } from "./ledger-sheet-setup";
 import type { Secret } from "./settings";
 
@@ -11,69 +11,85 @@ interface LedgerRollbackTarget {
   readonly eventId: string;
 }
 
-/** 같은 이벤트·주문이 있는 행의 장부 열만 비운다. 재시도마다 현재 위치를 다시 찾는다. */
-export async function clearLedgerWrite(
+function object(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/** 원래 탭과 열에서 대상이 사라졌는지 한 응답으로 확인한다. */
+export async function verifyLedgerRollback(
   target: LedgerRollbackTarget,
   access: Secret,
   setup: LedgerSheetSetup,
   send: typeof fetch,
-): Promise<void> {
-  const base = `https://sheets.googleapis.com/v4/spreadsheets/${target.file}`;
+): Promise<"cleared" | "manual"> {
+  const url = new URL(`https://sheets.googleapis.com/v4/spreadsheets/${target.file}`);
   const tab = `'${target.tab.replaceAll("'", "''")}'`;
-  const order = target.orderId.replaceAll("-", "").toLowerCase();
-  const eventColumn = ledgerColumnName(setup.end - 2);
-  const orderColumn = ledgerColumnName(setup.end - 1);
-  async function request(path: string, body?: object) {
-    const response = await send(base + path, {
-      method: body ? "POST" : "GET",
-      redirect: "manual",
-      signal: AbortSignal.timeout(5000),
-      headers: {
-        Authorization: `Bearer ${access.reveal()}`,
-        ...(body ? { "Content-Type": "application/json" } : {}),
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      throw new GoogleLedgerUnavailableError();
-    }
-    const bytes = await readBytesLimited(response, 2 * 1024 * 1024, () => new GoogleLedgerUnavailableError());
-    const data: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    if (typeof data !== "object" || data === null || Array.isArray(data)) throw new GoogleLedgerUnavailableError();
-    return data as Record<string, unknown>;
+  const first = setup.end - 2;
+  url.searchParams.set("ranges", `${tab}!${ledgerColumnName(first)}:${ledgerColumnName(first + 1)}`);
+  url.searchParams.set(
+    "fields",
+    "spreadsheetId,sheets(properties(sheetId),developerMetadata(metadataKey,metadataValue,visibility,location(dimensionRange)),data(startRow,startColumn,rowData(values(userEnteredValue)))",
+  );
+  const response = await send(url.href, {
+    method: "GET",
+    redirect: "manual",
+    signal: AbortSignal.timeout(5000),
+    headers: { Authorization: `Bearer ${access.reveal()}` },
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new GoogleLedgerUnavailableError();
   }
-  async function findRows() {
-    const range = `${tab}!${eventColumn}2:${orderColumn}`;
-    const data = await request(`/values/${encodeURIComponent(range)}?valueRenderOption=FORMULA`);
-    if (typeof data.range !== "string" || !data.range.length) throw new GoogleLedgerUnavailableError();
-    const rows = data.values ?? [];
-    if (!Array.isArray(rows) || rows.length > 100000 || rows.some((row) => !Array.isArray(row) || row.length > 2))
-      throw new GoogleLedgerUnavailableError();
-    return rows.flatMap((row, index) => (row[0] === target.eventId && row[1] === order ? [index + 1] : []));
-  }
-  const found = await findRows();
-  if (!found.length) return;
-  // 대량 복제본도 작업을 나눠 지울 수 있도록 한 호출에는 최대 100행만 보낸다.
-  const requests = found.slice(0, 100).map((row) => ({
-    updateCells: {
-      range: {
-        sheetId: setup.sheetId,
-        startRowIndex: row,
-        endRowIndex: row + 1,
-        startColumnIndex: setup.start,
-        endColumnIndex: setup.end,
-      },
-      rows: [],
-      fields: "userEnteredValue",
-    },
-  }));
-  const result = await request(":batchUpdate", { requests });
+  const bytes = await readBytesLimited(response, 2 * 1024 * 1024, () => new GoogleLedgerUnavailableError());
+  const spreadsheet = object(JSON.parse(new TextDecoder().decode(bytes)));
   if (
-    result.spreadsheetId !== target.file ||
-    !Array.isArray(result.replies) ||
-    result.replies.length !== requests.length
+    spreadsheet?.spreadsheetId !== target.file ||
+    !Array.isArray(spreadsheet.sheets) ||
+    spreadsheet.sheets.length !== 1
   )
     throw new GoogleLedgerUnavailableError();
-  if ((await findRows()).length) throw new GoogleLedgerUnavailableError();
+  const sheet = object(spreadsheet.sheets[0]);
+  if (object(sheet?.properties)?.sheetId !== setup.sheetId || !Array.isArray(sheet?.developerMetadata))
+    throw new GoogleLedgerUnavailableError();
+  const sameColumns = sheet.developerMetadata.some((value: unknown) => {
+    const marker = object(value);
+    const dimension = object(object(marker?.location)?.dimensionRange);
+    return (
+      marker?.metadataKey === "siljang_columns_v1" &&
+      marker.visibility === "PROJECT" &&
+      marker.metadataValue === setup.ownershipToken &&
+      dimension?.sheetId === setup.sheetId &&
+      dimension.dimension === "COLUMNS" &&
+      dimension.startIndex === setup.start &&
+      dimension.endIndex === setup.start + 1
+    );
+  });
+  if (!sameColumns || !Array.isArray(sheet.data) || sheet.data.length !== 1) throw new GoogleLedgerUnavailableError();
+  const grid = object(sheet.data[0]);
+  if ((grid?.startRow ?? 0) !== 0 || grid?.startColumn !== first || !Array.isArray(grid.rowData))
+    throw new GoogleLedgerUnavailableError();
+  const rows = grid.rowData;
+  if (rows.length < 1 || rows.length > 100001) throw new GoogleLedgerUnavailableError();
+  const identity = (row: unknown) => {
+    const values = object(row)?.values ?? [];
+    if (!object(row) || !Array.isArray(values) || values.length > 2) throw new GoogleLedgerUnavailableError();
+    return values.map((cell) => {
+      const entered = object(cell)?.userEnteredValue;
+      if (entered === undefined) return "";
+      const string = object(entered)?.stringValue;
+      if (typeof string !== "string") throw new GoogleLedgerUnavailableError();
+      return string;
+    });
+  };
+  const [eventHeader, orderHeader] = identity(rows[0]);
+  if (eventHeader !== LEDGER_INTERNAL_HEADER || orderHeader !== LEDGER_ORDER_HEADER)
+    throw new GoogleLedgerUnavailableError();
+  const order = target.orderId.replaceAll("-", "").toLowerCase();
+  for (const row of rows.slice(1)) {
+    const [event, orderId] = identity(row);
+    if (event === target.eventId || orderId === order) return "manual";
+  }
+  return "cleared";
 }
