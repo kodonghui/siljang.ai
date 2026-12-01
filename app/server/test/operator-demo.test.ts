@@ -538,7 +538,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(queueText).toContain(realShop.shopId);
       expect(queueText).not.toContain(DEMO_SHOP_ID);
       expect(await snapshotShop(isolated.db, realShop)).toEqual(before);
-      expect(await countDemoLogs()).toBe(logsBefore + 11);
+      expect(await countDemoLogs()).toBe(logsBefore + 14);
       expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();
@@ -684,6 +684,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
         expect(await ok(replay)).toMatchObject({ result: { ai: { status: "pending" } } });
         expect((await send(newRequestKey())).status).toBe(409);
+        expect((await post("new-consultation", { guest: 0 })).status).toBe(409);
         const clearing = await post("clear");
         expect(clearing.status).toBe(409);
         expect(await clearing.json()).toMatchObject({ detail: DEMO_AI_PENDING_DETAIL });
@@ -830,7 +831,18 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         expect(clearing.status).toBe(409);
         expect(await clearing.json()).toMatchObject({ detail: DEMO_AI_RESET_DETAIL });
       }
-      expect((await isolated.db.query("SELECT id FROM ai_calls WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(6);
+      const aiBefore = await isolated.db.query<{ id: string; consultation_id: string }>(
+        "SELECT id,consultation_id FROM ai_calls WHERE shop_id=$1 ORDER BY id",
+        [DEMO_SHOP_ID],
+      );
+      expect(aiBefore.rowCount).toBe(6);
+      expect((await post("new-consultation", { guest: 0 })).status).toBe(200);
+      const aiAfter = await isolated.db.query<{ id: string; consultation_id: string }>(
+        "SELECT id,consultation_id FROM ai_calls WHERE shop_id=$1 ORDER BY id",
+        [DEMO_SHOP_ID],
+      );
+      expect(aiAfter.rows).toEqual(aiBefore.rows);
+      expect(vendor.seen).toHaveLength(6);
     } finally {
       outside.mockRestore();
     }
