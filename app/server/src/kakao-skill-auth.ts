@@ -32,7 +32,6 @@ interface ChannelRow {
   readonly status: "linked" | "pending";
   readonly skill_key_version: number;
   readonly previous_key_until: Date | null;
-  readonly allergy_block_id: string | null;
 }
 
 export interface AuthorizedKakaoSkill {
@@ -42,7 +41,6 @@ export interface AuthorizedKakaoSkill {
   readonly payload: KakaoSkillPayload;
   readonly receivedAt: Date;
   readonly requestKeySecret: Secret;
-  readonly allergyBlockId?: string;
 }
 
 function record(value: unknown, field: string): RecordValue {
@@ -167,7 +165,7 @@ async function authorizeKakaoSkill(c: Context<HonoEnv>): Promise<AuthorizedKakao
   const {
     rows: [channel],
   } = await c.get("db").query<ChannelRow>(
-    `SELECT id, shop_id, status, skill_key_version, previous_key_until, allergy_block_id
+    `SELECT id, shop_id, status, skill_key_version, previous_key_until
        FROM kakao_channels WHERE bot_id = $1 AND status IN ('pending', 'linked')`,
     [payload.botId],
   );
@@ -188,7 +186,6 @@ async function authorizeKakaoSkill(c: Context<HonoEnv>): Promise<AuthorizedKakao
     payload,
     receivedAt,
     requestKeySecret: secret,
-    ...(channel.allergy_block_id == null ? {} : { allergyBlockId: channel.allergy_block_id }),
   };
 }
 
