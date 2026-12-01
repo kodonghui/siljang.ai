@@ -1094,6 +1094,27 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   }, 30_000);
 
   it.each([false, true])(
+    "만료된 주문자 입력은 가격 변경 뒤 새 견적부터 확인한다 (이미 교체 %s)",
+    async (replaced) => {
+      const h = await ordererReviewSetup();
+      now = new Date(now.getTime() + 31 * 60_000);
+      if (replaced) expect((await h.press(h.extra)).headers.get("Siljang-Outcome")).toBe("card_expired");
+      await isolated.db.query(
+        "UPDATE price_options SET amount=40000 WHERE shop_id=$1 AND price_list_id=$2 AND option_group='size'",
+        [shop.shopId, shop.priceListId],
+      );
+      await isolated.db.query(
+        `UPDATE order_drafts d SET revision=revision+1 FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+        [required(jobs[0]).messageId],
+      );
+      const body = await (await h.press(h.extra)).text();
+      expect(body).toContain("40,000원");
+      expect(body).not.toContain("이름·연락처 넣기");
+    },
+    30_000,
+  );
+
+  it.each([false, true])(
     "새 금액 확인 전 이전 주문 버튼은 새 버튼을 발급하지 않는다 (교체 %s)",
     async (replaced) => {
       const h = await ordererReviewSetup();
