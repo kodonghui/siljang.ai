@@ -652,6 +652,41 @@ describeDb("카카오 콜백에서 전하지 못한 답의 다음 대화 전달(
       ).rows,
     ).toEqual([{ delivery: "deferred", sent_at: null }]);
   });
+  it("환불 합계 한도 초과 취소 카드는 가게 문의를 안내하고 뒤의 다른 대기 안내도 전달한다", async () => {
+    const h = await setup();
+    const scoped = shopRequestDb(createShopScope(h.shop.shopId, { kind: "job", job: "kakao_callback" }), db);
+    const card = await showConfirmCard(scoped, {
+      customerId: h.shop.customerId,
+      consultationId: h.shop.consultationId,
+      orderId: h.shop.orderId,
+      kind: "cancel",
+      now: NOW,
+      sourceMessageId: h.shop.messageId,
+    });
+    await db.query("UPDATE consultations SET ai_disclosed_at=$2,ai_disclosed_policy_version=1 WHERE id=$1", [
+      h.shop.consultationId,
+      NOW,
+    ]);
+    await db.query(
+      "INSERT INTO messages (shop_id,consultation_id,direction,author,kind,body_masked,trace_id,delivery,created_at) VALUES ($1,$2,'outbound','system','card',$3,$4,'deferred',$5)",
+      [h.shop.shopId, h.shop.consultationId, card.title, h.shop.messageId, new Date(NOW.getTime() - 120000)],
+    );
+    const otherId = await defer(h.shop, "다른 주문의 안내도 전해요");
+    const nextId = newUuid();
+    await db.query(
+      "UPDATE payment_requests SET amount=10000000,status='closed',closed_at=$2,close_reason='superseded',arrived_amount=100000000,arrived_at=$2 WHERE id=$1",
+      [h.shop.paymentRequestId, NOW],
+    );
+    await db.query(
+      `INSERT INTO payment_requests(id,shop_id,order_id,kind,event_key,status,amount,payment_account_id,issued_at,due_at,due_cap_at,paid_at,arrived_amount,arrived_at)
+       VALUES($1,$2,$3,'reissue',$4,'paid',10000000,$5,$6,$6::timestamptz+interval '1 hour',$6::timestamptz+interval '1 hour',$6,10000000,$6)`,
+      [nextId, h.shop.shopId, h.shop.orderId, `pay:${nextId}:reissue`, h.shop.paymentAccountId, NOW],
+    );
+    const batch = await scoped.transaction((tx) => deferredKakaoMessages(tx, h.shop.customerId, { now: NOW }));
+    expect(batch).toHaveLength(2);
+    expect(batch[0]?.text).toContain("가게에 문의");
+    expect(batch[1]).toMatchObject({ id: otherId, text: "다른 주문의 안내도 전해요" });
+  });
   it("콜백과 다음 수신이 같은 대기 카드를 읽어도 실제 행 잠금이 교착되지 않는다", async () => {
     const h = await setup();
     const scope = createShopScope(h.shop.shopId, { kind: "job", job: "kakao_callback" });
