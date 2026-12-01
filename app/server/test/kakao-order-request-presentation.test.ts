@@ -199,7 +199,7 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
     await activeOrderCard();
     expect(await count()).toBe(before);
   });
-  it("SPEC-028 #3: 채널 친구가 아니어도 주문 요청 버튼을 처리한다", async () => {
+  it("SPEC-028 #3: 채널 친구가 아니어도 모의 주문 명령까지 버튼을 처리한다", async () => {
     await db.query("UPDATE customers SET channel_friend=false WHERE shop_id=$1 AND id=$2", [
       shop.shopId,
       shop.customerId,
@@ -225,6 +225,73 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
     );
     expect(called).toBe(true);
     expect(result.outcome).toBe("order_requested");
+  });
+  it("친구가 아닌 손님의 실제 HTTP 버튼은 명령 연결 전 재시도를 안내하고 주문을 남기지 않는다", async () => {
+    await db.query("UPDATE customers SET channel_friend=false WHERE shop_id=$1 AND id=$2", [
+      shop.shopId,
+      shop.customerId,
+    ]);
+    const card = await activeOrderCard();
+    const count = async () =>
+      (await db.query("SELECT count(*)::int AS total FROM orders WHERE shop_id=$1", [shop.shopId])).rows[0]?.total;
+    const before = await count();
+    const response = await send(card.cardKey, card.blockId);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Siljang-Outcome")).toBe("retry_needed");
+    expect(await response.json()).toMatchObject({
+      template: { outputs: [{ simpleText: { text: "다시 눌러 주세요" } }] },
+    });
+    expect(await count()).toBe(before);
+  });
+  it("저장된 범위 견적과 원문을 콜백 카드에 표시하고 주문을 만들지 않는다", async () => {
+    await db.query(
+      "UPDATE order_drafts SET pickup_day='2026-11-20',pickup_time='15:00',lettering='Happy Birthday 지우',colors='분홍',order_kind='custom',design_notes=$3 WHERE shop_id=$1 AND id=$2",
+      [shop.shopId, shop.draftId, "가".repeat(400)],
+    );
+    await db.query(
+      "UPDATE quotes SET order_kind='custom',display_kind='range',amount=50000,amount_max=70000 WHERE shop_id=$1 AND id=$2",
+      [shop.shopId, shop.quoteId],
+    );
+    const count = async () =>
+      (await db.query("SELECT count(*)::int AS total FROM orders WHERE shop_id=$1", [shop.shopId])).rows[0]?.total;
+    const before = await count();
+    const sourceMessageId = crypto.randomUUID();
+    await activeOrderCard(sourceMessageId);
+    const content = await scoped().transaction((tx) =>
+      readConfirmCardDelivery(tx, {
+        customerId: shop.customerId,
+        consultationId: shop.consultationId,
+        sourceMessageId,
+        now: NOW,
+      }),
+    );
+    if (!content.card) throw new Error("missing card");
+    let sent: unknown;
+    expect(
+      await deliverKakaoCallback(
+        { url: new URL("https://bot-api.kakao.com/v1/callback/synthetic-order"), deadline: NOW.getTime() + 55000 },
+        [content.card],
+        {
+          now: () => NOW.getTime(),
+          fetch: async (_, init) => {
+            sent = JSON.parse(String(init.body));
+            return Response.json({ status: "SUCCESS" });
+          },
+        },
+      ),
+    ).toBe("delivered");
+    const outputs = (sent as { template: { outputs: { textCard?: { description: string } }[] } }).template.outputs;
+    const description = outputs.at(-1)?.textCard?.description;
+    for (const value of [
+      "2026-11-20 15:00",
+      "Happy Birthday 지우",
+      "분홍",
+      "50,000~70,000원",
+      "디자인 설명은 대화 내용 참고",
+      "사장님이 보고 금액을 정해 수락한 뒤 결제 안내가 가요",
+    ])
+      expect(description).toContain(value);
+    expect(await count()).toBe(before);
   });
   it("요약 필수 항목이 없으면 유효 견적/규정만으로 동의 버튼을 만들지 않는다", async () => {
     await activeOrderCard();
