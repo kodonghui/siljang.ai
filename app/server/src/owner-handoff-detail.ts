@@ -1,3 +1,4 @@
+import { handoffRevision } from "./handoff-revision";
 /** API-041: 가게 범위 안의 인계 질문과 관련 주문을 사장님께 보여준다. */
 import { maskedValuePlaceholderPattern, openStoredMaskedValue, type StoredMaskedValue } from "./masked-values";
 import { ApiError } from "./problem";
@@ -181,7 +182,7 @@ export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
         answeredAt: iso(h.answered_at),
         closedAt: iso(h.closed_at),
         createdAt: iso(h.created_at),
-        revision: h.revision,
+        revision: await handoffRevision(db, h.id, h.revision),
       },
       subjects: [h.customer_id, ...relatedCustomers],
     };
