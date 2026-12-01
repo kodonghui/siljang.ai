@@ -222,6 +222,48 @@ describeDb("환불 미리보기 API-049", () => {
       "validation_failed",
     );
   });
+  it("맞추는 중 취소된 주문의 첫 환불 전 재입금은 취소 환불에 넣고, 결정 뒤에는 새 입금만 돌려준다", async () => {
+    await isolated.db.query(
+      "UPDATE payment_requests SET status='closed',claimed_at=$2,mismatch_amount=30000,mismatch_at=$2,closed_at=$2,close_reason='order_cancelled',arrived_amount=50000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, now],
+    );
+    await isolated.db.query("UPDATE orders SET status='cancelled',cancel_kind='shop',cancelled_at=$2 WHERE id=$1", [
+      shop.orderId,
+      now,
+    ]);
+    const first = await call(shop.orderId, "?cause=shop_cancel");
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({ receivedAmount: 50000, calculatedAmount: 50000 });
+    await isolated.db.query(
+      `INSERT INTO refunds(id,shop_id,order_id,cause,payment_request_id,cancelled_order_id,event_key,decision,amount,calculated_amount,calc_basis)
+       VALUES($1,$2,$3,'shop_cancel',$4,$3,$5,'full',50000,50000,'{}')`,
+      [newUuid(), shop.shopId, shop.orderId, shop.paymentRequestId, `refund:${shop.orderId}:shop_cancel`],
+    );
+    await isolated.db.query("UPDATE payment_requests SET arrived_amount=70000,arrived_at=$2 WHERE id=$1", [
+      shop.paymentRequestId,
+      now,
+    ]);
+    const extra = await call(shop.orderId, `?cause=over_received&paymentRequestId=${shop.paymentRequestId}`);
+    expect(extra.status).toBe(200);
+    expect(await extra.json()).toMatchObject({ calculatedAmount: 20000 });
+  });
+  it("확인 요청 없이 취소 전에 맞추던 입금은 취소 후 입금으로 중복 계산하지 않는다", async () => {
+    await isolated.db.query(
+      "UPDATE payment_requests SET status='closed',mismatch_amount=30000,mismatch_at=$2,closed_at=$2,close_reason='order_cancelled',arrived_amount=30000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, now],
+    );
+    await isolated.db.query("UPDATE orders SET status='cancelled',cancel_kind='shop',cancelled_at=$2 WHERE id=$1", [
+      shop.orderId,
+      now,
+    ]);
+    const cancel = await call(shop.orderId, "?cause=shop_cancel");
+    expect(cancel.status).toBe(200);
+    expect(await cancel.json()).toMatchObject({ calculatedAmount: 30000 });
+    await expectProblem(
+      await call(shop.orderId, `?cause=paid_after_cancel&paymentRequestId=${shop.paymentRequestId}`),
+      "validation_failed",
+    );
+  });
   it("SPEC-016 #3 맞추는 중 31000원은 가게 사정 취소에 전액 반영한다", async () => {
     await isolated.db.query(
       "UPDATE payment_requests SET status='mismatch',mismatch_amount=31000,mismatch_at=$2,arrived_amount=31000,arrived_at=$2 WHERE id=$1",
@@ -275,6 +317,47 @@ describeDb("환불 미리보기 API-049", () => {
       errors: [{ field: "/", code: "out_of_range" }],
     });
     expectSchema("Problem", body);
+  });
+  it("차액 변경을 닫은 뒤 주문이 취소돼도 먼저 생긴 차액 환불을 미리 볼 수 있다", async () => {
+    const paid = newUuid(),
+      card = newUuid(),
+      change = newUuid(),
+      difference = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE payment_requests SET status='paid',paid_at=$2,arrived_amount=35000,arrived_at=$2 WHERE id=$1",
+        [shop.paymentRequestId, now],
+      );
+      await tx.query(
+        "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,$5)",
+        [paid, shop.shopId, shop.orderId, shop.paymentRequestId, now],
+      );
+      await tx.query(
+        "UPDATE orders SET status='cancelled',confirmed_at=$2,confirmed_payment_id=$3,cancel_kind='shop',cancelled_at=$2 WHERE id=$1",
+        [shop.orderId, now, paid],
+      );
+      await tx.query(
+        `INSERT INTO confirm_cards(id,shop_id,consultation_id,customer_id,card_key,kind,order_id,order_version,payload,created_at,expires_at)
+        VALUES($1,$2,$3,$4,'synthetic_change_12345678','change_request',$5,1,'{}',$6,$6::timestamptz+interval '30 minutes')`,
+        [card, shop.shopId, shop.consultationId, shop.customerId, shop.orderId, now],
+      );
+      await tx.query(
+        `INSERT INTO change_requests(id,shop_id,order_id,card_id,base_version,changes,status,amount_delta,decided_at,closed_at)
+        VALUES($1,$2,$3,$4,1,'{}','closed_no_difference',20000,$5,$5)`,
+        [change, shop.shopId, shop.orderId, card, now],
+      );
+      await tx.query(
+        `INSERT INTO payment_requests(id,shop_id,order_id,kind,change_request_id,event_key,status,amount,needs_amount_confirm,payment_account_id,issued_at,due_at,due_cap_at,closed_at,close_reason,mismatch_amount,mismatch_at,arrived_amount,arrived_at)
+        VALUES($1,$2,$3,'difference',$4,$5,'closed',20000,true,$6,$7,$7::timestamptz+interval '1 hour',$7::timestamptz+interval '1 hour',$7,'change_closed',15000,$7,15000,$7)`,
+        [difference, shop.shopId, shop.orderId, change, `pay:${change}:difference`, shop.paymentAccountId, now],
+      );
+    });
+    const response = await call(shop.orderId, `?cause=over_received&paymentRequestId=${difference}`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ receivedAmount: 50000, calculatedAmount: 15000 });
+    const cancel = await call(shop.orderId, "?cause=shop_cancel");
+    expect(cancel.status).toBe(200);
+    expect(await cancel.json()).toMatchObject({ calculatedAmount: 35000 });
   });
   it("첫 결제 뒤 차액을 맞추는 중인 입금은 초과 입금으로 보지 않는다", async () => {
     const paid = newUuid(),
