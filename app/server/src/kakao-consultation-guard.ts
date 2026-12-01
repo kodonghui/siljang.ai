@@ -61,7 +61,7 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
   )
     return "legal_medical";
   const fixedOrder =
-    /^\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)(?:가|는|도)?\s*없(?:어요|습니다|음)[.!]\s+([^\n]+)$/u.exec(
+    /^\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)(?:가|는|도)?\s*없(?:어요|습니다)[.!]\s+([^\n]+)$/u.exec(
       text.normalize("NFKC"),
     );
   const orderWords = new Set([
