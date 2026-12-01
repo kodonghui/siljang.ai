@@ -505,7 +505,7 @@ it.skipIf(!TEST_DATABASE_URL)(
           ])
         ).rowCount,
       ).toBe(1);
-      await locked.query("SELECT siljang_ledger_private.finish_ledger_rollback($1,$2,$3,$4,false)", [
+      await locked.query("SELECT siljang_ledger_private.finish_ledger_rollback($1,$2,$3,$4,'retry')", [
         a.shopId,
         job,
         nextLease,
@@ -527,6 +527,26 @@ it.skipIf(!TEST_DATABASE_URL)(
         "UPDATE ledger_rollbacks SET attempts=6,next_attempt_at=now()-interval '1 second' WHERE id=$1",
         [job],
       );
+      expect((await locked.query(DUE_SOURCES.ledger_rollback.find, [new Date(), 10])).rowCount).toBe(0);
+      await db.db.query("UPDATE ledger_rollbacks SET attempts=1 WHERE id=$1", [job]);
+      expect(
+        (
+          await locked.query("SELECT * FROM siljang_ledger_private.lease_ledger_rollback($1,$2,$3)", [
+            a.shopId,
+            job,
+            nextLease,
+          ])
+        ).rowCount,
+      ).toBe(1);
+      await locked.query("SELECT siljang_ledger_private.finish_ledger_rollback($1,$2,$3,$4,'auth_lost')", [
+        a.shopId,
+        job,
+        nextLease,
+        a.link,
+      ]);
+      expect((await db.db.query("SELECT status FROM ledger_links WHERE id=$1", [a.link])).rows).toEqual([
+        { status: "auth_lost" },
+      ]);
       expect((await locked.query(DUE_SOURCES.ledger_rollback.find, [new Date(), 10])).rowCount).toBe(0);
       const owner = (await db.db.query<{ owner_id: string }>("SELECT owner_id FROM shops WHERE id=$1", [a.shopId]))
         .rows[0]?.owner_id;
@@ -579,14 +599,14 @@ it.skipIf(!TEST_DATABASE_URL)(
           ])
         ).rows,
       ).toEqual([{ link_id: sameTab }]);
-      await locked.query("SELECT siljang_ledger_private.finish_ledger_rollback($1,$2,$3,$4,true)", [
+      await locked.query("SELECT siljang_ledger_private.finish_ledger_rollback($1,$2,$3,$4,'cleared')", [
         a.shopId,
         job,
         nextLease,
         sameTab,
       ]);
-      expect((await db.db.query("SELECT status FROM ledger_rollbacks WHERE id=$1", [job])).rows).toEqual([
-        { status: "done" },
+      expect((await db.db.query("SELECT status,attempts FROM ledger_rollbacks WHERE id=$1", [job])).rows).toEqual([
+        { status: "done", attempts: 1 },
       ]);
     } finally {
       await sending.close();
@@ -662,7 +682,7 @@ it.skipIf(!TEST_DATABASE_URL).each(["ledger_write", "ledger_audit"] as const)(
   15000,
 );
 
-it.skipIf(!TEST_DATABASE_URL).each(["concurrent", "confirmed", "expired"] as const)(
+it.skipIf(!TEST_DATABASE_URL).each(["concurrent", "confirmed", "expired", "new-proof"] as const)(
   "응답 유실 뒤 실제 경합만 되돌린다 (%s)",
   async (scenario) => {
     const db = await isolatedTestDb();
@@ -672,7 +692,8 @@ it.skipIf(!TEST_DATABASE_URL).each(["concurrent", "confirmed", "expired"] as con
       const version = "A".repeat(43);
       const digest = "B".repeat(43);
       const eventId = a.write.replaceAll("-", "");
-      const prepare = async () =>
+      const proof = `c1.0.0.${"A".repeat(43)}`;
+      const prepare = async (columnProof = proof) =>
         db.db.query("SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,42,$5,$5,$5,$6::jsonb,$7,$8) AS id", [
           a.shopId,
           a.link,
@@ -681,7 +702,7 @@ it.skipIf(!TEST_DATABASE_URL).each(["concurrent", "confirmed", "expired"] as con
           version,
           JSON.stringify([{ orderId: a.orderId, eventId, digest }]),
           crypto.randomUUID(),
-          `c1.0.0.${"A".repeat(43)}`,
+          columnProof,
         ]);
       await db.db.query("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [
         a.shopId,
@@ -694,6 +715,17 @@ it.skipIf(!TEST_DATABASE_URL).each(["concurrent", "confirmed", "expired"] as con
       ]);
       expect((await prepare()).rows).toEqual([{ id: a.orderId }]);
       expect((await prepare()).rows).toEqual([{ id: a.orderId }]);
+      if (scenario === "new-proof") {
+        const newProof = `c1.1.0.${"B".repeat(43)}`;
+        expect((await prepare(newProof)).rows).toEqual([{ id: a.orderId }]);
+        expect(
+          (
+            await db.db.query("SELECT column_proof FROM ledger_rollbacks WHERE shop_id=$1 ORDER BY column_proof", [
+              a.shopId,
+            ])
+          ).rows,
+        ).toEqual([{ column_proof: proof }, { column_proof: newProof }]);
+      }
       if (scenario === "confirmed") {
         await db.db.query("SELECT siljang_ledger_private.reconcile_ledger_send($1,$2,$3,$4,42,$5)", [
           a.shopId,
@@ -716,7 +748,13 @@ it.skipIf(!TEST_DATABASE_URL).each(["concurrent", "confirmed", "expired"] as con
       expect((await prepare()).rowCount).toBe(0);
       expect(
         (await db.db.query("SELECT status,order_id,event_id FROM ledger_rollbacks WHERE shop_id=$1", [a.shopId])).rows,
-      ).toEqual(scenario === "concurrent" ? [{ status: "pending", order_id: a.orderId, event_id: eventId }] : []);
+      ).toEqual(
+        Array.from({ length: scenario === "new-proof" ? 2 : Number(scenario === "concurrent") }, () => ({
+          status: "pending",
+          order_id: a.orderId,
+          event_id: eventId,
+        })),
+      );
     } finally {
       await db.close();
     }
