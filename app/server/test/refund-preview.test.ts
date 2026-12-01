@@ -124,6 +124,10 @@ describeDb("환불 미리보기 API-049", () => {
     const response = await call(shop.orderId);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ receivedAmount: 55000, calculatedAmount: 55000, minAmount: 55000 });
+    await expectProblem(
+      await call(shop.orderId, `?cause=paid_after_cancel&paymentRequestId=${shop.paymentRequestId}`),
+      "validation_failed",
+    );
   });
   it("취소 환불에 셈한 확인 요청 입금 이후 다시 들어온 돈은 별도 환불이다", async () => {
     await isolated.db.query(
@@ -180,6 +184,34 @@ describeDb("환불 미리보기 API-049", () => {
       });
     },
   );
+  it("다시 낸 안내로 닫힌 첫 안내라도 주문 취소 뒤 첫 입금은 취소 후 입금, 환불 뒤 재입금은 초과 입금이다", async () => {
+    await isolated.db.query("UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2 WHERE id=$1", [
+      shop.orderId,
+      now,
+    ]);
+    await isolated.db.query(
+      "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason='superseded',arrived_amount=40000,arrived_at=$2 WHERE id=$1",
+      [shop.paymentRequestId, now],
+    );
+    const after = `?cause=paid_after_cancel&paymentRequestId=${shop.paymentRequestId}`;
+    const extra = `?cause=over_received&paymentRequestId=${shop.paymentRequestId}`;
+    const first = await call(shop.orderId, after);
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({ calculatedAmount: 40000 });
+    await expectProblem(await call(shop.orderId, extra), "validation_failed");
+    await isolated.db.query(
+      `INSERT INTO refunds(id,shop_id,order_id,cause,payment_request_id,event_key,decision,amount,calculated_amount,calc_basis)
+       VALUES($1,$2,$3,'paid_after_cancel',$4,$5,'full',40000,40000,'{}')`,
+      [newUuid(), shop.shopId, shop.orderId, shop.paymentRequestId, `refund:${shop.paymentRequestId}:first`],
+    );
+    await isolated.db.query("UPDATE payment_requests SET arrived_amount=80000,arrived_at=$2 WHERE id=$1", [
+      shop.paymentRequestId,
+      now,
+    ]);
+    const second = await call(shop.orderId, extra);
+    expect(second.status).toBe(200);
+    expect(await second.json()).toMatchObject({ calculatedAmount: 40000 });
+  });
   it("맞추는 중인 입금은 초과 입금 환불 미리보기로 처리하지 않는다", async () => {
     await isolated.db.query(
       "UPDATE payment_requests SET status='mismatch',mismatch_amount=10000,mismatch_at=$2,arrived_amount=10000,arrived_at=$2 WHERE id=$1",
