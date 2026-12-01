@@ -89,8 +89,9 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
           close_reason: string | null;
           claimed_at: Date | null;
           claim_rejected_at: Date | null;
+          mismatch_at_close: boolean;
         }>(
-          `SELECT p.status,p.kind,p.close_reason,p.claimed_at,p.claim_rejected_at,coalesce(p.arrived_amount,0)::int AS arrived,
+          `SELECT p.status,p.kind,p.close_reason,p.claimed_at,p.claim_rejected_at,coalesce(p.mismatch_at <= p.closed_at,false) AS mismatch_at_close,coalesce(p.arrived_amount,0)::int AS arrived,
         coalesce((SELECT sum(x.amount) FROM payments x WHERE x.shop_id=$1 AND x.payment_request_id=p.id AND x.voided_at IS NULL),0)::int AS confirmed,
         coalesce((SELECT max(f.counted_arrived_amount) FROM refunds f WHERE f.shop_id=$1 AND f.payment_request_id=p.id),0)::int AS counted
         FROM payment_requests p WHERE p.shop_id=$1 AND p.id=$2 AND p.order_id=$3`,
@@ -104,7 +105,7 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
           row.status === "paid" ||
           (row.kind === "difference" &&
             ["closed", "expired"].includes(row.status) &&
-            (requested.cancelled_at === null || row.counted > 0)) ||
+            (requested.cancelled_at === null || row.counted > 0 || row.close_reason === "change_closed")) ||
           (row.status === "closed" &&
             row.close_reason === "superseded" &&
             (requested.cancelled_at === null || row.counted > 0)) ||
@@ -123,6 +124,7 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
             (row.status === "closed" &&
               (row.close_reason === "superseded" ||
                 (row.close_reason === "order_cancelled" &&
+                  !row.mismatch_at_close &&
                   (row.claimed_at === null || row.claim_rejected_at !== null)))))
         )
       )
