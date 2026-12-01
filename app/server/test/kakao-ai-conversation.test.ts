@@ -1580,7 +1580,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         env,
       );
     now = new Date(NOW.getTime() + 7000);
-    const foreign = await press(newUuid(), "다른 손님", "010-0000-0000");
+    const foreign = await press(shop.userKey, "다른 손님", "010-0000-0000");
     expect(foreign.headers.get("Siljang-Outcome")).toBe("card_not_yours");
     const evidence = await isolated.db.query(
       `SELECT cc.kind,cc.card_key=$2 AS matching,cc.customer_id=c.id AS recipient,
