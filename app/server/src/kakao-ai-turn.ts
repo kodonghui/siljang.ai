@@ -391,12 +391,19 @@ export async function runKakaoAiTurn(
       const sourceText = input().sourceText;
       let otherUser = false;
       const relationship = /선물|받았|받은|주문한\s*사람|다른\s*사람|친구|지인|가족|사준/u.test(sourceText);
-      const issue =
-        validated.card?.kind === "issue_report" ||
-        validated.handoff?.reason === "pre_receipt_issue" ||
-        /상했|상해|상한|상하|변질|이물|머리카락|문제|잘못|다르|아프|썩|벌레|곰팡|파손|깨졌|녹았|쉰\s*냄새/u.test(
-          sourceText,
+      const withoutOrderNumber =
+        reference?.kind === "explicit" ? sourceText.replace(new RegExp(reference.orderNo, "i"), "") : sourceText;
+      const bareReport =
+        /^\s*(?:(?:이|그|해당|남의|다른\s*사람의?)\s*)?(?:주문(?:번호)?(?:을|를|은|는)?\s*)?신고(?:할게요|합니다|해주세요|해\s*주세요|하고\s*싶어요|할래요)?[.!?\s]*$/u.test(
+          withoutOrderNumber,
         );
+      const issue =
+        !bareReport &&
+        (validated.card?.kind === "issue_report" ||
+          validated.handoff?.reason === "pre_receipt_issue" ||
+          /상했|상해|상한|상하|변질|이물|머리카락|문제|잘못|다르|아프|썩|벌레|곰팡|파손|깨졌|녹았|쉰\s*냄새/u.test(
+            sourceText,
+          ));
       if (issue && (reference?.kind === "explicit" || (reference?.kind === "none" && relationship))) {
         const order =
           reference?.kind === "explicit"
