@@ -65,9 +65,10 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     " ",
   );
   const allergyNegated = withoutNegatedAllergy !== intent;
-  const riskIntent = withoutNegatedAllergy.replace(/먹을\s*(?:사람|인원)|\d+\s*명(?:이|은|은요|이서)?\s*먹/gu, " ");
   const allergyRiskQuestion = allergyNegated
-    ? /먹|줘도|섭취|안전|괜찮|표시|성분/u.test(riskIntent)
+    ? /먹|맛보|맛봐|시식|한\s*입|줘도|섭취|민감|안전|괜찮|표시|성분|들어가|들어간|함유|성분표|아이|아기|임산|임신/u.test(
+        withoutNegatedAllergy,
+      )
     : /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
   const affirmedAllergy = allergyNegated && ALLERGY.test(withoutNegatedAllergy);
   const exclusionOnly = explicitIngredientExclusion(intent);
