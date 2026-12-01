@@ -449,6 +449,9 @@ export async function runKakaoAiTurn(
                 draftId: decision.draftId,
                 quoteId: decision.quoteId,
                 now: now(),
+                ...("next" in decision && decision.next === "order_card"
+                  ? { acceptedQuoteId: decision.acceptedQuoteId }
+                  : {}),
               },
               services.allergyConsentRequired,
             )
@@ -470,6 +473,7 @@ export async function runKakaoAiTurn(
           kind: "orderer_info",
           draftId: decision.draftId,
           ordererQuoteId: decision.quoteId,
+          acceptedQuoteId: decision.acceptedQuoteId,
           customerId: claim.customer_id,
           consultationId: claim.consultation_id,
           sourceMessageId: messageId,
