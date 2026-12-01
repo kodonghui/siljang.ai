@@ -1081,7 +1081,19 @@ async function processOrdererCard(
         initial.draft_id,
         input,
       );
-      return changed ?? card.payload.result ?? RETRY_NEEDED;
+      if (changed !== null) return changed;
+      if (!current) return RETRY_NEEDED;
+      const prepared = await prepareConfirmCardInTransaction(tx, {
+        ...nextTarget,
+        acceptedQuoteId: card.payload.acceptedQuoteId ?? card.payload.ordererQuoteId,
+        quoteSourceMessageId: target.sourceMessageId,
+      });
+      if ("unavailable" in prepared) return RETRY_NEEDED;
+      await tx.run(
+        "UPDATE confirm_cards SET payload=jsonb_set(payload - 'result','{nextOrderCardKey}',to_jsonb($3::text)) WHERE shop_id=$1 AND id=$2",
+        [card.id, prepared.cardKey],
+      );
+      return { outcome: "orderer_saved", text: "주문자 정보를 받았어요", card: prepared };
     }
     const next = (
       await tx.run<CardRow>(

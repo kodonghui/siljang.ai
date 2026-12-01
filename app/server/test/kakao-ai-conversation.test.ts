@@ -1847,6 +1847,37 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).toContain("규정에 동의하고 주문 요청");
   }, 30_000);
 
+  it("견적이 처음 수락한 금액으로 돌아와도 이전 변경 안내를 재전송하지 않는다", async () => {
+    const h = await ordererReviewSetup();
+    await isolated.db.query(
+      "UPDATE price_options SET amount=40000 WHERE shop_id=$1 AND price_list_id=$2 AND option_group='size'",
+      [shop.shopId, shop.priceListId],
+    );
+    await isolated.db.query(
+      `UPDATE order_drafts d SET revision=revision+1 FROM messages m WHERE m.id=$1 AND d.consultation_id=m.consultation_id`,
+      [required(jobs[0]).messageId],
+    );
+    expect(await (await h.press(h.extra)).text()).toContain("40,000원");
+    await isolated.db.query(
+      "UPDATE price_options SET amount=35000 WHERE shop_id=$1 AND price_list_id=$2 AND option_group='size'",
+      [shop.shopId, shop.priceListId],
+    );
+    now = new Date(now.getTime() + 3000);
+    const idx = jobs.length;
+    await send(h.user, "새 견적은 얼마예요?");
+    expect(
+      await sentText(
+        required(jobs[idx]),
+        consultationModel({ reply: "견적 요청", quote_request: { size: "1호", flavor: "생크림" } }),
+      ),
+    ).toContain("35,000원");
+    now = new Date(now.getTime() + 2000);
+    const body = await (await h.press(h.extra)).text();
+    expect(body).toContain("35,000원");
+    expect(body).toContain("규정에 동의하고 주문 요청");
+    expect(body).not.toContain("40,000원");
+  }, 30_000);
+
   it("같은 금액 재계산 후 최초 재전송에서 변경 문구의 주문 카드를 보낸다", async () => {
     const h = await ordererReviewSetup();
     await h.press(h.extra);
