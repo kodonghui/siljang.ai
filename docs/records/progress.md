@@ -1,3 +1,7 @@
+### 2026-12-01 17:50 무렵 KST · TASK-074 리뷰 반영(한도 수락 뒤 새 카드)
+
+[Claude 리뷰](https://github.com/kodonghui/siljang.ai/pull/346#issuecomment-7305679559)의 P2를 고쳤습니다. 새 카드는 원본 메시지를 물려받지 않고, 다시 한도에 걸리면 500 대신 다시 요청을 안내합니다. 로컬 PostgreSQL 16.15에서 수정 전 시험이 `handoffs_source_uq` 위반으로 실패하고, 수정 뒤 관련 시험 파일 6개·137개가 통과했습니다. P3 두 건(답한 뒤 상담 상태의 단순 판정, 시스템 안내가 사장님 말로 보임)은 후속으로 남깁니다.
+
 ### 2026-12-01 17:30 무렵 KST · TASK-074 에스컬레이션 건 답변과 주문 예외
 
 [PR #346](https://github.com/kodonghui/siljang.ai/pull/346)은 PR #342의 `fa8f36a21487ee6b28d2a6fc2fe10ccc8dd6641d`를 기준으로 시작했습니다. 기준 main의 [app 검사](https://github.com/kodonghui/siljang.ai/actions/runs/46582348710)와 [데이터베이스 검사](https://github.com/kodonghui/siljang.ai/actions/runs/46582348834)는 통과했습니다. 상세 조회의 버전을 재사용해 사장님 답변, 할 일 종료, 접속기록, 손님 안내를 한 트랜잭션에 저장합니다. 날짜 추가 수락과 한도 예외는 각각 24시간 유지합니다. 한도 예외 수락은 준비된 주문서의 새 확인 카드를 남기고 기존 버튼의 결과를 보존합니다.

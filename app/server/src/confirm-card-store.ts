@@ -161,6 +161,10 @@ const LABELS: Record<CustomerCommandKind, string> = {
 };
 export const NOT_YOURS = { outcome: "card_not_yours", text: "이 버튼은 카드를 받은 분만 누를 수 있어요" } as const;
 export const RETRY_NEEDED = { outcome: "retry_needed", text: "다시 눌러 주세요" } as const;
+const LIMIT_RETRY_AGAIN = {
+  outcome: "order_limit_reached",
+  text: "결제를 기다리는 주문이 있어요. 주문을 다시 요청해 주시면 사장님께 여쭤볼게요",
+} as const;
 const DECLINED = { outcome: "declined", text: "알겠어요. 더 궁금한 것이 있으면 말씀해 주세요" } as const;
 function usedAnswer(card: CardRow): ConfirmCardAnswer {
   const result = card.payload.result;
@@ -760,17 +764,21 @@ async function processVerifiedCard(
     [...result.text].length > 1000
   )
     throw new Error("invalid card command result");
+  let answer: { readonly outcome: string; readonly text: string } = result;
   if (card.kind === "order_request" && result.outcome === "order_limit_reached") {
-    if (card.payload.sourceMessageId === undefined) throw new Error("order limit source missing");
-    await recordOrderLimitHandoff(tx, input.consultationId, card.payload.sourceMessageId, input.now);
+    if (card.payload.sourceMessageId !== undefined)
+      await recordOrderLimitHandoff(tx, input.consultationId, card.payload.sourceMessageId, input.now);
+    // 한도 수락 뒤 새 카드는 원본 메시지가 없다. 새 한도 건은 손님의 새 수신 메시지로 연다(handoffs_source_uq).
+    else if (card.payload.retryHandoffId !== undefined) answer = LIMIT_RETRY_AGAIN;
+    else throw new Error("order limit source missing");
   }
   await tx.run(
     "UPDATE confirm_cards SET used_at=$3,outcome='done',payload=jsonb_set(payload,'{result}',$4::jsonb) WHERE shop_id=$1 AND id=$2",
-    [card.id, input.now, JSON.stringify({ outcome: result.outcome, text: result.text })],
+    [card.id, input.now, JSON.stringify({ outcome: answer.outcome, text: answer.text })],
   );
   return {
-    outcome: result.outcome,
-    text: result.text,
+    outcome: answer.outcome,
+    text: answer.text,
     ...(["payment_claim", "change_request", "issue_report", "consent_withdrawal"].includes(card.kind)
       ? { kind: card.kind }
       : {}),
@@ -986,11 +994,13 @@ export async function prepareLimitRetryCard(
     )
   ).rows[0];
   if (!original || !(await identityAvailable(db, input))) return false;
+  // 원래 한도 건의 원본 메시지는 새 카드에 넘기지 않는다. 그 메시지로는 한도 건을 다시 열 수 없다.
+  const { sourceMessageId: _limitSource, handoffId, ...identity } = input;
   const target: ShowConfirmCard = {
-    ...input,
+    ...identity,
     kind: "order_request",
     draftId: original.draft_id,
-    retryHandoffId: input.handoffId,
+    retryHandoffId: handoffId,
   };
   const source = await readSource(db, target);
   if (source === null) return false;
