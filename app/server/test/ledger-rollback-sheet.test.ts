@@ -48,3 +48,34 @@ it("외부 지우기 응답을 잃어도 다음 시도에서 위치를 찾아 �
   expect(send.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
   expect(rows).toEqual([["previous-event", order], [], [eventId, "another-order"]]);
 });
+
+it("조회와 적용 사이에 정렬돼도 다른 주문의 장부 열을 건드리지 않는다", async () => {
+  const target = {
+    file: "synthetic_sheet_1234567890",
+    tab: "장부",
+    orderId: crypto.randomUUID(),
+    eventId: crypto.randomUUID().replaceAll("-", ""),
+  };
+  const setup = {
+    start: 2,
+    end: 16,
+    sheetId: 42,
+    sheetColumnCount: 20,
+    movedRight: false,
+    ownershipToken: "synthetic",
+    columns: [],
+  };
+  const intended = [target.eventId, target.orderId.replaceAll("-", "")];
+  const neighbor = ["other-event", "other-order"];
+  const rows = [intended, neighbor];
+  const send = vi.fn<typeof fetch>(async (_url, init) => {
+    if (init?.method !== "POST") return Response.json({ range: "장부!O2:P1000", values: rows });
+    // 사장님의 정렬이 읽기 완료 뒤, mutation 적용 바로 전에 실행된다.
+    rows.reverse();
+    const range = JSON.parse(String(init.body)).requests[0].updateCells.range;
+    rows[range.startRowIndex - 1] = [];
+    return Response.json({ spreadsheetId: target.file, replies: [{}] });
+  });
+  await clearLedgerWrite(target, new Secret("mock-access"), setup, send).catch(() => {});
+  expect(rows).toContainEqual(neighbor);
+});

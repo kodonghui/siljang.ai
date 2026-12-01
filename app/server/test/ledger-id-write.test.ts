@@ -68,11 +68,34 @@ it("불확실한 쓰기의 이벤트와 주문 ID가 이미 있으면 다시 쓰
         })
       : Response.json({ values: [["헤더"], row] }),
   );
+  const reconcileSend = vi.fn(async () => {});
   await writeLedgerSheet(
-    { ...input, uncertain: true, checkpoint: await buildLedgerCheckpoint(input.hashKey, input, [], row) },
+    {
+      ...input,
+      uncertain: true,
+      checkpoint: await buildLedgerCheckpoint(input.hashKey, input, [], row),
+      reconcileSend,
+    },
     { fetch: send },
   );
+  expect(reconcileSend).toHaveBeenCalledOnce();
   expect(send).toHaveBeenCalledTimes(2);
+});
+it("다른 주문의 삭제로 전송 등록에 실패한 경우 이번 전송을 불확실로 표시하지 않는다", async () => {
+  const send = vi.fn<typeof fetch>(async (url, init) => {
+    if (init?.method === "POST") throw new Error("unexpected external write");
+    return Response.json({ values: decodeURIComponent(String(url)).includes("!A5000:AN") ? [] : [["헤더"]] });
+  });
+  await expect(
+    writeLedgerSheet(
+      { ...input, saveCheckpoint: async () => {} },
+      {
+        fetch: send,
+        writeGuard: async (_rows, _version, write) => write(new Set(), new AbortController().signal),
+      },
+    ),
+  ).rejects.not.toBeInstanceOf(LedgerUncertainError);
+  expect(send.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
 });
 it("전송 후 연결 끊김만 불확실로 분류하고 명백한 요청 거절은 구분한다", async () => {
   const send = (status: "disconnect" | "bad_request") =>
