@@ -97,15 +97,21 @@ BEGIN
   GET DIAGNOSTICS changed = ROW_COUNT;
   IF changed <> 1 THEN RAISE EXCEPTION 'runtime_probe_callback_missing'; END IF;
 
-  -- TASK-086: 자기 카드 표시용 읽기는 허용하고 개인정보의 직접 수정은 계속 막는다.
+  -- TASK-086: 자기 카드 표시용 읽기.
   step := 'read_order_card';
   EXECUTE format('SELECT customer_name,customer_phone,allergy_answer FROM order_drafts WHERE id = %L', draft_id);
+  -- TASK-079: 전용 블록이 알레르기 동의와 답을 같이 저장한다.
+  step := 'write_allergy_answer';
+  UPDATE order_drafts SET allergy_consent = 'agreed', allergy_consent_version = 'allergy-v1',
+    allergy_consent_at = now(), allergy_answer = '없음' WHERE id = draft_id;
+  GET DIAGNOSTICS changed = ROW_COUNT;
+  IF changed <> 1 THEN RAISE EXCEPTION 'runtime_probe_allergy_missing'; END IF;
   step := 'blocked_operations';
   FOREACH operation IN ARRAY ARRAY[
     format('UPDATE ai_calls SET cost_krw = 1 WHERE id = %L', call_id),
     format('DELETE FROM ai_calls WHERE id = %L', call_id),
     format('UPDATE order_drafts SET customer_phone = ''02-000-0000'' WHERE id = %L', draft_id),
-    format('UPDATE order_drafts SET allergy_answer = allergy_answer WHERE id = %L', draft_id),
+    format('UPDATE order_drafts SET customer_name = ''합성 주문자'' WHERE id = %L', draft_id),
     format('DELETE FROM order_drafts WHERE id = %L', draft_id)
   ] LOOP
     BEGIN
