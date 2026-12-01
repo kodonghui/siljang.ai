@@ -28,7 +28,7 @@ export async function readRefundLedger(db: ShopDb, orderId: string, includeClaim
     CASE WHEN p.status='closed' AND p.close_reason='order_cancelled' THEN
       CASE WHEN p.mismatch_at <= p.closed_at THEN coalesce(p.mismatch_amount,0)
            WHEN p.claimed_at IS NOT NULL AND p.claim_rejected_at IS NULL AND NOT EXISTS (
-             SELECT 1 FROM refunds f WHERE f.shop_id=$1 AND f.payment_request_id=p.id AND f.counted_arrived_amount IS NOT NULL
+             SELECT 1 FROM refunds retained_refund WHERE retained_refund.shop_id=$1 AND retained_refund.payment_request_id=p.id AND retained_refund.counted_arrived_amount IS NOT NULL
            ) THEN coalesce(p.arrived_amount,0)
            ELSE 0 END
     ELSE 0 END AS retained
