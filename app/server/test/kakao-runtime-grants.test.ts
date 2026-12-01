@@ -1076,7 +1076,7 @@ describeDb("스테이징 권한 파일로 제한한 카카오 실패 처리(TASK
         ai_call_delete: false,
         draft_text_insert: true,
         draft_text_update: true,
-        draft_phone_update: false,
+        draft_phone_update: true,
         draft_allergy_read: true,
         masked_update: false,
         masked_delete: false,
