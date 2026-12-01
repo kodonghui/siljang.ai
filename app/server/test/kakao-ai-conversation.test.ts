@@ -322,6 +322,29 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(rows.rows).toEqual([{ reason: "other_user", order_id: shop.orderId }]);
   });
 
+  it("사정 설명 없이 남의 주문을 신고한다고만 하면 인계하지 않는다", async () => {
+    const number = required(
+      (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0],
+    ).order_no;
+    await send(newUuid(), `${number} 주문 신고할게요`);
+    const job = required(jobs[0]);
+    const callback = await consume(
+      job,
+      consultationModel({ reply: "확인할게요", card: { kind: "issue_report", order_no: number } }),
+    );
+    const body = String(required(callback.mock.calls[0])[1]?.body);
+    expect(body).toContain("찾을 수 없는 주문");
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1 AND source_message_id=$2", [
+          shop.shopId,
+          job.messageId,
+        ])
+      ).rows,
+    ).toHaveLength(0);
+  });
+
   it("수신에서 날짜·시간·옵션을 초안에 저장하고 계산한 견적만 전송한다", async () => {
     const ai = consultationModel({
       reply: "예약 확정, 10,000원입니다.",
