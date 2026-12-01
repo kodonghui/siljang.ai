@@ -4,6 +4,7 @@ import { REVIEW_CURSOR_PATTERN } from "./operator-shops-api";
 export const OPERATOR_ALERT_LABELS = {
   channel_already_linked: "다른 가게에 이미 연결된 채널",
   privacy_transfer_missing: "처리방침 국외 이전 항목 누락",
+  ledger_rollback_waiting: "장부 연결 해제로 되돌리기 대기",
   ai_failure_burst: "AI 실패 반복(5분에 5번)",
 } as const;
 export interface OperatorAlert {
@@ -11,6 +12,7 @@ export interface OperatorAlert {
   readonly kind: keyof typeof OPERATOR_ALERT_LABELS;
   readonly shop: { readonly shopId: string; readonly name: string } | null;
   readonly count: number;
+  readonly orderId?: string;
   readonly createdAt: string;
 }
 export interface OperatorAlertsQuery {
@@ -28,6 +30,9 @@ function alert(value: unknown): value is OperatorAlert {
     !UUID_PATTERN.test(value.alertId) ||
     typeof value.kind !== "string" ||
     !Object.hasOwn(OPERATOR_ALERT_LABELS, value.kind) ||
+    (value.kind === "ledger_rollback_waiting"
+      ? typeof value.orderId !== "string" || !UUID_PATTERN.test(value.orderId)
+      : value.orderId !== undefined) ||
     !isApiInteger(value.count, 1000000) ||
     !isApiTimestamp(value.createdAt)
   )
@@ -75,6 +80,7 @@ export async function fetchOperatorAlerts(
       items: value.items.map((item) => ({
         alertId: item.alertId,
         kind: item.kind,
+        ...(item.orderId ? { orderId: item.orderId } : {}),
         shop: item.shop === null ? null : { shopId: item.shop.shopId, name: item.shop.name },
         count: item.count,
         createdAt: item.createdAt,

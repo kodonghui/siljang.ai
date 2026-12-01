@@ -14,6 +14,7 @@ it.skipIf(!TEST_DATABASE_URL)("기본 권한이 새 함수 실행을 허용해�
       "0057_ledger_job_credential.sql",
       "0058_ledger_write_lease.sql",
       "0061_ledger_write_followup.sql",
+      "0062_ledger_rollback.sql",
     ]) {
       await isolated.db.query(readFileSync(new URL(`../../../db/migrations/${file}`, import.meta.url), "utf8"));
     }
@@ -28,6 +29,13 @@ it.skipIf(!TEST_DATABASE_URL)("기본 권한이 새 함수 실행을 허용해�
       "guard_ledger_write(uuid,uuid,uuid,timestamptz,text,text)",
       "finish_ledger_write(uuid,uuid,timestamptz,text,timestamptz,jsonb)",
       "count_unwritten_orders(uuid)",
+      "ledger_write_is_current(uuid,uuid,uuid,timestamptz,text,text)",
+      "begin_ledger_send(uuid,uuid,uuid,timestamptz,integer,text,text,text,jsonb,uuid)",
+      "finish_ledger_send(uuid,uuid)",
+      "ledger_rollback_link(uuid,uuid)",
+      "ledger_rollback_is_current(uuid,uuid,timestamptz,uuid)",
+      "lease_ledger_rollback(uuid,uuid,timestamptz)",
+      "finish_ledger_rollback(uuid,uuid,timestamptz,uuid,boolean)",
     ]) {
       const row = (
         await isolated.db.query<{ allowed: boolean }>(

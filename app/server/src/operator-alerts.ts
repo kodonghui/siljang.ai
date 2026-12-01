@@ -17,6 +17,7 @@ export async function listOperatorAlerts(r: OperatorRequest): Promise<Response> 
       return {
         alertId: row.id,
         kind: row.kind,
+        ...(row.order_id ? { orderId: row.order_id } : {}),
         count: row.count,
         shop: row.shop_id === null ? null : { shopId: row.shop_id, name: row.shop_name },
         createdAt: toShopIso(row.created_at, row.time_zone ?? DEFAULT_TIME_ZONE),

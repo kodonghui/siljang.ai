@@ -439,14 +439,15 @@ S["LicenseReviewInput"] = obj({
 
 S["LicenseReviewResult"] = all_required({"outcome": outcome(), "shop": ref("ReviewShopDetail")})
 
-S["OperatorAlert"] = all_required({
+S["OperatorAlert"] = obj({
     "alertId": UUID,
-    "kind": enum(["channel_already_linked", "privacy_transfer_missing", "ai_failure_burst"],
+    "kind": enum(["channel_already_linked", "privacy_transfer_missing", "ai_failure_burst", "ledger_rollback_waiting"],
                  desc="이미 다른 가게에 묶인 채널(SPEC-008)·처리방침 국외 이전 항목 빔(SPEC-010)·5분에 AI 실패 5번(AI-1)"),
     "shop": nullable(all_required({"shopId": UUID, "name": string(1, 40)})),
+    "orderId": UUID,
     "count": integer(0, 1000000),
     "createdAt": DT,
-}, desc="운영자 알림(운영 기록 TBL-051). 내용 없이 건수만(E10)")
+}, ["alertId", "kind", "shop", "count", "createdAt"], desc="운영자 알림. 장부 되돌리기 대기에는 주문 ID만 추가로 표시")
 
 S["OperatorAlertList"] = all_required({"items": arr(ref("OperatorAlert"), 0, 100), "nextCursor": nullable(CURSOR)})
 
@@ -744,18 +745,19 @@ S["LedgerLinkInput"] = obj({
     "spreadsheetId": string(20, 100, r"^[A-Za-z0-9_-]+$", col="ledger_links.spreadsheet_id", desc="시트 주소의 /d/ 뒤 ID"),
     "sheetName": string(1, 100, col="ledger_links.sheet_name", desc="시트 탭 이름"),
 }, ["baseRevision", "code", "state", "spreadsheetId", "sheetName"])
-S["LedgerLink"] = all_required({
+S["LedgerLink"] = obj({
     "status": enum(["linked", "auth_lost", "unlinked"], desc="연결됨·권한 해제됨·끊음"),
     "spreadsheetId": string(20, 100, r"^[A-Za-z0-9_-]+$"),
     "sheetName": string(1, 100),
     "columns": arr(all_required({"header": string(1, 40), "column": string(1, 3, r"^[A-Z]{1,3}$")}), 1, 30, desc="우리가 쓰는 열의 헤더와 자리"),
     "movedRight": boolean("같은 이름의 사장님 열이 있어 우리 열을 오른쪽 빈 열에 만듦(REQ-127)"),
     "failingSince": nullable(DT),
+    "rollbackWaiting": arr(UUID, 1, 100),
     "unwrittenCount": integer(0, 100000, desc="아직 장부에 못 적은 쓰기 수"),
     "linkedAt": DT,
     "unlinkedAt": nullable(DT),
     "revision": REVISION,
-})
+}, ["status", "spreadsheetId", "sheetName", "columns", "movedRight", "failingSince", "unwrittenCount", "linkedAt", "unlinkedAt", "revision"])
 S["LedgerResult"] = all_required({"outcome": outcome(("created", "relinked", "unchanged")), "ledger": ref("LedgerLink")})
 S["LedgerConfirmationResult"] = all_required({"outcome": enum(["confirmed"])})
 S["LedgerUnlinkResult"] = all_required({"outcome": outcome(), "ledger": ref("LedgerLink"), "keptWrites": integer(0, 100000, desc="'연결 끊김'으로 남긴 쓰기 수. 다시 연결하면 지금 값으로 적음")})

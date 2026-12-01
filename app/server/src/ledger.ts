@@ -58,8 +58,14 @@ export async function currentLedger(db: ShopDb): Promise<LedgerRow | undefined> 
 }
 export async function renderLedger(db: ShopDb, row: LedgerRow) {
   const zone = (await db.found<{ time_zone: string }>("SELECT s.time_zone FROM shops s WHERE s.id=$1")).time_zone;
+  const waiting = await db.run<{ order_id: string }>(
+    `SELECT DISTINCT q.order_id FROM ledger_rollbacks q WHERE q.shop_id=$1 AND q.status='pending'
+      AND siljang_ledger_private.ledger_rollback_link($1,q.id) IS NULL
+      ORDER BY q.order_id LIMIT 100`,
+  );
   return {
     status: row.status,
+    ...(waiting.rows.length ? { rollbackWaiting: waiting.rows.map((item) => item.order_id) } : {}),
     spreadsheetId: row.spreadsheet_id,
     sheetName: row.sheet_name,
     ...columns(row.our_columns),
@@ -194,6 +200,7 @@ export async function linkLedger(r: ShopRequest): Promise<Response> {
                 columns: setup.columns,
                 movedRight: setup.movedRight,
                 ownershipToken: setup.ownershipToken,
+                sheetId: setup.sheetId,
               }),
               input.baseRevision,
               r.services.now(),

@@ -95,6 +95,14 @@ export const JOBS: readonly JobEntry[] = [
     note: "장부 쓰기와 다시 적기(retry.ts의 nextLedgerAttemptAt). 구글 시트 호출은 leased 처리, 24시간 실패 알림은 TASK-157",
   },
   {
+    spec: "SPEC-064",
+    name: "ledger_rollback",
+    task: "TASK-157",
+    runs: MINUTE,
+    sources: ["ledger_rollback"],
+    note: "개인정보 삭제와 겹친 장부 전송을 같은 시트에서 되돌리고 실패 시 다시 시도",
+  },
+  {
     spec: "SPEC-065",
     name: "purge",
     task: "TASK-158",

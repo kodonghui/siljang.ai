@@ -59,6 +59,7 @@ export const SHOP_TABLES = [
   "kakao_channels",
   "kept_records",
   "ledger_links",
+  "ledger_rollbacks",
   "ledger_rows",
   "ledger_writes",
   "masked_value_erasures",

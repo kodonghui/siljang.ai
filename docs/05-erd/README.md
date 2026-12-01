@@ -131,6 +131,7 @@ python3 -B research/cake-erd-2026-11/erd_editor_build.py . --compare --db "host=
 | TBL-061 | `owner_sessions` | 사장님 세션 | CTX-007 | 001 | 없음 |
 | TBL-062 | `masked_value_erasures` | 삭제한 마스킹 값의 식별 정보 | CTX-001 | 065, 073 | 없음 |
 | TBL-063 | `operator_demo_deposits` | 시연 입금 기록 | CTX-004 | 071 | 없음 |
+| TBL-064 | `ledger_rollbacks` | 장부 되돌리기 작업 | CTX-009 | none | 없음 |
 <!-- build_erd:tables:end -->
 
 ### 3-3. 컨텍스트별 다이어그램
@@ -150,7 +151,7 @@ flowchart LR
   C5["CTX-006 후기·포트폴리오<br/>테이블 4개"]
   C6["CTX-007 가게 등록·연결<br/>테이블 9개"]
   C7["CTX-008 알림<br/>테이블 3개"]
-  C8["CTX-009 장부 연결<br/>테이블 3개"]
+  C8["CTX-009 장부 연결<br/>테이블 4개"]
   C9["공통<br/>테이블 4개"]
   C0 -->|8| C1
   C0 -->|6| C2
@@ -170,7 +171,7 @@ flowchart LR
   C7 -->|3| C0
   C7 -->|4| C2
   C7 -->|2| C3
-  C8 -->|1| C2
+  C8 -->|2| C2
   C8 -->|1| C6
   C9 -->|5| C6
 ```
@@ -692,7 +693,7 @@ erDiagram
 
 ### CTX-009 장부 연결
 
-테이블: TBL-045 `ledger_links`, TBL-046 `ledger_rows`, TBL-047 `ledger_writes`. 컬럼은 기본 키(PK)·외래 키(FK)와 상태·종류·버전·금액만 보입니다. 다른 컨텍스트의 테이블은 이름만 나옵니다.
+테이블: TBL-045 `ledger_links`, TBL-046 `ledger_rows`, TBL-047 `ledger_writes`, TBL-064 `ledger_rollbacks`. 컬럼은 기본 키(PK)·외래 키(FK)와 상태·종류·버전·금액만 보입니다. 다른 컨텍스트의 테이블은 이름만 나옵니다.
 
 ```mermaid
 erDiagram
@@ -710,9 +711,15 @@ erDiagram
     uuid ledger_row_id FK "장부 행"
     text status "기다림·다시 적기·적힘…"
   }
+  ledger_rollbacks {
+    uuid id PK "작업 ID"
+    uuid order_id FK "주문 ID"
+    text status "전송 중·되돌리기 대기·완료"
+  }
   shops ||--o{ ledger_links : "shop_id"
   orders ||--o| ledger_rows : "order_id"
   ledger_rows ||--o{ ledger_writes : "ledger_row_id"
+  orders ||--o{ ledger_rollbacks : "order_id"
 ```
 
 ### 공통
@@ -902,7 +909,7 @@ A33의 키 형식입니다. 키는 가게마다 한 번(키마다 `(shop_id, 키
 | AI 호출 기록(`ai_calls`) | 숫자와 종류만(5절 E11) |
 | 상담 행(`deleted`)과 키를 지운 손님 행 | 주문이 참조함. 내용과 개인정보가 없음 |
 | 완성 사진(`completion_photos`)·후기(`reviews`·`review_photos`)와 사진 게시 동의 | 포트폴리오의 근거가 되는 사진·글과 사진마다의 동의라 이 지우기에 넣지 않음(SPEC-065). 게시에 동의하지 않은 완성 사진을 언제 지울지는 5-2 질문 6의 답으로 정함(설계 재검토 H10, 이번 고침 밖). 손님의 삭제 요청과 가게가 그만둘 때의 처리는 아직 없음(설계 재검토 RA-06 넷째, 이번 고침 밖) |
-| 사장님 장부(구글 시트)에 이미 적힌 이름·연락처 | 가게의 장부라 우리가 지우지 않음(SPEC-064) |
+| 사장님 장부(구글 시트)에 이미 적힌 이름·연락처 | 이전 장부 기록은 가게가 보관. 주문 삭제와 겹친 전송만 자동으로 되돌림(SPEC-064) |
 | 채널 연결 시험의 사용자 키(`kakao_channels.test_user_key`) | 연결을 시험한 사람(보통 사장님)의 키라 손님 기록이 아님. 연결 뒤 시험 안내(A20)와 다시 시험(06단계 API-032 `event_recheck`)에 씀. 가게가 그만둘 때의 처리와 함께 정함(설계 재검토 RA-06 넷째, 이번 고침 밖) |
 | 에스컬레이션 건에서 사장님이 남긴 문제 신고(`reported_by = 'owner_from_handoff'`)와 그 신고 내용 | 받은 주문의 신고라 주문자의 신고처럼 3년까지 남음(설명은 3에서 비움). 상담을 지우면 그 건과의 연결(`handoff_id`)만 비고 신고한 사람의 대화는 남지 않음(5절 E32) |
 | 운영 기록(`ops_events`) | 종류와 건수 같은 숫자만 있고 내용·개인정보·시크릿이 없음(`detail`). 하루 몇 행(지우기 기록 하루 한 행과 일이 생길 때)이라 지우지 않음. 가게가 서비스를 그만둘 때 지우는 길(설계 재검토 영역 C의 '다음에 볼 것')과 함께 다시 정함(설계 재검토 RC-21) |
@@ -985,6 +992,7 @@ A33의 키 형식입니다. 키는 가게마다 한 번(키마다 `(shop_id, 키
 
 | 언제 | 무엇 | 근거 |
 | --- | --- | --- |
+| 2026-12-01 | 주문의 기존 개인정보 삭제 시각과 장부 전송을 연동하는 되돌리기 작업과 연결 탭 ID를 추가함 | TASK-157, SPEC-064·065, 0062 |
 | 2026-11-25 | 0041에서 owner_alerts.kind에 channel_event_unavailable을 추가하고 기존 종류를 보존함. 채널 설정 오류를 사장님에게 한 번 남기는 알림이며 컬럼 설명도 원본과 일치시킴. SPEC-066 대응과 WBS 추적 표를 생성기로 맞춤. 실제 스테이징 적용은 미확인 | TASK-104, SPEC-066, REQ-181, A20 |
 | 2026-11-24 | owner_tasks.detail의 내부 키 closedDaySourceIds·closedDayAvailability를 화면·API에서 제외하고 허용한 필드만 고르도록 원본 주석·생성 설명·0035 마이그레이션을 맞춤. 행·제약·권한은 바꾸지 않음 | PR #227 병합 뒤 검토7120661351의1번, TASK-068 |
 
