@@ -138,21 +138,7 @@ export async function recordKakaoHandoff(
         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (message_id) DO NOTHING`,
       [existing.id, messageId, reason, now],
     );
-    // 새 질문 알림은 가게 날짜마다 한 번만 예약한다. 실제 발송 시각을 미리 쓰지 않는다.
-    const shop = await db.found<{ time_zone: string }>("SELECT time_zone FROM shops WHERE id = $1");
-    const day = toShopLocal(now, shop.time_zone).date;
-    const task = await db.found<{ id: string }>(
-      "SELECT id FROM owner_tasks WHERE shop_id = $1 AND handoff_id = $2 AND closed_at IS NULL",
-      [existing.id],
-    );
-    await insertOnce(
-      db,
-      "owner_alerts",
-      `INSERT INTO owner_alerts (shop_id, event_key, owner_task_id, kind, next_attempt_at, created_at)
-        VALUES ($1, $2, $3, 'handoff_appended', $4, $4)
-        ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-      [eventKeys.alert("handoff_appended", existing.id, day), task.id, now],
-    );
+    await alertHandoffAppend(db, existing.id, now);
   } else {
     const handoff = await db.found<{ id: string }>(
       `INSERT INTO handoffs (shop_id, consultation_id, source_message_id, reason, created_at)
@@ -211,6 +197,8 @@ export async function recordOtherUserHandoff(
       "INSERT INTO handoff_questions(shop_id,handoff_id,message_id,reason,order_id,created_at) VALUES($1,$2,$3,'other_user',$4,$5) ON CONFLICT(message_id) DO NOTHING",
       [existing.rows[0]?.id, messageId, orderId, now],
     );
+    const handoff = existing.rows[0];
+    if (handoff !== undefined) await alertHandoffAppend(db, handoff.id, now);
   } else {
     const h = await db.found<{ id: string }>(
       "INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason,order_id,created_at) VALUES($1,$2,$3,'other_user',$4,$5) RETURNING id",
@@ -219,4 +207,22 @@ export async function recordOtherUserHandoff(
     await createHandoffTask(db, h.id, now);
   }
   await db.run("UPDATE consultations SET status='awaiting_owner' WHERE shop_id=$1 AND id=$2", [consultationId]);
+}
+
+async function alertHandoffAppend(db: ShopDb, handoffId: string, now: Date): Promise<void> {
+  // 새 질문 알림은 가게 날짜마다 한 번만 예약한다. 실제 발송 시각을 미리 쓰지 않는다.
+  const shop = await db.found<{ time_zone: string }>("SELECT time_zone FROM shops WHERE id = $1");
+  const day = toShopLocal(now, shop.time_zone).date;
+  const task = await db.found<{ id: string }>(
+    "SELECT id FROM owner_tasks WHERE shop_id = $1 AND handoff_id = $2 AND closed_at IS NULL",
+    [handoffId],
+  );
+  await insertOnce(
+    db,
+    "owner_alerts",
+    `INSERT INTO owner_alerts (shop_id, event_key, owner_task_id, kind, next_attempt_at, created_at)
+      VALUES ($1, $2, $3, 'handoff_appended', $4, $4)
+      ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
+    [eventKeys.alert("handoff_appended", handoffId, day), task.id, now],
+  );
 }

@@ -173,7 +173,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId])
     ).rows[0];
     const number = required(order).order_no;
-    await send(newUuid(), `선물 받은 ${number} 케이크가 상했어요`);
+    const user = newUuid();
+    await send(user, `선물 받은 ${number} 케이크가 상했어요`);
     const job = required(jobs[0]);
     const row = (
       await isolated.db.query<{ consultation_id: string }>("SELECT consultation_id FROM messages WHERE id=$1", [
@@ -209,6 +210,17 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       { reason: "edibility", order_id: null, tasks: 1 },
       { reason: "other_user", order_id: shop.orderId, tasks: 1 },
     ]);
+    jobs.length = 0;
+    await send(user, `선물 받은 ${number} 케이크에 이물질도 있어요`);
+    await consume(
+      required(jobs[0]),
+      consultationModel({ reply: "확인할게요", card: { kind: "issue_report", order_no: number } }),
+    );
+    const appended = await isolated.db.query(
+      "SELECT q.reason,q.order_id FROM handoff_questions q JOIN handoffs h ON h.id=q.handoff_id WHERE h.consultation_id=$1 AND h.reason='other_user'",
+      [consultation],
+    );
+    expect(appended.rows).toEqual([{ reason: "other_user", order_id: shop.orderId }]);
   });
 
   it("다른 가게 주문번호와 없는 번호는 같은 안내이며 주문을 연결하지 않는다", async () => {
