@@ -98,8 +98,14 @@ export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
         [lines.map((x) => x.id), h.consultation_id],
       )
     ).rows;
+    const issuePhotos = (
+      await db.run<{ message_id: string; storage_key: string }>(
+        `SELECT ip.message_id,ip.storage_key FROM issue_photos ip JOIN issue_details detail ON detail.shop_id=$1 AND detail.id=ip.issue_details_id WHERE ip.shop_id=$1 AND ip.message_id=ANY($2::uuid[]) AND detail.consultation_id=$3 ORDER BY ip.message_id,ip.position,ip.id`,
+        [lines.map((x) => x.id), h.consultation_id],
+      )
+    ).rows;
     const photoUrls = new Map<string, { url: string }[]>();
-    for (const photo of photos) {
+    for (const photo of [...photos, ...issuePhotos]) {
       const list = photoUrls.get(photo.message_id) ?? [];
       if (list.length < 10)
         list.push({
@@ -122,6 +128,21 @@ export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
         [id],
       )
     ).rows[0];
+    const orderIds = [
+      ...new Set(
+        [h.order_id, h.day_used_order_id, h.limit_used_order_id, ...lines.map((x) => x.order_id)].filter(
+          (x): x is string => x !== null,
+        ),
+      ),
+    ];
+    const relatedCustomers = orderIds.length
+      ? (
+          await db.run<{ customer_id: string }>(
+            "SELECT customer_id FROM orders WHERE shop_id=$1 AND id=ANY($2::uuid[])",
+            [orderIds],
+          )
+        ).rows.map((x) => x.customer_id)
+      : [];
     const iso = (date: Date | null) => (date === null ? null : toShopIso(date, h.time_zone));
     return {
       body: {
@@ -155,7 +176,7 @@ export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
         createdAt: iso(h.created_at),
         revision: h.revision,
       },
-      subjects: [h.customer_id],
+      subjects: [h.customer_id, ...relatedCustomers],
     };
   });
 }

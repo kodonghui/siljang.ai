@@ -89,6 +89,16 @@ describeDb("사장님 인계 상세 API-041", () => {
     expect(body).not.toContain("4111111111111234");
     expect(body).not.toContain("9911221234567");
   });
+  it("한도 건은 그 손님의 결제 기다림 주문만 보여준다", async () => {
+    await isolated.db.query("UPDATE handoffs SET reason='order_limit' WHERE id=$1", [handoff]);
+    const other = await createShop(isolated.db, "다른 가게 주문");
+    const response = await call(handoff);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { awaitingPaymentOrders: { orderId: string }[] };
+    expectSchema("Handoff", body);
+    expect(body.awaitingPaymentOrders.map((order) => order.orderId)).toEqual([shop.orderId]);
+    expect(JSON.stringify(body)).not.toContain(other.orderId);
+  });
   it("세션이 없으면 401", async () => {
     await expectProblem(await call(handoff, false), "unauthenticated");
   });
