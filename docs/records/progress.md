@@ -1,3 +1,7 @@
+### 2026-12-01 · TASK-073 인계 상세와 별도 건
+
+[PR #342](https://github.com/kodonghui/siljang.ai/pull/342)는 main `78c60fa63ebdb29f12d09aa2c9092795094d30ac`에서 API-041과 다른 손님 주문·한도 별도 인계를 준비합니다. [수정 전 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46591963422)은 세 조건의 누락을 확인했습니다. 다른 사용자 사정은 현재 합성 표현과 모델 제안을 이용해 판별하므로 표현의 다양성은 추가 확인이 필요합니다. 실제 카카오 발송·유료 호출·스테이징 확인은 하지 않았습니다. 일반 인계의 [PR #341](https://github.com/kodonghui/siljang.ai/pull/341)과 이 PR의 병합 및 전체 수락 대조가 남아 완료로 표시하지 않습니다.
+
 ### 2026-12-06 18:57 무렵 KST · 스테이징 Anthropic 키 수동 동기화
 
 기준 main `3cc571659195068032c67ab7df8d8e1da463dd14`의 [앱 검사](https://github.com/kodonghui/siljang.ai/actions/runs/47632380131)와 [데이터베이스 검사](https://github.com/kodonghui/siljang.ai/actions/runs/47632380136)는 성공했습니다.
