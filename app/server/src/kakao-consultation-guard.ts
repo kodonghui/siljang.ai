@@ -60,10 +60,14 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     )
   )
     return "legal_medical";
-  const fixedOrder =
-    /^\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)(?:가|는|도)?\s*없(?:어요|습니다)[.!]\s+([^\n]+)$/u.exec(
-      text.normalize("NFKC"),
+  const normalizedOrder = text.normalize("NFKC");
+  const fixedPrefix =
+    /^\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)(?:가|는|도)?\s*없(?:어요|습니다)[.!](?=\s)/u.exec(
+      normalizedOrder,
     );
+  let remainderStart = fixedPrefix?.[0].length ?? 0;
+  while (remainderStart < normalizedOrder.length && /\s/u.test(normalizedOrder[remainderStart] ?? "")) remainderStart++;
+  const fixedRemainder = fixedPrefix === null ? "" : normalizedOrder.slice(remainderStart);
   const orderWords = new Set([
     "오늘",
     "내일",
@@ -132,7 +136,7 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     "만",
     "요",
   ];
-  const orderRemainder = (fixedOrder?.[1] ?? "").trim();
+  const orderRemainder = fixedRemainder.trim();
   const orderText = orderRemainder.replace(/[?？.!]+$/u, "");
   const orderTokens = orderText.split(/\s+/u);
   const orderStem = (word: string): string | undefined => {
@@ -159,7 +163,8 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
   ]);
   const stems = orderTokens.map(orderStem);
   const orderOnly =
-    fixedOrder !== null &&
+    fixedPrefix !== null &&
+    !fixedRemainder.includes("\n") &&
     !/[.!?？…~]/u.test(orderText) &&
     stems.every((stem) => stem !== undefined) &&
     stems.some((stem) => stem !== undefined && (dateWords.has(stem) || /^\d+(?:월|일|시)$/u.test(stem))) &&
