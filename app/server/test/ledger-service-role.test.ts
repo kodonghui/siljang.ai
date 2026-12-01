@@ -14,7 +14,7 @@ it.skipIf(!TEST_DATABASE_URL)("기본 권한이 새 함수 실행을 허용해�
       "0057_ledger_job_credential.sql",
       "0058_ledger_write_lease.sql",
       "0061_ledger_write_followup.sql",
-      "0062_ledger_rollback.sql",
+      "0063_ledger_rollback.sql",
     ]) {
       await isolated.db.query(readFileSync(new URL(`../../../db/migrations/${file}`, import.meta.url), "utf8"));
     }
