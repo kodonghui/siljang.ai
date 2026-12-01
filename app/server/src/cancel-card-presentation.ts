@@ -47,7 +47,7 @@ export async function readPreparedCancelCard(
     funds = await readRefundLedger(db, input.orderId, true);
   } catch (error) {
     if (error instanceof RefundTotalTooLarge)
-      return { available: false, text: "금액이 커서 자동 계산할 수 없어요. 가게에 문의해 주세요" };
+      return { available: false, text: "지금은 할 수 없어요: 금액이 커서 자동 계산할 수 없어요. 가게에 문의해 주세요" };
     throw error;
   }
   const quote = await quoteOrderCancellation(db, {
