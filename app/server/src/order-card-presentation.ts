@@ -1,6 +1,10 @@
 /** 서버의 현재 초안/견적만으로 주문 카드의 표시를 준비한다. 값을 고치거나 주문을 실행하지 않는다. */
 import { ALLERGY_DECLINED } from "./kakao-order-request-content";
 import type { ShopDb } from "./shop-scope";
+
+export const ORDER_SUMMARY_TOO_LONG =
+  "주문 내용이 길어 카드에 전부 담기 어려워요. 대화 내용 참고 후 채널에서 사장님께 주문 확인을 요청해 주세요.";
+
 export interface OrderCardQuote {
   readonly amount: number;
   readonly amountMax: number | null;
@@ -44,7 +48,7 @@ export async function readPreparedOrderSummary(
     readonly quote: OrderCardQuote;
     readonly expiresAt: Date;
   },
-): Promise<{ readonly text: string; readonly timeZone: string } | null> {
+): Promise<{ readonly text: string; readonly timeZone: string } | "too_long" | null> {
   const row = (
     await db.run<SummaryRow>(
       `SELECT d.pickup_day::text,d.pickup_time::text,d.courier_pickup,d.design_notes,d.lettering,d.colors,
@@ -93,14 +97,14 @@ export async function readPreparedOrderSummary(
     { label: "크기 ", text: `${row.size_name} · 맛 ${row.flavor_name}` },
     { label: "디자인 ", text: row.design_name || row.design_notes || (row.has_photos ? "참고 사진" : "미지정") },
     ...(row.design_name && row.design_notes ? [{ label: "디자인 설명 ", text: row.design_notes }] : []),
-    { label: "문구 ", text: row.lettering || "없음" },
-    { label: "색 ", text: row.colors === null ? "미지정" : row.colors || "없음" },
+    { text: `문구 ${row.lettering || "없음"}` },
+    { text: `색 ${row.colors === null ? "미지정" : row.colors || "없음"}` },
     {
       text: `주문자 ${row.customer_name} · ${row.customer_phone}`,
       compactText: `주문자 ${shortText(row.customer_name, 16)} · ${row.customer_phone}`,
     },
     { text: row.allergy_consent === "declined" ? "알레르기 정보 동의 안 함" : `알레르기 ${row.allergy_answer}` },
-    ...(row.excluded_ingredients ? [{ label: "빼야 할 재료 ", text: row.excluded_ingredients, priority: true }] : []),
+    ...(row.excluded_ingredients ? [{ text: `빼야 할 재료 ${row.excluded_ingredients}` }] : []),
     { text: `금액 ${money} · ${q.orderKind === "standard" ? "기본 디자인" : "맞춤 주문"}` },
     ...(q.orderKind === "custom"
       ? [
@@ -118,7 +122,7 @@ export async function readPreparedOrderSummary(
     ...(row.allergy_consent === "declined" ? `${ALLERGY_DECLINED}\n` : ""),
   ].length;
   const text = fitSummary(lines, 400 - reserved);
-  if (text === null) return null;
+  if (text === null) return "too_long";
   return { text, timeZone: row.time_zone };
 }
 
@@ -132,14 +136,13 @@ function fitSummary(
     readonly label?: string;
     readonly text: string;
     readonly compactText?: string;
-    readonly priority?: boolean;
   }[],
   budget: number,
 ) {
   const full = lines.map(({ label, text }) => (label ?? "") + text).join("\n");
   if ([...full].length <= budget) return full;
 
-  // 날짜·금액·연락처와 알레르기 답을 보존한다. 자리 부족 시 다른 항목은 줄여 표시한다.
+  // 문구 철자·색·빼야 할 재료는 원문을 보존한다. 줄일 수 있는 항목만 따로 표시한다.
   const reduced = "일부 항목은 줄여 표시했어요";
   const essential = lines.filter((line) => line.label === undefined);
   const required = essential.map((line) => line.compactText ?? line.text).join("\n");
@@ -147,7 +150,7 @@ function fitSummary(
   if (available < 0) return null;
   const optional = lines.filter((line) => line.label !== undefined);
   const selected = new Set<(typeof optional)[number]>();
-  for (const line of optional.sort((a, b) => Number(b.priority === true) - Number(a.priority === true))) {
+  for (const line of optional) {
     const minimum = [...(line.label ?? "")].length + 2; // 줄바꿈과 최소 한 글자 자리.
     if (available < minimum) continue;
     selected.add(line);
