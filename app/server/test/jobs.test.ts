@@ -98,8 +98,16 @@ describe("서버 안의 일 등록부(06 10절과 견줌)", () => {
   });
 
   it("처리가 붙은 지우기를 실행기에 넘기고 요청 안의 일은 넘기지 않음", () => {
-    expect(Object.keys(JOB_HANDLERS)).toEqual(["consultation_idle", "day_before_notice", "purge"]);
+    expect(Object.keys(JOB_HANDLERS)).toEqual(["consultation_idle", "day_before_notice", "owner_wait", "purge"]);
+    const waitSources = [
+      "owner_task_wait",
+      "handoff_open",
+      "custom_order_wait_end",
+      "change_wait_end",
+      "payment_claim_cap",
+    ];
     expect(runnableJobs()).toMatchObject([
+      { name: "owner_wait", every: "minute", sources: waitSources, handler: { mode: "transaction" } },
       {
         name: "consultation_idle",
         every: "minute",
@@ -117,7 +125,7 @@ describe("서버 안의 일 등록부(06 10절과 견줌)", () => {
       access_log: { handler },
     });
     expect(got.map((j) => j.name)).toEqual(["owner_wait", "purge"]);
-    expect(got[0]).toMatchObject({ every: "minute", sources: ["owner_task_wait", "handoff_open"], cutoff });
+    expect(got[0]).toMatchObject({ every: "minute", sources: waitSources, cutoff });
     expect(got[1]).toMatchObject({ every: "day", at: "03:00", timeZone: "Asia/Seoul", marker: "purge_run" });
     expect(got[1]).not.toHaveProperty("cutoff");
   });

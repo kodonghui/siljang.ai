@@ -223,7 +223,7 @@ TASKS = [
     dict(id='TASK-072', it=3, name='사장님 할 일 목록과 사장님 알림(우리 채널 봇)', owner='Claude', size=2, src=['SPEC-067', 'DEC-21'], api=['API-040'], dep=['TASK-020', 'TASK-023']),
     dict(id='TASK-073', it=3, name='질문을 사장님께 에스컬레이션', owner='Claude', size=2, src=['SPEC-022'], api=['API-070', 'API-041'], rules=['A34'], dep=['TASK-069', 'TASK-072']),
     dict(id='TASK-074', it=3, name='에스컬레이션 건에 사장님 답 전하기(한도 넘겨 받기 포함)', owner='Claude', size=2, src=['SPEC-023'], api=['API-041', 'API-042'], dep=['TASK-073']),
-    dict(id='TASK-075', it=3, name='사장님 답 기다림: 지연 안내·다시 알림·답 없어 닫힘', owner='Claude', size=2, src=['SPEC-024'], rules=['A28'], dep=['TASK-073', 'TASK-023', 'TASK-037']),
+    dict(id='TASK-075', it=3, name='사장님 답 기다림: 지연 안내·다시 알림·답 없어 닫힘', owner='Claude', size=2, src=['SPEC-024'], rules=['A28'], dep=['TASK-073', 'TASK-023', 'TASK-037'], done='남은 확인: 맞춤 주문 수락 API의 닫힘 응답과 에스컬레이션 답변 API 연결. 합성 실행기 시험 근거는 앱 기록 455번'),
     dict(id='TASK-076', it=3, name='문의 끊김으로 닫기와 이어가기', owner='Claude', size=1, src=['SPEC-025'], rules=['A22'], dep=['TASK-063', 'TASK-023', 'TASK-037']),
     dict(id='TASK-077', it=3, name='상담 대화 조회(가린 값)', owner='Claude', size=1, src=['SPEC-021', 'SPEC-019', 'SPEC-065'], api=['API-043'], dep=['TASK-066', 'TASK-024'], noac=True),
     dict(id='TASK-078', it=3, name='주문 내용 요약과 취소·환불 규정 따로 알리기', owner='Claude', size=2, src=['SPEC-028', 'REQ-240'], api=['API-070'], rules=['A21'], dep=['TASK-071', 'TASK-039']),

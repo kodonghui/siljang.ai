@@ -294,3 +294,11 @@ GRANT EXECUTE ON FUNCTION
   siljang_ledger_private.ledger_rollback_is_current(uuid,uuid,timestamptz,uuid),
   siljang_ledger_private.finish_ledger_rollback(uuid,uuid,timestamptz,uuid,text)
 TO :"runtime_role";
+
+-- TASK-075: 종료 대상의 상태와 지연 시각을 기록한다. 할 일의 닫힌 시각은 제한 함수만 쓴다.
+GRANT UPDATE (status, closed_at) ON handoffs TO :"runtime_role";
+GRANT UPDATE (wait_status, late_notice_at, realerted_at) ON owner_tasks TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.close_owner_wait_tasks(uuid,text,uuid,timestamptz) TO :"runtime_role";
+GRANT SELECT (finished_at), UPDATE (cancel_kind, cancelled_at, finished_at) ON orders TO :"runtime_role";
+GRANT SELECT (created_at, decided_at) ON change_requests TO :"runtime_role";
+GRANT SELECT (status, issue_details_id) ON issue_reports TO :"runtime_role";
