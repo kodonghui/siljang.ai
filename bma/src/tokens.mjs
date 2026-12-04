@@ -11,7 +11,8 @@ function decodePart(text) {
 
 export function createTokens(secret) {
   let signingKey;
-  const key = () => signingKey ??= crypto.subtle.importKey(
+  // 요청 간에는 완료된 CryptoKey만 공유합니다. 진행 중인 I/O Promise는 공유하지 않습니다.
+  const key = async () => signingKey ??= await crypto.subtle.importKey(
     "raw", encode.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"],
   );
 
