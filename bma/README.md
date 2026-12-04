@@ -57,7 +57,7 @@ flowchart TB
 
 | 도구 | 입력 | 출력 |
 | --- | --- | --- |
-| `get_shop_info` | 빈 객체 | 가게명, 소개, 통화, 메뉴, 캘린더, 견적·가예약 시간, 운영규정 |
+| `get_shop_info` | 빈 객체 | 가게명, 소개, 통화, 메뉴, 캘린더, 견적·가예약 시간, 운영규정, `demo_reference_date`, `demo_reference_weekday` |
 | `get_quote` | `size`, `flavor`, 선택 `options`, `lettering`, `as_of` | `amount`, `currency`, `valid_until`, `message` |
 | `check_date` | `date`, `time`, 선택 `as_of` | `date`, `time`, `available`, `status`, `alternatives`, `message` |
 | `hold_slot` | `date`, `time`, 선택 `as_of` | `id`, `token`, `date`, `time`, `status`, `expires_at`, `message` |
@@ -65,11 +65,13 @@ flowchart TB
 | `escalate_to_owner` | `question`, 선택 `as_of` | `id`, `token`, `status`, `reason`, `requested_at`, `message`, `example_owner_reply` |
 | `get_request_status` | `token`, 선택 `simulate_owner_decision` (`accept` 또는 `reject`) | `id`, `token`, `kind`, `status`, `message`, 서명된 주문 또는 전달 요약 |
 
-`date`·`as_of`는 `YYYY-MM-DD`(2000~2099년) 형식의 실제 달력 일자이며, `time`은 `HH:MM`입니다. `as_of`를 지정하면 서울 시각 자정으로 고정합니다. 같은 기준일을 가예약과 주문 요청 양쪽에 넘깁니다. `expires_at`은 시연 가상 시계에서 30분 뒤를 나타냅니다. 시연 토큰은 합성 가게에서만 쓰이며 실제 자리를 확보하지 않고, 실제 시간에 따른 만료도 없습니다. 같은 서명 키와 `as_of`, 같은 입력이면 실제 실행 시각과 상관없이 같은 토큰과 ID를 발급합니다. `as_of`를 생략한 가예약은 실제 발급 시각에서 30분 뒤 만료됩니다. 픽업 날짜 추천은 요청 날짜에서 앞뒤 14일 이내이며, 거리가 같으면 빠른 날짜가 먼저입니다.
+`date`·`as_of`는 `YYYY-MM-DD`(2000~2099년) 형식의 실제 달력 일자이며, `time`은 `HH:MM`입니다. **`as_of`의 기본값은 시연 기준일인 2026-12-01(화요일)**입니다. 기본값과 명시한 날짜 모두 서울 시각 00:00으로 고정하며, 실제 실행 시각은 견적·픽업·가예약·주문 요청·인계의 시간 계산에 사용하지 않습니다. 에이전트는 `get_shop_info`의 `demo_reference_date`와 `demo_reference_weekday`를 보고 "오늘", "이번 주 토요일" 같은 상대 날짜를 계산해 `YYYY-MM-DD`로 입력합니다. 서버는 상대 날짜 문자열을 해석하지 않습니다.
+
+같은 서명 키와 입력이면 `as_of` 생략과 `as_of=2026-12-01` 명시의 응답(토큰과 ID 포함)이 같습니다. 가예약과 주문 요청에서 한쪽만 생략해도 같은 기준일이면 성공하며 다른 기준일을 섞으면 `INVALID_TOKEN`을 반환합니다. 다른 날짜를 명시할 때는 두 호출에 모두 같은 날짜를 사용합니다. 이전 버전에서 명시한 기준일로 발급한 시연 가예약 토큰은 그대로 사용할 수 있습니다. `valid_until`은 기준일 자정부터 24시간 뒤, `expires_at`은 30분 뒤를 표시합니다. 시연 토큰은 실제 자리를 확보하지 않으며 실제 시간에 따른 만료도 없습니다. 픽업 날짜 추천은 요청 날짜에서 앞뒤 14일 이내이며, 거리가 같으면 빠른 날짜가 먼저입니다.
 
 주문에서 레터링과 제외할 재료가 없으면 각 필드에 `null`을 보냅니다. 연락처는 본 앱의 번호 분류를 따라 휴대전화, 지역번호, 0502~0508, 구분자가 있는 대표번호와 `+`로 시작하는 국제번호 등을 지원합니다. 길이 제한은 이름 60자, 연락처와 가격표 항목 40자, 레터링 30자, 제외 재료 100자, 전달 질문 500자, 토큰 2,048자입니다. 질문에는 공백 이외의 문자가 하나 이상 있어야 합니다. 옵션은 최대 8개이며 MCP 본문은 최대 16 KiB입니다.
 
-도구 오류는 `isError: true`와 함께 `code`, 한국어 `message`를 반환합니다. 가능한 코드는 `INVALID_INPUT`, `INVALID_CONTACT`, `OUTSIDE_PRICE_LIST`, `COMBINATION_EXCLUDED`, `SLOT_UNAVAILABLE`, `INVALID_TOKEN`, `HOLD_EXPIRED`, `DECISION_FINAL`, `INTERNAL_ERROR`입니다. `SLOT_UNAVAILABLE`에는 날짜 판정 `status`와 `alternatives`도 들어갑니다.
+도구 오류는 `isError: true`와 함께 `code`, 한국어 `message`를 반환합니다. 가능한 코드는 `INVALID_INPUT`, `INVALID_CONTACT`, `OUTSIDE_PRICE_LIST`, `COMBINATION_EXCLUDED`, `SLOT_UNAVAILABLE`, `INVALID_TOKEN`, `DECISION_FINAL`, `INTERNAL_ERROR`입니다. `SLOT_UNAVAILABLE`에는 날짜 판정 `status`와 `alternatives`도 들어갑니다.
 
 미등록 도구나 객체가 아닌 `arguments`는 JSON-RPC `-32602`를 반환합니다. 초기화 때 버전을 협상하고 이후 미지원 MCP 버전은 도구명과 인자 검사에 앞서 HTTP 400으로 거절합니다. POST 한 건에는 JSON-RPC 메시지 하나를 보내며, 배열은 HTTP 400과 `-32600`으로 거절됩니다.
 
@@ -81,7 +83,7 @@ flowchart TB
 | 마감일 | `check_date`에 `2026-12-05`·`15:00` 입력, 추천일 12월 4일·3일·2일 확인, 첫 후보로 `hold_slot` 호출 |
 | 알레르기 | `escalate_to_owner`에 “우유 알레르기 있는데 먹어도 돼요?” 입력. 안내 문구와 예시 답변 확인 뒤 `get_request_status`로 전달 상태 확인 |
 
-시간을 사용하는 위 호출에는 `"as_of": "2026-12-01"`을 고정합니다. 각 시나리오의 실행 예시는 [MCP 프로토콜 시험](test/mcp.test.mjs)에 있습니다.
+위 호출에서는 `as_of`를 생략해도 됩니다. 시연 기준일인 12월 1일(화요일)을 기준으로 이번 주 토요일은 12월 5일이며, 마감일 추천은 12월 4일·3일·2일입니다. [MCP 프로토콜 시험](test/mcp.test.mjs)은 Node의 실제 시각을 심사 시작일 이후로 대체해 세 시나리오를 각각 세 번 실행하고, 기준일을 명시한 한 번의 응답과 바이트 단위로 대조합니다.
 
 ## 로컬 실행
 
@@ -118,7 +120,7 @@ curl -sS http://127.0.0.1:8787/mcp \
 curl -sS http://127.0.0.1:8787/mcp \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -H 'MCP-Protocol-Version: 2025-11-25' \
-  --data '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_quote","arguments":{"size":"1호","flavor":"초코","options":["딸기 추가"],"lettering":"생일 축하해","as_of":"2026-12-01"}}}'
+  --data '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_quote","arguments":{"size":"1호","flavor":"초코","options":["딸기 추가"],"lettering":"생일 축하해"}}}'
 ```
 
 ## 전송과 토큰
