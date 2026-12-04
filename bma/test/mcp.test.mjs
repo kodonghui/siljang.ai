@@ -213,7 +213,13 @@ test("도구 목록에 실제 달력 일자, 공백이 아닌 질문, 제출 토
   assert.match(schema("hold_slot").as_of.description, /실제 달력 일자/);
   for (const name of ["get_quote", "check_date", "hold_slot", "create_order_request", "escalate_to_owner"]) {
     assert.match(schema(name).as_of.description, /2026-12-01/);
-    assert.match(description(name), /상대 날짜는 시연 기준일로 계산해 YYYY-MM-DD로/);
+    assert.match(schema(name).as_of.description, /시연에서는 생략합니다\. 실제 오늘 날짜나 픽업 날짜를 넣지 않습니다/);
+  }
+  for (const name of ["check_date", "hold_slot"]) {
+    assert.match(description(name), /상대 날짜는 시연 기준일\(2026-12-01 화요일\)로 계산해 YYYY-MM-DD로 date에 넣습니다/);
+  }
+  for (const name of ["get_shop_info", "get_quote", "create_order_request", "escalate_to_owner", "get_request_status"]) {
+    assert.doesNotMatch(description(name), /상대 날짜/);
   }
   assert.equal(new RegExp(schema("escalate_to_owner").question.pattern).test(" \t\n"), false);
   assert.match(tools.find((tool) => tool.name === "get_request_status").description, /제출한 토큰/);
