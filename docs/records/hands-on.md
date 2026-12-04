@@ -3895,6 +3895,10 @@ Codex 리뷰 뒤 합성 Chromium에서 360·600·601·768·1259·1260·1280의 �
 
 실제 유료 AI 호출과 스테이징 재시험은 하지 않았습니다. 합성 질문과 CI 데이터베이스 회귀 시험으로 확인합니다.
 
+### 2026-12-04 · 공모전 MCP 시연 기준일 고정
+
+Node 22.23.4의 Worker 호출 시험에서 실제 시각을 심사 시작일 이후로 대체해 세 시연의 응답을 비교했습니다. 기준일 생략 3회와 2026-12-01 명시 1회의 응답 바이트가 각 시연에서 일치했습니다. Wrangler 4.158.0은 실제 배포 없이 번들 검사만 통과했습니다. 로컬 HTTP, 원격 Workers, 공모전 빌더는 이번 변경에서 실행하지 않았습니다.
+
 ## 2026-12-05 · 로컬 Compose PostgreSQL
 
 서버 메모리 available 42 GiB를 확인한 뒤 `sg docker -c 'docker compose -p siljang-dev up -d --wait'`로 PostgreSQL 17을 기동해 healthy를 확인했습니다. `docker compose -p siljang-dev exec -T postgres psql`에 마이그레이션 62개를 순서대로 전달해 적용했습니다. 운영 Supabase에는 접속하지 않았습니다.
