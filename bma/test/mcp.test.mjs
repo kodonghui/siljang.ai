@@ -253,9 +253,22 @@ test("업무 결과는 오류 플래그 없이 코드와 메시지 전달", asyn
 test("내부 오류만 MCP 오류 플래그로 전달", { skip: !!process.env.BMA_TEST_URL }, async (t) => {
   t.mock.method(crypto.subtle, "sign", async () => { throw new Error("합성 내부 오류"); });
   const client = session();
-  const result = await client.call("hold_slot", pickup, true);
+  const result = await client.call("hold_slot", { ...pickup, time: "18:00" }, true);
   assert.equal(result.code, "INTERNAL_ERROR");
   assert.doesNotMatch(result.message, /합성 내부 오류/);
+});
+
+test("가예약 캐시는 서명 값 변경 후 이전 결과를 공유하지 않음", { skip: !!process.env.BMA_TEST_URL }, async () => {
+  const request = () => post({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "hold_slot", arguments: pickup } });
+  const syntheticA = { ...env, BMA_HMAC_KEY: "BMA public deterministic fixture A only" };
+  const syntheticB = { ...env, BMA_HMAC_KEY: "BMA public deterministic fixture B only" };
+  const hold = async (bindings) => (await (await worker.fetch(request(), bindings)).json()).result.structuredContent;
+  const [first, other] = await Promise.all([hold(syntheticA), hold(syntheticB)]);
+  assert.equal(first.status, "held");
+  assert.equal(other.status, "held");
+  assert.notEqual(first.id, other.id);
+  assert.notEqual(first.token, other.token);
+  assert.deepEqual(await hold(syntheticA), first);
 });
 
 test("도구 목록에 실제 달력 일자, 공백이 아닌 질문, 제출 토큰 상태 제약을 표시", async () => {
