@@ -1,4 +1,4 @@
-const limitPerMinute = 60;
+const limitPerMinute = 600;
 const minuteMs = 60_000;
 const maxKeys = 4_096;
 

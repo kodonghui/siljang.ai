@@ -75,14 +75,16 @@ const pickupMessages = {
 /** 본 앱 calendar.ts와 booking-capacity.ts의 날짜 판정에 합성 수용량과 픽업 시간대를 적용합니다. */
 export function assessPickup({ date, time }, now) {
   const calendar = shop.calendar;
-  const today = toShopLocal(now, zone).date;
+  const { date: today, time: localTime } = toShopLocal(now, zone);
   const last = shiftDate(today, 59);
   const statusOf = (day) => {
     if (day < today || day > last || !datePattern.test(day)) return "outside_window";
     if (calendar.closed_weekdays.includes(isoWeekday(day))) return "day_off";
-    const cutoff = dateTime(shiftDate(day, -calendar.cutoff_days), calendar.cutoff_time);
+    // 서울 날짜·분 단위 마감이므로 후보마다 UTC 변환을 반복하지 않습니다.
+    const cutoffDay = shiftDate(day, -calendar.cutoff_days);
+    const pastCutoff = today > cutoffDay || (today === cutoffDay && localTime >= calendar.cutoff_time);
     const held = calendar.demo_full_dates.includes(day) ? calendar.daily_capacity : 0;
-    if (held >= calendar.daily_capacity || calendar.manually_closed_dates.includes(day) || now >= cutoff)
+    if (held >= calendar.daily_capacity || calendar.manually_closed_dates.includes(day) || pastCutoff)
       return "closed";
     return "open";
   };

@@ -20,7 +20,7 @@ export const specs = {
     schema: z.strictObject({}),
   },
   get_quote: {
-    description: "크기·맛·옵션·레터링으로 견적을 계산합니다. 레터링이 없을 때는 null을 사용할 수 있습니다.",
+    description: "크기·맛·옵션·레터링으로 견적을 계산합니다. 레터링이 없으면 '없음'을 넣으세요.",
     schema: z.strictObject({ size: label, flavor: label, options: options.optional(), lettering: lettering.optional(), as_of: asOf }),
   },
   check_date: {
@@ -32,7 +32,7 @@ export const specs = {
     schema: pickup,
   },
   create_order_request: {
-    description: "가예약과 필수 정보로 주문 요청을 만듭니다. 가예약과 같은 시연 기준일을 사용합니다. 레터링과 제외 재료가 없으면 각 필드에 null을 넣으세요. 빠진 필드는 missing_fields로 돌려줍니다.",
+    description: "가예약과 필수 정보로 주문 요청을 만듭니다. 가예약과 같은 시연 기준일을 사용합니다. 레터링과 제외 재료가 없으면 각 필드에 '없음'을 넣으세요. 빠진 필드는 missing_fields로 돌려줍니다.",
     schema: z.strictObject({
       hold_token: token, name: z.string().max(60).optional(),
       contact: label.optional().describe("본 앱 전화번호 범위의 번호 한 개. 국제번호는 +로 시작하세요."),
@@ -73,11 +73,15 @@ export function error(code, details = {}) {
 
 const required = ["name", "contact", "size", "flavor", "lettering", "excluded_ingredients"];
 const empty = (value) => value === undefined || (typeof value === "string" && !value.trim());
+const noneOrText = (value) => {
+  const text = value?.trim();
+  return !text || text === "없음" ? null : text;
+};
 const selectionOf = (input) => ({
   size: input.size.trim(),
   flavor: input.flavor.trim(),
   options: [...new Set((input.options ?? []).map((option) => option.trim()))].sort(),
-  lettering: input.lettering?.trim() || null,
+  lettering: noneOrText(input.lettering),
 });
 const holdTime = (issued) => new Date(Date.parse(issued) + shop.hold_minutes * 60_000).toISOString();
 const pendingMessage = {
@@ -91,8 +95,12 @@ const replies = {
 };
 const statusText = { accepted: "시연에서 사장님이 요청을 수락했어요.", rejected: "시연에서 사장님이 요청을 거절했어요." };
 
+const defaultNow = dateTime(demoReferenceDate, "00:00");
 export function createTools(tokens) {
-  const now = (asOf = demoReferenceDate) => dateTime(asOf, "00:00");
+  const now = (asOf = demoReferenceDate) => asOf === demoReferenceDate ? defaultNow : dateTime(asOf, "00:00");
+  // 기본 기준일의 성공 가예약은 고정된 60일 × 픽업 시간대 안에서만 반복됩니다.
+  // 서명 키별로 재사용하며 다른 기준일이나 손님 입력이 담긴 결과는 보관하지 않습니다.
+  const defaultHolds = new Map();
   return {
     get_shop_info() {
       return shop;
@@ -109,6 +117,9 @@ export function createTools(tokens) {
       return assessPickup(input, now(input.as_of));
     },
     async hold_slot(input) {
+      const useDefault = input.as_of === undefined || input.as_of === demoReferenceDate;
+      const cacheKey = `${input.date} ${input.time}`;
+      if (useDefault && defaultHolds.has(cacheKey)) return { ...defaultHolds.get(cacheKey) };
       const issued = now(input.as_of);
       const slot = assessPickup(input, issued);
       if (!slot.available) return error("SLOT_UNAVAILABLE", { status: slot.status, alternatives: slot.alternatives });
@@ -117,7 +128,9 @@ export function createTools(tokens) {
       // 기존 시연 토큰의 서명과 ID를 유지하고 실제 시각으로 발급된 토큰과 구분합니다.
       const signed = await tokens.issue("hold", { date, time, issued_at: issuedAt, clock: "demo" });
       const message = "시연 기준일 자정부터 30분 동안 가예약했어요. 실제 픽업 자리는 확보되지 않아요.";
-      return { ...signed, date, time, status: "held", expires_at: holdTime(issuedAt), message };
+      const result = { ...signed, date, time, status: "held", expires_at: holdTime(issuedAt), message };
+      if (useDefault) defaultHolds.set(cacheKey, result);
+      return { ...result };
     },
     async create_order_request(input) {
       const hold = await tokens.read(input.hold_token, ["hold"]);
@@ -138,7 +151,7 @@ export function createTools(tokens) {
         contact_masked: maskedPhone,
       };
       const signed = await tokens.issue("order", data, [
-        hold.id, input.name.trim(), contact, selection.lettering, input.excluded_ingredients?.trim() ?? null,
+        hold.id, input.name.trim(), contact, selection.lettering, noneOrText(input.excluded_ingredients),
       ]);
       return { ...signed, ...data, message: pendingMessage.order };
     },
