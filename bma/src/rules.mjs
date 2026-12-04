@@ -3,9 +3,12 @@ import { shopLocalToUtc, toShopLocal } from "../../app/server/src/time.ts";
 
 const zone = "Asia/Seoul";
 export const datePattern = /^20\d{2}-\d{2}-\d{2}$/;
+export const demoReferenceDate = "2026-12-01";
 export const shop = {
   shop_name: "온도 케이크",
   description: "시연용 주문 제작 케이크 가게입니다.",
+  demo_reference_date: demoReferenceDate,
+  demo_reference_weekday: ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"][isoWeekday(demoReferenceDate) - 1],
   currency: "KRW",
   menu: {
     sizes: { 미니: 28000, "1호": 38000, "2호": 49000 },
@@ -28,9 +31,9 @@ export const shop = {
   quote_valid_hours: 24,
   hold_minutes: 30,
   rules: [
-    "견적은 24시간 유효하며 자리를 잡지 않아요.",
+    "견적 유효 시간은 시연 기준 24시간이며 자리를 잡지 않아요.",
     "월요일은 휴무이며 픽업 전날 18시까지 주문받아요.",
-    "시연 가예약은 30분 유효하며 실제 픽업 자리는 확보되지 않아요.",
+    "시연 가예약은 기준일 자정부터 30분으로 표시하며 실제 픽업 자리는 확보되지 않아요.",
     "가격표 밖 요청과 섭취 가능 여부, 법률 질문은 사장님 확인이 필요해요.",
   ],
 };
