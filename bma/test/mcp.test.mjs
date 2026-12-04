@@ -77,24 +77,24 @@ function session(ip = nextTestIp()) {
 }
 
 const selection = { size: "1호", flavor: "초코", options: ["딸기 추가"], lettering: "생일 축하해" };
-const pickup = { date: "2026-12-04", time: "15:00", as_of };
+const pickup = { date: "2026-12-04", time: "15:00" };
 const contact = "010-0000-1234";
 
 const scenarios = {
-  async "레터링 견적부터 사장님 수락까지"(client) {
+  async "레터링 견적부터 사장님 수락까지"(client, dateArgs) {
     const shop = await client.call("get_shop_info", {});
     assert.equal(shop.shop_name, "온도 케이크");
-    const quote = await client.call("get_quote", { ...selection, as_of });
+    const quote = await client.call("get_quote", { ...selection, ...dateArgs });
     assert.equal(quote.amount, 49500);
     assert.equal(quote.valid_until, "2026-12-01T15:00:00.000Z");
     assert.match(quote.message, /자리는 잡지 않아요/);
-    assert.equal((await client.call("check_date", pickup)).available, true);
-    const hold = await client.call("hold_slot", pickup);
+    assert.equal((await client.call("check_date", { ...pickup, ...dateArgs })).available, true);
+    const hold = await client.call("hold_slot", { ...pickup, ...dateArgs });
     assert.equal(hold.expires_at, "2026-11-30T15:30:00.000Z");
-    assert.match(hold.message, /시연 가상 시계\(as_of\) 기준 30분/);
-    assert.match(hold.message, /실제 시간으로는 만료되지/);
+    assert.match(hold.message, /시연.*30분/);
+    assert.match(hold.message, /실제 픽업 자리는 확보되지/);
     assert.equal(Object.hasOwn(hold, "iat"), false);
-    const base = { hold_token: hold.token, ...selection, as_of };
+    const base = { hold_token: hold.token, ...selection, ...dateArgs };
     const missing = await client.call("create_order_request", base);
     assert.deepEqual(missing.missing_fields, ["name", "contact", "excluded_ingredients"]);
     assert.equal(Object.hasOwn(missing, "token"), false);
@@ -113,20 +113,21 @@ const scenarios = {
     const encoded = order.token.split(".")[0];
     assert.doesNotMatch(Buffer.from(encoded, "base64url").toString(), /010-0000-1234|01000001234|시연 손님|생일 축하해/);
   },
-  async "마감일에 가까운 날짜 세 개 추천 뒤 가예약"(client) {
-    const closed = { ...pickup, date: "2026-12-05" };
+  async "마감일에 가까운 날짜 세 개 추천 뒤 가예약"(client, dateArgs) {
+    const closed = { ...pickup, date: "2026-12-05", ...dateArgs };
     const result = await client.call("check_date", closed);
     assert.equal(result.status, "closed");
     assert.deepEqual(result.alternatives.map((slot) => slot.date), ["2026-12-04", "2026-12-03", "2026-12-02"]);
     assert.equal((await client.call("hold_slot", closed, true)).code, "SLOT_UNAVAILABLE");
-    const hold = await client.call("hold_slot", { ...result.alternatives[0], as_of });
+    const hold = await client.call("hold_slot", { ...result.alternatives[0], ...dateArgs });
     assert.equal(hold.status, "held");
   },
-  async "알레르기 질문을 사장님께 전달"(client) {
+  async "알레르기 질문을 사장님께 전달"(client, dateArgs) {
     const question = "우유 알레르기 있는데 먹어도 돼요?";
-    const handoff = await client.call("escalate_to_owner", { question, as_of });
+    const handoff = await client.call("escalate_to_owner", { question, ...dateArgs });
     assert.equal(handoff.reason, "edibility");
     assert.equal(handoff.status, "pending_owner");
+    assert.equal(handoff.requested_at, "2026-11-30T15:00:00.000Z");
     assert.match(handoff.message, /사장님/);
     assert.match(handoff.example_owner_reply, /교차 접촉/);
     assert.doesNotMatch(Buffer.from(handoff.token.split(".")[0], "base64url").toString(), /우유 알레르기/);
@@ -136,18 +137,49 @@ const scenarios = {
 };
 
 for (const [name, run] of Object.entries(scenarios)) {
-  test(`${name} · 새 초기화마다 3회 응답 바이트 일치`, async () => {
+  test(`${name} · 심사 이후 기준일 생략 3회와 명시 1회 응답 바이트 일치`, async (t) => {
+    const judgingDates = [
+      "2026-12-15T00:00:00Z", "2026-12-16T15:00:00Z",
+      "2027-01-01T00:00:00Z", "2027-02-01T00:00:00Z",
+    ];
+    if (!process.env.BMA_TEST_URL) t.mock.timers.enable({ apis: ["Date"], now: new Date(judgingDates[0]) });
     const runs = [];
-    for (let i = 0; i < 3; i += 1) {
+    for (const [i, judgingDate] of judgingDates.entries()) {
+      if (!process.env.BMA_TEST_URL) t.mock.timers.setTime(Date.parse(judgingDate));
       const client = session();
       await client.start();
-      await run(client);
+      await run(client, i === 3 ? { as_of } : {});
       runs.push(client.frames);
     }
     assert.deepEqual(runs[1], runs[0]);
     assert.deepEqual(runs[2], runs[0]);
+    assert.deepEqual(runs[3], runs[0]);
   });
 }
+
+test("가예약과 주문 요청 한쪽만 기준일 생략해도 동일하고 다른 기준일은 거절", async (t) => {
+  if (!process.env.BMA_TEST_URL)
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-15T00:00:00Z") });
+  const client = session();
+  const explicitHold = await client.call("hold_slot", { ...pickup, as_of });
+  const input = {
+    hold_token: explicitHold.token, ...selection, name: "시연 손님", contact, excluded_ingredients: null,
+  };
+  const implicitOrder = await client.call("create_order_request", input);
+  assert.equal(implicitOrder.status, "pending_owner");
+  assert.deepEqual(await client.call("create_order_request", { ...input, as_of }), implicitOrder);
+  const implicitHold = await client.call("hold_slot", pickup);
+  assert.deepEqual(implicitHold, explicitHold);
+  assert.deepEqual(await client.call("create_order_request", { ...input, hold_token: implicitHold.token, as_of }), implicitOrder);
+  assert.equal((await client.call("create_order_request", { ...input, as_of: "2026-12-02" }, true)).code, "INVALID_TOKEN");
+
+  const otherHold = await client.call("hold_slot", { ...pickup, as_of: "2026-12-02" });
+  assert.notEqual(otherHold.id, implicitHold.id);
+  assert.equal((await client.call("create_order_request", { ...input, hold_token: otherHold.token }, true)).code, "INVALID_TOKEN");
+  assert.equal((await client.call("create_order_request", {
+    ...input, hold_token: otherHold.token, as_of: "2026-12-02",
+  })).status, "pending_owner");
+});
 
 test("입력 오류, 위조 토큰, 종류 및 종결 상태를 고정 코드로 구분", async () => {
   const client = session();
@@ -156,7 +188,7 @@ test("입력 오류, 위조 토큰, 종류 및 종결 상태를 고정 코드로
     code: "INVALID_INPUT", message: "도구 입력 형식과 길이를 확인해 주세요.",
   });
   assert.equal((await client.call("get_request_status", { token: "abc.def" }, true)).code, "INVALID_TOKEN");
-  const hold = await client.call("hold_slot", pickup);
+  const hold = await client.call("hold_slot", { ...pickup, as_of });
   assert.equal((await client.call("get_request_status", { token: hold.token }, true)).code, "INVALID_TOKEN");
   const handoff = await client.call("escalate_to_owner", { question: "가격표에 없는 모형 케이크도 되나요?" });
   const rejected = await client.call("get_request_status", { token: handoff.token, simulate_owner_decision: "reject" });
@@ -176,12 +208,21 @@ test("도구 목록에 실제 달력 일자, 공백이 아닌 질문, 제출 토
   const response = await sendRpc(post({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
   const { result: { tools } } = await response.json();
   const schema = (name) => tools.find((tool) => tool.name === name).inputSchema.properties;
+  const description = (name) => tools.find((tool) => tool.name === name).description;
   assert.match(schema("check_date").date.description, /실제 달력 일자/);
   assert.match(schema("hold_slot").as_of.description, /실제 달력 일자/);
+  for (const name of ["get_quote", "check_date", "hold_slot", "create_order_request", "escalate_to_owner"]) {
+    assert.match(schema(name).as_of.description, /2026-12-01/);
+    assert.match(description(name), /상대 날짜는 시연 기준일로 계산해 YYYY-MM-DD로/);
+  }
   assert.equal(new RegExp(schema("escalate_to_owner").question.pattern).test(" \t\n"), false);
   assert.match(tools.find((tool) => tool.name === "get_request_status").description, /제출한 토큰/);
   const client = session();
+  const shop = await client.call("get_shop_info", {});
+  assert.equal(shop.demo_reference_date, as_of);
+  assert.equal(shop.demo_reference_weekday, "화요일");
   assert.equal((await client.call("check_date", { ...pickup, date: "2026-02-30" }, true)).code, "INVALID_INPUT");
+  assert.equal((await client.call("check_date", { ...pickup, date: "이번 주 토요일" }, true)).code, "INVALID_INPUT");
   assert.equal((await client.call("escalate_to_owner", { question: " \t" }, true)).code, "INVALID_INPUT");
 });
 

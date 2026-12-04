@@ -65,24 +65,36 @@ test("서명 토큰은 짝이 다른 키, 수정된 본문과 잘못된 종류�
   assert.equal(await tokens.read(`${changed}.${signature}`, ["hold"]), null);
 });
 
-test("가예약은 30분 경계에서 만료되고 재지정으로 연장할 수 없음", async () => {
-  let now = new Date("2026-12-01T03:00:00Z");
-  const tools = createTools(createTokens(fixture), () => now);
-  const hold = await tools.hold_slot({ date: "2026-12-04", time: "15:00" });
+test("명시한 기준일은 서울 자정으로 적용하고 기존 시연 토큰과 이어짐", async () => {
+  const tokens = createTokens(fixture);
+  const tools = createTools(tokens);
+  const as_of = "2026-12-02";
+  const pickup = { date: "2026-12-04", time: "15:00", as_of };
+  const hold = await tools.hold_slot(pickup);
   const input = {
-    hold_token: hold.token, name: "손님", contact: "010-0000-1234", size: "1호", flavor: "바닐라",
+    hold_token: hold.token, as_of, name: "손님", contact: "010-0000-1234", size: "1호", flavor: "바닐라",
     lettering: null, excluded_ingredients: null, options: [],
   };
-  now = new Date("2026-12-01T03:29:59.999Z");
+  const previousHold = await tokens.issue("hold", {
+    date: pickup.date, time: pickup.time, issued_at: "2026-12-01T15:00:00.000Z", clock: "demo",
+  });
+  assert.equal(hold.token, previousHold.token);
+  assert.equal(hold.id, previousHold.id);
+  assert.equal(hold.expires_at, "2026-12-01T15:30:00.000Z");
   assert.equal((await tools.create_order_request(input)).status, "pending_owner");
-  now = new Date("2026-12-01T03:30:00Z");
-  assert.equal((await tools.create_order_request(input)).code, "HOLD_EXPIRED");
   assert.equal((await tools.create_order_request({ ...input, as_of: "2026-12-01" })).code, "INVALID_TOKEN");
+  const oldLiveHold = await tokens.issue("hold", {
+    date: pickup.date, time: pickup.time, issued_at: "2026-12-01T15:00:00.000Z", clock: "live",
+  });
+  assert.equal((await tools.create_order_request({ ...input, hold_token: oldLiveHold.token })).code, "INVALID_TOKEN");
+  assert.equal(tools.check_date({ ...pickup, date: "2026-12-01" }).status, "outside_window");
+  assert.equal(tools.get_quote(input).valid_until, "2026-12-02T15:00:00.000Z");
+  assert.equal((await tools.escalate_to_owner({ question: "가격표 밖 요청", as_of })).requested_at, "2026-12-01T15:00:00.000Z");
 });
 
-test("시연 가예약과 주문은 실제 서울 자정 전후 같고 실제 시간으로 만료되지 않음", async () => {
-  let now = new Date("2026-11-29T00:00:00Z");
-  const tools = createTools(createTokens(fixture), () => now);
+test("시연 가예약과 주문은 실제 서울 자정 전후 같고 기준일 생략 시에도 유지", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-29T00:00:00Z") });
+  const tools = createTools(createTokens(fixture));
   const as_of = "2026-12-01";
   const pickup = { date: "2026-12-04", time: "15:00", as_of };
   const hold = await tools.hold_slot(pickup);
@@ -92,14 +104,18 @@ test("시연 가예약과 주문은 실제 서울 자정 전후 같고 실제 �
     lettering: null, excluded_ingredients: null,
   };
   assert.equal(Object.hasOwn(claims, "iat"), false);
-  now = new Date("2026-11-29T14:59:59.999Z");
+  t.mock.timers.setTime(Date.parse("2026-11-29T14:59:59.999Z"));
   assert.deepEqual(await tools.hold_slot(pickup), hold);
   const order = await tools.create_order_request(input);
   assert.equal(order.status, "pending_owner");
-  now = new Date("2026-11-29T15:00:00Z");
+  t.mock.timers.setTime(Date.parse("2026-11-29T15:00:00Z"));
   assert.deepEqual(await tools.hold_slot(pickup), hold);
   assert.deepEqual(await tools.create_order_request(input), order);
-  now = new Date("2027-01-01T00:00:00Z");
+  t.mock.timers.setTime(Date.parse("2027-01-01T00:00:00Z"));
   assert.deepEqual(await tools.hold_slot(pickup), hold);
   assert.deepEqual(await tools.create_order_request(input), order);
+  const { as_of: _pickupDate, ...implicitPickup } = pickup;
+  const { as_of: _orderDate, ...implicitInput } = input;
+  assert.deepEqual(await tools.hold_slot(implicitPickup), hold);
+  assert.deepEqual(await tools.create_order_request(implicitInput), order);
 });
