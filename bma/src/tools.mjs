@@ -4,9 +4,9 @@ import { assessPickup, datePattern, dateTime, demoReferenceDate, maskedPhone, no
 import { tokenMaxLength } from "./tokens.mjs";
 
 const dateNote = "YYYY-MM-DD(2000~2099년) 형식의 실제 달력 일자";
-const relativeDateNote = "상대 날짜는 시연 기준일로 계산해 YYYY-MM-DD로 넣습니다.";
+const relativeDateNote = `상대 날짜는 시연 기준일(${demoReferenceDate} ${shop.demo_reference_weekday})로 계산해 YYYY-MM-DD로 date에 넣습니다.`;
 const date = z.string().regex(datePattern).refine(validDate).describe(dateNote);
-const asOf = date.optional().describe(`${dateNote}. 생략 시 ${demoReferenceDate}, 지정 시 입력 날짜를 기준일로 정하며 서울 시각 00:00을 사용합니다.`);
+const asOf = date.optional().describe(`${dateNote}. 생략 시 ${demoReferenceDate}, 지정 시 입력 날짜를 기준일로 정하며 서울 시각 00:00을 사용합니다. 시연에서는 생략합니다. 실제 오늘 날짜나 픽업 날짜를 넣지 않습니다.`);
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const label = z.string().max(40);
 const options = z.array(label).max(8);
@@ -20,7 +20,7 @@ export const specs = {
     schema: z.strictObject({}),
   },
   get_quote: {
-    description: `크기·맛·옵션·레터링으로 견적을 계산합니다. 레터링이 없을 때는 null을 사용할 수 있습니다. ${relativeDateNote}`,
+    description: "크기·맛·옵션·레터링으로 견적을 계산합니다. 레터링이 없을 때는 null을 사용할 수 있습니다.",
     schema: z.strictObject({ size: label, flavor: label, options: options.optional(), lettering: lettering.optional(), as_of: asOf }),
   },
   check_date: {
@@ -32,7 +32,7 @@ export const specs = {
     schema: pickup,
   },
   create_order_request: {
-    description: `가예약과 필수 정보로 주문 요청을 만듭니다. 가예약과 같은 시연 기준일을 사용합니다. 레터링과 제외 재료가 없으면 각 필드에 null을 넣으세요. 빠진 필드는 missing_fields로 돌려줍니다. ${relativeDateNote}`,
+    description: "가예약과 필수 정보로 주문 요청을 만듭니다. 가예약과 같은 시연 기준일을 사용합니다. 레터링과 제외 재료가 없으면 각 필드에 null을 넣으세요. 빠진 필드는 missing_fields로 돌려줍니다.",
     schema: z.strictObject({
       hold_token: token, name: z.string().max(60).optional(),
       contact: label.optional().describe("본 앱 전화번호 범위의 번호 한 개. 국제번호는 +로 시작하세요."),
@@ -42,7 +42,7 @@ export const specs = {
     }),
   },
   escalate_to_owner: {
-    description: `건강·법률·가격표 밖 질문을 시연용 사장님 전달 토큰과 예시 답변으로 처리합니다. ${relativeDateNote}`,
+    description: "건강·법률·가격표 밖 질문을 시연용 사장님 전달 토큰과 예시 답변으로 처리합니다.",
     schema: z.strictObject({ question: z.string().min(1).max(500).regex(/\S/), as_of: asOf }),
   },
   get_request_status: {
