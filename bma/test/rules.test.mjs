@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createMemoryRateLimiter } from "../src/rate-limit.mjs";
 import { assessPickup, quoteSelection, normalizePhone, shop, dateTime } from "../src/rules.mjs";
@@ -11,13 +12,18 @@ test("메모리 호출 한도는 같은 IP의 첫 요청부터 60초 뒤 초기�
   let now = 0;
   const limiter = createMemoryRateLimiter(() => now);
   const key = "192.0.2.1";
-  for (let count = 0; count < 60; count += 1)
+  for (let count = 0; count < 600; count += 1)
     assert.equal((await limiter.limit({ key })).success, true);
   now = 59_999;
   assert.equal((await limiter.limit({ key })).success, false);
   assert.equal((await limiter.limit({ key: "192.0.2.2" })).success, true);
   now = 60_000;
   assert.equal((await limiter.limit({ key })).success, true);
+});
+
+test("Worker 바인딩도 60초당 600회로 설정", () => {
+  const config = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url)));
+  assert.deepEqual(config.ratelimits.find(({ name }) => name === "BMA_RATE_LIMITER").simple, { limit: 600, period: 60 });
 });
 
 test("가격표 선택과 조합 규칙", () => {
