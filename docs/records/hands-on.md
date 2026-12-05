@@ -3898,3 +3898,5 @@ Codex 리뷰 뒤 합성 Chromium에서 360·600·601·768·1259·1260·1280의 �
 ## 2026-12-05 · 로컬 Compose PostgreSQL
 
 서버 메모리 available 42 GiB를 확인한 뒤 `sg docker -c 'docker compose -p siljang-dev up -d --wait'`로 PostgreSQL 17을 기동해 healthy를 확인했습니다. `docker compose -p siljang-dev exec -T postgres psql`에 마이그레이션 62개를 순서대로 전달해 적용했습니다. 운영 Supabase에는 접속하지 않았습니다.
+
+별도 빈 `migrate_check` 데이터베이스에 `bash tools/db-migrate.sh "host=127.0.0.1 port=35600 user=postgres dbname=migrate_check"`를 실행해 62개 적용을 확인했습니다. 서버에 psql이 없어 같은 PostgreSQL 이미지에서 클라이언트와 라이브러리를 임시로 추출해 실행했습니다.
