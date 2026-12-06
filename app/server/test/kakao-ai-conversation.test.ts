@@ -893,15 +893,50 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     { reply: "질문을 확인했어요.", draft_patch: { extras: [] } },
     { reply: "질문을 확인했어요.", draft_patch: { size: "1호" } },
     { reply: "질문을 확인했어요.", quote_request: { extras: [] } },
+    { reply: "질문을 확인했어요.", quote_request: { size: "1호", flavor: "생크림" } },
+    { reply: "질문을 확인했어요.", quote_request: { pickup_day: "2026-12-13" } },
+    { reply: "", quote_request: { size: "1호", flavor: "생크림" } },
+    { reply: "확인", card: { kind: "order_request" } },
   ])("등록되지 않은 장식 문의에 빈 확인 문장 대신 인계한다: %j", async (output) => {
     await send(newUuid(), "케이크에 금박 장식도 가능한가요?");
     const job = required(jobs[0]);
-    const body = await sentText(job, consultationModel(output));
+    const ai = consultationModel(output);
+    const body = await sentText(job, ai);
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect(body).not.toContain("35,000원");
+    expect(body).not.toContain("그날 주문을 받을 수 있어요");
+    expect(
+      (await isolated.db.query("SELECT id FROM ai_tool_calls WHERE ai_call_id IN (SELECT id FROM ai_calls WHERE trace_id=$1)", [job.messageId])).rows,
+    ).toEqual([]);
+    expect(
+      (await isolated.db.query("SELECT d.id FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1", [job.messageId])).rows,
+    ).toEqual([]);
     expect(body).toContain("사장님 확인");
     expect(body).not.toContain("질문을 확인했어요");
     expect(
       (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
     ).toEqual([{ reason: "cannot_answer" }]);
+  });
+
+  it.each([
+    {reply:"질문을 확인했어요.",quote_request:{size:"1호",flavor:"생크림"}},
+    {reply:"",quote_request:{pickup_day:"2026-12-13"}},
+    {reply:"확인",card:{kind:"order_request"}},
+  ])("일반 섭취 안전 질문에서는 관련 없는 견적·날짜·카드를 쓰지 않고 인계한다: %j", async (output) => {
+    await send(newUuid(), "이 장식을 먹어도 되나요?");
+    const job = required(jobs[0]);
+    const ai = consultationModel(output);
+    const body = await sentText(job, ai);
+    expect(body).toContain("사장님 확인");
+    expect(body).not.toContain("35,000원");
+    expect(body).not.toContain("그날 주문을 받을 수 있어요");
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1",[job.messageId])).rows,
+    ).toEqual([{reason:"edibility"}]);
+    expect(
+      (await isolated.db.query("SELECT id FROM ai_tool_calls WHERE ai_call_id IN (SELECT id FROM ai_calls WHERE trace_id=$1)",[job.messageId])).rows,
+    ).toEqual([]);
   });
 
   it("새 전체 주문의 희망 날짜와 시간이 누락되면 이전 초안으로 견적을 확정하지 않는다", async () => {
