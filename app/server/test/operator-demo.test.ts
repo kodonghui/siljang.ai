@@ -107,7 +107,8 @@ import { claimKakaoCallback } from "../src/kakao-callback-store";
 import { handoffTextForFriend } from "../src/kakao-handoff";
 import { KAKAO_HANDOFF_TEXT } from "../src/kakao-reply";
 import { readDemoAiResult } from "../src/operator-demo-ai";
-import { demoCardInput } from "../src/operator-demo-consultation";
+import { demoCardInput, demoMaskedText, demoPresentation } from "../src/operator-demo-consultation";
+import { type OrderCardQuote, readPreparedOrderSummary } from "../src/order-card-presentation";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
@@ -1230,35 +1231,106 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         result: { outcome?: string };
       };
     };
+    // 실제 시연 대본의 연도 포함 주문 문장을 같은 공통 서버로 보내고 공급사만 모의한다.
+    const assertOrderSummary = async (state: unknown, allergy: string, friend: boolean) => {
+      const observation = (
+        state as {
+          outbound?: { kind: string; body: string; cardKey: string | null; buttons: string[]; channelAdd: boolean }[];
+        }
+      ).outbound?.find((item) => item.kind === "order_request");
+      if (!observation?.cardKey) throw new Error("관찰 주문 카드 없음");
+      const row = (
+        await isolated.db.query<{
+          draft_id: string;
+          consultation_id: string;
+          expires_at: Date;
+          card_key: string;
+          price_list_id: string;
+          amount: number;
+          amount_max: number | null;
+          display_kind: OrderCardQuote["displayKind"];
+          order_kind: OrderCardQuote["orderKind"];
+        }>(
+          `SELECT c.draft_id,c.consultation_id,c.expires_at,c.card_key,q.price_list_id,q.amount,q.amount_max,q.display_kind,q.order_kind
+         FROM confirm_cards c JOIN quotes q ON q.shop_id=c.shop_id AND q.draft_id=c.draft_id AND q.draft_revision=c.draft_revision
+         WHERE c.shop_id=$1 AND c.id=$2 ORDER BY q.quoted_at DESC,q.id DESC LIMIT 1`,
+          [DEMO_SHOP_ID, observation.cardKey.slice(5)],
+        )
+      ).rows[0];
+      if (!row) throw new Error("합성 저장 견적 없음");
+      const db = shopRequestDb(
+        createShopScope(DEMO_SHOP_ID, { kind: "customer", channelId: DEMO_CHANNEL_ID }),
+        isolated.db,
+      );
+      const actual = await readPreparedOrderSummary(db, {
+        draftId: row.draft_id,
+        consultationId: row.consultation_id,
+        quote: {
+          priceListId: row.price_list_id,
+          amount: row.amount,
+          amountMax: row.amount_max,
+          displayKind: row.display_kind,
+          orderKind: row.order_kind,
+        },
+      });
+      const rendered = actual?.textFor(row.expires_at);
+      // 제품 렌더러는 이미 픽업 날짜·시각을 정확하게 표시한다.
+      expect(rendered).toContain("픽업 2026-12-03 15:00");
+      expect(rendered).toContain("주문자 합성 주문자 · 010-0000-0000");
+      expect(observation.body).toContain("픽업 2026-12-03 15:00");
+      for (const field of [
+        "크기 1호 · 맛 생크림",
+        "디자인 달빛 레터링",
+        "문구 축하해",
+        "색 분홍",
+        "주문자 합성 주문자 · [PHONE:***0000]",
+        allergy,
+        "금액 35,000원 · 기본 디자인",
+      ])
+        expect(observation.body).toContain(field);
+      expect(observation.buttons).toEqual(["규정에 동의하고 주문 요청", "안 할래요"]);
+      expect(observation.channelAdd).toBe(!friend);
+      expect(JSON.stringify(state)).not.toContain("010-0000-0000");
+      expect(JSON.stringify(state)).not.toContain(row.card_key);
+      // 일반 글이나 실제 저장 상담과 일치하지 않는 날짜/시각은 예외에 넣지 않는다.
+      const unrelated = "픽업 2026-12-04 16:00";
+      expect(demoMaskedText("픽업 2026-12-03 15:00")).toBe("픽업 [MASKED]:00");
+      const mismatch = await demoPresentation(db, [
+        {
+          textCard: {
+            title: "주문 요청 확인",
+            description: rendered?.replace("픽업 2026-12-03 15:00", unrelated) ?? "",
+            buttons: [
+              {
+                label: "안 할래요",
+                action: "block",
+                blockId: "합성 블록",
+                extra: { cardKey: row.card_key, choice: "decline" },
+              },
+            ],
+          },
+        },
+      ]);
+      expect(mismatch.outbound[0]?.body).toContain("픽업 [MASKED]:00");
+      expect(mismatch.outbound[0]?.body).not.toContain(unrelated);
+      expect(mismatch.outbound[0]?.body).toContain("[PHONE:***0000]");
+    };
     const start = async (guest: number, isFriend: boolean, consentRequired = true) => {
       await ok(await send("new-consultation", { guest, isFriend }));
-      output = {
-        reply: "주문 요청",
-        draft_patch: {
-          pickup_day: "2026-12-03",
-          pickup_time: "15:00",
-          size: "1호",
-          flavor: "생크림",
-          design: "달빛 레터링",
-          lettering: "축하해",
-          colors: "분홍",
-          excluded_ingredients: "없음",
-        },
-        card: { kind: "order_request" },
-      };
+      output = { reply: "질문을 확인했어요." };
       expect(
         await ok(
           await send("message", {
             guest,
             utterance:
-              "12월 3일 오후 3시 픽업 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.",
+              "2026년 12월 3일 오후 3시 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.",
             realAi: true,
           }),
         ),
       ).toMatchObject({
         result: { ai: { status: "answered", reply: expect.stringContaining("35,000원") } },
       });
-      output = { reply: "주문 요청", card: { kind: "order_request" } };
+      output = { reply: "질문을 확인했어요." };
       return card(guest, "quote_accept", undefined, { allergyConsentRequired: consentRequired });
     };
     const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("실제 네트워크 금지"));
@@ -1325,6 +1397,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
           }),
         ]),
       });
+      await assertOrderSummary(saved, "알레르기 정보 동의 안 함", false);
       expect(JSON.stringify(saved)).not.toContain(fields.customerPhone);
       expect((await send("card-action", ordererBody, key)).headers.get("Idempotency-Replayed")).toBe("true");
       expect(
@@ -1403,7 +1476,11 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         },
         outbound: expect.arrayContaining([
           expect.objectContaining({ body: "사장님이 주문을 받기로 했어요" }),
-          expect.objectContaining({ kind: "order_request", cardKey: expect.any(String) }),
+          expect.objectContaining({
+            kind: "order_request",
+            cardKey: expect.any(String),
+            body: expect.stringContaining("픽업 2026-12-03 15:00"),
+          }),
         ]),
       });
       expect(JSON.stringify(acceptedLimit)).not.toContain(firstKey);
@@ -1415,6 +1492,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       });
       const agreeSummary = await card(2, "orderer_submit", fields);
       expect(agreeSummary.outbound?.find((item) => item.kind === "order_request")?.body).toContain("알레르기 [MASKED]");
+      await assertOrderSummary(agreeSummary, "알레르기 [MASKED]", true);
       expect(JSON.stringify(agreeSummary)).not.toContain("QA전용알레르기표식");
       output = { reply: "질문을 확인했어요." };
       const audit = await ok(

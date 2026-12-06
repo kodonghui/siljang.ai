@@ -65,6 +65,9 @@ interface CardObservation {
   allergy_consent: string | null;
   allergy_answer: string | null;
   excluded_ingredients: string | null;
+  pickup_day: string | null;
+  pickup_time: string | null;
+  courier_pickup: boolean | null;
 }
 function maskOrderSummary(description: string, source: CardObservation | undefined): string {
   // 답은 줄바꿈도 포함할 수 있다. 실제 초안 값 전체를 지우고, 불일치하면
@@ -84,6 +87,21 @@ function maskOrderSummary(description: string, source: CardObservation | undefin
   const safe =
     matched && source?.allergy_consent === "declined" ? block : `알레르기 [MASKED]${matched ? excluded : ""}`;
   return description.slice(0, start + 1) + safe + description.slice(end);
+}
+
+/** 날짜·시각을 합친 픽업 줄은 일반 번호 검사에서 긴 번호처럼 보인다.
+ * 저장된 카드의 초안과 정확히 같은 서버 표시 한 줄만 보존하고, 나머지는 기존 마스킹을 유지한다. */
+function maskOrderSummaryObservation(description: string, source: CardObservation | undefined): string {
+  const redacted = maskOrderSummary(description, source);
+  const pickup = /^픽업 [^\n]*$/m.exec(redacted);
+  if (!source?.pickup_day || !source.pickup_time || !pickup) return demoMaskedText(redacted);
+  const trusted = `픽업 ${source.pickup_day} ${source.pickup_time}${source.courier_pickup ? " · 퀵" : ""}`;
+  if (pickup[0] !== trusted) return demoMaskedText(redacted);
+  return (
+    demoMaskedText(redacted.slice(0, pickup.index)) +
+    trusted +
+    demoMaskedText(redacted.slice(pickup.index + trusted.length))
+  );
 }
 
 export interface DemoOutboundItem {
@@ -119,7 +137,8 @@ export async function demoPresentation(db: ShopDb, outputs: readonly KakaoMessag
       ? []
       : (
           await db.run<CardObservation>(
-            `SELECT c.id,c.card_key,d.allergy_consent,d.allergy_answer,d.excluded_ingredients FROM confirm_cards c
+            `SELECT c.id,c.card_key,d.allergy_consent,d.allergy_answer,d.excluded_ingredients,
+       d.pickup_day::text,left(d.pickup_time::text,5) AS pickup_time,d.courier_pickup FROM confirm_cards c
      JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
      LEFT JOIN order_drafts d ON d.shop_id=$1 AND d.id=c.draft_id AND c.kind='order_request'
      WHERE c.shop_id=$1 AND c.card_key=ANY($2::text[]) AND u.kakao_channel_id=$3 AND u.kakao_user_key=ANY($4::text[])`,
@@ -158,9 +177,10 @@ export async function demoPresentation(db: ShopDb, outputs: readonly KakaoMessag
     )[0];
     const source = key === undefined ? undefined : byKey.get(key);
     const title = demoMaskedText(card.title);
-    const body = demoMaskedText(
-      kind === "order_request" ? maskOrderSummary(card.description, source) : card.description,
-    );
+    const body =
+      kind === "order_request"
+        ? maskOrderSummaryObservation(card.description, source)
+        : demoMaskedText(card.description);
     const buttons = card.buttons.map((button) => ({ label: demoMaskedText(button.label), action: button.action }));
     masked.push({ textCard: { title, description: body, buttons } });
     outbound.push({
