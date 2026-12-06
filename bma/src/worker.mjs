@@ -10,6 +10,15 @@ import { createTools, error, listedTools, specs } from "./tools.mjs";
 const maxBodyBytes = 16 * 1024;
 const localLimiter = createMemoryRateLimiter();
 const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
+let cachedSecret;
+let cachedTools;
+function toolsFor(secret) {
+  if (cachedSecret !== secret) {
+    cachedTools = createTools(createTokens(secret));
+    cachedSecret = secret;
+  }
+  return cachedTools;
+}
 const transportError = (status, code, message, headers = {}, id = null) => Response.json(
   { jsonrpc: "2.0", error: { code, message }, id }, { status, headers: { "Cache-Control": "no-store", ...headers } },
 );
@@ -84,7 +93,6 @@ export default {
         return transportError(200, -32602, "등록된 도구 이름과 인자 객체를 확인해 주세요.", {}, parsedBody.id);
     }
 
-    const tools = createTools(createTokens(secret));
     const server = new Server({ name: "siljang-bma", version: "1.0.0" }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: listedTools }));
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
@@ -92,14 +100,14 @@ export default {
       let output;
       try {
         const input = specs[name].schema.safeParse(params.arguments ?? {});
-        output = input.success ? await tools[name](input.data) : error("INVALID_INPUT");
+        output = input.success ? await toolsFor(secret)[name](input.data) : error("INVALID_INPUT");
       } catch {
         output = error("INTERNAL_ERROR");
       }
       return {
         content: [{ type: "text", text: JSON.stringify(output) }],
         structuredContent: output,
-        ...(output.code && { isError: true }),
+        ...(output.code === "INTERNAL_ERROR" && { isError: true }),
       };
     });
     const transport = new WebStandardStreamableHTTPServerTransport({

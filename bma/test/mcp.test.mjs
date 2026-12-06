@@ -68,7 +68,8 @@ function session(ip = nextTestIp()) {
     },
     async call(name, args, isError = false) {
       const result = await rpc("tools/call", { name, arguments: args });
-      assert.equal(Boolean(result.isError), isError);
+      assert.equal(Object.hasOwn(result, "isError"), isError);
+      if (isError) assert.equal(result.isError, true);
       assert.equal(result.content[0].type, "text");
       assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
       return result.structuredContent;
@@ -99,7 +100,7 @@ const scenarios = {
     assert.deepEqual(missing.missing_fields, ["name", "contact", "excluded_ingredients"]);
     assert.equal(Object.hasOwn(missing, "token"), false);
     const order = await client.call("create_order_request", {
-      ...base, name: "시연 손님", contact, excluded_ingredients: null,
+      ...base, name: "시연 손님", contact, excluded_ingredients: "없음",
     });
     assert.equal(order.status, "pending_owner");
     assert.equal(order.contact_masked, "[전화번호1]");
@@ -118,7 +119,7 @@ const scenarios = {
     const result = await client.call("check_date", closed);
     assert.equal(result.status, "closed");
     assert.deepEqual(result.alternatives.map((slot) => slot.date), ["2026-12-04", "2026-12-03", "2026-12-02"]);
-    assert.equal((await client.call("hold_slot", closed, true)).code, "SLOT_UNAVAILABLE");
+    assert.equal((await client.call("hold_slot", closed)).code, "SLOT_UNAVAILABLE");
     const hold = await client.call("hold_slot", { ...result.alternatives[0], ...dateArgs });
     assert.equal(hold.status, "held");
   },
@@ -171,11 +172,11 @@ test("가예약과 주문 요청 한쪽만 기준일 생략해도 동일하고 �
   const implicitHold = await client.call("hold_slot", pickup);
   assert.deepEqual(implicitHold, explicitHold);
   assert.deepEqual(await client.call("create_order_request", { ...input, hold_token: implicitHold.token, as_of }), implicitOrder);
-  assert.equal((await client.call("create_order_request", { ...input, as_of: "2026-12-02" }, true)).code, "INVALID_TOKEN");
+  assert.equal((await client.call("create_order_request", { ...input, as_of: "2026-12-02" })).code, "INVALID_TOKEN");
 
   const otherHold = await client.call("hold_slot", { ...pickup, as_of: "2026-12-02" });
   assert.notEqual(otherHold.id, implicitHold.id);
-  assert.equal((await client.call("create_order_request", { ...input, hold_token: otherHold.token }, true)).code, "INVALID_TOKEN");
+  assert.equal((await client.call("create_order_request", { ...input, hold_token: otherHold.token })).code, "INVALID_TOKEN");
   assert.equal((await client.call("create_order_request", {
     ...input, hold_token: otherHold.token, as_of: "2026-12-02",
   })).status, "pending_owner");
@@ -184,12 +185,12 @@ test("가예약과 주문 요청 한쪽만 기준일 생략해도 동일하고 �
 test("입력 오류, 위조 토큰, 종류 및 종결 상태를 고정 코드로 구분", async () => {
   const client = session();
   await client.start();
-  assert.deepEqual(await client.call("get_quote", { ...selection, lettering: "가".repeat(31) }, true), {
+  assert.deepEqual(await client.call("get_quote", { ...selection, lettering: "가".repeat(31) }), {
     code: "INVALID_INPUT", message: "도구 입력 형식과 길이를 확인해 주세요.",
   });
-  assert.equal((await client.call("get_request_status", { token: "abc.def" }, true)).code, "INVALID_TOKEN");
+  assert.equal((await client.call("get_request_status", { token: "abc.def" })).code, "INVALID_TOKEN");
   const hold = await client.call("hold_slot", { ...pickup, as_of });
-  assert.equal((await client.call("get_request_status", { token: hold.token }, true)).code, "INVALID_TOKEN");
+  assert.equal((await client.call("get_request_status", { token: hold.token })).code, "INVALID_TOKEN");
   const handoff = await client.call("escalate_to_owner", { question: "가격표에 없는 모형 케이크도 되나요?" });
   const rejected = await client.call("get_request_status", { token: handoff.token, simulate_owner_decision: "reject" });
   assert.equal(rejected.status, "rejected");
@@ -198,10 +199,76 @@ test("입력 오류, 위조 토큰, 종류 및 종결 상태를 고정 코드로
   }), rejected);
   const conflict = await client.call("get_request_status", {
     token: rejected.token, simulate_owner_decision: "accept",
-  }, true);
+  });
   assert.equal(conflict.code, "DECISION_FINAL");
   assert.match(conflict.message, /제출한 토큰/);
   assert.equal((await client.call("get_request_status", { token: handoff.token })).status, "pending_owner");
+});
+
+test("레터링 없음 문자열과 null은 같은 견적", async () => {
+  const client = session();
+  const without = await client.call("get_quote", { ...selection, lettering: null });
+  assert.equal(without.amount, 46500);
+  assert.deepEqual(await client.call("get_quote", { ...selection, lettering: "없음" }), without);
+  assert.deepEqual(await client.call("get_quote", { ...selection, lettering: " 없음 " }), without);
+});
+
+test("없음·null 주문은 같은 토큰과 ID, 누락·공백은 추가 질문", async () => {
+  const client = session();
+  const hold = await client.call("hold_slot", pickup);
+  const { lettering: _lettering, ...items } = selection;
+  const base = { hold_token: hold.token, ...items, name: "시연 손님", contact };
+  const missing = await client.call("create_order_request", base);
+  assert.deepEqual(missing.missing_fields, ["lettering", "excluded_ingredients"]);
+  assert.deepEqual((await client.call("create_order_request", { ...base, lettering: "", excluded_ingredients: "  " })).missing_fields, missing.missing_fields);
+  const none = await client.call("create_order_request", { ...base, lettering: null, excluded_ingredients: null });
+  assert.equal(none.status, "pending_owner");
+  assert.equal(none.amount, 46500);
+  for (const [lettering, excluded_ingredients] of [["없음", "없음"], [null, "없음"], ["없음", null], [" 없음 ", " 없음 "]]) {
+    assert.deepEqual(await client.call("create_order_request", { ...base, lettering, excluded_ingredients }), none);
+  }
+});
+
+test("업무 결과는 오류 플래그 없이 코드와 메시지 전달", async () => {
+  const client = session();
+  for (const [args, code] of [
+    [{ ...selection, size: "등록되지 않은 크기" }, "OUTSIDE_PRICE_LIST"],
+    [{ ...selection, flavor: "말차", options: ["초코 장식"] }, "COMBINATION_EXCLUDED"],
+  ]) {
+    const result = await client.call("get_quote", args);
+    assert.equal(result.code, code);
+    assert.ok(result.message);
+  }
+  const closed = await client.call("hold_slot", { ...pickup, date: "2026-12-05" });
+  assert.equal(closed.code, "SLOT_UNAVAILABLE");
+  assert.deepEqual(closed.alternatives.map((slot) => slot.date), ["2026-12-04", "2026-12-03", "2026-12-02"]);
+  const hold = await client.call("hold_slot", pickup);
+  const invalidContact = await client.call("create_order_request", {
+    hold_token: hold.token, ...selection, name: "시연 손님", contact: "전화번호 아님", excluded_ingredients: "없음",
+  });
+  assert.equal(invalidContact.code, "INVALID_CONTACT");
+  assert.ok(invalidContact.message);
+});
+
+test("내부 오류만 MCP 오류 플래그로 전달", { skip: !!process.env.BMA_TEST_URL }, async (t) => {
+  t.mock.method(crypto.subtle, "sign", async () => { throw new Error("합성 내부 오류"); });
+  const client = session();
+  const result = await client.call("hold_slot", { ...pickup, time: "18:00" }, true);
+  assert.equal(result.code, "INTERNAL_ERROR");
+  assert.doesNotMatch(result.message, /합성 내부 오류/);
+});
+
+test("가예약 캐시는 서명 값 변경 후 이전 결과를 공유하지 않음", { skip: !!process.env.BMA_TEST_URL }, async () => {
+  const request = () => post({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "hold_slot", arguments: pickup } });
+  const syntheticA = { ...env, BMA_HMAC_KEY: "BMA public deterministic fixture A only" };
+  const syntheticB = { ...env, BMA_HMAC_KEY: "BMA public deterministic fixture B only" };
+  const hold = async (bindings) => (await (await worker.fetch(request(), bindings)).json()).result.structuredContent;
+  const [first, other] = await Promise.all([hold(syntheticA), hold(syntheticB)]);
+  assert.equal(first.status, "held");
+  assert.equal(other.status, "held");
+  assert.notEqual(first.id, other.id);
+  assert.notEqual(first.token, other.token);
+  assert.deepEqual(await hold(syntheticA), first);
 });
 
 test("도구 목록에 실제 달력 일자, 공백이 아닌 질문, 제출 토큰 상태 제약을 표시", async () => {
@@ -209,6 +276,10 @@ test("도구 목록에 실제 달력 일자, 공백이 아닌 질문, 제출 토
   const { result: { tools } } = await response.json();
   const schema = (name) => tools.find((tool) => tool.name === name).inputSchema.properties;
   const description = (name) => tools.find((tool) => tool.name === name).description;
+  for (const name of ["get_quote", "create_order_request"]) {
+    assert.match(description(name), /없으면.*없음/);
+    assert.doesNotMatch(description(name), /null/);
+  }
   assert.match(schema("check_date").date.description, /실제 달력 일자/);
   assert.match(schema("hold_slot").as_of.description, /실제 달력 일자/);
   for (const name of ["get_quote", "check_date", "hold_slot", "create_order_request", "escalate_to_owner"]) {
@@ -227,9 +298,9 @@ test("도구 목록에 실제 달력 일자, 공백이 아닌 질문, 제출 토
   const shop = await client.call("get_shop_info", {});
   assert.equal(shop.demo_reference_date, as_of);
   assert.equal(shop.demo_reference_weekday, "화요일");
-  assert.equal((await client.call("check_date", { ...pickup, date: "2026-02-30" }, true)).code, "INVALID_INPUT");
-  assert.equal((await client.call("check_date", { ...pickup, date: "이번 주 토요일" }, true)).code, "INVALID_INPUT");
-  assert.equal((await client.call("escalate_to_owner", { question: " \t" }, true)).code, "INVALID_INPUT");
+  assert.equal((await client.call("check_date", { ...pickup, date: "2026-02-30" })).code, "INVALID_INPUT");
+  assert.equal((await client.call("check_date", { ...pickup, date: "이번 주 토요일" })).code, "INVALID_INPUT");
+  assert.equal((await client.call("escalate_to_owner", { question: " \t" })).code, "INVALID_INPUT");
 });
 
 test("잘못된 도구명과 인자 컨테이너는 JSON-RPC -32602로 응답", async () => {
@@ -267,7 +338,7 @@ test("미지원 MCP 버전은 도구명·인자 검사보다 먼저 동일하게
   }
 });
 
-test("IP별 60회 제한과 Cloudflare 바인딩 우선 적용", async () => {
+test("IP별 600회 제한과 Cloudflare 바인딩 우선 적용", async () => {
   const ip = nextTestIp();
   // 분이 바뀌면 허용 횟수가 초기화되므로 고정 시계 대체는 별도 단위 시험에서 검증합니다.
   if (!process.env.BMA_TEST_URL) {
@@ -279,8 +350,11 @@ test("IP별 60회 제한과 Cloudflare 바인딩 우선 적용", async () => {
     assert.equal((await response.json()).error.code, -32029);
     assert.deepEqual(keys, [ip]);
   }
-  const responses = await Promise.all(Array.from({ length: 61 }, () => sendRpc(post(ping, ip))));
-  assert.equal(responses.filter((response) => response.status === 200).length, 60);
+  const responses = [];
+  for (let count = 0; count < 601; count += 30) {
+    responses.push(...await Promise.all(Array.from({ length: Math.min(30, 601 - count) }, () => sendRpc(post(ping, ip)))));
+  }
+  assert.equal(responses.filter((response) => response.status === 200).length, 600);
   assert.equal(responses.filter((response) => response.status === 429).length, 1);
   assert.equal((await sendRpc(post(ping))).status, 200);
 });

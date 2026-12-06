@@ -1,0 +1,116 @@
+name: bma-deploy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: siljang-bma-deploy
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: bma
+
+jobs:
+  deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: staging
+    env:
+      SILJANG_STAGING_DOMAIN: ${{ vars.SILJANG_STAGING_DOMAIN }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: app/.nvmrc
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            bma/package-lock.json
+
+      - name: 도구 계약과 본 앱 규칙 대조 및 번들 검사
+        run: |
+          npm ci --no-audit --no-fund
+          npm ci --prefix ../app --no-audit --no-fund
+          npm test
+          npm run test:parity
+          npm run build
+
+      - name: BMA 전용 도메인 확인
+        run: |
+          if [[ ! "$SILJANG_STAGING_DOMAIN" =~ ^staging\.[a-z0-9-]+(\.[a-z0-9-]+)+$ ]]; then
+            echo 'SILJANG_STAGING_DOMAIN에 스테이징 주소를 넣어 주세요.' >&2
+            exit 1
+          fi
+          printf 'BMA_DOMAIN=bma.%s\n' "${SILJANG_STAGING_DOMAIN#staging.}" >> "$GITHUB_ENV"
+
+      - name: BMA Worker 비밀 값 보존 및 배포
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          set +x
+          : "${CLOUDFLARE_ACCOUNT_ID:?staging 환경의 CLOUDFLARE_ACCOUNT_ID가 필요합니다.}"
+          : "${CLOUDFLARE_API_TOKEN:?staging 환경의 CLOUDFLARE_API_TOKEN이 필요합니다.}"
+          # 신규 Worker는 비밀 목록 조회가 불가능하므로 목록 API에서 미생성임을 확인한 경우에만 먼저 생성합니다.
+          # workers_dev와 preview_urls가 꺼져 있고 사용자 지정 도메인은 마지막 배포에서 연결합니다.
+          scripts=$(curl --fail --silent --show-error --max-time 20 \
+            --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts")
+          if ! jq -e '.success == true and (.result | type == "array") and all(.result[]; (.id | type == "string"))' \
+            >/dev/null <<< "$scripts"; then
+            echo 'Worker 목록을 확인할 수 없습니다.' >&2
+            exit 1
+          fi
+          if ! jq -e 'any(.result[]; .id == "siljang-bma")' >/dev/null <<< "$scripts"; then
+            npx --no-install wrangler deploy --name siljang-bma --strict --keep-vars --tag "$GITHUB_SHA"
+          fi
+          # 조회 실패 또는 예상과 다른 JSON은 빈 목록으로 처리하지 않습니다.
+          if ! secrets=$(npx --no-install wrangler secret list --name siljang-bma --format json); then
+            echo 'BMA 비밀 목록 조회에 실패했습니다.' >&2
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and all(.[]; (.name | type == "string"))' >/dev/null <<< "$secrets"; then
+            echo 'BMA 비밀 목록 형식을 확인할 수 없습니다.' >&2
+            exit 1
+          fi
+          if ! jq -e 'any(.[]; .name == "BMA_HMAC_KEY")' >/dev/null <<< "$secrets"; then
+            if ! node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))' |
+              npx --no-install wrangler secret put BMA_HMAC_KEY --name siljang-bma >/dev/null 2>&1; then
+              echo '새 BMA 비밀 값 설정에 실패했습니다.' >&2
+              exit 1
+            fi
+            echo '새 BMA 서명 비밀 값을 설정했습니다.'
+          else
+            echo '기존 BMA 서명 비밀 값을 유지합니다.'
+          fi
+          npx --no-install wrangler deploy --name siljang-bma --domain "$BMA_DOMAIN" --strict --keep-vars --tag "$GITHUB_SHA"
+          printf 'BMA 배포 커밋: %s\n\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 공개 MCP 초기화와 일곱 도구 확인
+        run: |
+          endpoint="https://$BMA_DOMAIN/mcp"
+          headers=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
+          init=$(curl --fail --silent --show-error --max-time 10 --retry 4 --retry-all-errors "${headers[@]}" \
+            --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"bma-deploy-check","version":"1.0.0"}}}' "$endpoint")
+          jq -e '.jsonrpc == "2.0" and .id == 1 and .result.serverInfo.name == "siljang-bma" and .result.protocolVersion == "2025-11-25"' \
+            >/dev/null <<< "$init"
+          headers+=(-H 'MCP-Protocol-Version: 2025-11-25')
+          status=$(curl --fail --silent --show-error --max-time 10 "${headers[@]}" --output /dev/null --write-out '%{http_code}' \
+            --data '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$endpoint")
+          test "$status" = 202
+          tools=$(curl --fail --silent --show-error --max-time 10 "${headers[@]}" \
+            --data '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' "$endpoint")
+          jq -e '.jsonrpc == "2.0" and .id == 2 and ([.result.tools[].name] | sort) == ["check_date","create_order_request","escalate_to_owner","get_quote","get_request_status","get_shop_info","hold_slot"]' \
+            >/dev/null <<< "$tools"
+          printf 'BMA MCP 공개 주소: %s\n\n도구 목록 7개 확인\n' "$endpoint" >> "$GITHUB_STEP_SUMMARY"
