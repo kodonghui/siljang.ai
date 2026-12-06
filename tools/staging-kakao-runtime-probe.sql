@@ -116,6 +116,7 @@ BEGIN
     format('UPDATE ai_calls SET cost_krw = 1 WHERE id = %L', call_id),
     format('DELETE FROM ai_calls WHERE id = %L', call_id),
     format('UPDATE order_drafts SET shop_id = shop_id WHERE id = %L', draft_id),
+    format('UPDATE order_drafts SET consultation_id = consultation_id WHERE id = %L', draft_id),
     format('DELETE FROM order_drafts WHERE id = %L', draft_id)
   ] LOOP
     BEGIN
