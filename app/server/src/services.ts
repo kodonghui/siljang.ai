@@ -179,6 +179,7 @@ export function createServices(env: Bindings, settings: Settings, overrides: Ser
       if (settings.ai === null) throw new MissingSettingError("AI_PROVIDER and AI_MODEL are not set");
       const model = createAiModel(settings.appEnv, settings.ai, {
         ...options,
+        outputSchema: "consultation",
         ...(overrides.now ? { now: overrides.now } : {}),
       });
       if (options.totalTimeoutMs === undefined) ai = model;

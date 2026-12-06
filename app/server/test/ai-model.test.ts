@@ -307,10 +307,13 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
   });
 
   it.each(PROVIDERS)("상담 전송 스키마(%s)는 지원하지 않는 제안을 제외한다", async (provider) => {
-    const { seen, outcome } = await run(provider, streamReply(provider, JSON.stringify({ reply: "확인했어요." })), {
+    const output = { reply: "확인했어요.", quote_request: { size: "1호", flavor: "생크림" } };
+    const response =
+      provider === "openai" ? strictFill(providerOutputSchema(provider, "consultation"), output) : output;
+    const { seen, outcome } = await run(provider, streamReply(provider, JSON.stringify(response)), {
       model: { outputSchema: "consultation" },
     });
-    expect(outcome.ok).toBe(true);
+    expect(outcome).toMatchObject({ ok: true, output });
     const body = seen[0]?.body ?? {};
     const format = provider === "anthropic" ? body.output_config : body.text;
     const schema = (format as { format: { schema: Record<string, unknown> } }).format.schema;
@@ -321,17 +324,38 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     if (provider === "anthropic") {
       expect(props.quote_request?.required ?? []).toEqual([]);
       expect(props.draft_patch?.required ?? []).toEqual([]);
+      const countOptional = (node: Record<string, unknown>): number => {
+        const children = Object.values((node.properties ?? {}) as Record<string, Record<string, unknown>>);
+        return (
+          children.length -
+          ((node.required ?? []) as string[]).length +
+          children.reduce((n, child) => n + countOptional(child), 0)
+        );
+      };
+      expect(countOptional(schema)).toBeLessThanOrEqual(24);
     }
   });
 
   it.each([
     { issue_patch: { order_no: "", photo_positions: [], health_concern: false } },
+    { quote_request: { size: "" } },
+    { draft_patch: { pickup_day: null } },
     { refund_account_patch: { account_number: "[계좌번호1]", bank_name: "", holder_name: "" } },
-    { card: { kind: "issue_report", order_no: "", changes: { size: "", flavor: "", design: "", extras: [], pickupAt: null } } },
+    {
+      card: {
+        kind: "issue_report",
+        order_no: "",
+        changes: { size: "", flavor: "", design: "", extras: [], pickupAt: null },
+      },
+    },
   ])("상담에서 지원하지 않는 실제 제안은 거절한다: %j", async (unsupported) => {
-    const { outcome, row } = await run("anthropic", streamReply("anthropic", JSON.stringify({ reply: "확인", ...unsupported })), {
-      model: { outputSchema: "consultation" },
-    });
+    const { outcome, row } = await run(
+      "anthropic",
+      streamReply("anthropic", JSON.stringify({ reply: "확인", ...unsupported })),
+      {
+        model: { outputSchema: "consultation" },
+      },
+    );
     expect(outcome).toMatchObject({ ok: false, failure: "schema_invalid" });
     expect(row.fallback_reason).toBe("schema_invalid");
   });

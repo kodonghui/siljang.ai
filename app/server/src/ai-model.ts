@@ -19,7 +19,13 @@ import { AIMessage, type BaseMessage, HumanMessage, SystemMessage } from "@langc
 import { ChatOpenAI } from "@langchain/openai";
 import { type AiCallRow, type Attempt, recordAiCall } from "./ai-calls";
 import { type AiProvider, type Cost, costOf, type ModelPrice, PriceTierError, priceOf } from "./ai-prices";
-import { type AiTurnOutput, checkTurnOutput, normalizeProviderOutput, providerOutputSchema } from "./ai-turn-output";
+import {
+  type AiOutputScope,
+  type AiTurnOutput,
+  checkTurnOutput,
+  normalizeProviderOutput,
+  providerOutputSchema,
+} from "./ai-turn-output";
 import { UsageMeter } from "./ai-usage";
 import { type AiSettings, type AppEnv, SettingsError, tracingSwitchInProcess } from "./settings";
 import type { ShopDb } from "./shop-scope";
@@ -80,6 +86,8 @@ export interface AiModel {
 }
 
 export interface AiModelOptions {
+  /** 일반 상담의 지원 제안만 허용한다. 다른 계약 시험·평가는 원본 계약을 쓴다. */
+  readonly outputSchema?: AiOutputScope;
   /** 회사로 보내는 fetch. 시험은 모의 응답을 넣는다. 없으면 그때의 전역 fetch. */
   readonly fetch?: typeof fetch;
   /** 밀리초 시계(시간 재기). */
@@ -285,7 +293,8 @@ export function createAiModel(appEnv: AppEnv, ai: AiSettings, options: AiModelOp
   const connectMs = options.connectTimeoutMs ?? AI_CONNECT_TIMEOUT_MS;
   const totalMs = options.totalTimeoutMs ?? AI_TOTAL_TIMEOUT_MS;
   const baseFetch = (): typeof fetch => options.fetch ?? globalThis.fetch.bind(globalThis);
-  const schema = providerOutputSchema(ai.provider);
+  const scope = options.outputSchema ?? "contract";
+  const schema = providerOutputSchema(ai.provider, scope);
   const reasoning = { effort: ai.effort, max_output_tokens: AI_MAX_OUTPUT_TOKENS };
 
   async function call(input: AiCallInput): Promise<AiCallOutcome> {
@@ -373,7 +382,7 @@ export function createAiModel(appEnv: AppEnv, ai: AiSettings, options: AiModelOp
       throw e;
     }
 
-    const check = checkTurnOutput(normalizeProviderOutput(ai.provider, parsed));
+    const check = checkTurnOutput(normalizeProviderOutput(ai.provider, parsed, scope), scope);
     const aiCallId = await recordAiCall(input.db, {
       ...base,
       firstTokenMs,

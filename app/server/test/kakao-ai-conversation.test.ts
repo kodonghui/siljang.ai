@@ -206,12 +206,35 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         fx: { rate: "1450.00", date: "2026-11-23" },
         apiKey: new Secret("synthetic-only"),
       },
-      { fetch: rec.fetch },
+      { fetch: rec.fetch, outputSchema: "consultation" },
     );
     const ai = model();
     ai.call.mockImplementation((input) => adapter.call(input));
     return { ai, seen: rec.seen };
   }
+
+  it("지원하지 않는 실제 전송 제안이 두 번 오면 기존 schema_invalid 인계 경로를 유지한다", async () => {
+    await send(newUuid(), "안녕하세요");
+    const job = required(jobs[0]);
+    const invalid = { reply: "확인", issue_patch: { order_no: "", health_concern: false, photo_positions: [] } };
+    const { ai, seen } = replayAnthropic(invalid, invalid);
+    const body = await sentText(job, ai);
+    expect(seen).toHaveLength(2);
+    expect(body).toContain("사장님 확인");
+    expect(
+      (
+        await isolated.db.query("SELECT call_kind,fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt", [
+          job.messageId,
+        ])
+      ).rows,
+    ).toEqual([
+      { call_kind: "first", fallback_reason: "schema_invalid" },
+      { call_kind: "regenerate", fallback_reason: "schema_invalid" },
+    ]);
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason: "ai_failure" }]);
+  });
 
   it("선물 받은 다른 손님 주문의 사정은 일반 건과 별도 인계하고 주문을 손님에게 숨긴다", async () => {
     const order = (
@@ -242,10 +265,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     );
     const { ai } = replayAnthropic({
       reply: "확인할게요",
-      card: { kind: "issue_report", order_no: number, changes: {} },
-      draft_patch: {},
-      quote_request: {},
-      issue_patch: {},
+      card: { kind: "issue_report", order_no: number },
     });
     const callback = await consume(job, ai);
     expect(ai.call).toHaveBeenCalledOnce();
@@ -649,53 +669,142 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([]);
   });
 
-  it.each(["unregistered", "excluded"])("날짜 확인만으로 등록되지 않거나 제외된 옵션을 가능하다고 하지 않는다: %s", async (kind) => {
-    if (kind === "excluded") {
-      await isolated.db.query("UPDATE price_options SET name='초코' WHERE shop_id=$1 AND option_group='flavor'", [shop.shopId]);
-      await isolated.db.query(`INSERT INTO price_option_rules(shop_id,price_list_id,rule_kind,option_a_id,option_b_id)
-        SELECT $1,$2,'exclude',s.id,f.id FROM price_options s CROSS JOIN price_options f
-        WHERE s.shop_id=$1 AND f.shop_id=$1 AND s.option_group='size' AND f.option_group='flavor'`, [shop.shopId,shop.priceListId]);
-    }
-    await send(newUuid(), "일요일에 1호 초코 케이크 가능할까요?");
-    const job = required(jobs[0]);
-    const body = await sentText(job, consultationModel({ reply: "", quote_request: { pickup_day: "2026-12-13", extras: [] } }));
-    expect(body).toContain("사장님");
-    expect(body).not.toContain("그날 주문을 받을 수 있어요.");
-    expect((await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows).toEqual([{reason: "cannot_answer"}]);
-  });
+  it.each(["unregistered", "excluded"])(
+    "날짜 확인만으로 등록되지 않거나 제외된 옵션을 가능하다고 하지 않는다: %s",
+    async (kind) => {
+      if (kind === "excluded") {
+        await isolated.db.query("UPDATE price_options SET name='초코' WHERE shop_id=$1 AND option_group='flavor'", [
+          shop.shopId,
+        ]);
+        await isolated.db.query(
+          `INSERT INTO price_option_rules(shop_id,price_list_id,rule_kind,option_a_id,option_b_id)
+        SELECT $1,$2,'exclude',LEAST(s.id,f.id),GREATEST(s.id,f.id) FROM price_options s CROSS JOIN price_options f
+        WHERE s.shop_id=$1 AND f.shop_id=$1 AND s.option_group='size' AND f.option_group='flavor'`,
+          [shop.shopId, shop.priceListId],
+        );
+      }
+      await send(newUuid(), "일요일에 1호 초코 케이크 가능할까요?");
+      const job = required(jobs[0]);
+      const body = await sentText(
+        job,
+        consultationModel({ reply: "", quote_request: { pickup_day: "2026-12-13", extras: [] } }),
+      );
+      expect(body).toContain("사장님");
+      expect(body).not.toContain("그날 주문을 받을 수 있어요.");
+      expect(
+        (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+      ).toEqual([{ reason: "cannot_answer" }]);
+    },
+  );
 
   it("견적 제안의 확인된 날짜를 초안에 남기고 다음 차례의 픽업 시간을 받는다", async () => {
     const user = newUuid();
     await send(user, "일요일에 1호 생크림 케이크 가능할까요?");
     const job = required(jobs[0]);
     await sentText(job, consultationModel({ reply: "", quote_request: { pickup_day: "2026-12-13" } }));
-    const before = await isolated.db.query(`SELECT d.pickup_day::text,d.pickup_time::text FROM order_drafts d
-      JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1`,[job.messageId]);
-    expect(before.rows).toEqual([{pickup_day:"2026-12-13",pickup_time:null}]);
+    const before = await isolated.db.query(
+      `SELECT d.pickup_day::text,d.pickup_time::text FROM order_drafts d
+      JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1`,
+      [job.messageId],
+    );
+    expect(before.rows).toEqual([{ pickup_day: "2026-12-13", pickup_time: null }]);
     now = new Date(NOW.getTime() + 5000);
     await send(user, "오후 3시요.");
-    const body = await sentText(required(jobs[1]), consultationModel({ reply: "픽업 시간을 확인했어요.", draft_patch: {pickup_time:"15:00"} }));
+    const body = await sentText(
+      required(jobs[1]),
+      consultationModel({ reply: "픽업 시간을 확인했어요.", draft_patch: { pickup_time: "15:00" } }),
+    );
     expect(body).not.toContain("픽업 날짜를 다시 알려");
-    const after = await isolated.db.query(`SELECT d.pickup_day::text,d.pickup_time::text FROM order_drafts d
-      JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1`,[job.messageId]);
-    expect(after.rows).toEqual([{pickup_day:"2026-12-13",pickup_time:"15:00:00"}]);
+    const after = await isolated.db.query(
+      `SELECT d.pickup_day::text,d.pickup_time::text FROM order_drafts d
+      JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1`,
+      [job.messageId],
+    );
+    expect(after.rows).toEqual([{ pickup_day: "2026-12-13", pickup_time: "15:00:00" }]);
   });
 
-  it.each([{ extras: [] }, { size: "1호" }, { pickup_day: "2026-12-13" }])("전체 주문에서 빈·부분 견적 제안 뒤 인계 대신 누락 주문 항목을 묻는다: %j", async (request) => {
+  it.each([{ extras: [] }, { size: "1호" }, { pickup_day: "2026-12-13" }])(
+    "전체 주문에서 빈·부분 견적 제안 뒤 인계 대신 누락 주문 항목을 묻는다: %j",
+    async (request) => {
+      await isolated.db.query("UPDATE designs SET name='달빛 레터링' WHERE id=$1", [shop.designId]);
+      await send(
+        newUuid(),
+        "12월 13일 오후 3시 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.",
+      );
+      const job = required(jobs[0]);
+      const ai = consultationModel({ reply: "", handoff: { reason: "cannot_answer" } });
+      const invoke = required(ai.call.getMockImplementation());
+      ai.call.mockImplementationOnce(async (input) => {
+        const result = await invoke(input);
+        return result.ok ? { ...result, output: { reply: "", quote_request: request } } : result;
+      });
+      const body = await sentText(job, ai);
+      expect(body).toContain("알려 주세요");
+      expect(body).not.toContain("사장님 확인");
+      expect(ai.call).toHaveBeenCalledOnce();
+      expect(
+        (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+      ).toEqual([]);
+    },
+  );
+
+  it("전체 주문의 빈 견적 객체가 정리되어도 일반 인계 대신 누락 주문 항목을 확인한다", async () => {
     await isolated.db.query("UPDATE designs SET name='달빛 레터링' WHERE id=$1", [shop.designId]);
-    await send(newUuid(), "12월 13일 오후 3시 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.");
+    await send(
+      newUuid(),
+      "12월 13일 오후 3시 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.",
+    );
+    const job = required(jobs[0]);
+    const { ai, seen } = replayAnthropic({ reply: "", quote_request: {} });
+    const body = await sentText(job, ai);
+    expect(body).toContain("알려 주세요");
+    expect(body).not.toContain("사장님 확인");
+    expect(seen).toHaveLength(1);
+  });
+
+  it("새 전체 주문의 희망 날짜와 시간이 누락되면 이전 초안으로 견적을 확정하지 않는다", async () => {
+    const user = newUuid();
+    await send(user, "11월 30일 오후 3시 1호 생크림 케이크 주문할게요.", true);
+    await sentText(
+      required(jobs[0]),
+      consultationModel({
+        reply: "주문 준비",
+        draft_patch: {
+          pickup_day: "2026-11-30",
+          pickup_time: "15:00",
+          size: "1호",
+          flavor: "생크림",
+          lettering: "없음",
+          excluded_ingredients: "없음",
+        },
+        card: { kind: "order_request" },
+      }),
+    );
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "12월 13일 오후 4시 1호 생크림 케이크 주문할게요. 문구는 축하해, 뺄 재료는 없어요.", true);
+    const { ai, seen } = replayAnthropic({ reply: "", quote_request: {} });
+    const body = await sentText(required(jobs[1]), ai);
+    expect(body).toContain("픽업 날짜");
+    expect(body).toContain("픽업 시간");
+    expect(body).not.toContain("35,000원");
+    expect(body).not.toContain("사장님 확인");
+    expect(seen).toHaveLength(1);
+  });
+
+  it("복합 건강 문의에 명시 주문 문장이 있어도 견적 조회 뒤 모델의 인계를 유지한다", async () => {
+    await send(newUuid(), "호두를 먹은 뒤 눈 주변이 빨개져요. 12월 13일 1호 생크림 케이크 주문할게요.");
     const job = required(jobs[0]);
     const ai = consultationModel({ reply: "", handoff: { reason: "cannot_answer" } });
     const invoke = required(ai.call.getMockImplementation());
     ai.call.mockImplementationOnce(async (input) => {
       const result = await invoke(input);
-      return result.ok ? { ...result, output: { reply: "", quote_request: request } } : result;
+      return result.ok ? { ...result, output: { reply: "", quote_request: { extras: [] } } } : result;
     });
-    const body = await sentText(job, ai);
-    expect(body).toContain("알려 주세요");
-    expect(body).not.toContain("사장님 확인");
-    expect(ai.call).toHaveBeenCalledOnce();
-    expect((await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows).toEqual([]);
+    expect(await sentText(job, ai)).toContain("사장님 확인");
+    expect(ai.call).toHaveBeenCalledTimes(2);
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason: "cannot_answer" }]);
   });
 
   it.each([
@@ -724,7 +833,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       (await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1", [job.messageId])).rows,
     ).toEqual([{ fallback_reason: null }]);
     const input = required(ai.call.mock.calls[0])[0];
-    expect(input.promptVersion).toBe("consultation-2026-12-06-quote-fields");
+    expect(input.promptVersion).toBe("consultation-2026-12-06-quote-review");
     expect(input.messages[0]?.content).toContain(
       "알레르기가 없다는 진술을 반복하거나 평가하지 말고 주문 질문만 처리하세요.",
     );
@@ -1380,7 +1489,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     return String(required(callback.mock.calls[0])[1]?.body);
   }
 
-  it("공급사 응답의 견적 인자와 전체 주문 초안으로 계산하고 후속 주문 카드 제안을 처리한다", async () => {
+  it("공급사의 부분 견적 인자와 완성 초안으로 서버 견적을 계산하고 다음 차례의 주문 카드 제안을 처리한다", async () => {
     await isolated.db.query("UPDATE designs SET name='달빛 레터링' WHERE id=$1", [shop.designId]);
     await isolated.db.query("UPDATE price_options SET amount=0 WHERE id=$1", [shop.designOptionId]);
     const patch = {
@@ -1393,21 +1502,11 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       colors: "분홍",
       excluded_ingredients: "없음",
     };
-    const { ai, seen } = replayAnthropic(
-      {
-        reply: "",
-        draft_patch: { ...patch, design_option: "" },
-        quote_request: {
-          size: patch.size,
-          flavor: patch.flavor,
-          pickup_day: patch.pickup_day,
-          design_option: "",
-          design: patch.design,
-        },
-        issue_patch: {},
-      },
-      { reply: "주문 준비", card: { kind: "order_request", order_no: "", changes: {} }, issue_patch: {} },
-    );
+    const { ai, seen } = replayAnthropic({
+      reply: "",
+      draft_patch: patch,
+      quote_request: { size: patch.size, pickup_day: patch.pickup_day },
+    });
     const user = newUuid();
     await send(
       user,
@@ -1419,16 +1518,15 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).toContain("35,000원");
     expect(body).toContain("이 금액으로 주문할게요");
     expect(body).not.toContain("사장님 확인");
-    expect(seen).toHaveLength(2);
-    expect(JSON.stringify(seen[1]?.body)).toContain("35000");
+    expect(seen).toHaveLength(1);
     const tools = await isolated.db.query(
       `SELECT t.args_masked,t.result FROM ai_tool_calls t JOIN ai_calls a ON a.id=t.ai_call_id
-         WHERE a.trace_id=$1 AND t.tool_name='quote' ORDER BY a.attempt`,
+         WHERE a.trace_id=$1 AND t.tool_name='quote' ORDER BY t.target_id NULLS FIRST`,
       [job.messageId],
     );
     expect(tools.rows).toEqual([
-      { args_masked: { providedFields: ["size", "flavor", "design", "pickup_day"] }, result: "ok" },
-      { args_masked: { providedFields: [] }, result: "ok" },
+      { args_masked: { providedFields: ["size", "pickup_day"] }, result: "ok" },
+      { args_masked: { providedFields: ["size", "pickup_day"] }, result: "ok" },
     ]);
     expect(JSON.stringify(tools.rows)).not.toContain(patch.lettering);
 
@@ -1456,10 +1554,10 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           job.messageId,
         ])
       ).rows,
-    ).toEqual([{ fallback_reason: null }, { fallback_reason: null }]);
+    ).toEqual([{ fallback_reason: null }]);
     now = new Date(NOW.getTime() + 5000);
     await send(user, "이 금액으로 주문할게요.", true);
-    const accepted = replayAnthropic({ reply: "", card: { kind: "order_request", order_no: "", changes: {} } });
+    const accepted = replayAnthropic({ reply: "", card: { kind: "order_request" } });
     expect(await sentText(required(jobs[1]), accepted.ai)).toContain("알레르기 정보");
   });
 
