@@ -8,6 +8,7 @@ export async function readClaimedKakaoCard(
   messageId: string,
   claim: KakaoCallbackClaim,
   now: () => Date,
+  allergyConsentRequired: boolean,
 ) {
   return db.transaction(async (tx) => {
     await tx.found("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE", [claim.customer_id]);
@@ -26,6 +27,7 @@ export async function readClaimedKakaoCard(
           consultationId: claim.consultation_id,
           sourceMessageId: messageId,
           now: now(),
+          allergyConsentRequired,
         })
       : null;
   });

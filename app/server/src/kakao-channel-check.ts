@@ -86,6 +86,7 @@ export async function receiveKakaoChannelCheck(
       if (current?.id !== channel.id || current.status !== "pending") return reject();
       channel = current;
     }
+    if (channel.allergy_block_id === channel.card_block_id) return reject();
     if (kind === "message") {
       if (check !== undefined || channel.status !== "pending" || channel.check_started_at === null) return reject();
       const phrase = await r.services.kakaoProofPhrase(channel.id, channel.check_started_at);
@@ -146,7 +147,10 @@ export async function startKakaoChannelCheck(r: ShopRequest): Promise<Response> 
         const now = r.services.now();
         const channel = await currentKakaoChannelAfterExpiry(db, now);
         if (!channel) throw new ApiError("not_set");
-        if (TRIAL_BLOCKS.some((block) => channel[block.column] === null))
+        if (
+          TRIAL_BLOCKS.some((block) => channel[block.column] === null) ||
+          channel.allergy_block_id === channel.card_block_id
+        )
           throw new ApiError("channel_setup_incomplete");
         if (channel.status === "linked" || (channel.status === "pending" && channel.check_started_at !== null))
           return {

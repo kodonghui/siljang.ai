@@ -159,8 +159,19 @@ describeDb("TASK-043 연결 확인 시작과 시험 버튼", () => {
     const h = await fixture();
     await db.query("UPDATE kakao_channels SET allergy_block_id=card_block_id WHERE shop_id=$1", [h.shop.shopId]);
     await expectProblem(await h.call(), "channel_setup_incomplete");
-    expect((await db.query("SELECT check_started_at FROM kakao_channels WHERE shop_id=$1", [h.shop.shopId])).rows)
-      .toEqual([{ check_started_at: null }]);
+    expect(
+      (await db.query("SELECT check_started_at FROM kakao_channels WHERE shop_id=$1", [h.shop.shopId])).rows,
+    ).toEqual([{ check_started_at: null }]);
+  });
+  it("이전에 시작된 연결 확인도 중복 블록이면 마치지 않음", async () => {
+    const h = await fixture();
+    const button = await firstButton(h);
+    await db.query("UPDATE kakao_channels SET allergy_block_id=card_block_id WHERE shop_id=$1", [h.shop.shopId]);
+    const response = await h.skill("card", "", button.blockId, button.extra);
+    expect(response.headers.get("Siljang-Outcome")).toBe("not_accepting");
+    expect(
+      (await db.query("SELECT status,verified_blocks FROM kakao_channels WHERE shop_id=$1", [h.shop.shopId])).rows,
+    ).toEqual([{ status: "pending", verified_blocks: [] }]);
   });
   it("설정이 없으면404 not_set", async () => {
     const h = await fixture();

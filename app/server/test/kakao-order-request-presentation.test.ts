@@ -154,6 +154,36 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
     }
     const recipient = { customerId: shop.customerId, consultationId: shop.consultationId };
     const now = mode === "expired" || mode === "deferred-expired" ? new Date(NOW.getTime() + 1800000) : NOW;
+    if (length === 401) {
+      // 기본 디자인이고 줄일 수 있는 설명이 없는 경우에는 필수값 하나라도 자르지 않는다.
+      if (mode === "normal") {
+        const card = await scoped().transaction((tx) =>
+          prepareConfirmCardInTransaction(tx, { ...recipient, kind: "order_request", draftId: shop.draftId, now }),
+        );
+        expect(card).toMatchObject({ unavailable: true, text: expect.stringContaining("대화 내용 참고") });
+      } else if (mode === "deferred-expired") {
+        const content = await scoped().transaction((tx) =>
+          readConfirmCardDelivery(tx, { ...recipient, sourceMessageId, now }),
+        );
+        expect(content).toMatchObject({ text: expect.stringContaining("대화 내용 참고") });
+        expect(content.card).toBeUndefined();
+      } else {
+        const response = await send(first.cardKey, first.blockId, false, now);
+        expect(response.headers.get("Siljang-Outcome")).toBe("not_allowed_now");
+        expect(await response.json()).toMatchObject({
+          template: { outputs: [{ simpleText: { text: expect.stringContaining("대화 내용 참고") } }] },
+        });
+      }
+      expect(
+        (
+          await db.query("SELECT used_at FROM confirm_cards WHERE shop_id=$1 AND card_key=$2", [
+            shop.shopId,
+            first.cardKey,
+          ])
+        ).rows[0]?.used_at,
+      ).toBeNull();
+      return;
+    }
     let outputs: ReturnType<typeof kakaoMessageOutputs>;
     if (mode === "normal") {
       const card = await scoped().transaction((tx) =>
@@ -187,8 +217,7 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
     expect([...title, ...expectedDescription]).toHaveLength(length);
     expect([...title, ...description].length).toBeLessThanOrEqual(400);
     expect(buttons[0]?.label).toBe("규정에 동의하고 주문 요청");
-    if (length <= 400) expect(description).toBe(expectedDescription);
-    else expect(description).toContain("일부 항목은 줄여 표시했어요");
+    expect(description).toBe(expectedDescription);
     expect(description.startsWith(notice)).toBe(true);
     for (const line of [`문구 ${lettering}`, `색 ${colors}`, `알레르기 ${answer}`, `빼야 할 재료 ${exclusions}`])
       expect(description.split("\n")).toContain(line);

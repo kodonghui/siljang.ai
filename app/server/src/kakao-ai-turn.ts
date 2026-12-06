@@ -75,6 +75,7 @@ async function currentReply(
   consultationId: string,
   customerId: string,
   now: Date,
+  allergyConsentRequired: boolean,
 ): Promise<KakaoAiReply | null> {
   const rows = await db.run<{
     id: string;
@@ -101,7 +102,13 @@ async function currentReply(
   try {
     return {
       ...reply,
-      ...(await readConfirmCardDelivery(db, { customerId, consultationId, sourceMessageId: messageId, now })),
+      ...(await readConfirmCardDelivery(db, {
+        customerId,
+        consultationId,
+        sourceMessageId: messageId,
+        now,
+        allergyConsentRequired,
+      })),
     };
   } catch (error) {
     if (!(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
@@ -142,7 +149,14 @@ export async function runKakaoAiTurn(
       (consultation.ai_disclosed_at === null && disclosure?.consultationId !== claim.consultation_id)
     )
       return { kind: "failure", failure: "unavailable" } as const;
-    const reply = await currentReply(tx, messageId, claim.consultation_id, claim.customer_id, now());
+    const reply = await currentReply(
+      tx,
+      messageId,
+      claim.consultation_id,
+      claim.customer_id,
+      now(),
+      services.allergyConsentRequired,
+    );
     if (reply !== null) return { kind: "reply", reply } as const;
     const handedOff = await tx.run(
       `SELECT h.id FROM handoffs h WHERE h.shop_id = $1 AND h.consultation_id = $2

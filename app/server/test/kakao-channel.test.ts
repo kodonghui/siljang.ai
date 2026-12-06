@@ -687,11 +687,13 @@ describe("채널과 키 교체 입력 경계", () => {
   });
   it("확인 카드와 알레르기 전용 블록의 동일 ID는 설정에서 거절함", () => {
     const body = input();
-    expect(() => parseChannelInput({ ...body, blockIds: { ...body.blockIds, allergyAnswer: body.blockIds.card } }))
-      .toThrowError(ApiError);
+    expect(() =>
+      parseChannelInput({ ...body, blockIds: { ...body.blockIds, allergyAnswer: body.blockIds.card } }),
+    ).toThrowError(ApiError);
     // 기존 입금자/알레르기 공유 블록은 유지한다.
-    expect(parseChannelInput({ ...body, blockIds: { ...body.blockIds, allergyAnswer: body.blockIds.depositorName } }))
-      .toHaveProperty("blockIds.allergyAnswer", body.blockIds.depositorName);
+    expect(
+      parseChannelInput({ ...body, blockIds: { ...body.blockIds, allergyAnswer: body.blockIds.depositorName } }),
+    ).toHaveProperty("blockIds.allergyAnswer", body.blockIds.depositorName);
   });
   it.each([
     null,

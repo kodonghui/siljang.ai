@@ -105,6 +105,7 @@ export async function receiveKakaoReferencePhoto(r: ShopRequest): Promise<Respon
         excludeMessageId: turn.reply.id,
         allowFullOrderCard: true,
         fields: () => r.services.fieldCrypto(),
+        allergyConsentRequired: r.services.allergyConsentRequired,
       }),
     );
     const previous = batch.messages;

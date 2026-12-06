@@ -92,6 +92,7 @@ export async function reserveDemoAi(r: ShopRequest & { kakaoSkill: AuthorizedKak
         disclosurePolicy,
         () => services.fieldCrypto(),
         true,
+        services.allergyConsentRequired,
       );
       await tx.run("UPDATE messages SET trace_id=$3 WHERE shop_id=$1 AND id=$2 AND direction='inbound'", [
         messageId,

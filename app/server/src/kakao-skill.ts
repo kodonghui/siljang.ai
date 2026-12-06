@@ -126,6 +126,8 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
               admission,
               disclosurePolicy,
               () => r.services.fieldCrypto(),
+              false,
+              r.services.allergyConsentRequired,
             );
           }
           if (queue !== undefined && callback !== null && timeLeft() > 0) {
@@ -148,6 +150,8 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
             "ai_failure",
             disclosurePolicy,
             () => r.services.fieldCrypto(),
+            false,
+            r.services.allergyConsentRequired,
           );
         },
       );
@@ -170,6 +174,8 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
             "ai_failure",
             disclosurePolicy,
             () => r.services.fieldCrypto(),
+            false,
+            r.services.allergyConsentRequired,
           ),
       );
       return publication.kind === "callback" ? kakaoReply(r, "callback_pending") : publication.value;
@@ -187,6 +193,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
         receipt.consultationId,
         disclosurePolicy,
         () => r.services.fieldCrypto(),
+        r.services.allergyConsentRequired,
       );
     return reply("unsupported_message");
   } catch (error) {

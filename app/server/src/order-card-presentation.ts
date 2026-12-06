@@ -100,26 +100,29 @@ export async function readPreparedOrderSummary(
       : q.displayKind === "range"
         ? `${q.amount.toLocaleString("ko-KR")}~${q.amountMax?.toLocaleString("ko-KR")}원`
         : `${q.amount.toLocaleString("ko-KR")}원`;
-  const lines = [
-    { text: `픽업 ${row.pickup_day} ${row.pickup_time.slice(0, 5)}${row.courier_pickup ? " · 퀵" : ""}` },
-    { label: "크기 ", text: `${row.size_name} · 맛 ${row.flavor_name}` },
-    { label: "디자인 ", text: row.design_name || row.design_notes || (row.has_photos ? "참고 사진" : "미지정") },
-    ...(row.design_name && row.design_notes ? [{ label: "디자인 설명 ", text: row.design_notes }] : []),
-    { text: `문구 ${row.lettering || "없음"}` },
-    { text: `색 ${row.colors === null ? "미지정" : row.colors || "없음"}` },
-    {
-      text: `주문자 ${row.customer_name} · ${row.customer_phone}`,
-      compactText: `주문자 ${shortText(row.customer_name, 16)} · ${row.customer_phone}`,
-    },
-    { text: row.allergy_consent === "declined" ? "알레르기 정보 동의 안 함" : `알레르기 ${row.allergy_answer}` },
-    ...(row.excluded_ingredients ? [{ text: `빼야 할 재료 ${row.excluded_ingredients}` }] : []),
-    { text: `금액 ${money} · ${q.orderKind === "standard" ? "기본 디자인" : "맞춤 주문"}` },
+  const pickupTime = row.pickup_time;
+  const makeLines = (compactDesign: boolean, compactGuidance: boolean) => [
+    `픽업 ${row.pickup_day} ${pickupTime.slice(0, 5)}${row.courier_pickup ? " · 퀵" : ""}`,
+    `크기 ${row.size_name} · 맛 ${row.flavor_name}`,
+    ...(compactDesign && row.design_notes && !row.design_name
+      ? []
+      : [`디자인 ${row.design_name || row.design_notes || (row.has_photos ? "참고 사진" : "미지정")}`]),
+    ...(row.design_notes && compactDesign
+      ? ["디자인 설명은 대화 내용 참고"]
+      : row.design_name && row.design_notes
+        ? [`디자인 설명 ${row.design_notes}`]
+        : []),
+    `문구 ${row.lettering || "없음"}`,
+    `색 ${row.colors === null ? "미지정" : row.colors || "없음"}`,
+    `주문자 ${row.customer_name} · ${row.customer_phone}`,
+    row.allergy_consent === "declined" ? "알레르기 정보 동의 안 함" : `알레르기 ${row.allergy_answer}`,
+    ...(row.excluded_ingredients ? [`빼야 할 재료 ${row.excluded_ingredients}`] : []),
+    `금액 ${money} · ${q.orderKind === "standard" ? "기본 디자인" : "맞춤 주문"}`,
     ...(q.orderKind === "custom"
       ? [
-          {
-            text: "사장님이 보고 금액을 정해 수락한 뒤 결제 안내가 가요. 보신 금액보다 높으면 먼저 확인을 받아요",
-            compactText: "수락 뒤 결제 안내 · 금액이 높으면 먼저 확인해요",
-          },
+          compactGuidance
+            ? "사장님 금액 결정·수락 뒤 결제 안내 · 견적보다 높으면 먼저 확인해요"
+            : "사장님이 보고 금액을 정해 수락한 뒤 결제 안내가 가요. 보신 금액보다 높으면 먼저 확인을 받아요",
         ]
       : []),
   ];
@@ -131,59 +134,17 @@ export async function readPreparedOrderSummary(
         ...kakaoOrderDescription(orderCardDeadline("", row.time_zone, expiresAt), state, afterAllergyDeclined),
       ].length;
       const budget = ORDER_REQUEST_CARD_LIMIT - reserved;
-      const full = lines.map(({ label, text }) => (label ?? "") + text).join("\n");
-      if ([...full].length <= budget) return full;
-      // 긴 디자인 설명은 잘라 일부를 보여 주는 대신 기존 대화의 원문을 참고하게 한다(TASK-078).
-      const compactDesign = row.design_notes
-        ? lines.map((line) =>
-            line.label === (row.design_name ? "디자인 설명 " : "디자인 ")
-              ? { text: "디자인 설명은 대화 내용 참고" }
-              : line,
-          )
-        : lines;
-      return fitSummary(compactDesign, budget);
+      // 필수 주문 정보는 그대로 유지한다. 긴 설명만 대화 원문 참고로 바꾸고 안내 문장은 의미를 보존해 줄인다.
+      for (const [compactDesign, compactGuidance] of [
+        [false, false],
+        [true, false],
+        [false, true],
+        [true, true],
+      ] as const) {
+        const summary = makeLines(compactDesign, compactGuidance).join("\n");
+        if ([...summary].length <= budget) return summary;
+      }
+      return null;
     },
   };
-}
-
-function shortText(text: string, max: number): string {
-  const chars = [...text];
-  return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`;
-}
-
-function fitSummary(
-  lines: readonly {
-    readonly label?: string;
-    readonly text: string;
-    readonly compactText?: string;
-  }[],
-  budget: number,
-) {
-  const full = lines.map(({ label, text }) => (label ?? "") + text).join("\n");
-  if ([...full].length <= budget) return full;
-
-  // 문구 철자·색·빼야 할 재료는 원문을 보존한다. 줄일 수 있는 항목만 따로 표시한다.
-  const reduced = "일부 항목은 줄여 표시했어요";
-  const essential = lines.filter((line) => line.label === undefined);
-  const required = essential.map((line) => line.compactText ?? line.text).join("\n");
-  let available = budget - [...required, "\n", ...reduced].length;
-  if (available < 0) return null;
-  const optional = lines.filter((line) => line.label !== undefined);
-  const selected = new Set<(typeof optional)[number]>();
-  for (const line of optional) {
-    const minimum = [...(line.label ?? "")].length + 2; // 줄바꿈과 최소 한 글자 자리.
-    if (available < minimum) continue;
-    selected.add(line);
-    available -= minimum;
-  }
-  let fields = selected.size;
-  const summary = lines.flatMap((line) => {
-    if (line.label === undefined) return [line.compactText ?? line.text];
-    if (!selected.has(line)) return [];
-    const share = Math.floor(available / fields);
-    available -= Math.max(0, Math.min(share, [...line.text].length - 1));
-    fields--;
-    return [line.label + shortText(line.text, share + 1)];
-  });
-  return [...summary, reduced].join("\n");
 }

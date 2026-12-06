@@ -1124,7 +1124,11 @@ function checkIssueDelivery(view: KakaoIssueReportView): void {
 
 export async function readConfirmCardDelivery(
   db: ShopDb,
-  input: Identity & { readonly sourceMessageId: string; readonly now: Date },
+  input: Identity & {
+    readonly sourceMessageId: string;
+    readonly now: Date;
+    readonly allergyConsentRequired?: boolean | undefined;
+  },
 ): Promise<{
   readonly text: string;
   readonly card?: ConfirmCardView;
@@ -1139,7 +1143,8 @@ export async function readConfirmCardDelivery(
   );
   const initial = rows.rows[0];
   if (rows.rows.length !== 1 || initial === undefined || initial.created_at > input.now) return unavailable;
-  if (initial.kind === "allergy_info") return readAllergyCardDelivery(db, input, initial);
+  if (initial.kind === "allergy_info")
+    return readAllergyCardDelivery(db, input, initial, input.allergyConsentRequired ?? true);
   if (initial.used_at !== null) return usedDelivery(initial);
   const target: ShowConfirmCard = {
     ...input,

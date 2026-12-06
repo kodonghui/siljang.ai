@@ -76,6 +76,7 @@ export async function deferredKakaoBatch(
     readonly allowFullOrderCard?: boolean;
     readonly fields?: (() => FieldCrypto) | undefined;
     readonly callbackClaim?: DeferredKakaoCallbackClaim;
+    readonly allergyConsentRequired?: boolean | undefined;
   } = {},
 ): Promise<DeferredKakaoBatch> {
   if ((await db.run("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE", [customerId])).rowCount === 0)
@@ -224,6 +225,7 @@ export async function deferredKakaoBatch(
                   consultationId: row.consultation_id,
                   sourceMessageId: row.trace_id,
                   now: readAt,
+                  allergyConsentRequired: options.allergyConsentRequired,
                 });
       } catch (error) {
         if (error instanceof CustomerNoticeTemporarilyUnavailable) continue;
@@ -517,6 +519,7 @@ export async function replyWithDeferredKakaoMessages(
   consultationId?: string,
   policy?: KakaoDisclosurePolicy,
   fields?: () => FieldCrypto,
+  allergyConsentRequired = true,
 ): Promise<Response> {
   return db.transaction(async (tx) => {
     const customer = await tx.run("SELECT id FROM customers WHERE shop_id = $1 AND id = $2 FOR UPDATE", [customerId]);
@@ -535,6 +538,7 @@ export async function replyWithDeferredKakaoMessages(
       now,
       allowFullOrderCard: true,
       fields,
+      allergyConsentRequired,
     });
     const texts = deferredKakaoTexts(pending.messages);
     const rendered = renderDeferredKakaoReply(texts, render, pending.currentBlocked);

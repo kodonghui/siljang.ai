@@ -1205,7 +1205,28 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           );
           const replacement = delivered.buttons[0];
           expect(replacement.extra.cardKey).not.toBe(first.extra.cardKey);
-          expect(await draft()).toMatchObject({ allergy_consent: consentRequired ? null : "not_required", allergy_answer: null });
+          const cards = await isolated.db.query(
+            "SELECT card_key,payload->>'consentVersion' AS version,payload->'replacedBy'->>'cardKey' AS replacement FROM confirm_cards WHERE shop_id=$1 AND card_key=ANY($2::text[])",
+            [shop.shopId, [first.extra.cardKey, replacement.extra.cardKey]],
+          );
+          expect(cards.rows).toEqual(
+            expect.arrayContaining([
+              {
+                card_key: first.extra.cardKey,
+                version: consentRequired ? null : "allergy-v1",
+                replacement: replacement.extra.cardKey,
+              },
+              {
+                card_key: replacement.extra.cardKey,
+                version: consentRequired ? "allergy-v1" : null,
+                replacement: null,
+              },
+            ]),
+          );
+          expect(await draft()).toMatchObject({
+            allergy_consent: consentRequired ? null : "not_required",
+            allergy_answer: null,
+          });
           const old = await press(first, "땅콩");
           expect(old.headers.get("Siljang-Outcome")).toBe("card_used");
           expect((await draft()).allergy_answer).toBeNull();
@@ -1213,7 +1234,10 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           expect(refreshed.extra.cardKey).toBe(replacement.extra.cardKey);
           now = new Date(now.getTime() + 29 * 60_000);
           expect((await press(refreshed, "땅콩")).headers.get("Siljang-Outcome")).toBe("allergy_saved");
-          expect(await draft()).toMatchObject({ allergy_consent: consentRequired ? "agreed" : "not_required", allergy_answer: "땅콩" });
+          expect(await draft()).toMatchObject({
+            allergy_consent: consentRequired ? "agreed" : "not_required",
+            allergy_answer: "땅콩",
+          });
           return;
         }
         now = new Date(now.getTime() + 1500);

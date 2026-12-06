@@ -96,6 +96,12 @@ async function issue(
        WHERE shop_id=$1 AND id=$2`,
       [target.draftId, target.now],
     );
+  if (consentVersion !== null && source.allergy_consent === "not_required" && !source.answered)
+    await db.run(
+      `UPDATE order_drafts SET allergy_consent=NULL,allergy_consent_at=NULL,allergy_consent_version=NULL
+       WHERE shop_id=$1 AND id=$2`,
+      [target.draftId],
+    );
   const cardKey = `ck_${crypto.randomUUID().replaceAll("-", "")}`;
   await db.run(
     `INSERT INTO confirm_cards (shop_id,consultation_id,customer_id,card_key,kind,draft_id,draft_revision,payload,created_at,expires_at)
@@ -155,6 +161,7 @@ async function refresh(
   card: AllergyCardRow,
   consentVersion: string | null,
   deliveredAt: Date | null,
+  issuedInReply = true,
 ) {
   // 여러 카드를 받은 경우와 이전 만료 버튼 재시도도 같은 원본 초안에만 묶는다.
   const current = await db.found<AllergyCardRow>(
@@ -173,7 +180,7 @@ async function refresh(
     {
       ...target,
       sourceMessageId: current.payload.sourceMessageId,
-      issuedInReply: true,
+      ...(issuedInReply ? { issuedInReply: true as const } : {}),
       ...(current.payload.quoteId === undefined ? {} : { quoteId: current.payload.quoteId }),
     },
     source,
@@ -191,13 +198,19 @@ export async function readAllergyCardDelivery(
   db: ShopDb,
   recipient: Pick<Target, "customerId" | "consultationId" | "now">,
   card: AllergyCardRow,
+  consentRequired: boolean,
 ) {
   const target = { ...recipient, draftId: card.draft_id };
   const source = await readSource(db, target);
   if (source === null || source.answered || source.allergy_consent === "declined")
     return { text: card.payload.result?.text ?? CONTINUE };
   if (card.created_at > recipient.now) return { text: CONTINUE };
-  const current = view(source, card.card_key, card.payload.consentVersion === null ? "answer" : "consent");
+  const consentVersion = consentRequired ? ALLERGY_CONSENT_VERSION : null;
+  // 이전 카드의 동의 글 버전을 바꾸지 않는다. 다른 설정으로 전달할 때는 새 키를 발급한다.
+  const current =
+    card.payload.consentVersion !== consentVersion
+      ? await refresh(db, target, source, card, consentVersion, null, false)
+      : view(source, card.card_key, consentVersion === null ? "answer" : "consent");
   return { text: current.title, card: current };
 }
 
