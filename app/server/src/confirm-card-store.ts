@@ -1745,7 +1745,9 @@ export async function readConfirmCardDelivery(
     initial.id,
   ]);
   if (card.used_at !== null) return usedDelivery(card);
-  if (card.kind === "order_request" && card.draft_id !== null) {
+  // 한도 수락으로 준비한 별도 카드는 유효한 새 견적이 생기면 다시 확인하는 카드다.
+  // 저장된 카드의 견적 ID가 달라지면 아래에서 새 키로 교체하며, 실제 버튼 누름에서는 여전히 견적을 대조한다.
+  if (card.kind === "order_request" && card.draft_id !== null && !("retryHandoffId" in input)) {
     const quote = await requireShownQuoteIsCurrentAndAccepted(db, {
       draftId: card.draft_id,
       shownId: card.payload.acceptedQuoteId ?? card.payload.presentation?.orderRequest?.quoteId,
