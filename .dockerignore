@@ -1,0 +1,5 @@
+# 저장소 루트 컨텍스트: 실행 번들만 전달합니다.
+**
+!bma.Dockerfile
+!bma/prebuilt/node-server.mjs
+!bma/prebuilt/THIRD_PARTY_NOTICES.txt

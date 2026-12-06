@@ -163,7 +163,79 @@ ID는 정규화한 입력의 키 기반 해시에서 만들고, 토큰은 HMAC�
 
 2026-12-04 측정에서 모듈 초기화 CPU는 703.932ms였습니다(tsx 모듈 로딩 포함, 요청 시간과 별도). 최적화 전 견적 첫 요청 22.503ms, 가예약 이후 p95 12.865ms였고 고정 기준일 계산과 서명 키·가예약 재사용, 날짜 마감 비교로 각각 3.261ms, 2.239ms를 확인했습니다. 첫 초기화·가예약과 일부 이후 최대, 주문 요청 p95는 10ms 무료 한도에 가깝거나 넘습니다. 실제 배포 후 Cloudflare에서 확인해야 하며 무료 한도 충족을 보장하지 않습니다.
 
-## 배포 절차와 빌더 연결
+## 빌더 내부 MCP 서버 배포(공모전 제출)
+
+공모전 제출은 외부 MCP 연결 대신 빌더의 **MCP Server 배포** 기능에서 이 저장소를 빌드하거나 컨테이너 이미지를 등록합니다. 이 경로는 별도 Node 22 HTTP 서버가 동일한 Worker의 `fetch(request, env)`를 호출하므로 도구 계약과 업무 규칙은 같습니다. esbuild로 본 앱의 공용 TypeScript 함수와 MCP SDK까지 묶은 사전 빌드 번들 `bma/prebuilt/node-server.mjs`를 저장소에 둡니다. Docker 빌드는 고정된 Node 22 slim 이미지에 이 번들과 제3자 라이선스 고지만 복사하므로 기본 이미지 확보 뒤 npm 설치나 외부 네트워크가 필요하지 않습니다. Wrangler, 데이터베이스, 파일 저장소 또는 별도 볼륨이 필요하지 않습니다. 컨테이너는 일반 사용자 권한으로 실행됩니다.
+
+### Git 빌드 설정
+
+| 빌더 필드 | 설정 |
+| --- | --- |
+| Git URL | `https://github.com/kodonghui/siljang.ai.git` |
+| Ref | `bma-v1.1` (사전 빌드 번들이 포함된 제출 버전) |
+| Dockerfile 경로 | `bma.Dockerfile` (추천), 또는 `bma/Dockerfile` |
+| 빌드 컨텍스트 | `bma.Dockerfile`은 저장소 루트(`.`), `bma/Dockerfile`은 `bma/` |
+| 포트 | 8000 |
+| 전송 | Streamable HTTP |
+| 경로 | `/mcp` |
+| 비밀 값 | `BMA_HMAC_KEY` |
+
+배포 후 빌더가 생성한 `https://{slug}.{domain}/mcp`를 MCP 연결에 사용합니다. `PORT`는 빌더에서 금지된 이름이므로 설정하지 않습니다. 별도 상태 확인 설정은 필요 없으며 `GET /healthz`는 200을 반환합니다. 이 응답은 프로세스 상태만 나타내며 서명 키의 유효성까지 보장하지 않습니다.
+
+### 환경 변수
+
+| 이름 | 내용 |
+| --- | --- |
+| `BMA_HMAC_KEY` | UTF-8로 32바이트 이상인 무작위 서명 키. 빌더의 비밀 값 필드에 등록합니다. 누락 또는 너무 짧으면 MCP는 HTTP 503으로 응답합니다. 모든 복제본과 재시작에서 같은 값을 유지해야 이미 발급한 토큰을 조회할 수 있습니다. |
+| `BMA_ALLOWED_ORIGIN` | 선택. 빌더 프록시가 Origin 헤더를 보내면 실제 출처를 쉼표로 나누어 넣습니다(예: `https://builder.example,https://proxy.example`). 정확히 일치하는 출처만 허용하며 헤더가 없는 서버 간 호출은 허용합니다. |
+| `BMA_PORT` | 선택. 별도 실행 환경에서 내부 수신 포트를 바꿀 때 사용합니다. 기본 8000, 수신 주소 `0.0.0.0`. 빌더에서는 생략합니다. |
+| `BMA_GENERATE_EPHEMERAL_KEY` | 선택. 서명 키 없이 로컬 합성 시연할 때만 `1`을 명시하면 프로세스 시작 시 무작위 키를 생성합니다. 키를 출력하거나 저장하지 않으며, 재시작 또는 복제본 변경 뒤에는 이전 토큰을 쓸 수 없습니다. 짧은 키가 이미 지정되어 있으면 임시 값으로 바꾸지 않고 503으로 거절합니다. 제출본에서는 고정된 비밀 값을 사용합니다. |
+
+컨테이너는 동일한 메모리 호출 한도 구현을 직접 바인딩하므로 `BMA_LOCAL_RATE_LIMITER`나 Cloudflare 바인딩 설정이 필요하지 않습니다. 신뢰하는 빌더 프록시가 `X-Forwarded-For` 오른쪽 끝에 추가한 마지막 IP(없거나 IP 형식이 아니면 소켓 주소)를 기준으로 프로세스별 60초에 600회까지 받고 601번째는 기존과 같은 429를 반환합니다. 왼쪽에 있는 요청 측 전달 값은 쓰지 않습니다. 반드시 마지막 전달 IP를 추가하는 신뢰 프록시 뒤에 두며 인터넷에 직접 노출하지 않습니다. 본문은 길이 헤더가 없는 스트리밍 요청도 16 KiB로 제한합니다. 종료 신호를 받으면 새 연결을 막고 진행 중 요청을 마친 뒤 종료합니다(오래 열린 연결은 10초 뒤 정리).
+
+### 이미지 빌드 및 실행
+
+저장소 루트에서 실행합니다. 빌더가 Dockerfile의 디렉터리를 컨텍스트로 쓰더라도 각각 같은 사전 빌드 번들을 복사합니다. 이미지 저장소 방식도 두 설정 중 하나를 사용합니다.
+
+```sh
+docker build -f bma.Dockerfile -t siljang-bma:local .
+# 또는 bma/ 컨텍스트
+docker build -f bma/Dockerfile -t siljang-bma:local bma/
+# BMA_HMAC_KEY는 미리 비밀 값 관리 도구에서 환경 변수로 전달합니다.
+docker run --rm -p 127.0.0.1:8000:8000 -e BMA_HMAC_KEY siljang-bma:local
+```
+
+서명 설정이 없는 로컬 단일 프로세스에서만 임시 키를 쓰는 예시는 다음과 같습니다.
+
+```sh
+docker run --rm -p 127.0.0.1:8000:8000 -e BMA_GENERATE_EPHEMERAL_KEY=1 siljang-bma:local
+```
+
+다른 터미널에서 상태와 MCP를 확인합니다.
+
+```sh
+curl --fail http://127.0.0.1:8000/healthz
+npm ci --prefix bma
+(cd bma && BMA_TEST_URL=http://127.0.0.1:8000/mcp BMA_TEST_CONTAINER=1 npx --no-install tsx --test test/mcp.test.mjs)
+```
+
+컨테이너를 먼저 중지한 뒤 저장소 루트에서 `bash bma/test/container.sh siljang-bma:local`을 실행하면 임의의 로컬 포트로 이미지에서 서명 설정 누락(503), 임시 키 선택, Origin 목록, MCP 전체 HTTP 시험(초기화·도구 일곱 개·가예약에서 주문까지 포함), 정상 종료를 자동으로 확인합니다. [컨테이너 CI](../.github/workflows/bma-container.yml)에서도 같은 경로를 검사합니다.
+
+### 사전 빌드 번들 갱신
+
+공용 함수 또는 BMA 코드·의존성을 변경한 경우 저장소 루트에서 다음 명령으로 번들을 다시 만들고 `bma/prebuilt/node-server.mjs`를 같은 PR에 커밋합니다. 직접 편집하지 않습니다.
+
+```sh
+npm ci --prefix bma
+npm run build:node --prefix bma
+cp bma/dist/node-server.mjs bma/dist/THIRD_PARTY_NOTICES.txt bma/prebuilt/
+```
+
+CI는 같은 명령으로 번들을 재생성하고 번들과 제3자 라이선스 고지의 바이트 단위 비교(`cmp`)에 실패하면 중단합니다. 두 Dockerfile의 빌드와 실제 HTTP MCP 시험도 수행합니다.
+
+## 기존 Cloudflare Worker 수동 배포(별도 경로)
+
+이 절은 기존 외부 MCP 운영 경로의 기록입니다. 공모전 제출에는 위 빌더 내부 배포를 사용하며 기존 Worker는 변경하거나 다시 배포하지 않습니다.
 
 1. 실제 배포가 허용되면 GitHub Actions의 [bma-deploy](../.github/workflows/bma-deploy.yml)를 main에서 수동 실행합니다. push로는 실행되지 않습니다. 기존 staging 환경의 Cloudflare 자격 증명과 도메인 변수를 사용하되 `siljang-bma`만 배포합니다. 도메인은 `SILJANG_STAGING_DOMAIN`의 `staging.`을 `bma.`로 바꿉니다.
 2. 워크플로는 시험 뒤 Worker 목록과 비밀 목록을 확인합니다. 신규 Worker만 공개 도메인 없이 먼저 생성하고, `BMA_HMAC_KEY`가 없을 때만 실행 중 무작위 값을 만들며 기존 키는 보존합니다. 비밀 목록 조회 또는 형식 확인에 실패하면 중단합니다. 배포 후 공개 주소의 초기화와 도구 7개를 확인하고 요약에 커밋 SHA를 남깁니다.
@@ -173,4 +245,4 @@ ID는 정규화한 입력의 키 기반 해시에서 만들고, 토큰은 HMAC�
 
 빌더 문서에서 Streamable HTTP와 서버 제공 도구 설명을 확인했습니다. 빌더의 실행 API와 Langflow의 호출 구조가 유사하나 같은 구현이라는 근거는 없습니다. [Langflow MCP 호출 코드](https://github.com/langflow-ai/langflow/blob/main/src/lfx/src/lfx/base/mcp/util.py)의 null 제거와 오류 결과 예외 처리를 고려해 도구 계약을 맞췄으며 로컬에서 실제 lfx 호출을 확인했습니다. 기본은 Origin 헤더 없는 서버 간 호출이며 `BMA_ALLOWED_ORIGIN`은 정확한 Origin 일치를 허용하는 검사입니다. [Be My Agent 공모전](https://aifactory.space/ko/competitions/9323)
 
-12월 11일 15:00 KST 제출 마감 전, 빌더에서 시나리오 3개를 각각 3회 확인합니다. 제출에 사용한 커밋에 `bma-v1` 태그를 붙이고 12월 11~21일 동안 해당 커밋의 도구 계약, 합성 데이터, 기준일, 연결 설정, 서명 키를 고정합니다. 제출본은 태그의 SHA와 연결 주소를 짝지어 기록합니다.
+12월 11일 15:00 KST 제출 마감 전, 빌더 내부 배포에서 시나리오 3개를 각각 3회 확인합니다. 기존 `bma-v1` 태그는 보존하고 사전 빌드 번들이 포함된 제출 커밋을 `bma-v1.1` 태그로 고정하여 12월 11~21일 동안 해당 커밋의 도구 계약, 합성 데이터, 기준일, 연결 설정, 서명 키를 고정합니다. 제출본은 태그의 SHA와 연결 주소를 짝지어 기록합니다.

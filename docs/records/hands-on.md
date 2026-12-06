@@ -1,5 +1,16 @@
 # 실제 환경 확인 기록
 
+## 2026-12-06 · 공모전 MCP 컨테이너
+
+- 서울 서버 Docker rootless: 시작 전 `df -h /`의 사용 가능 공간 31G. `docker build -f bma/Dockerfile -t siljang-bma:local .`과 같은 루트 컨텍스트에서 빌드 성공(178.7 kB 전달). `docker image inspect`의 Size 80,002,356 bytes, `docker image ls`의 크기 327 MB, 실행 사용자 node, 공개 포트 8000/tcp를 확인했습니다.
+- `bash bma/test/container.sh`: 실제 컨테이너에서 기본 포트 상태 확인 200·서명 키 누락 MCP 503, 별도 포트와 임시 키 설정, 허용한 두 Origin 200·다른 Origin 403 확인. 설정을 넣은 이미지에서 MCP 시험 14개 통과·2개 제외(HTTP에서 프로세스 내부 모의 불가). 초기화, 도구 7개, 가예약과 주문 요청 및 세 시연 반복, IP별 600회 허용·601번째 429, 16 KiB 초과 413을 확인했습니다.
+- 세 컨테이너를 SIGTERM으로 종료하고 종료 코드 0을 확인했습니다. 직접 생성한 시험 이미지와 중간 이미지를 삭제했습니다.
+- 기존 Worker는 배포하지 않았습니다. 원격 빌더에 Git 빌드 및 연결하는 단계는 아직 확인하지 않았습니다.
+
+- 검토 반영(P3) 뒤 같은 Docker 빌드를 다시 실행했습니다. Size 80,002,391 bytes, MCP HTTP 시험 14개 통과·2개 제외, 마지막 IP 기준 호출 한도 및 정상 종료를 확인하고 시험 이미지와 중간 이미지를 삭제했습니다.
+
+- 사전 빌드 보완: 시작 전 사용 가능 공간 32G. 루트의 `docker build --network none -f bma.Dockerfile .` 및 `docker build --network none -f bma/Dockerfile bma/` 모두 성공(각 컨텍스트 707.1 kB). Size는 차례대로 80,004,987·80,004,988 bytes, 실행 사용자 node, 포트 8000/tcp입니다. 동일 번들·고지 재생성 비교를 통과했고 각 컨테이너에서 초기화·도구 7개·가예약 및 주문을 포함한 MCP HTTP 시험 14개 통과·2개 제외, 종료 코드 0을 확인했습니다. 시험 이미지와 중간 이미지를 삭제했습니다. 원격 플랫폼 재빌드는 미확인입니다.
+
 ## 2026-12-06 · 스테이징 Anthropic 비밀 값 동기화 준비
 
 기존 배포 [app 47632380131](https://github.com/kodonghui/siljang.ai/actions/runs/47632380131)의 성공을 확인했습니다. 수동 동기화는 PR 병합 뒤 실행할 단계로 남겨 두었으며 실제 Worker 비밀 값의 등록·조회와 다음 배포, Anthropic 응답은 미확인입니다. Cloudflare 대시보드와 Worker 설정을 변경하지 않았습니다.
