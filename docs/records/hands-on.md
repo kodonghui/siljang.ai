@@ -4000,3 +4000,8 @@ Docker Node 22.23.4와 별도 PostgreSQL 17 합성 데이터베이스에서 운�
 ### 2026-12-06 · 시연 주문 요약 픽업 관찰
 
 별도 PostgreSQL 17과 Node 22의 기존 API·모의 모델에서 동의/거부 뒤 제품 요약의 `픽업 2026-12-03 15:00`과 수정 전 관찰의 `픽업 [MASKED]:00`을 대조했습니다. 수정 뒤의 회귀 시험은 제품 표시·관찰·개인정보 마스킹을 함께 확인합니다. [합성 재현](kakao-consultation/2026-12-06-allergy-order/BUG-004.md). 실제 스테이징 또는 모델 요청은 하지 않았습니다.
+
+
+### 2026-12-06 · 공모전 MCP 컨테이너 보안 검사
+
+로컬 Docker(linux/amd64)에서 기존 이미지와 Debian 12 Distroless·Alpine 3.25·Alpine 3.24 후보를 빌드하여 Trivy 0.77.0과 Grype 0.122.1(docker save 파일)을 비교했습니다. 기존 Trivy Critical 2·High 54건, Grype Critical 3·High 80건에서 최종 두 컨텍스트 모두 두 검사기의 Critical·High 0건으로 바뀌었습니다. 기존 이미지의 패키지 관리자 부재 검사 및 Critical 게이트는 종료 코드 1이었고 수정 뒤 0입니다. `bash bma/test/container.sh`로 실제 두 이미지 각각의 비루트 실행, 포트 8000·별도 포트, 서명 값 미설정 503, 임시 키, Origin 허용 목록, /mcp initialize·도구 호출과 정상 종료를 확인했습니다(각각 시험 16개 중 14개 통과·2개 기존 모의 전용 시험 건너뜀). [검사 명령과 후보별 수치](../../bma/README.md#실행-이미지-보안-검사-2026-12-06). 공모전 플랫폼의 재검사와 스테이징·운영 배포는 하지 않았습니다.

@@ -45,11 +45,23 @@ jobs:
           cmp bma/dist/THIRD_PARTY_NOTICES.txt bma/prebuilt/THIRD_PARTY_NOTICES.txt
       - name: 두 컨텍스트의 컨테이너 빌드 및 HTTP 시험
         run: |
-          docker build --network none -f bma.Dockerfile -t siljang-bma:ci-root .
-          docker build --network none -f bma/Dockerfile -t siljang-bma:ci-subdir bma/
+          docker build -f bma.Dockerfile -t siljang-bma:ci-root .
+          docker build -f bma/Dockerfile -t siljang-bma:ci-subdir bma/
           docker image inspect siljang-bma:ci-root --format '이미지 크기: {{.Size}} bytes'
           bash bma/test/container.sh siljang-bma:ci-root
           bash bma/test/container.sh siljang-bma:ci-subdir
+      - name: 실행 이미지 Critical 취약점 차단
+        run: |
+          # 공식 Trivy 릴리스 바이너리 및 SHA-256 고정
+          archive="$RUNNER_TEMP/trivy_0.77.0_Linux-64bit.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            -o "$archive"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" trivy
+          for image in siljang-bma:ci-root siljang-bma:ci-subdir; do
+            "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --severity CRITICAL --exit-code 1 "$image"
+          done
       - name: 시험 이미지 정리
         if: always()
         run: docker image rm siljang-bma:ci-root siljang-bma:ci-subdir || true
