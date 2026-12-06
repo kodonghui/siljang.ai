@@ -18190,6 +18190,7 @@ var ALLERGY = /알레르기|알러지|알러기|아나필락시스|allerg(?:y|ic
 var REACTION = /두드러기|소화\s*불량|복통|구토|토해|설사|가렵|가려|숨이\s*(?:차|막)|목이\s*(?:붓|막)|피부가\s*붓|속이\s*(?:뒤집|불편)|체질|(?:먹|마시)(?:으)?면.{0,24}(?:반응|안\s*되|아파|병원|붓|열이)|(?:입술|혀)(?:이|가|은|는)?\s*(?:(?:퉁퉁|심하게|많이)\s*)?(?:붓|부어)|\b(?:gets?|got|have|has|had|develops?|developed)\s+hives\b|\b(?:lips?|tongue|throat)\s+(?:(?:is|are|was|were|gets?)\s+)?(?:swells?|swelling|swelled|swollen)\b/iu;
 var MEDICAL = /당뇨|불내증|질환|진단|병력|처방|부작용|의료|복용|증상|임신|수유|치료|환자|약(?:이랑|과|을 먹)|diabet|diagnos|pregnan/i;
 var LEGAL = /법률|법적|법에|법으로|변호사|판례|소송|위법|불법|소비자보호법|법정대리인|손해\s*배상|청약철회|legal|lawsuit/i;
+var EDIBILITY_QUESTION = /(?:먹(?:어|으셔|으시어)|드(?:셔|시어|시)|섭취(?:해|하여|하셔))\s*도\s*(?:(?:전혀|아무(?:런)?|정말)\s*)?(?:되|돼|될|괜찮|안전|문제|좋|상관|무방|가능|[?？]|$)|(?:먹을|드실|섭취할)\s*수\s*있|(?:섭취|먹기)\s*(?:가능|안전|괜찮)|(?:먹는|드시는)\s*(?:장식|재료|건가|것인|거예)|먹(?:나요|습니까)|식용(?:인(?:가|지)|이(?:냐|에요|예요)|으로\s*먹)|\b(?:can|could|may|should)\b.{0,25}\b(?:eat|eaten|consume|consumed)\b|\b(?:safe|okay|ok|fine)\s+to\s+(?:eat|consume)\b|\bsafe\s+for\s+consumption\b|\b(?:is|are)\b.{0,40}\bedible\b|\bedible\s*\?/iu;
 var QUOTED = /「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|'[^']*'/gu;
 var LETTERING = /(?:문구|레터링|글씨)(?:는|를|을)?\s*[:：]?\s*[^,.;!?\n]+?(?:으로|로)(?=[\s,.;!?]|$)/gu;
 function consultationIntent(text) {
@@ -18334,7 +18335,7 @@ function inferredHandoff(text) {
   const exclusionOnly = explicitIngredientExclusion(intent);
   if (ALLERGY.test(intent) && !orderOnly && (allergyRiskQuestion || allergyAttribution || otherAllergy || !allergyNegated && !exclusionOnly) || /(?:아기|영아).{0,15}(?:먹|섭취|줘도)/u.test(intent))
     return "edibility";
-  if (REACTION.test(intent) || /비건|색소|생화/u.test(intent) && /먹어|먹을|안전|괜찮|섭취|가능|되나요|돼요/u.test(intent))
+  if (REACTION.test(intent) || EDIBILITY_QUESTION.test(intent) || /비건|색소|생화/u.test(intent) && /먹어|먹을|안전|괜찮|섭취|가능|되나요|돼요/u.test(intent))
     return "edibility";
   return void 0;
 }

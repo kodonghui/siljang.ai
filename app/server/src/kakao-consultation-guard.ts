@@ -6,6 +6,10 @@ const MEDICAL =
 const LEGAL =
   /법률|법적|법에|법으로|변호사|판례|소송|위법|불법|소비자보호법|법정대리인|손해\s*배상|청약철회|legal|lawsuit/i;
 
+// 재료·알레르기 이름이 없어도 먹어도 되는지 묻는 것은 섭취 안전 문의다.
+const EDIBILITY_QUESTION =
+  /(?:먹(?:어|으셔|으시어)|드(?:셔|시어|시)|섭취(?:해|하여|하셔))\s*도\s*(?:(?:전혀|아무(?:런)?|정말)\s*)?(?:되|돼|될|괜찮|안전|문제|좋|상관|무방|가능|[?？]|$)|(?:먹을|드실|섭취할)\s*수\s*있|(?:섭취|먹기)\s*(?:가능|안전|괜찮)|(?:먹는|드시는)\s*(?:장식|재료|건가|것인|거예)|먹(?:나요|습니까)|식용(?:인(?:가|지)|이(?:냐|에요|예요)|으로\s*먹)|\b(?:can|could|may|should)\b.{0,25}\b(?:eat|eaten|consume|consumed)\b|\b(?:safe|okay|ok|fine)\s+to\s+(?:eat|consume)\b|\bsafe\s+for\s+consumption\b|\b(?:is|are)\b.{0,40}\bedible\b|\bedible\s*\?/iu;
+
 const QUOTED = /「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|'[^']*'/gu;
 const LETTERING = /(?:문구|레터링|글씨)(?:는|를|을)?\s*[:：]?\s*[^,.;!?\n]+?(?:으로|로)(?=[\s,.;!?]|$)/gu;
 
@@ -216,6 +220,7 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     return "edibility";
   if (
     REACTION.test(intent) ||
+    EDIBILITY_QUESTION.test(intent) ||
     (/비건|색소|생화/u.test(intent) && /먹어|먹을|안전|괜찮|섭취|가능|되나요|돼요/u.test(intent))
   )
     return "edibility";

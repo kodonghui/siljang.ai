@@ -21,6 +21,7 @@ import {
   prepareConsultationDecision,
   readConsultationTool,
   recoverOrderReply,
+  unverifiedPossibilityQuestion,
 } from "./kakao-consultation-turn";
 import { formatHandoffText, handoffFriend, recordKakaoHandoff, recordOtherUserHandoff } from "./kakao-handoff";
 import type { KakaoMessageContent, KakaoPickupDayContent } from "./kakao-message-content";
@@ -236,6 +237,7 @@ export async function runKakaoAiTurn(
     ...prepared.messages,
   ];
   const safetyHandoff = inferredHandoff(prepared.sourceText);
+  const unverifiedPossibility = unverifiedPossibilityQuestion(prepared.sourceText);
   let attempt = FIRST_ATTEMPT;
   let retried = false;
   let regenerated = false;
@@ -319,6 +321,10 @@ export async function runKakaoAiTurn(
               ? { draft_patch: check.value.draft_patch }
               : {}),
           };
+    // 관련 없는 모델 조회나 카드가 확인할 수 없는 가능 문의를 답변 완료시키지 않게 한다.
+    // 건강·법률·손님 요청 등 명시적 인계는 유지한다.
+    if (unverifiedPossibility && (output.handoff === undefined || output.handoff.reason === "closed_day"))
+      output = { reply: "", handoff: { reason: "cannot_answer" } };
     // 정확한 견적 수락 말은 모델의 확인 문장만 와도 기존 서버 견적·초안 검사를 거친다.
     if (output.handoff === undefined && output.card === undefined && explicitQuoteAcceptance(prepared.sourceText))
       output = { reply: output.reply, card: { kind: "order_request" } };

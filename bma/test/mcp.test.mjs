@@ -135,6 +135,9 @@ const scenarios = {
     assert.doesNotMatch(Buffer.from(handoff.token.split(".")[0], "base64url").toString(), /우유 알레르기/);
     const status = await client.call("get_request_status", { token: handoff.token });
     assert.equal(status.status, "pending_owner");
+    const general = await client.call("escalate_to_owner", { question: "이 장식을 먹어도 되나요?", ...dateArgs });
+    assert.equal(general.reason, "edibility");
+    assert.equal(general.status, "pending_owner");
   },
 };
 

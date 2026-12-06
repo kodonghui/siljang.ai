@@ -906,10 +906,20 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).not.toContain("35,000원");
     expect(body).not.toContain("그날 주문을 받을 수 있어요");
     expect(
-      (await isolated.db.query("SELECT id FROM ai_tool_calls WHERE ai_call_id IN (SELECT id FROM ai_calls WHERE trace_id=$1)", [job.messageId])).rows,
+      (
+        await isolated.db.query(
+          "SELECT id FROM ai_tool_calls WHERE ai_call_id IN (SELECT id FROM ai_calls WHERE trace_id=$1)",
+          [job.messageId],
+        )
+      ).rows,
     ).toEqual([]);
     expect(
-      (await isolated.db.query("SELECT d.id FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1", [job.messageId])).rows,
+      (
+        await isolated.db.query(
+          "SELECT d.id FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
     ).toEqual([]);
     expect(body).toContain("사장님 확인");
     expect(body).not.toContain("질문을 확인했어요");
@@ -918,10 +928,21 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ reason: "cannot_answer" }]);
   });
 
+  it("다른 가능 문의 문형도 관련 없는 날짜 제안으로 완료하지 않는다", async () => {
+    await send(newUuid(), "금박 장식을 넣을 수 있나요?");
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "확인", quote_request: { pickup_day: "2026-12-13" } }));
+    expect(body).toContain("사장님 확인");
+    expect(body).not.toContain("그날 주문을 받을 수 있어요");
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason: "cannot_answer" }]);
+  });
+
   it.each([
-    {reply:"질문을 확인했어요.",quote_request:{size:"1호",flavor:"생크림"}},
-    {reply:"",quote_request:{pickup_day:"2026-12-13"}},
-    {reply:"확인",card:{kind:"order_request"}},
+    { reply: "질문을 확인했어요.", quote_request: { size: "1호", flavor: "생크림" } },
+    { reply: "", quote_request: { pickup_day: "2026-12-13" } },
+    { reply: "확인", card: { kind: "order_request" } },
   ])("일반 섭취 안전 질문에서는 관련 없는 견적·날짜·카드를 쓰지 않고 인계한다: %j", async (output) => {
     await send(newUuid(), "이 장식을 먹어도 되나요?");
     const job = required(jobs[0]);
@@ -932,10 +953,15 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).not.toContain("그날 주문을 받을 수 있어요");
     expect(ai.call).toHaveBeenCalledOnce();
     expect(
-      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1",[job.messageId])).rows,
-    ).toEqual([{reason:"edibility"}]);
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason: "edibility" }]);
     expect(
-      (await isolated.db.query("SELECT id FROM ai_tool_calls WHERE ai_call_id IN (SELECT id FROM ai_calls WHERE trace_id=$1)",[job.messageId])).rows,
+      (
+        await isolated.db.query(
+          "SELECT id FROM ai_tool_calls WHERE ai_call_id IN (SELECT id FROM ai_calls WHERE trace_id=$1)",
+          [job.messageId],
+        )
+      ).rows,
     ).toEqual([]);
   });
 
@@ -1161,26 +1187,29 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([]);
   });
 
-  it("주문 가능 질문의 주문 카드 제안은 날짜 질문으로 가로채지 않는다", async () => {
-    await send(newUuid(), "이 내용으로 주문할 수 있나요?");
-    const body = await sentText(
-      required(jobs[0]),
-      consultationModel({
-        reply: "주문 요청",
-        card: { kind: "order_request" },
-        draft_patch: {
-          pickup_day: "2026-11-30",
-          pickup_time: "15:00",
-          size: "1호",
-          flavor: "생크림",
-          lettering: "없음",
-          excluded_ingredients: "없음",
-        },
-      }),
-    );
-    expect(body).toContain("빼야 할 재료");
-    expect(body).not.toContain("확인할 픽업 날짜");
-  });
+  it.each(["이 내용으로 주문할 수 있나요?", "이대로 주문해도 돼요?"])(
+    "앞서 준비한 주문 내용의 가능 질문은 기존 카드 검사를 이용한다: %s",
+    async (source) => {
+      await send(newUuid(), source);
+      const body = await sentText(
+        required(jobs[0]),
+        consultationModel({
+          reply: "주문 요청",
+          card: { kind: "order_request" },
+          draft_patch: {
+            pickup_day: "2026-11-30",
+            pickup_time: "15:00",
+            size: "1호",
+            flavor: "생크림",
+            lettering: "없음",
+            excluded_ingredients: "없음",
+          },
+        }),
+      );
+      expect(body).toContain("빼야 할 재료");
+      expect(body).not.toContain("확인할 픽업 날짜");
+    },
+  );
 
   it("주 번호는 주차 규정 질문이 아니다", async () => {
     await send(newUuid(), "12월 2주차 토요일에 받을 수 있나요?");

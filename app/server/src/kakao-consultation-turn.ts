@@ -444,6 +444,32 @@ async function readShopClause(db: ShopDb, input: ConsultationTurnInput, aiCallId
   return text.includes("\0") ? undefined : text;
 }
 
+function consultationPhotoQuestion(source: string): boolean {
+  return (
+    consultationQuestion(source) === undefined &&
+    /(?:도안|참고|디자인).*사진.{0,12}(?:보내도|보낼\s*수|올려도|첨부해도)/u.test(source)
+  );
+}
+
+/** 분류하지 못한 가능 문의에 모델이 임의로 내놓은 견적·날짜·카드는 질문을 해결하지 못한다. */
+export function unverifiedPossibilityQuestion(source: string): boolean {
+  const intent = consultationIntent(source).trim();
+  // 앞서 준비한 주문 내용을 가리키는 질문은 기존 주문 카드·서버 견적 검사에서 처리한다.
+  if (
+    /^(?:이\s*내용으로|이대로|그대로|이걸로)\s*주문(?:할\s*수\s*있나요|해도\s*(?:되나요|될까요|돼요)|\s*가능한가요)[?？.! ]*$/u.test(
+      intent,
+    )
+  )
+    return false;
+  return (
+    consultationQuestion(source) === undefined &&
+    !parkingQuestion(source) &&
+    !consultationPhotoQuestion(source) &&
+    (/(?:가능한가요|가능합니까|가능할까요|가능해요|되나요|될까요|돼요)[?？.! ]*$/u.test(intent) ||
+      /(?:장식|토핑|옵션|도안|재료).*(?:있나요|있을까요|할\s*수\s*있습니까)[?？.! ]*$/u.test(intent))
+  );
+}
+
 /** 도구 인자는 값 대신 종류만 기록하고 미리보기 중 만든 초안은 롤백한다. */
 export async function readConsultationTool(
   db: ShopDb,
@@ -586,9 +612,7 @@ async function decideConsultation(
 ): Promise<ConsultationDecision> {
   const question = consultationQuestion(input.sourceText);
   const ruleQuestion = question === "rule" || parkingQuestion(input.sourceText);
-  const photoQuestion =
-    question === undefined &&
-    /(?:도안|참고|디자인).*사진.{0,12}(?:보내도|보낼\s*수|올려도|첨부해도)/u.test(input.sourceText);
+  const photoQuestion = consultationPhotoQuestion(input.sourceText);
   const sameDayPolicy = /당일\s*주문/u.test(input.sourceText) && question !== "rule" && question !== "quote";
   const zone = await timeZone(db);
   // 상대 날짜와 크기가 손님 글에 명시됐을 때만 모델의 누락을 보완한다.
@@ -634,6 +658,9 @@ async function decideConsultation(
   }
   if (context.unverifiedProduct && (reason === undefined || reason === "cannot_answer"))
     return escalate(db, input, "cannot_answer");
+  const unansweredPossibility = unverifiedPossibilityQuestion(input.sourceText);
+  if (unansweredPossibility && (reason === undefined || reason === "closed_day"))
+    return escalate(db, input, "cannot_answer");
   if (
     reason === undefined &&
     !ruleQuestion &&
@@ -648,23 +675,6 @@ async function decideConsultation(
     !photoQuestion &&
     question !== "day" &&
     (output.card?.kind === "order_request" || recoverExplicitOrder(context, output));
-  // 미확인 장식·상품 질문은 초안 제안이나 확인 문장만으로 답변한 것이 아니다.
-  const unansweredPossibility =
-    question === undefined &&
-    /(?:가능한가요|가능합니까|가능할까요|가능해요|되나요|될까요|돼요)[?？.! ]*$/u.test(
-      consultationIntent(input.sourceText).trim(),
-    );
-  if (
-    reason === undefined &&
-    !ruleQuestion &&
-    !photoQuestion &&
-    !order &&
-    output.card === undefined &&
-    unansweredPossibility &&
-    !hasPriceOptions(output) &&
-    requestedDay(output) === undefined
-  )
-    return escalate(db, input, "cannot_answer");
   const current = await readConsultationDraft(db, input.consultationId);
   const inputs = quoteInputs(
     reason === undefined && !ruleQuestion && !photoQuestion ? context : { ...context, named: {} },
