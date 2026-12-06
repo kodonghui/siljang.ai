@@ -56,8 +56,9 @@ test("서명 키 누락과 짧은 값은 503, 명시적으로 선택한 임시 �
 });
 
 test("Origin 허용 설정과 스트리밍 본문의 16 KiB 상한 및 잘못된 UTF-8", async (t) => {
-  const send = await serve(t, { ...settings, BMA_ALLOWED_ORIGIN: "https://builder.example" });
+  const send = await serve(t, { ...settings, BMA_ALLOWED_ORIGIN: "https://builder.example, https://proxy.example" });
   assert.equal((await send("/mcp", post({ Origin: "https://builder.example" }))).status, 200);
+  assert.equal((await send("/mcp", post({ Origin: "https://proxy.example" }))).status, 200);
   assert.equal((await send("/mcp", post({ Origin: "https://other.example" }))).status, 403);
 
   const chunked = new ReadableStream({
