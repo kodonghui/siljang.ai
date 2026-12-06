@@ -48,6 +48,10 @@ describe("SCR004 주문 요청의9상태 표시(TASK-086)", () => {
     expect(terms[1]).toContain("2/2");
     expect(terms[0]).not.toContain("미성년자");
     expect(terms[1]).toMatch(/미성년자가.*취소할 수 있어요$/);
+    expect(terms[1]?.split("\n").slice(-2)).toEqual([
+      "주문제작이라 청약철회가 제한될 수 있어요",
+      "미성년자가 법정대리인의 동의 없이 한 주문은 본인이나 법정대리인이 취소할 수 있어요",
+    ]);
     for (const clause of clauses)
       expect(
         terms.filter((part) => part.includes(`· ${clause.title}: ${clause.condition} → ${clause.effect}`)),
