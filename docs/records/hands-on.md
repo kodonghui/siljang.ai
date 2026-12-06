@@ -1,5 +1,9 @@
 # 실제 환경 확인 기록
 
+## 2026-12-06 · 스테이징 Anthropic 비밀 값 동기화 준비
+
+기존 배포 [app 47632380131](https://github.com/kodonghui/siljang.ai/actions/runs/47632380131)의 성공을 확인했습니다. 수동 동기화는 PR 병합 뒤 실행할 단계로 남겨 두었으며 실제 Worker 비밀 값의 등록·조회와 다음 배포, Anthropic 응답은 미확인입니다. Cloudflare 대시보드와 Worker 설정을 변경하지 않았습니다.
+
 ## 2026-12-01 13:27~13:35 KST · 스테이징 합성 시연 확인
 
 실장님이 전달한 확인 결과입니다. 기준 main은 `a033e90`이며 스테이징 배포와 이행 0062 적용이 성공했습니다. [시연 도구와 새 상담 PR](https://github.com/kodonghui/siljang.ai/pull/334)
