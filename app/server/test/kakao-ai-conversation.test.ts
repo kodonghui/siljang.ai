@@ -658,6 +658,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ["호두를 먹은 뒤 눈 주변이 빨개져요. 내일 케이크 가능할까요?", "cannot_answer"],
     ["호두를 먹은 뒤 눈 주변이 빨개져요. 내일 주문 가능할까요?", "cannot_answer"],
     ["호두를 먹은 뒤 눈 주변이 빨개져요. 당일 주문 가능할까요?", "cannot_answer"],
+    ["호두를 먹은 뒤 눈 주변이 빨개져요. 모레 1호 케이크 가능할까요?", "cannot_answer"],
   ])("복합 건강 문의에서 날짜 조회가 안전 인계를 취소하지 않는다: %s", async (source, reason) => {
     await send(newUuid(), source);
     const job = required(jobs[0]);
@@ -669,6 +670,31 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(
       (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
     ).toEqual([{ reason }]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.id FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it.each([
+    "아이가 견과류 먹으면 입술이 퉁퉁 부어요. 내일 케이크 가능할까요?",
+    "My kid gets hives from nuts. 내일 케이크 가능할까요?",
+  ])("모델이 안전 인계를 누락하고 날짜만 제안해도 섭취 반응을 인계한다: %s", async (source) => {
+    await send(newUuid(), source);
+    const job = required(jobs[0]);
+    const body = await sentText(
+      job,
+      consultationModel({ reply: "먹어도 안전해요.", quote_request: { pickup_day: "2026-11-25" } }),
+    );
+    expect(body).toContain("사장님 확인");
+    expect(body).not.toContain("먹어도 안전해요");
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason: "edibility" }]);
   });
 
   it("순수한 알레르기 부정 날짜 질문은 서버가 달력을 확인한다", async () => {

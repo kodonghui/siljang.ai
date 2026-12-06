@@ -581,12 +581,16 @@ function rejectedReply(text: string): "empty_answer" | "forbidden_phrase" | "amo
     text.includes("\0")
   )
     return "amount_mismatch";
+  const normalized = text.normalize("NFKC");
   if (
-    /(?:알레르기|알러지|연락처|전화\s*번호|휴대폰\s*번호|성함|(?:주문자\s*)?이름.{0,8}(?:알려|입력|말씀|적어))/u.test(
-      text,
+    /(?:알레르기|알러지|알러기|연락처|전화\s*번호|휴대폰\s*번호|성함|(?:주문자\s*)?이름.{0,8}(?:알려|입력|말씀|적어))/u.test(
+      normalized,
     ) ||
-    /(?:먹어도|먹으셔도|드셔도|섭취해도)\s*(?:안전|괜찮|문제\s*없|돼|됩니다)|(?:안심하고|안전하게)\s*(?:먹|섭취|드셔|드실)/u.test(
-      text,
+    /안전(?:해요|합니다|하다|하죠|하니|하다고)|(?:먹어도|먹으셔도|드셔도|섭취해도)\s*(?:(?:전혀|아무(?:런)?|정말)\s*)?(?:안전|괜찮|(?:문제|걱정)(?:가|이|는|도)?\s*없|돼|됩니다)|(?:안심하고|안전하게|걱정\s*없이|걱정\s*마시고)\s*(?:먹|섭취|드셔|드실|드시)/u.test(
+      normalized,
+    ) ||
+    /\b(?:safe|safely|allerg(?:y|ies|ic|ens?)|anaphyla(?:xis|ctic))\b|\b(?:ok(?:ay)?|fine|alright)\s+to\s+(?:eat|consume)\b|\b(?:can|may)\s+(?:eat|consume)\b|\b(?:eat|consume|enjoy)\b.{0,40}\bwithout\s+(?:any\s+)?(?:worr(?:y|ies)|risk|problems?)\b/iu.test(
+      normalized,
     )
   )
     return "forbidden_phrase";

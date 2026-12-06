@@ -10,6 +10,7 @@ import {
   updateConsultationDraft,
 } from "./kakao-consultation-draft";
 import {
+  calendarQuestionOnly,
   consultationIntent,
   consultationQuestion,
   inferredHandoff,
@@ -367,9 +368,11 @@ async function decideConsultation(
         ? shiftDate(today, weekdays.indexOf(weekday) + 1 - isoWeekday(today))
         : undefined;
   const canCheckDay = question === "day" && inferredDay !== undefined && inferredDay >= today;
+  // 날짜를 확인할 수 있다는 사실만으로 모델의 복합 문의 인계 제안을 취소하지 않는다.
+  const canAnswerScheduleOnly = (sameDayPolicy || canCheckDay) && calendarQuestionOnly(input.sourceText);
   const reason =
     inferredHandoff(input.sourceText) ??
-    ((sameDayPolicy || canCheckDay || ruleQuestion || photoQuestion) && output.handoff?.reason === "cannot_answer"
+    ((canAnswerScheduleOnly || ruleQuestion || photoQuestion) && output.handoff?.reason === "cannot_answer"
       ? undefined
       : output.handoff?.reason);
   const context = await namedQuoteOptions(db, input.sourceText);
@@ -407,21 +410,27 @@ async function decideConsultation(
     output,
     current,
   );
+  const inferSchedule = reason === undefined || reason === "closed_day";
   const patch: Record<string, unknown> = {
     ...inputs.patch,
-    ...(!context.comparison &&
+    ...(inferSchedule &&
+    !context.comparison &&
     question === "day" &&
     (output.draft_patch?.pickup_day === undefined || relativeOffset !== undefined) &&
     inferredDay !== undefined &&
     inferredDay >= today
       ? { pickup_day: inferredDay }
       : {}),
-    ...(!context.comparison && question === "day" && output.draft_patch?.size === undefined && size !== undefined
+    ...(inferSchedule &&
+    !context.comparison &&
+    question === "day" &&
+    output.draft_patch?.size === undefined &&
+    size !== undefined
       ? { size }
       : {}),
   };
   const day =
-    relativeOffset !== undefined && inferredDay !== undefined
+    inferSchedule && relativeOffset !== undefined && inferredDay !== undefined
       ? inferredDay
       : (requestedDay(output) ?? (typeof patch.pickup_day === "string" ? patch.pickup_day : undefined));
   const selection = order || reason !== undefined || ruleQuestion || photoQuestion ? undefined : inputs.selection;
