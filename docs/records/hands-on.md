@@ -1,5 +1,9 @@
 # 실제 환경 확인 기록
 
+## 2026-12-06 · TASK-079 병합 뒤 배포
+
+main `cf181f695a71c55a061a9b80eefd7054435494e2`의 [스테이징 배포](https://github.com/kodonghui/siljang.ai/actions/runs/47641649100)가 성공했습니다. 데이터베이스 환경 표지가 없어 고정된 개발 프로젝트 참조와 이행 원장으로 확인했다는 워크플로 경고가 있었습니다. 실제 카카오 블록과 화면 동작은 확인하지 않았습니다.
+
 ## 2026-12-06 · 공모전 MCP 컨테이너
 
 - 서울 서버 Docker rootless: 시작 전 `df -h /`의 사용 가능 공간 31G. `docker build -f bma/Dockerfile -t siljang-bma:local .`과 같은 루트 컨텍스트에서 빌드 성공(178.7 kB 전달). `docker image inspect`의 Size 80,002,356 bytes, `docker image ls`의 크기 327 MB, 실행 사용자 node, 공개 포트 8000/tcp를 확인했습니다.
