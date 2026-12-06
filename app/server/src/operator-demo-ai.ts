@@ -268,7 +268,7 @@ async function processDemoAiAttempt(
       ...(fresh ? { disclosure: fresh } : {}),
     });
     return {
-      outbound: demoOutbound([...previous, ...(replyIncluded ? current : [])]),
+      outbound: await demoOutbound(db, [...previous, ...(replyIncluded ? current : [])]),
       ...(auditPrivacy ? { privacy } : {}),
     };
   } finally {

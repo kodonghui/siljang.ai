@@ -57,21 +57,33 @@ export function demoMaskedText(text: string): string {
   return result;
 }
 
-export function demoMaskedOutputs(outputs: readonly KakaoMessageOutput[]): KakaoMessageOutput[] {
-  return outputs.flatMap<KakaoMessageOutput>((output) => {
-    if ("simpleText" in output) return [{ simpleText: { text: demoMaskedText(output.simpleText.text) } }];
-    if ("textCard" in output)
-      return [
-        {
-          textCard: {
-            ...output.textCard,
-            title: demoMaskedText(output.textCard.title),
-            description: demoMaskedText(output.textCard.description),
-          },
-        },
-      ];
-    return [];
-  });
+/** 실제 카카오 카드 키 대신 시연 전용 카드 행 참조만 사용한다. */
+const DEMO_CARD_REF = /^demo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+interface CardObservation {
+  id: string;
+  card_key: string;
+  allergy_consent: string | null;
+  allergy_answer: string | null;
+  excluded_ingredients: string | null;
+}
+function maskOrderSummary(description: string, source: CardObservation | undefined): string {
+  // 답은 줄바꿈도 포함할 수 있다. 실제 초안 값 전체를 지우고, 불일치하면
+  // 알레르기부터 마지막 금액 줄까지를 보수적으로 가린다.
+  const start = description.indexOf("\n알레르기 ");
+  const end = description.lastIndexOf("\n금액 ");
+  if (start < 0 || end <= start) return "[MASKED]";
+  const block = description.slice(start + 1, end);
+  const allergy =
+    source?.allergy_consent === "declined"
+      ? "알레르기 정보 동의 안 함"
+      : source?.allergy_answer != null
+        ? `알레르기 ${source.allergy_answer}`
+        : null;
+  const excluded = source?.excluded_ingredients ? `\n빼야 할 재료 ${source.excluded_ingredients}` : "";
+  const matched = allergy !== null && block === allergy + excluded;
+  const safe =
+    matched && source?.allergy_consent === "declined" ? block : `알레르기 [MASKED]${matched ? excluded : ""}`;
+  return description.slice(0, start + 1) + safe + description.slice(end);
 }
 
 export interface DemoOutboundItem {
@@ -82,22 +94,56 @@ export interface DemoOutboundItem {
   readonly cardKey: string | null;
   readonly channelAdd: boolean;
 }
-export function demoOutbound(outputs: readonly KakaoMessageOutput[]) {
-  return outputs.flatMap<DemoOutboundItem>((output) => {
+
+/** 합성 가게의 반환용 표시만 만든다. 원본 스킬 버튼의 extra·URL·블록 ID를 내보내지 않는다. */
+export async function demoPresentation(db: ShopDb, outputs: readonly KakaoMessageOutput[]) {
+  const scope = db.scope;
+  if (
+    scope.shopId !== DEMO_SHOP_ID ||
+    !(scope.via.kind === "operator" || (scope.via.kind === "customer" && scope.via.channelId === DEMO_CHANNEL_ID))
+  )
+    throw new ApiError("not_found");
+  const keys = [
+    ...new Set(
+      outputs.flatMap((output) =>
+        "textCard" in output
+          ? output.textCard.buttons.flatMap((button) =>
+              "extra" in button && button.extra && "cardKey" in button.extra ? [button.extra.cardKey] : [],
+            )
+          : [],
+      ),
+    ),
+  ];
+  const cards =
+    keys.length === 0
+      ? []
+      : (
+          await db.run<CardObservation>(
+            `SELECT c.id,c.card_key,d.allergy_consent,d.allergy_answer,d.excluded_ingredients FROM confirm_cards c
+     JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
+     LEFT JOIN order_drafts d ON d.shop_id=$1 AND d.id=c.draft_id AND c.kind='order_request'
+     WHERE c.shop_id=$1 AND c.card_key=ANY($2::text[]) AND u.kakao_channel_id=$3 AND u.kakao_user_key=ANY($4::text[])`,
+            [keys, DEMO_CHANNEL_ID, DEMO_GUEST_KEYS],
+          )
+        ).rows;
+  const byKey = new Map(cards.map((card) => [card.card_key, card]));
+  const outbound: DemoOutboundItem[] = [];
+  const masked: unknown[] = [];
+  for (const output of outputs) {
     if ("simpleText" in output) {
       const body = demoMaskedText(output.simpleText.text);
-      return [
-        {
-          kind: "text",
-          title: null,
-          body,
-          buttons: [] as string[],
-          cardKey: null,
-          channelAdd: body.includes("채널을 추가"),
-        },
-      ];
+      masked.push({ simpleText: { text: body } });
+      outbound.push({
+        kind: "text",
+        title: null,
+        body,
+        buttons: [],
+        cardKey: null,
+        channelAdd: body.includes("채널을 추가"),
+      });
+      continue;
     }
-    if (!("textCard" in output)) return []; // 사진·외부 링크 등은 시연 관찰에 내보내지 않는다.
+    if (!("textCard" in output)) continue;
     const card = output.textCard;
     const kind =
       card.title === "알레르기 정보"
@@ -107,21 +153,30 @@ export function demoOutbound(outputs: readonly KakaoMessageOutput[]) {
           : card.title === "주문 요청 확인"
             ? "order_request"
             : "card";
-    const body = demoMaskedText(card.description);
     const key = card.buttons.flatMap((button) =>
       "extra" in button && button.extra && "cardKey" in button.extra ? [button.extra.cardKey] : [],
     )[0];
-    return [
-      {
-        kind,
-        title: demoMaskedText(card.title),
-        body,
-        buttons: card.buttons.map((button) => demoMaskedText(button.label)),
-        cardKey: typeof key === "string" ? key : null,
-        channelAdd: body.includes("채널을 추가"),
-      },
-    ];
-  });
+    const source = key === undefined ? undefined : byKey.get(key);
+    const title = demoMaskedText(card.title);
+    const body = demoMaskedText(
+      kind === "order_request" ? maskOrderSummary(card.description, source) : card.description,
+    );
+    const buttons = card.buttons.map((button) => ({ label: demoMaskedText(button.label), action: button.action }));
+    masked.push({ textCard: { title, description: body, buttons } });
+    outbound.push({
+      kind,
+      title,
+      body,
+      buttons: buttons.map((button) => button.label),
+      cardKey: source ? `demo_${source.id}` : null,
+      channelAdd: body.includes("채널을 추가"),
+    });
+  }
+  return { outbound, outputs: masked };
+}
+
+export async function demoOutbound(db: ShopDb, outputs: readonly KakaoMessageOutput[]) {
+  return (await demoPresentation(db, outputs)).outbound;
 }
 
 export async function demoGuestState(db: ShopDb, guest: number) {
@@ -196,7 +251,7 @@ export function demoCardInput(body: Record<string, unknown>): DemoCardInput {
   const n = demoGuestNumber(guest);
   if (!ACTIONS.includes(action as CardAction)) throw fieldError("/action", "not_allowed");
   if (
-    !(typeof cardKey === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(cardKey) && latest === undefined) &&
+    !(typeof cardKey === "string" && DEMO_CARD_REF.test(cardKey) && latest === undefined) &&
     !(latest === true && cardKey === undefined)
   )
     throw fieldError("/cardKey", "bad_format");
@@ -246,9 +301,9 @@ export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
     await db.run<{ card_key: string }>(
       `SELECT c.card_key FROM confirm_cards c JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
        WHERE c.shop_id=$1 AND c.kind=$2 AND u.kakao_channel_id=$3 AND u.kakao_user_key=ANY($4::text[])
-       AND (($5::text IS NOT NULL AND c.card_key=$5) OR ($5::text IS NULL AND c.customer_id=$6 AND c.consultation_id=$7 AND c.used_at IS NULL))
+       AND (($5::uuid IS NOT NULL AND c.id=$5) OR ($5::uuid IS NULL AND c.customer_id=$6 AND c.consultation_id=$7 AND c.used_at IS NULL))
        ORDER BY c.created_at DESC,c.id DESC LIMIT 1`,
-      [kind, DEMO_CHANNEL_ID, DEMO_GUEST_KEYS, input.cardKey ?? null, guest.id, guest.consultation_id],
+      [kind, DEMO_CHANNEL_ID, DEMO_GUEST_KEYS, input.cardKey?.slice(5) ?? null, guest.id, guest.consultation_id],
     )
   ).rows[0];
   if (!row) throw new ApiError("not_found");
@@ -441,5 +496,5 @@ async function deliverDemoNotices(db: ShopDb, customerId: string, services: Serv
     outputs.push(...kakaoMessageOutputs(deferredKakaoTexts(batch.messages)));
     await markDeferredKakaoMessages(db, customerId, batch.messages, now);
   }
-  return demoOutbound(outputs);
+  return demoOutbound(db, outputs);
 }

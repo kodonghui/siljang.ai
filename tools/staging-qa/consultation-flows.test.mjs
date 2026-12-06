@@ -193,10 +193,10 @@ test("모의 HTTP 서버에서 카드 키의 다른 손님 제출, 전화 입력
   const guestState = (guest, draft) => ({ guest, draft, isFriend: true });
   const card = (kind, body, buttons, cardKey) => ({ kind, title: kind, body, buttons, cardKey, channelAdd: false });
   const allergy = card("allergy_info", "쓰는 목적 이 주문의 케이크 만들기\n받는 항목 알레르기가 있는 재료\n보는 사람 이 가게 사장님\n지우는 때 30일 뒤\n동의하지 않아도 빼야 할 재료만으로 주문해요",
-    ["동의하고 알려 주기", "동의 안 함"], "synthetic_allergy_card");
-  const ordererCard = card("orderer_info", "픽업과 급한 연락에 써요", ["이름·연락처 넣기"], "synthetic_orderer_card");
-  const orderCard = card("order_request", "픽업 2026-12-10 15:00\n크기 1호 · 맛 생크림\n문구 축하해\n색 분홍\n금액 35,000원 · 기본 디자인\n합성 주문자 [PHONE:***0000]\n알레르기 QA전용알레르기표식",
-    ["규정에 동의하고 주문 요청", "안 할래요"], "synthetic_order_card");
+    ["동의하고 알려 주기", "동의 안 함"], "demo_00000000-0000-4000-8000-000000000001");
+  const ordererCard = card("orderer_info", "픽업과 급한 연락에 써요", ["이름·연락처 넣기"], "demo_00000000-0000-4000-8000-000000000002");
+  const orderCard = card("order_request", "픽업 2026-12-10 15:00\n크기 1호 · 맛 생크림\n문구 축하해\n색 분홍\n금액 35,000원 · 기본 디자인\n합성 주문자 [PHONE:***0000]\n알레르기 [MASKED]",
+    ["규정에 동의하고 주문 요청", "안 할래요"], "demo_00000000-0000-4000-8000-000000000003");
   const terms = { kind: "text", body: "취소·환불 규정(운영규정 버전 1)\n· 제작 전 취소: 결제 금액 전액 환불\n주문제작이라 청약철회가 제한될 수 있어요\n미성년자가 법정대리인의 동의 없이 한 주문은 취소할 수 있어요" };
   const requests = [];
   const server = createServer(async (req, res) => {
@@ -235,7 +235,7 @@ test("모의 HTTP 서버에서 카드 키의 다른 손님 제출, 전화 입력
   assert.equal(result.calls, 3);
   assert.equal(requests.find((r) => r.body?.guest === 3 && r.body?.action === "orderer_submit").body.cardKey, ordererCard.cardKey);
   assert.ok(requests.filter((r) => r.body).every((r) => typeof r.key === "string"));
-  assert.doesNotMatch(JSON.stringify(result), /synthetic_orderer_card|010-0000-0000/);
+  assert.doesNotMatch(JSON.stringify(result), /demo_00000000-0000-4000-8000-000000000002|010-0000-0000/);
 });
 
 test("인계 조회와 사장님 답변은 같은 건 ID로 이어지며 미전달·정확한 답을 검사", async () => {

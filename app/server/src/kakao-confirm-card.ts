@@ -26,7 +26,11 @@ export function kakaoConfirmCardReply(r: Pick<ShopRequest, "json">, answer: Conf
     "Cache-Control": "no-store",
   });
 }
-export async function receiveKakaoConfirmCard(r: ShopRequest, input: KakaoCardPress): Promise<Response> {
+export async function receiveKakaoConfirmCard(
+  r: ShopRequest,
+  input: KakaoCardPress,
+  simulation = false,
+): Promise<Response> {
   const request = r.kakaoSkill;
   if (request === undefined) throw new Error("authorized card request missing");
   try {
@@ -56,6 +60,8 @@ export async function receiveKakaoConfirmCard(r: ShopRequest, input: KakaoCardPr
       ? kakaoReply(r, "not_accepting", { contactPhone: await kakaoContactPhone(r.db) })
       : kakaoConfirmCardReply(r, answer);
   } catch (error) {
+    // 시연에서는 바깥 명령 트랜잭션과 요청 키도 함께 롤백해야 한다.
+    if (simulation) throw error;
     r.log("error", { event: "kakao_card_command_failed", traceId: r.traceId, ...errorFields(error) });
     return kakaoConfirmCardReply(r, RETRY_NEEDED);
   }

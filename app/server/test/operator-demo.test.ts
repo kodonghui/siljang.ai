@@ -5,6 +5,36 @@ import { createAiModel } from "../src/ai-model";
 import { type Bindings, createApp } from "../src/app";
 import { testEnv } from "./support/db";
 
+it("API-087 입력 계약이 카드 참조·동작별 필드·한도 설정의 서버 검사와 일치한다", () => {
+  const ref = "demo_00000000-0000-4000-8000-000000000001";
+  const base = { guest: 0, latest: true };
+  const cases: [object, boolean][] = [
+    [{ ...base, action: "quote_accept" }, true],
+    [{ guest: 0, cardKey: ref, action: "quote_accept" }, false],
+    [{ guest: 0, cardKey: ref, action: "order_cancel" }, true],
+    [{ guest: 0, cardKey: "invalid raw key", action: "order_cancel" }, false],
+    [{ ...base, cardKey: ref, action: "order_cancel" }, false],
+    [{ ...base, action: "order_confirm", limitFixture: true }, true],
+    [{ ...base, action: "order_cancel", limitFixture: true }, false],
+    [{ ...base, action: "order_confirm", limitFixture: false }, false],
+    [{ ...base, action: "allergy_accept", fields: { allergyAnswer: "합성\n답" } }, true],
+    [{ ...base, action: "allergy_answer", fields: { allergyAnswer: "합성\u0000답" } }, false],
+    [{ ...base, action: "allergy_decline", fields: { allergyAnswer: "합성" } }, false],
+    [{ ...base, action: "allergy_accept", fields: { customerName: "합성" } }, false],
+    [{ ...base, action: "orderer_submit", fields: { customerPhone: "1234" } }, true],
+    [{ ...base, action: "orderer_submit", fields: { allergyAnswer: "합성" } }, false],
+    [{ ...base, action: "order_cancel", fields: {} }, true],
+    [{ ...base, action: "order_cancel", fields: { customerName: "합성" } }, false],
+    [{ guest: 4, latest: true, action: "order_cancel" }, false],
+  ];
+  const validate = contractSchema("OperatorDemoCardActionInput");
+  for (const [input, valid] of cases) {
+    expect(validate(input), JSON.stringify(input)).toBe(valid);
+    if (valid) expect(() => demoCardInput(input as Record<string, unknown>)).not.toThrow();
+    else expect(() => demoCardInput(input as Record<string, unknown>)).toThrow();
+  }
+});
+
 const disabledEnvs = [
   { APP_ENV: "production", ENABLE_OPERATOR_DEMO: "true" },
   { APP_ENV: "development", ENABLE_OPERATOR_DEMO: "true" },
@@ -77,10 +107,11 @@ import { claimKakaoCallback } from "../src/kakao-callback-store";
 import { handoffTextForFriend } from "../src/kakao-handoff";
 import { KAKAO_HANDOFF_TEXT } from "../src/kakao-reply";
 import { readDemoAiResult } from "../src/operator-demo-ai";
+import { demoCardInput } from "../src/operator-demo-consultation";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
-import { expectSchema } from "./support/contract";
+import { contractSchema, expectSchema } from "./support/contract";
 import { describeDb, newRequestKey, testDb } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
@@ -434,6 +465,20 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
          due_at=$2::timestamptz-interval '1 hour',due_cap_at=$2::timestamptz+interval '1 day' WHERE id=$1`,
       [realShop.paymentRequestId, now],
     );
+    const otherCard = (
+      await isolated.db.query<{ id: string }>(
+        `INSERT INTO confirm_cards(shop_id,consultation_id,customer_id,card_key,kind,draft_id,draft_revision,payload,created_at,expires_at)
+       VALUES($1,$2,$3,$4,'order_request',$5,1,'{}',$6,$6::timestamptz+interval '30 minutes') RETURNING id`,
+        [realShop.shopId, realShop.consultationId, realShop.customerId, crypto.randomUUID(), realShop.draftId, now],
+      )
+    ).rows[0];
+    const otherHandoff = (
+      await isolated.db.query<{ id: string }>(
+        "INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason) VALUES($1,$2,$3,'cannot_answer') RETURNING id",
+        [realShop.shopId, realShop.consultationId, realShop.messageId],
+      )
+    ).rows[0];
+    if (!otherCard || !otherHandoff) throw new Error("다른 합성 가게의 기록 없음");
     const before = await snapshotShop(isolated.db, realShop);
     const countDemoLogs = async () =>
       (
@@ -466,6 +511,11 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
 
     const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("시연의 외부 호출 금지"));
     try {
+      expect(
+        (await post("card-action", { guest: 0, action: "order_confirm", cardKey: `demo_${otherCard.id}` })).status,
+      ).toBe(404);
+      expect((await post("owner-answer", { handoffId: otherHandoff.id, answer: "합성 답변" })).status).toBe(404);
+      expect(await snapshotShop(isolated.db, realShop)).toEqual(before);
       const result = await ok(await post("message", { utterance: "합성 상담을 시작해요", guest: 0 }));
       expect(result.result.card).toMatchObject({ version: "2.0" });
       expect(
@@ -1152,9 +1202,9 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       },
       logSink: () => {},
     });
-    const send = (action: string, body: object, key = newRequestKey()) => {
+    const send = (action: string, body: object, key = newRequestKey(), target = qa) => {
       qaNow = new Date(qaNow.getTime() + 1000);
-      return qa.request(
+      return target.request(
         `${origin}/api/operator/demo/${action}`,
         {
           method: "POST",
@@ -1230,7 +1280,16 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         outbound: expect.arrayContaining([expect.objectContaining({ kind: "orderer_info" })]),
       });
       const cardKey = declined.outbound?.find((item) => item.kind === "orderer_info")?.cardKey;
-      expect(cardKey).toBeTruthy();
+      if (!cardKey) throw new Error("시연 카드 참조 없음");
+      expect(cardKey).toMatch(/^demo_[0-9a-f-]{36}$/);
+      const raw = await isolated.db.query<{ card_key: string }>(
+        "SELECT card_key FROM confirm_cards WHERE shop_id=$1 AND id=$2",
+        [DEMO_SHOP_ID, cardKey.slice(5)],
+      );
+      const rawKey = raw.rows[0]?.card_key;
+      if (!rawKey) throw new Error("카드 원본 없음");
+      expect(JSON.stringify(declined)).not.toContain(rawKey);
+      expect((await send("card-action", { guest: 1, cardKey: rawKey, action: "orderer_submit" })).status).toBe(422);
       await ok(await send("new-consultation", { guest: 0 }));
       expect(
         await ok(
@@ -1272,7 +1331,56 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         (await send("card-action", { ...ordererBody, fields: { ...fields, customerPhone: "010-0000-0001" } }, key))
           .status,
       ).toBe(422);
-      const limit = await card(1, "order_confirm", undefined, { limitFixture: true });
+      // 일반 예외가 실제 카드·초안 쓰기 뒤 터져도 명령 전체와 요청 키가 롤백되어야 한다.
+      const pendingCard = (saved as unknown as { outbound: { kind: string; cardKey: string }[] }).outbound.find(
+        (item) => item.kind === "order_request",
+      );
+      if (!pendingCard) throw new Error("주문 요청 카드 없음");
+      const record = () =>
+        isolated.db.query(
+          `SELECT c.payload,c.used_at,c.outcome,d.customer_name,s.awaiting_payment_limit
+         FROM confirm_cards c JOIN order_drafts d ON d.id=c.draft_id AND d.shop_id=c.shop_id
+         JOIN shops s ON s.id=c.shop_id WHERE c.shop_id=$1 AND c.id=$2`,
+          [DEMO_SHOP_ID, pendingCard.cardKey.slice(5)],
+        );
+      const before = (await record()).rows;
+      let wrote = false;
+      const faulty = createApp({
+        connect: () => connect(),
+        services: {
+          now: () => qaNow,
+          fieldCrypto,
+          confirmCardCommand: async (tx, input) => {
+            await tx.run("UPDATE order_drafts SET customer_name=$3 WHERE shop_id=$1 AND id=$2", [
+              input.draftId,
+              "실패 합성 이름",
+            ]);
+            await tx.run("UPDATE confirm_cards SET used_at=$3,outcome='done' WHERE shop_id=$1 AND id=$2", [
+              input.id,
+              qaNow,
+            ]);
+            wrote = true;
+            throw new Error("합성 쓰기 뒤 오류");
+          },
+        },
+        logSink: () => {},
+      });
+      const confirm = { guest: 1, cardKey: pendingCard.cardKey, action: "order_confirm", limitFixture: true };
+      const confirmKey = newRequestKey();
+      expect((await send("card-action", confirm, confirmKey, faulty)).status).toBe(500);
+      expect(wrote).toBe(true);
+      expect((await record()).rows).toEqual(before);
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT state FROM request_keys WHERE actor_kind='operator' AND actor_id=$1 AND request_key=$2",
+            [operatorId, confirmKey],
+          )
+        ).rowCount,
+      ).toBe(0);
+      const retried = await send("card-action", confirm, confirmKey);
+      expect(retried.headers.get("Idempotency-Replayed")).toBeNull();
+      const limit = await ok(retried);
       expect(limit).toMatchObject({
         result: { outcome: "order_limit_reached" },
         outbound: [expect.objectContaining({ channelAdd: true })],
@@ -1305,7 +1413,9 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         result: { outcome: "allergy_saved" },
         guestState: { draft: { allergyConsent: "agreed", allergyAnswerPresent: true } },
       });
-      await card(2, "orderer_submit", fields);
+      const agreeSummary = await card(2, "orderer_submit", fields);
+      expect(agreeSummary.outbound?.find((item) => item.kind === "order_request")?.body).toContain("알레르기 [MASKED]");
+      expect(JSON.stringify(agreeSummary)).not.toContain("QA전용알레르기표식");
       output = { reply: "질문을 확인했어요." };
       const audit = await ok(
         await send("message", { guest: 2, realAi: true, utterance: "가게 앞 주차 되나요?", privacyAudit: true }),
@@ -1326,6 +1436,41 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
           draft: { allergyConsent: "not_required", allergyConsentVersionPresent: false, allergyAnswerPresent: true },
         },
       });
+      // 비친구 수락 카드는 다음 모의 수신의 기존 스킬 템플릿으로 전달된다.
+      await start(1, false);
+      const multiline = "합성숨김첫줄\n금액 합성숨김둘째줄\n빼야 할 재료 합성숨김셋째줄";
+      await card(1, "allergy_accept", { allergyAnswer: multiline });
+      const maskedSummary = await card(1, "orderer_submit", fields);
+      expect(maskedSummary.outbound?.find((item) => item.kind === "order_request")?.body).toContain(
+        "알레르기 [MASKED]",
+      );
+      expect(JSON.stringify(maskedSummary)).not.toMatch(/합성숨김/);
+      await card(1, "order_confirm", undefined, { limitFixture: true });
+      expect(await ok(await send("owner-answer", { latestForGuest: 1, accept: true }))).toMatchObject({
+        result: { delivery: "deferred" },
+      });
+      const delivered = await ok(await send("message", { guest: 1, utterance: "합성 후속 문의" }));
+      expect(delivered).toMatchObject({
+        outbound: expect.arrayContaining([
+          expect.objectContaining({ kind: "order_request", body: expect.stringContaining("알레르기 [MASKED]") }),
+        ]),
+        result: {
+          card: {
+            template: {
+              outputs: expect.arrayContaining([
+                expect.objectContaining({ textCard: expect.objectContaining({ title: "주문 요청 확인" }) }),
+              ]),
+            },
+          },
+        },
+      });
+      const json = JSON.stringify(delivered);
+      expect(json).not.toMatch(/합성숨김|"extra"|"blockId"|"webLinkUrl"/);
+      const actualKeys = await isolated.db.query<{ card_key: string }>(
+        "SELECT card_key FROM confirm_cards WHERE shop_id=$1",
+        [DEMO_SHOP_ID],
+      );
+      for (const { card_key } of actualKeys.rows) expect(json).not.toContain(card_key);
       expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();

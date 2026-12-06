@@ -1694,10 +1694,11 @@ S["OperatorDemoGuestState"] = all_required({
         "ordererPhone": nullable(string(1)),
     })),
 })
+DEMO_CARD_REF = string(41, 41, pattern=r"^demo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 S["OperatorDemoOutbound"] = all_required({
     "kind": enum(["text", "allergy_info", "orderer_info", "order_request", "card"]),
     "title": nullable(string(1)), "body": string(1), "buttons": arr(string(1), hi=3),
-    "cardKey": nullable(string(16, 64)), "channelAdd": boolean(),
+    "cardKey": nullable(DEMO_CARD_REF), "channelAdd": boolean(),
 })
 S["OperatorDemoPrivacy"] = all_required({
     "checkedCalls": integer(0, 8), "allergyAnswerPresent": boolean(),
@@ -1732,13 +1733,24 @@ S["OperatorDemoMessageState"] = all_required({
     ]},
 }, optional=["replayed", "result", "realAiAvailable", "guestState", "outbound", "privacy"])
 
+DEMO_ALLERGY_FIELD = string(0, 210, pattern=r"^[^\u0000]*$")
+DEMO_ORDERER_FIELDS = {"customerName": string(0, 210, pattern=r"^[^\u0000]*$"),
+                       "customerPhone": string(4, 13, pattern=r"^(?:1234|010-0000-000[0-9]|0100000000[0-9])$")}
 S["OperatorDemoCardActionInput"] = obj({
-    "guest": integer(0, 3), "cardKey": string(16, 64), "latest": {"const": True},
+    "guest": integer(0, 3), "cardKey": DEMO_CARD_REF, "latest": {"const": True},
     "action": enum(["quote_accept", "allergy_accept", "allergy_decline", "allergy_answer", "orderer_submit", "order_confirm", "order_cancel"]),
-    "fields": obj({"allergyAnswer": string(0, 210), "customerName": string(0, 210),
-                   "customerPhone": string(4, 13, pattern=r"^(?:1234|010-0000-000[0-9]|0100000000[0-9])$")}),
+    "fields": obj({"allergyAnswer": DEMO_ALLERGY_FIELD, **DEMO_ORDERER_FIELDS}),
     "allergyConsentRequired": boolean(), "limitFixture": {"const": True},
-}, ["guest", "action"], oneOf=[{"required": ["cardKey"]}, {"required": ["latest"]}])
+}, ["guest", "action"], oneOf=[{"required": ["cardKey"]}, {"required": ["latest"]}],
+   allOf=[
+       {"if": {"properties": {"action": {"const": "quote_accept"}}}, "then": {"required": ["latest"]}},
+       {"if": {"required": ["limitFixture"]}, "then": {"properties": {"action": {"const": "order_confirm"}}}},
+       {"if": {"properties": {"action": enum(["allergy_accept", "allergy_answer"])}},
+        "then": {"properties": {"fields": obj({"allergyAnswer": DEMO_ALLERGY_FIELD})}},
+        "else": {"if": {"properties": {"action": {"const": "orderer_submit"}}},
+                 "then": {"properties": {"fields": obj(DEMO_ORDERER_FIELDS)}},
+                 "else": {"properties": {"fields": obj({})}}}},
+   ])
 S["OperatorDemoCardActionState"] = all_required({
     **S["OperatorDemoState"]["properties"], "replayed": boolean(),
     "guestState": ref("OperatorDemoGuestState"), "outbound": arr(ref("OperatorDemoOutbound")),

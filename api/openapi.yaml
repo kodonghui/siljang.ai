@@ -34041,8 +34041,9 @@ components:
           type:
           - string
           - "null"
-          minLength: 16
-          maxLength: 64
+          minLength: 41
+          maxLength: 41
+          pattern: ^demo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
         channelAdd:
           type: boolean
       additionalProperties: false
@@ -34299,8 +34300,9 @@ components:
           maximum: 3
         cardKey:
           type: string
-          minLength: 16
-          maxLength: 64
+          minLength: 41
+          maxLength: 41
+          pattern: ^demo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
         latest:
           const: true
         action:
@@ -34320,10 +34322,12 @@ components:
               type: string
               minLength: 0
               maxLength: 210
+              pattern: ^[^\u0000]*$
             customerName:
               type: string
               minLength: 0
               maxLength: 210
+              pattern: ^[^\u0000]*$
             customerPhone:
               type: string
               minLength: 4
@@ -34340,6 +34344,66 @@ components:
         - cardKey
       - required:
         - latest
+      allOf:
+      - if:
+          properties:
+            action:
+              const: quote_accept
+        then:
+          required:
+          - latest
+      - if:
+          required:
+          - limitFixture
+        then:
+          properties:
+            action:
+              const: order_confirm
+      - if:
+          properties:
+            action:
+              type: string
+              enum:
+              - allergy_accept
+              - allergy_answer
+        then:
+          properties:
+            fields:
+              type: object
+              properties:
+                allergyAnswer:
+                  type: string
+                  minLength: 0
+                  maxLength: 210
+                  pattern: ^[^\u0000]*$
+              additionalProperties: false
+        else:
+          if:
+            properties:
+              action:
+                const: orderer_submit
+          then:
+            properties:
+              fields:
+                type: object
+                properties:
+                  customerName:
+                    type: string
+                    minLength: 0
+                    maxLength: 210
+                    pattern: ^[^\u0000]*$
+                  customerPhone:
+                    type: string
+                    minLength: 4
+                    maxLength: 13
+                    pattern: ^(?:1234|010-0000-000[0-9]|0100000000[0-9])$
+                additionalProperties: false
+          else:
+            properties:
+              fields:
+                type: object
+                properties: {}
+                additionalProperties: false
     OperatorDemoCardActionState:
       type: object
       required:

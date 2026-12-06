@@ -26,8 +26,8 @@ import {
   demoGuestState,
   demoHandoffDetail,
   demoHandoffs,
-  demoMaskedOutputs,
   demoOutbound,
+  demoPresentation,
   guestKey,
   setDemoFriend,
   withDemoLimitFixture,
@@ -317,9 +317,10 @@ export const operatorDemoRoutes = [
                 if (!simulated.ok || outcome === "server_error") throw new ApiError("internal");
                 subjects = await demoSubjects(db, userId);
                 const response = (await simulated.json()) as { template?: { outputs?: KakaoMessageOutput[] } };
+                const presentation = await demoPresentation(db, response.template?.outputs ?? []);
                 observation = {
                   guestState: await demoGuestState(db, input.guest),
-                  outbound: demoOutbound(response.template?.outputs ?? []),
+                  outbound: presentation.outbound,
                 };
                 // 기존 시뮬레이션 응답은 호환성을 유지한다. 전용 카드의 민감한 본문은 마스킹 관찰만 반환한다.
                 result = card
@@ -330,8 +331,8 @@ export const operatorDemoRoutes = [
                         response.template?.outputs === undefined
                           ? response
                           : {
-                              ...response,
-                              template: { ...response.template, outputs: demoMaskedOutputs(response.template.outputs) },
+                              version: "2.0",
+                              template: { outputs: presentation.outputs },
                             },
                     };
                 if (card) {
@@ -425,7 +426,7 @@ export const operatorDemoRoutes = [
               outbound: presentation?.outbound.length
                 ? presentation.outbound
                 : ai.reply
-                  ? demoOutbound(kakaoMessageOutputs([ai.reply]))
+                  ? await demoOutbound(db, kakaoMessageOutputs([ai.reply]))
                   : [],
             };
           });

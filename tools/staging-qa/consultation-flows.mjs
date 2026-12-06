@@ -155,7 +155,7 @@ export function buildScenarios(now = new Date()) {
         card("orderer_submit", orderer, [outcome("card_not_yours"), ["other-guest-no-write", (s) => s.guestState?.draft === null]], {
           guest: 3, body: (ctx) => ({ action: "orderer_submit", cardKey: ctx.cards.orderer_info, fields: orderer }),
         }),
-        card("orderer_submit", orderer, [outcome("orderer_saved"), savedOrderer, ...summary(allergyAnswer)]),
+        card("orderer_submit", orderer, [outcome("orderer_saved"), savedOrderer, ...summary("알레르기 [MASKED]"), ["allergy-redacted", (s) => !JSON.stringify(s).includes(allergyAnswer)]]),
         card("order_cancel", null, [outcome("declined")]),
         turn("가게 앞에 주차할 수 있나요?", handed("cannot_answer"), { body: { privacyAudit: true }, checks: [
           ["model-input-audit", (s) => s.privacy?.checkedCalls > 0 && s.privacy.allergyAnswerPresent === true && s.privacy.ordererPresent === true && s.privacy.blocked === false],
@@ -318,7 +318,7 @@ export function evaluateResponse(step, state, context = { cards: {}, handoffs: [
 function remember(state, context) {
   if (Array.isArray(state?.handoffs)) context.handoffs = state.handoffs;
   for (const item of Array.isArray(state?.outbound) ? state.outbound : []) {
-    if (typeof item.cardKey === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(item.cardKey)) context.cards[item.kind] = item.cardKey;
+    if (typeof item.cardKey === "string" && /^demo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(item.cardKey)) context.cards[item.kind] = item.cardKey;
   }
 }
 

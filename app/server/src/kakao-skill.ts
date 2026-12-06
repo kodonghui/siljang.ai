@@ -64,7 +64,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
   try {
     const trial = simulation ? null : await receiveKakaoChannelCheck(r, kind);
     if (trial !== null) return trial;
-    if (cardPress !== null) return receiveKakaoConfirmCard(r, cardPress);
+    if (cardPress !== null) return receiveKakaoConfirmCard(r, cardPress, simulation);
     if (kind === "review" && request.status === "linked") {
       if (
         request.payload.action.params.review_photos !== undefined &&
