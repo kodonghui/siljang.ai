@@ -13,6 +13,7 @@ import { createHandoffTask } from "../src/handoff-task";
 import { consumeKakaoCallback } from "../src/kakao-callback-queue";
 import type { KakaoCallbackJob, KakaoCallbackQueue } from "../src/kakao-callback-store";
 import * as consultationDraft from "../src/kakao-consultation-draft";
+import { deferredKakaoBatch, validateDeferredKakaoCallback } from "../src/kakao-deferred";
 import { kakaoMessageOutputs } from "../src/kakao-message-content";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { openMaskedValue } from "../src/masked-values";
@@ -198,6 +199,18 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ]);
   });
 
+  it("일반 질문의 모델 인계는 사유와 할 일 및 채널 권유를 기록한다", async () => {
+    await send(newUuid(), "주차 되나요?", false);
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "확인할게요", handoff: { reason: "cannot_answer" } }));
+    expect(body).toContain("채널을 추가");
+    const rows = await isolated.db.query(
+      `SELECT h.reason,t.kind,a.kind AS alert FROM handoffs h JOIN owner_tasks t ON t.shop_id=h.shop_id AND t.handoff_id=h.id JOIN owner_alerts a ON a.shop_id=t.shop_id AND a.owner_task_id=t.id WHERE h.shop_id=$1 AND h.source_message_id=$2`,
+      [shop.shopId, job.messageId],
+    );
+    expect(rows.rows).toEqual([{ reason: "cannot_answer", kind: "handoff", alert: "new_task" }]);
+  });
+
   it("알레르기 안전 질문을 모델 글과 초안 수정 없이 사장님께 전달한다", async () => {
     const ai = consultationModel({
       reply: "먹어도 안전해요.",
@@ -211,6 +224,32 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [required(jobs[0]).messageId]))
         .rows,
     ).toEqual([{ reason: "edibility" }]);
+  });
+
+  it.each([true, false])("일반 질문을 할 일과 알림으로 기록하고 친구 여부 %s에 맞춰 안내한다", async (friend) => {
+    const logs: string[] = [];
+    const response = await send(newUuid(), "비건 케이크 되나요?", friend);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Siljang-Outcome")).toBe("callback_pending");
+    const job = required(jobs[0]);
+    const callback = await consume(
+      job,
+      consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }),
+      {},
+      (line) => logs.push(line),
+    );
+    const body = String(required(callback.mock.calls[0])[1]?.body);
+    expect(body).toContain("사장님 확인");
+    expect(body.includes("채널을 추가")).toBe(!friend);
+    expect(logs.join("\n")).toContain("handed_over");
+    const rows = await isolated.db.query(
+      `SELECT h.reason,t.kind,a.kind AS alert FROM handoffs h
+       JOIN owner_tasks t ON t.shop_id=h.shop_id AND t.handoff_id=h.id
+       JOIN owner_alerts a ON a.shop_id=t.shop_id AND a.owner_task_id=t.id
+       WHERE h.shop_id=$1 AND h.source_message_id=$2`,
+      [shop.shopId, job.messageId],
+    );
+    expect(rows.rows).toEqual([{ reason: "edibility", kind: "handoff", alert: "new_task" }]);
   });
 
   it.each([true, false])("주문 준비에서 빈 항목을 묻고 퀵 여부 %s를 저장한다", async (courier) => {
@@ -939,6 +978,66 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(confirmed).not.toContain("textCard");
   });
 
+  it("보류 중 마감이 풀리면 현재 날짜 안내를 전하고 인계하지 않는다", async () => {
+    const user = newUuid(),
+      day = "2026-11-30";
+    await isolated.db.query("INSERT INTO calendar_days(shop_id,day,manually_closed_at) VALUES($1,$2,$3)", [
+      shop.shopId,
+      day,
+      NOW,
+    ]);
+    await send(user, "11/30에 받을 수 있을까요?");
+    await sentText(required(jobs[0]), consultationModel({ reply: "확인", quote_request: { pickup_day: day } }));
+    now = new Date(NOW.getTime() + 4000);
+    await send(user, "그래도 11월 30일로 부탁해요.");
+    const requested = required(jobs[1]);
+    await consumeKakaoCallback(requested, env, {
+      connect: () => isolated.connect(),
+      now: () => new Date(now.getTime() + 1000),
+      services: {
+        aiModel: consultationModel({ reply: "확인 요청", handoff: { reason: "closed_day", requested_day: day } }),
+      },
+      fetch: async () => new Response(null, { status: 400 }),
+      logSink: () => {},
+    });
+    const customer = await isolated.db.query<{ customer_id: string }>(
+      "SELECT c.customer_id FROM consultations c JOIN messages m ON m.consultation_id=c.id WHERE c.shop_id=$1 AND m.id=$2",
+      [shop.shopId, requested.messageId],
+    );
+    const customerId = required(customer.rows[0]).customer_id;
+    const scoped = shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "kakao_callback" }), isolated.db);
+    const claim = { id: newUuid(), until: new Date(now.getTime() + 30_000) };
+    const batch = await scoped.transaction((tx) => deferredKakaoBatch(tx, customerId, { now, callbackClaim: claim }));
+    expect(batch.messages.some((row) => row.closedDayCheck?.status === "closed")).toBe(true);
+    await isolated.db.query("UPDATE calendar_days SET manually_closed_at=NULL WHERE shop_id=$1 AND day=$2", [
+      shop.shopId,
+      day,
+    ]);
+    expect(await validateDeferredKakaoCallback(scoped, customerId, batch.messages, claim, now)).toBe(false);
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "다른 날도 알려 주세요.");
+    const delivered = await sentText(required(jobs[2]), model());
+    const first = JSON.parse(delivered).template.outputs[0].simpleText.text;
+    expect(first).not.toContain("사장님 확인 뒤 답드릴게요");
+    expect(first).not.toContain("그날은 마감됐어요");
+    expect(first).toContain("그날 주문을 받을 수 있어요");
+    const stored = await isolated.db.query(
+      "SELECT body_masked,delivery,trace_id FROM messages WHERE shop_id=$1 AND trace_id=$2",
+      [shop.shopId, `day-answer:${requested.messageId}:${day}`],
+    );
+    expect(stored.rows).toEqual([
+      { body_masked: first, delivery: "delivered_later", trace_id: `day-answer:${requested.messageId}:${day}` },
+    ]);
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1 AND source_message_id=$2", [
+          shop.shopId,
+          requested.messageId,
+        ])
+      ).rowCount,
+    ).toBe(0);
+  }, 30000);
+
   it("발신 실패로 이월한 마감 안내를 다음 실제 전달로 확정하고 할 일과 알림을 한 건만 남긴다", async () => {
     const user = newUuid();
     const day = "2026-11-30";
@@ -996,6 +1095,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const next = required(jobs[2]);
     const deferred = await sentText(next, model());
     expect(deferred).toContain("그날은 마감됐어요.");
+    expect(deferred).toContain("사장님 확인 뒤 답드릴게요.");
+    expect(deferred).toContain("채널을 추가");
     expect(deferred).toContain("quickReplies");
     expect((await notice()).rows[0]?.delivery).toBe("delivered_later");
     expect((await handoffs()).rows).toEqual([{ reason: "closed_day", requested_day: day, tasks: 1, alerts: 1 }]);
@@ -1494,7 +1595,9 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       );
     const body = JSON.parse(await sentText(job, model()));
     const text = body.template.outputs[0]?.simpleText.text;
-    expect(text).toBe(draft ? "사장님 확인 뒤 답드릴게요." : prefix + effect);
+    expect(text).toBe(
+      draft ? "사장님 확인 뒤 답드릴게요.\n채널을 추가하시면 답을 바로 받아 보실 수 있어요" : prefix + effect,
+    );
   });
 
   it("견적 옵션이 모두 제안됐어도 초안을 확보하지 못하면 크기와 맛을 다시 묻는다", async () => {

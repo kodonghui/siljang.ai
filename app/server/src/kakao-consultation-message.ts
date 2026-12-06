@@ -109,7 +109,7 @@ export function kakaoConsultationMessage(view: KakaoConsultationView) {
     }
     case "handed-over":
       return template([
-        `${KAKAO_CONSULTATION_TEXT.handoff}${view.recommendChannel ? ` ${KAKAO_CONSULTATION_TEXT.recommendChannel}` : ""}`,
+        `${KAKAO_CONSULTATION_TEXT.handoff}${view.recommendChannel ? `\n${KAKAO_CONSULTATION_TEXT.recommendChannel}` : ""}`,
       ]);
     case "rate-limited":
       return template(view.silent ? [] : [KAKAO_CONSULTATION_TEXT.rateLimited]);

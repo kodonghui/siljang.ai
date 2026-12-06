@@ -10,9 +10,9 @@ import { runKakaoAiTurn } from "./kakao-ai-turn";
 import { KAKAO_CALLBACK_RETRY_SECONDS, SKILL_CALLBACK_MS } from "./kakao-callback";
 import { claimKakaoCallback, finishKakaoCallback, prepareKakaoCallbackHandoff } from "./kakao-callback-store";
 import { consultationReplyTrace } from "./kakao-consultation-trace";
-import { replyKakaoHandoffInTransaction } from "./kakao-handoff";
+import { handoffText, replyKakaoHandoffInTransaction } from "./kakao-handoff";
 import { kakaoOrderReference } from "./kakao-order-reference";
-import { KAKAO_HANDOFF_TEXT, kakaoReply } from "./kakao-reply";
+import { kakaoReply } from "./kakao-reply";
 import type { AuthorizedKakaoSkill } from "./kakao-skill-auth";
 import { prepareKakaoTextReceipt, receiveAndHandleKakaoMessage } from "./kakao-skill-store";
 import { ApiError } from "./problem";
@@ -87,7 +87,7 @@ export async function reserveDemoAi(r: ShopRequest & { kakaoSkill: AuthorizedKak
         tx,
         receipt,
         services.now(),
-        (previous) => kakaoReply(r, outcome, { previous }),
+        (previous, handoffText) => kakaoReply(r, outcome, { previous, handoffText }),
         admission,
         disclosurePolicy,
         () => services.fieldCrypto(),
@@ -154,10 +154,19 @@ async function processDemoAiAttempt(db: ShopRequestDb, messageId: string, text: 
       ...(reply === undefined ? {} : { discardReplyId: reply.id }),
     });
     if (handoff !== false)
-      await finishKakaoCallback(db, messageId, claim, KAKAO_HANDOFF_TEXT, now(), [], undefined, {
-        operatorDemo: true,
-        ...(fresh ? { disclosure: fresh } : {}),
-      });
+      await finishKakaoCallback(
+        db,
+        messageId,
+        claim,
+        await db.transaction((tx) => handoffText(tx, claim.consultation_id)),
+        now(),
+        [],
+        undefined,
+        {
+          operatorDemo: true,
+          ...(fresh ? { disclosure: fresh } : {}),
+        },
+      );
     return;
   }
   await finishKakaoCallback(db, messageId, claim, reply.text, now(), [], reply.id, {
@@ -224,7 +233,7 @@ export async function readDemoAiResult(db: ShopDb, messageId: string) {
     handoff === "ai_cost_limit" ? "cost_limit" : handoff ? "handed_over" : reply ? "answered" : "no_reply";
   return {
     status,
-    reply: reply ?? (handoff === undefined ? null : KAKAO_HANDOFF_TEXT),
+    reply: reply ?? (handoff === undefined ? null : await handoffText(db, consultationId)),
     disclosure: disclosure ?? null,
     handoff: handoff ?? null,
     draft: draft
