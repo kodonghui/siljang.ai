@@ -544,7 +544,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
        WHERE shop_id=$1 AND consultation_id=$2 AND result='success'`,
       [shop.shopId, inbound?.consultation_id],
     );
-    expect(calls.rows).toEqual([{ n: 1, prompt_version: "consultation-2026-12-06-allergy-order" }]);
+    expect(calls.rows).toEqual([{ n: 1, prompt_version: "consultation-2026-12-06-quote-fields" }]);
     const drafts = await db.query<{ lettering: string; revision: number }>(
       "SELECT lettering, revision FROM order_drafts WHERE shop_id=$1 AND consultation_id=$2",
       [shop.shopId, inbound?.consultation_id],

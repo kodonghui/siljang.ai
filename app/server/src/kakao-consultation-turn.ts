@@ -76,9 +76,26 @@ function quoteSelection(output: AiTurnOutput) {
     ...(Array.isArray(extras) ? { extras: extras as string[] } : {}),
   };
 }
+/** 모델 견적 제안의 필드 이름만 남긴다. 입력 값이나 손님 글은 로그에 넣지 않는다. */
+function quoteFieldNames(output: AiTurnOutput): readonly string[] {
+  const request = output.quote_request ?? {};
+  return ["size", "flavor", "design", "design_option", "extras", "pickup_day"].filter((name) =>
+    Object.hasOwn(request, name),
+  );
+}
+
+/** 빈 추가 옵션 자리표는 날짜 조회만 요청한 경우 가격 요청으로 취급하지 않는다. */
+function hasPriceOptions(output: AiTurnOutput): boolean {
+  return Object.entries(quoteSelection(output) ?? {}).some(
+    ([key, value]) => key !== "extras" || (Array.isArray(value) && value.length > 0),
+  );
+}
+
 /** 이번 차례의 가격표 이름을 확인하고 부정·비교 표현을 분리한다. */
 async function namedQuoteOptions(db: ShopDb, source: string) {
   const intent = consultationIntent(source);
+  const question = consultationQuestion(source);
+  const useNamed = question === "quote" || (question === "day" && calendarQuestionOnly(source));
   const options = await db.run<{ option_group: string; name: string }>(
     `SELECT o.option_group,o.name FROM price_options o JOIN price_lists p ON p.shop_id=o.shop_id AND p.id=o.price_list_id
       WHERE o.shop_id=$1 AND p.superseded_at IS NULL AND o.option_group IN ('size','flavor') ORDER BY o.position,o.id`,
@@ -140,17 +157,14 @@ async function namedQuoteOptions(db: ShopDb, source: string) {
   return {
     missingSize,
     missingFlavor,
-    named:
-      consultationQuestion(source) === "quote"
-        ? { ...(size === undefined ? {} : { size }), ...(flavor === undefined ? {} : { flavor }) }
-        : {},
+    named: useNamed ? { ...(size === undefined ? {} : { size }), ...(flavor === undefined ? {} : { flavor }) } : {},
     excluded: new Set(excluded.map((option) => option.name)),
     blockedSize:
       excluded.some((option) => option.option_group === "size") ||
       matched.filter((option) => option.option_group === "size" && !excluded.includes(option)).length > 1,
     blockedFlavor: excluded.some((option) => option.option_group === "flavor"),
     comparison,
-    matchedSize: consultationQuestion(source) === "quote" && matched.some((option) => option.option_group === "size"),
+    matchedSize: useNamed && matched.some((option) => option.option_group === "size"),
   };
 }
 
@@ -240,7 +254,12 @@ export async function readConsultationTool(
   input: ConsultationTurnInput,
   output: AiTurnOutput,
   aiCallId: string,
-): Promise<{ availability: PickupAvailability | undefined; quote?: unknown; missingQuoteFields?: boolean }> {
+): Promise<{
+  availability: PickupAvailability | undefined;
+  quote?: unknown;
+  missingQuoteFields?: boolean;
+  scheduleAnswered?: true;
+}> {
   const day = requestedDay(output);
   const availability = day === undefined ? undefined : await readPickupAvailability(db, day, input.now);
   if (availability !== undefined) await recordConsultationTool(db, input, aiCallId, "check_day", day, "ok");
@@ -249,7 +268,10 @@ export async function readConsultationTool(
     return { availability, missingQuoteFields: true };
   const current = await readConsultationDraft(db, input.consultationId);
   const { patch, selection } = quoteInputs(context, output, current);
-  const isQuote = consultationQuestion(input.sourceText) === "quote";
+  const question = consultationQuestion(input.sourceText);
+  const isQuote = question === "quote";
+  const scheduleOnly = question === "day" && calendarQuestionOnly(input.sourceText) && availability !== undefined;
+  if (scheduleOnly && !hasPriceOptions(output)) return { availability, scheduleAnswered: true };
   if (selection === undefined || (!isQuote && Object.keys(selection).length === 0)) return { availability };
   const screened = await screenConsultationPatch(db, patch, input.sourceText);
   if (screened.unknownIngredient || screened.healthBlocked) return { availability };
@@ -266,7 +288,7 @@ export async function readConsultationTool(
         true,
       );
       if (
-        isQuote &&
+        (isQuote || scheduleOnly) &&
         saved.invalid === undefined &&
         (((context.blockedSize || saved.draft?.size_option_id == null) && selection.size === undefined) ||
           ((context.blockedFlavor || saved.draft?.flavor_option_id == null) && selection.flavor === undefined))
@@ -285,8 +307,22 @@ export async function readConsultationTool(
   } catch (error) {
     if (error !== discard) throw error;
   }
-  await recordConsultationTool(db, input, aiCallId, "quote", undefined, quote === undefined ? "denied" : "ok");
-  return { availability, quote, missingQuoteFields };
+  await recordConsultationTool(
+    db,
+    input,
+    aiCallId,
+    "quote",
+    undefined,
+    quote === undefined ? "denied" : "ok",
+    undefined,
+    quoteFieldNames(output),
+  );
+  return {
+    availability,
+    quote,
+    missingQuoteFields,
+    ...(scheduleOnly && quote !== undefined ? { scheduleAnswered: true as const } : {}),
+  };
 }
 
 async function recordConsultationTool(
@@ -297,6 +333,7 @@ async function recordConsultationTool(
   day: string | undefined,
   result: "ok" | "denied",
   targetId?: string,
+  providedFields?: readonly string[],
 ): Promise<void> {
   await db.run(
     `INSERT INTO ai_tool_calls(shop_id,ai_call_id,consultation_id,tool_name,target_id,args_masked,result,called_at)
@@ -306,7 +343,7 @@ async function recordConsultationTool(
       input.consultationId,
       tool,
       targetId ?? null,
-      JSON.stringify(day === undefined ? {} : { pickupDay: day }),
+      JSON.stringify(providedFields !== undefined ? { providedFields } : day === undefined ? {} : { pickupDay: day }),
       result,
       input.now,
     ],
@@ -369,6 +406,7 @@ async function decideConsultation(
         : undefined;
   const canCheckDay = question === "day" && inferredDay !== undefined && inferredDay >= today;
   // 날짜를 확인할 수 있다는 사실만으로 모델의 복합 문의 인계 제안을 취소하지 않는다.
+  const scheduleOnly = question === "day" && calendarQuestionOnly(input.sourceText);
   const canAnswerScheduleOnly = (sameDayPolicy || canCheckDay) && calendarQuestionOnly(input.sourceText);
   const reason =
     inferredHandoff(input.sourceText) ??
@@ -424,7 +462,7 @@ async function decideConsultation(
     ...(inferSchedule &&
     !context.comparison &&
     question === "day" &&
-    output.draft_patch?.size === undefined &&
+    inputs.patch.size === undefined &&
     size !== undefined
       ? { size }
       : {}),
@@ -433,7 +471,10 @@ async function decideConsultation(
     inferSchedule && relativeOffset !== undefined && inferredDay !== undefined
       ? inferredDay
       : (requestedDay(output) ?? (typeof patch.pickup_day === "string" ? patch.pickup_day : undefined));
-  const selection = order || reason !== undefined || ruleQuestion || photoQuestion ? undefined : inputs.selection;
+  const selection =
+    order || reason !== undefined || ruleQuestion || photoQuestion || (scheduleOnly && !hasPriceOptions(output))
+      ? undefined
+      : inputs.selection;
   const selectedQuote = selection !== undefined && Object.keys(selection).length > 0;
   const pricing = selectedQuote || question === "quote";
   const availabilityBeforeSave = day === undefined ? undefined : await readPickupAvailability(db, day, input.now);
@@ -561,7 +602,11 @@ async function decideConsultation(
   const missing = order ? missingOrderFields(saved.draft) : [];
   if (missing.length > 0) return { text: "", askWithoutDraft: true };
   if (!order && !pricing) {
-    if (availability !== undefined) return { text: dayText(availability) };
+    if (availability !== undefined)
+      return {
+        text: dayText(availability),
+        ...(scheduleOnly ? { askWithoutDraft: true as const, askedFields: ["pickup_day"] as const } : {}),
+      };
     if (output.reply === KAKAO_CONSULTATION_TEXT.fixed) return { text: KAKAO_CONSULTATION_TEXT.fixed, author: "ai" };
     if (/^안녕(?:하세요|하십니까|해요)[?？!. ]*$/u.test(input.sourceText.trim()))
       return { text: "안녕하세요. 무엇을 도와드릴까요?", author: "ai" };
@@ -581,7 +626,13 @@ async function decideConsultation(
     quoteFields.push("flavor");
   if (draft === undefined || quoteFields.length > 0) {
     const fields = quoteFields.map((field) => ORDER_FIELD_LABELS[field]).join("와 ");
-    return { text: `견적을 계산할 케이크 ${fields} 정보를 알려 주세요.`, askedFields: quoteFields };
+    const checkedDay = scheduleOnly && availability !== undefined;
+    return {
+      text: [checkedDay ? dayText(availability) : "", `견적을 계산할 케이크 ${fields} 정보를 알려 주세요.`]
+        .filter(Boolean)
+        .join("\n"),
+      askedFields: checkedDay ? ["pickup_day", ...quoteFields] : quoteFields,
+    };
   }
   const prior = (
     await db.run<{
@@ -614,6 +665,7 @@ async function decideConsultation(
     undefined,
     result.kind === "quoted" ? "ok" : "denied",
     draft.id,
+    quoteFieldNames(output),
   );
   if (result.kind !== "quoted") return { text: KAKAO_CONSULTATION_TEXT.handoff, outcome: "handed_over" };
   const quote = result.quote;
@@ -637,6 +689,7 @@ async function decideConsultation(
         ...(availability === undefined ? [] : [dayText(availability)]),
       ].join("\n"),
       trace: `quote:${input.messageId}:${quote.id}`,
+      ...(scheduleOnly && availability !== undefined ? { askedFields: ["pickup_day"] as const } : {}),
     };
   }
   const info = await db.found<{ allergy_ready: boolean; orderer_ready: boolean }>(

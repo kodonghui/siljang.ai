@@ -3,7 +3,7 @@ import { EVAL_CASES } from "../eval/cases";
 import { sealAccountNumber } from "../src/account-number";
 import { recordAiCall } from "../src/ai-calls";
 import * as conversation from "../src/ai-conversation";
-import type { AiModel } from "../src/ai-model";
+import { type AiModel, createAiModel } from "../src/ai-model";
 import type { AiTurnOutput } from "../src/ai-turn-output";
 import { createApp } from "../src/app";
 import { pressConfirmCard, readConfirmCardDelivery } from "../src/confirm-card-store";
@@ -20,6 +20,7 @@ import { openMaskedValue } from "../src/masked-values";
 import type { ServiceOverrides } from "../src/services";
 import { readSettings, Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
+import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
 import { describeDb, newUuid, TEST_HASH_KEY, testEnv } from "./support/db";
 import { newFieldKey } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
@@ -182,6 +183,36 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     return ai;
   }
 
+  /** 공급사 메시지의 실제 스트리밍 형식을 재생한다. 모든 응답은 합성 자료이고 외부 호출은 없다. */
+  function replayAnthropic(...outputs: readonly unknown[]) {
+    const queue = [...outputs];
+    const rec = recordingFetch(() => {
+      if (queue.length === 0) throw new Error("예상하지 않은 모델 요청");
+      return sseResponse(
+        anthropicStream("claude-haiku-5-5", JSON.stringify(queue.shift()), {
+          input: 100,
+          output: 100,
+          cacheRead: 0,
+          cacheWrite: 0,
+        }),
+      );
+    });
+    const adapter = createAiModel(
+      "development",
+      {
+        provider: "anthropic",
+        model: "claude-haiku-5-5",
+        effort: null,
+        fx: { rate: "1450.00", date: "2026-11-23" },
+        apiKey: new Secret("synthetic-only"),
+      },
+      { fetch: rec.fetch },
+    );
+    const ai = model();
+    ai.call.mockImplementation((input) => adapter.call(input));
+    return { ai, seen: rec.seen };
+  }
+
   it("선물 받은 다른 손님 주문의 사정은 일반 건과 별도 인계하고 주문을 손님에게 숨긴다", async () => {
     const order = (
       await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId])
@@ -209,10 +240,15 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     await shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "kakao_callback" }), isolated.db).transaction(
       (tx) => createHandoffTask(tx, general, NOW),
     );
-    const callback = await consume(
-      job,
-      consultationModel({ reply: "확인할게요", card: { kind: "issue_report", order_no: number } }),
-    );
+    const { ai } = replayAnthropic({
+      reply: "확인할게요",
+      card: { kind: "issue_report", order_no: number, changes: {} },
+      draft_patch: {},
+      quote_request: {},
+      issue_patch: {},
+    });
+    const callback = await consume(job, ai);
+    expect(ai.call).toHaveBeenCalledOnce();
     const body = String(required(callback.mock.calls[0])[1]?.body);
     expect(body).not.toContain(number);
     expect(body).toContain("사장님 확인");
@@ -639,7 +675,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       (await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1", [job.messageId])).rows,
     ).toEqual([{ fallback_reason: null }]);
     const input = required(ai.call.mock.calls[0])[0];
-    expect(input.promptVersion).toBe("consultation-2026-12-06-allergy-order");
+    expect(input.promptVersion).toBe("consultation-2026-12-06-quote-fields");
     expect(input.messages[0]?.content).toContain(
       "알레르기가 없다는 진술을 반복하거나 평가하지 말고 주문 질문만 처리하세요.",
     );
@@ -724,6 +760,24 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(
       (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
     ).toEqual([{ reason: "edibility" }]);
+  });
+
+  it("복합 건강 문의의 날짜 도구 조회 뒤 일반 인계 제안을 유지한다", async () => {
+    await send(newUuid(), "호두를 먹은 뒤 눈 주변이 빨개져요. 내일 케이크 가능할까요?");
+    const job = required(jobs[0]);
+    const ai = consultationModel({ reply: "", handoff: { reason: "cannot_answer" } });
+    const invoke = required(ai.call.getMockImplementation());
+    ai.call.mockImplementationOnce(async (input) => {
+      const result = await invoke(input);
+      return result.ok ? { ...result, output: { reply: "", quote_request: { pickup_day: "2026-11-24" } } } : result;
+    });
+    const body = await sentText(job, ai);
+    expect(body).toContain("사장님 확인");
+    expect(body).not.toContain("그날 주문을 받을 수 있어요");
+    expect(ai.call).toHaveBeenCalledTimes(2);
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason: "cannot_answer" }]);
   });
 
   it("순수한 알레르기 부정 날짜 질문은 서버가 달력을 확인한다", async () => {
@@ -1276,6 +1330,89 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const callback = await consume(job, ai);
     return String(required(callback.mock.calls[0])[1]?.body);
   }
+
+  it("공급사 응답의 견적 인자와 전체 주문 초안으로 계산하고 후속 주문 카드 제안을 처리한다", async () => {
+    await isolated.db.query("UPDATE designs SET name='달빛 레터링' WHERE id=$1", [shop.designId]);
+    await isolated.db.query("UPDATE price_options SET amount=0 WHERE id=$1", [shop.designOptionId]);
+    const patch = {
+      pickup_day: "2026-12-13",
+      pickup_time: "15:00",
+      size: "1호",
+      flavor: "생크림",
+      design: "달빛 레터링",
+      lettering: "축하해",
+      colors: "분홍",
+      excluded_ingredients: "없음",
+    };
+    const { ai, seen } = replayAnthropic(
+      {
+        reply: "",
+        draft_patch: { ...patch, design_option: "" },
+        quote_request: {
+          size: patch.size,
+          flavor: patch.flavor,
+          pickup_day: patch.pickup_day,
+          design_option: "",
+          design: patch.design,
+        },
+        issue_patch: {},
+      },
+      { reply: "주문 준비", card: { kind: "order_request", order_no: "", changes: {} }, issue_patch: {} },
+    );
+    const user = newUuid();
+    await send(
+      user,
+      "12월 13일 오후 3시 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.",
+      true,
+    );
+    const job = required(jobs[0]);
+    const body = await sentText(job, ai);
+    expect(body).toContain("35,000원");
+    expect(body).toContain("이 금액으로 주문할게요");
+    expect(body).not.toContain("사장님 확인");
+    expect(seen).toHaveLength(2);
+    expect(JSON.stringify(seen[1]?.body)).toContain("35000");
+    const tools = await isolated.db.query(
+      `SELECT t.args_masked,t.result FROM ai_tool_calls t JOIN ai_calls a ON a.id=t.ai_call_id
+         WHERE a.trace_id=$1 AND t.tool_name='quote' ORDER BY a.attempt`,
+      [job.messageId],
+    );
+    expect(tools.rows).toEqual([
+      { args_masked: { providedFields: ["size", "flavor", "design", "pickup_day"] }, result: "ok" },
+      { args_masked: { providedFields: [] }, result: "ok" },
+    ]);
+    expect(JSON.stringify(tools.rows)).not.toContain(patch.lettering);
+
+    expect(
+      (
+        await isolated.db.query(
+          `SELECT d.pickup_day::text,d.pickup_time::text,d.lettering,d.colors,d.design_id,q.amount FROM order_drafts d
+           JOIN quotes q ON q.draft_id=d.id JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1`,
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        pickup_day: patch.pickup_day,
+        pickup_time: "15:00:00",
+        lettering: patch.lettering,
+        colors: patch.colors,
+        design_id: shop.designId,
+        amount: 35000,
+      },
+    ]);
+    expect(
+      (
+        await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt", [
+          job.messageId,
+        ])
+      ).rows,
+    ).toEqual([{ fallback_reason: null }, { fallback_reason: null }]);
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "이 금액으로 주문할게요.", true);
+    const accepted = replayAnthropic({ reply: "", card: { kind: "order_request", order_no: "", changes: {} } });
+    expect(await sentText(required(jobs[1]), accepted.ai)).toContain("알레르기 정보");
+  });
 
   it.each([false, true])("견적 도구의 초안 제안을 최종 견적까지 보존한다(도구 연속 호출 %s)", async (repeatTool) => {
     const selection = { size: "1호", flavor: "생크림" };

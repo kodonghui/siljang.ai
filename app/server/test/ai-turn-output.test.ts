@@ -172,10 +172,14 @@ describe("AiTurnOutput(06 DEC-17)", () => {
   it("Anthropic의 선택 문자열 자리표는 전송 스키마 자체에서 허용한다", () => {
     const schema = providerOutputSchema("anthropic");
     const props = schema.properties as Record<string, Json>;
-    for (const [object, field] of [["draft_patch", "pickup_time"], ["issue_patch", "order_no"], ["card", "order_no"]]) {
-      const wire = (props[object]!.properties as Record<string, Json>)[field]!;
-      expect(wire.minLength).toBe(0);
-      expect(new RegExp(String(wire.pattern)).test("")).toBe(true);
+    for (const [object, field] of [
+      ["draft_patch", "pickup_time"],
+      ["issue_patch", "order_no"],
+      ["card", "order_no"],
+    ] as const) {
+      const wire = ((props[object]?.properties ?? {}) as Record<string, Json>)[field];
+      expect(wire?.minLength).toBe(0);
+      expect(new RegExp(String(wire?.pattern)).test("")).toBe(true);
     }
     // 자리표가 아닌 틀린 값, 필수 구분자가 없는 객체, 모르는 항목은 여전히 계약 위반이다.
     for (const output of [
@@ -185,7 +189,8 @@ describe("AiTurnOutput(06 DEC-17)", () => {
       { reply: "x", card: {} },
       { reply: "x", refund_account_patch: {} },
       { reply: "x", quote_request: { unknown: "" } },
-    ]) expect(checkTurnOutput(normalizeProviderOutput("anthropic", output)).ok).toBe(false);
+    ])
+      expect(checkTurnOutput(normalizeProviderOutput("anthropic", output)).ok).toBe(false);
   });
 
   it("OpenAI가 null로 채운 '없음'은 지운 뒤 확인하면 같은 출력", () => {

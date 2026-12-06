@@ -216,7 +216,10 @@ function anthropicSchema(schema: Json): Json {
         ? { anyOf: [field, { type: "null" }], description: "Return null when this field is absent." }
         : {
             ...field,
-            description: "Return an empty string when absent. The constraints below apply to nonempty values.",
+            // SDK는 길이·정규식 제약을 설명으로 옮긴다. 빈 자리표와 충돌하지 않게 전송 스키마도 맞춘다.
+            minLength: 0,
+            ...(typeof field.pattern === "string" ? { pattern: `^(?:$|${field.pattern})$` } : {}),
+            description: "Return an empty string when absent. Nonempty values must satisfy the field constraints.",
           };
   }
   return { ...schema, properties, required };
@@ -256,8 +259,9 @@ function stripAnthropicPlaceholders(schema: Json, value: unknown): unknown {
     const clean = stripAnthropicPlaceholders(field, entry);
     if (clean !== undefined) normalized.push([name, clean]);
   }
-  // 자리표만 있던 선택 수정 항목은 생략한다. 실제 빈 객체와 틀린 값은 계약 검사에서 거른다.
-  if (schema.minProperties === 1 && normalized.length === 0 && entries.length > 0) return undefined;
+  // SDK가 minProperties를 강제하지 않으므로 아무 제안도 없는 선택 객체(빈 객체·자리표만 있는 객체)는 생략한다.
+  // 필수 구분자가 있는 handoff/card 등과 실제로 틀린 값은 그대로 계약 검사에서 거른다.
+  if (schema.minProperties === 1 && normalized.length === 0) return undefined;
   return Object.fromEntries(normalized);
 }
 

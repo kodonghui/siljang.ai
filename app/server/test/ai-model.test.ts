@@ -213,16 +213,18 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     expect(ab.model).toBe("claude-sonnet-5-5");
     expect(ab.stream).toBe(true);
     expect(ab.max_tokens).toBe(4096);
-    const anthropicFormat = (ab.output_config as { format?: { type?: string; schema?: Record<string, unknown> } }).format;
+    const anthropicFormat = (ab.output_config as { format?: { type?: string; schema?: Record<string, unknown> } })
+      .format;
     expect(anthropicFormat?.type).toBe("json_schema");
-    const quote = (anthropicFormat?.schema?.properties as Record<string, Record<string, unknown>>).quote_request;
+    const quote = ((anthropicFormat?.schema?.properties ?? {}) as Record<string, Record<string, unknown>>)
+      .quote_request;
     expect(quote).toMatchObject({
       type: "object",
       properties: {
-        size: { type: "string", minLength: 0 },
-        flavor: { type: "string", minLength: 0 },
-        design: { type: "string", minLength: 0 },
-        design_option: { type: "string", minLength: 0 },
+        size: { type: "string", description: expect.stringContaining("minLength: 0") },
+        flavor: { type: "string", description: expect.stringContaining("minLength: 0") },
+        design: { type: "string", description: expect.stringContaining("minLength: 0") },
+        design_option: { type: "string", description: expect.stringContaining("minLength: 0") },
         extras: { type: "array", items: { type: "string" } },
         pickup_day: { anyOf: [{ type: "string", format: "date" }, { type: "null" }] },
       },
