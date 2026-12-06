@@ -1057,7 +1057,7 @@ describeDb("스테이징 권한 파일로 제한한 카카오 실패 처리(TASK
         question_delete: false,
         task_update: true,
         task_detail_update: true,
-        task_state_update: false,
+        task_state_update: true,
         task_close_update: false,
         task_delete: false,
         alert_update: true,

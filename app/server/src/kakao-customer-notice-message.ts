@@ -33,6 +33,13 @@ type Notice =
       /** 주문 때 고정한 규정 글. 기존 카드 검사가 허용한 1~2개의 1,000자 글을 받는다. */
       readonly regulation: string | readonly string[];
     };
+export const DELAY_NOTICE_TEXT = "사장님 확인이 늦어지고 있어요. 확인되면 바로 알려 드릴게요";
+export const NO_ANSWER_TEXT = {
+  custom: "사장님이 답하지 못해 주문 요청이 닫혔어요. 다른 날로 다시 요청할 수 있어요",
+  change: "사장님이 변경 마감까지 답하지 못해 변경 요청이 닫혔어요. 주문은 원래대로예요",
+  handoff: "사장님이 답하지 못해 문의가 닫혔어요. 필요하시면 다시 물어봐 주세요",
+} as const;
+
 export type KakaoCustomerNoticeButton = {
   readonly label: string;
   readonly action: "block";
@@ -213,18 +220,12 @@ function noticeBody(notice: Notice): KakaoCustomerNoticeMessage {
       return pieces.length <= 3 ? body(pieces) : longConfirmedNotice(combined);
     }
     case "delay_notice":
-      return body([simple("사장님 확인이 늦어지고 있어요. 확인되면 바로 알려 드릴게요")]);
+      return body([simple(DELAY_NOTICE_TEXT)]);
     case "payment_mismatch":
       return body([simple("보내신 금액이 안내와 달라 사장님이 연락드릴게요")]);
-    case "no_answer_closed": {
-      const values = {
-        custom: "사장님이 답하지 못해 주문 요청이 닫혔어요. 다른 날로 다시 요청할 수 있어요",
-        change: "사장님이 변경 마감까지 답하지 못해 변경 요청이 닫혔어요. 주문은 원래대로예요",
-        handoff: "사장님이 답하지 못해 문의가 닫혔어요. 필요하시면 다시 물어봐 주세요",
-      };
-      if (!Object.hasOwn(values, notice.target)) throw new RangeError("invalid closed notice");
-      return body([simple(values[notice.target])]);
-    }
+    case "no_answer_closed":
+      if (!Object.hasOwn(NO_ANSWER_TEXT, notice.target)) throw new RangeError("invalid closed notice");
+      return body([simple(NO_ANSWER_TEXT[notice.target])]);
     case "day_before":
       return body([
         simple(

@@ -1,6 +1,7 @@
 import { DatabaseError } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { RequestDb } from "../src/db";
+import { DUE_SOURCES } from "../src/due-sources";
 import { type RunnableJob, runDueJobs } from "../src/job-runner";
 import { runScheduled } from "../src/scheduled";
 import { collectLogs, describeDb, testEnv } from "./support/db";
@@ -8,6 +9,10 @@ import { isolatedTestDb } from "./support/isolated-db";
 
 const noon = new Date("2026-11-21T03:00:00Z");
 const event = (now: Date) => ({ scheduledTime: now.getTime(), cron: "* * * * *" });
+const waitFailures = (fields: { errorName: string; dbCode?: string }) => [
+  { level: "error", event: "job_find_failed", job: "owner_wait", ...fields },
+  { level: "warn", event: "job_run", job: "owner_wait", count: 0 },
+];
 // 세 활성 상담 상태를 찾다가 실패해도 원문 없이 같은 오류 분류만 남긴다.
 const idleFailures = (fields: { errorName: string; dbCode?: string }) => [
   ...Array.from({ length: 3 }, () => ({
@@ -41,6 +46,7 @@ describe("기본 Cron의 매분 연결 확인", () => {
     const logs = collectLogs();
     const result = await runScheduled(event(noon), { APP_ENV: "development" }, { logSink: logs.sink });
     expect(result?.jobs.purge?.failed).toBe(1);
+    expect(result?.jobs.owner_wait?.failed).toBe(1);
     expect(result?.jobs.consultation_idle?.failed).toBe(3);
     expect(result?.jobs.day_before_notice?.failed).toBe(1);
     expect(result?.jobs.ledger_write?.failed).toBe(2);
@@ -48,6 +54,7 @@ describe("기본 Cron의 매분 연결 확인", () => {
     expect(result?.jobs.customer_notice?.failed).toBe(2);
     expect(logs.lines.map((line) => JSON.parse(line))).toEqual([
       { level: "error", event: "job_start_failed", job: "purge", errorName: "DbUnavailableError" },
+      ...waitFailures({ errorName: "DbUnavailableError" }),
       ...idleFailures({ errorName: "DbUnavailableError" }),
       ...dayBeforeFailures({ errorName: "DbUnavailableError" }),
       ...ledgerFailures({ errorName: "DbUnavailableError" }),
@@ -74,6 +81,7 @@ describe("기본 Cron의 매분 연결 확인", () => {
     const env = testEnv({ DATABASE_URL: "postgresql://fixture@db.example/fixture" });
     const result = await runScheduled(event(noon), env, { connect: () => db, logSink: logs.sink });
     expect(result?.jobs.purge?.failed).toBe(1);
+    expect(result?.jobs.owner_wait?.failed).toBe(1);
     expect(result?.jobs.consultation_idle?.failed).toBe(3);
     expect(result?.jobs.day_before_notice?.failed).toBe(1);
     expect(result?.jobs.ledger_write?.failed).toBe(2);
@@ -82,6 +90,7 @@ describe("기본 Cron의 매분 연결 확인", () => {
     expect(closed).toBe(1);
     expect(logs.lines.map((line) => JSON.parse(line))).toEqual([
       { level: "error", event: "job_start_failed", job: "purge", errorName: "DatabaseError", dbCode: "42501" },
+      ...waitFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...idleFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...dayBeforeFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...ledgerFailures({ errorName: "DatabaseError", dbCode: "42501" }),
@@ -111,6 +120,7 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
     const base = isolated.connect();
     let reads = 0;
     let callbackReads = 0;
+    let ownerWaitReads = 0;
     let consultationReads = 0;
     let noticeReads = 0;
     let dayBeforeReads = 0;
@@ -127,6 +137,8 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
         } else if (sql.includes("FROM notifications t")) {
           expect(sql).toMatch(/^SELECT t\.shop_id, t\.id,/);
           noticeReads += 1;
+        } else if (sql === DUE_SOURCES.owner_task_wait.find) {
+          ownerWaitReads += 1;
         } else if (sql.includes("FROM orders t")) {
           expect(sql).toMatch(/^SELECT t\.shop_id, t\.id, t\.confirmed_at AS due_at/);
           dayBeforeReads += 1;
@@ -155,6 +167,7 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
         const result = await runScheduled(event(new Date(time)), testEnv(), { connect: () => db, logSink: logs.sink });
         expect(result?.dailyStarted).toEqual([]);
         expect(result?.jobs.purge).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
+        expect(result?.jobs.owner_wait).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
         expect(result?.jobs.consultation_idle).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
         expect(result?.jobs.day_before_notice).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
         expect(result?.jobs.ledger_write).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
@@ -166,6 +179,7 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
       }
       expect(reads).toBe(3);
       expect(callbackReads).toBe(3);
+      expect(ownerWaitReads).toBe(3);
       expect(consultationReads).toBe(9);
       expect(noticeReads).toBe(6);
       expect(dayBeforeReads).toBe(3);

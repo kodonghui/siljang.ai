@@ -314,3 +314,11 @@ GRANT SELECT (handoff_id, late, reported_at) ON issue_reports TO :"runtime_role"
 GRANT UPDATE (status, answer_text, answered_at, day_decision, day_accept_expires_at,
   limit_decision, limit_accept_expires_at) ON handoffs TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.close_answered_handoff_tasks(uuid,uuid) TO :"runtime_role";
+
+-- TASK-075: 종료 대상의 상태와 지연 시각을 기록한다. 할 일의 닫힌 시각은 제한 함수만 쓴다.
+GRANT UPDATE (wait_status, late_notice_at, realerted_at) ON owner_tasks TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.close_owner_wait_tasks(uuid,text,uuid,timestamptz) TO :"runtime_role";
+-- 커밋 때 주문 종료 제약 트리거가 재제작 주문의 종료 여부를 읽는다.
+GRANT SELECT (finished_at) ON orders TO :"runtime_role";
+GRANT SELECT (created_at, decided_at) ON change_requests TO :"runtime_role";
+GRANT SELECT (status, issue_details_id, reported_by) ON issue_reports TO :"runtime_role";
