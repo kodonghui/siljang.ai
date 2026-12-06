@@ -4,7 +4,9 @@
 
 검토 뒤 배포 역할의 신고 사진·신고 요약 최소 열 권한, 선물 표현이 없는 다른 손님 주문 문제와 빈 답 우선순위, API-071 한도 초과 버튼, 추가 질문의 버전 변경을 보완했습니다. [수정 전 회귀 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46595548986)과 [버전 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46597410496)의 실패 및 [수정 후 격리 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46598261363)의 통과를 확인했습니다. 한도 미만의 실제 주문 생성은 TASK-083에 남습니다.
 
-재검토에서 사정 없는 신고·변경 요청과 조회 중 새 질문이 붙는 경합을 [수정 전 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46600497533)으로 재현하고, 사정 표현과 단일 SQL 스냅샷을 사용한 [수정 후 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46600907685)을 통과했습니다. 문장 판별의 다양한 표현과 한도 버튼의 채널 추가 권유, 50건 초과 시 최신 질문 표시는 후속 확인이 필요합니다.
+재검토에서 사정 없는 신고·변경 요청과 조회 중 새 질문이 붙는 경합을 [수정 전 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46600497533)으로 재현하고, 사정 표현과 단일 SQL 스냅샷을 사용한 [수정 후 시험](https://github.com/kodonghui/siljang.ai/actions/runs/46600907685)을 통과했습니다. 문장 판별의 다양한 표현과 50건 초과 시 최신 질문 표시는 후속 확인이 필요합니다.
+
+[재기준 검토](https://github.com/kodonghui/siljang.ai/pull/342#issuecomment-7455289240)의 P2를 반영했습니다. API-071 한도 인계도 일반 인계와 같은 친구별 안내를 사용하고 최초 응답을 카드에 저장합니다. 합성 PostgreSQL 17에서 수정 전 비친구 회귀 2건 실패, 수정 뒤 카드 교체 회귀 47건 통과를 확인했습니다.
 
 ### 2026-12-06 18:57 무렵 KST · 스테이징 Anthropic 키 수동 동기화
 

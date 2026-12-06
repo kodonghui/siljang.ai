@@ -18,7 +18,7 @@ import {
   type KakaoConsentWithdrawalView,
   kakaoConsentWithdrawalMessage,
 } from "./kakao-consent-withdrawal-message";
-import { recordOrderLimitHandoff } from "./kakao-handoff";
+import { formatHandoffText, handoffFriend, recordOrderLimitHandoff } from "./kakao-handoff";
 import {
   type KakaoIssueReportCard,
   type KakaoIssueReportView,
@@ -792,17 +792,19 @@ async function processVerifiedCard(
     [...result.text].length > 1000
   )
     throw new Error("invalid card command result");
+  let answer: { readonly outcome: string; readonly text: string } = result;
   if (card.kind === "order_request" && result.outcome === "order_limit_reached") {
     if (card.payload.sourceMessageId === undefined) throw new Error("order limit source missing");
     await recordOrderLimitHandoff(tx, input.consultationId, card.payload.sourceMessageId, input.now);
+    answer = { ...result, text: formatHandoffText(result.text, await handoffFriend(tx, input.consultationId)) };
   }
   await tx.run(
     "UPDATE confirm_cards SET used_at=$3,outcome='done',payload=jsonb_set(payload,'{result}',$4::jsonb) WHERE shop_id=$1 AND id=$2",
-    [card.id, input.now, JSON.stringify({ outcome: result.outcome, text: result.text })],
+    [card.id, input.now, JSON.stringify({ outcome: answer.outcome, text: answer.text })],
   );
   return {
-    outcome: result.outcome,
-    text: result.text,
+    outcome: answer.outcome,
+    text: answer.text,
     ...(["payment_claim", "change_request", "issue_report", "consent_withdrawal", "cancel"].includes(card.kind)
       ? { kind: card.kind }
       : {}),

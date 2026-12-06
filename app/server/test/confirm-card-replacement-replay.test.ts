@@ -289,38 +289,42 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
       expect(execute).not.toHaveBeenCalled();
     },
   );
-  it.each([true, false])("결제 기다림 한도는 열린 일반 건과 별도로 한도 건과 할 일을 남긴다 (친구=%s)", async (friend) => {
-    await isolated.db.query("UPDATE customers SET channel_friend=$2 WHERE id=$1", [shop.customerId, friend]);
-    const general = newUuid();
-    const previousMessage = newUuid();
-    await isolated.db.query(
-      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'일반 질문')",
-      [previousMessage, shop.shopId, shop.consultationId],
-    );
-    await isolated.db.query(
-      "INSERT INTO handoffs(id,shop_id,consultation_id,source_message_id,reason) VALUES($1,$2,$3,$4,'edibility')",
-      [general, shop.shopId, shop.consultationId, previousMessage],
-    );
-    const card = await prepare("order_request");
-    const result = await press(
-      card.cardKey,
-      NOW,
-      vi.fn(async () => ({ outcome: "order_limit_reached", text: "사장님 확인 뒤 답드릴게요" })),
-    );
-    expect(result.outcome).toBe("order_limit_reached");
-    const expected = "사장님 확인 뒤 답드릴게요" + (friend ? "" : "\n채널을 추가하시면 답을 바로 받아 보실 수 있어요");
-    expect(result.text).toBe(expected);
-    const repeated = await press(card.cardKey, NOW);
-    expect(repeated.firstResult).toEqual({ outcome: "order_limit_reached", text: expected });
-    const rows = await isolated.db.query(
-      "SELECT h.reason, count(t.id)::int AS tasks FROM handoffs h LEFT JOIN owner_tasks t ON t.shop_id=h.shop_id AND t.handoff_id=h.id WHERE h.shop_id=$1 AND h.consultation_id=$2 GROUP BY h.id ORDER BY h.reason",
-      [shop.shopId, shop.consultationId],
-    );
-    expect(rows.rows).toEqual([
-      { reason: "edibility", tasks: 0 },
-      { reason: "order_limit", tasks: 1 },
-    ]);
-  });
+  it.each([true, false])(
+    "결제 기다림 한도는 열린 일반 건과 별도로 한도 건과 할 일을 남긴다 (친구=%s)",
+    async (friend) => {
+      await isolated.db.query("UPDATE customers SET channel_friend=$2 WHERE id=$1", [shop.customerId, friend]);
+      const general = newUuid();
+      const previousMessage = newUuid();
+      await isolated.db.query(
+        "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'일반 질문')",
+        [previousMessage, shop.shopId, shop.consultationId],
+      );
+      await isolated.db.query(
+        "INSERT INTO handoffs(id,shop_id,consultation_id,source_message_id,reason) VALUES($1,$2,$3,$4,'edibility')",
+        [general, shop.shopId, shop.consultationId, previousMessage],
+      );
+      const card = await prepare("order_request");
+      const result = await press(
+        card.cardKey,
+        NOW,
+        vi.fn(async () => ({ outcome: "order_limit_reached", text: "사장님 확인 뒤 답드릴게요" })),
+      );
+      expect(result.outcome).toBe("order_limit_reached");
+      const expected =
+        "사장님 확인 뒤 답드릴게요" + (friend ? "" : "\n채널을 추가하시면 답을 바로 받아 보실 수 있어요");
+      expect(result.text).toBe(expected);
+      const repeated = await press(card.cardKey, NOW);
+      expect(repeated.firstResult).toEqual({ outcome: "order_limit_reached", text: expected });
+      const rows = await isolated.db.query(
+        "SELECT h.reason, count(t.id)::int AS tasks FROM handoffs h LEFT JOIN owner_tasks t ON t.shop_id=h.shop_id AND t.handoff_id=h.id WHERE h.shop_id=$1 AND h.consultation_id=$2 GROUP BY h.id ORDER BY h.reason",
+        [shop.shopId, shop.consultationId],
+      );
+      expect(rows.rows).toEqual([
+        { reason: "edibility", tasks: 0 },
+        { reason: "order_limit", tasks: 1 },
+      ]);
+    },
+  );
   it.each([true, false])("실제 API-071 버튼도 결제 기다림 한도에 닿으면 별도 건을 만든다 (친구=%s)", async (friend) => {
     await isolated.db.query("UPDATE customers SET channel_friend=$2 WHERE id=$1", [shop.customerId, friend]);
     await isolated.db.query("UPDATE shops SET awaiting_payment_limit=1 WHERE id=$1", [shop.shopId]);
