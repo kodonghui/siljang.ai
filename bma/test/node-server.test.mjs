@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { ReadableStream } from "node:stream/web";
 import test from "node:test";
-import { createNodeServer } from "../src/node-server.mjs";
+import { createNodeServer, rateLimitIp } from "../src/node-server.mjs";
 
 const headers = {
   Host: "builder.example",
@@ -75,6 +75,17 @@ test("Origin 허용 설정과 스트리밍 본문의 16 KiB 상한 및 잘못된
   assert.equal((await invalid.json()).error.code, -32700);
 });
 
+test("호출 한도는 프록시의 마지막 전달 IP만 사용하며 없거나 유효하지 않으면 소켓 주소 사용", () => {
+  const socket = "127.0.0.1";
+  assert.equal(rateLimitIp("192.0.2.1, 198.51.100.1", socket), "198.51.100.1");
+  assert.equal(rateLimitIp("192.0.2.2, 198.51.100.1", socket), "198.51.100.1");
+  assert.equal(rateLimitIp(" 2001:db8::1 ", socket), "2001:db8::1");
+  assert.equal(rateLimitIp("192.0.2.1, invalid", socket), socket);
+  assert.equal(rateLimitIp("192.0.2.1, ", socket), socket);
+  assert.equal(rateLimitIp(null, socket), socket);
+  assert.equal(rateLimitIp(null, undefined), "unknown");
+});
+
 test("전달 IP가 없는 요청은 소켓 주소로 한도를 공유", async (t) => {
   const send = await serve(t, settings);
   const statuses = [];
@@ -87,5 +98,6 @@ test("전달 IP가 없는 요청은 소켓 주소로 한도를 공유", async (t
   }
   assert.equal(statuses.filter((status) => status === 200).length, 600);
   assert.equal(statuses.filter((status) => status === 429).length, 1);
+  assert.equal((await send("/mcp", post({ "X-Forwarded-For": "192.0.2.1, invalid" }))).status, 429);
   assert.equal((await send("/mcp", post({ "X-Forwarded-For": "192.0.2.1, 198.51.100.1" }))).status, 200);
 });

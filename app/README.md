@@ -4062,3 +4062,5 @@ main에서 수동 실행한 [동기화 워크플로](../.github/workflows/stagin
 ### 463. 공모전 빌더 내부 MCP 컨테이너
 
 별도 `bma/Dockerfile`은 저장소 루트를 빌드 컨텍스트로 사용하며 본 앱 공용 함수를 esbuild로 묶습니다. Node 22 HTTP 어댑터로 `0.0.0.0:8000/mcp`의 Streamable HTTP와 `GET /healthz`를 제공합니다. `BMA_HMAC_KEY`는 비밀 값으로 등록하고 누락 시 503을 반환합니다. 선택 설정은 `BMA_PORT`, `BMA_ALLOWED_ORIGIN`, 로컬 합성 시연용 `BMA_GENERATE_EPHEMERAL_KEY`입니다. 기존 Worker와 본 앱 코드는 그대로 둡니다. 로컬 규칙·MCP·Node 시험 28개, 규칙 대조 3개, Wrangler 번들 및 Docker 이미지 MCP HTTP 시험 14개(프로세스 내부 모의 시험 2개는 HTTP에서 제외)가 통과했습니다. 빌더 실제 배포와 연결은 후속 확인입니다. [Git 빌드 및 실행 방법](../bma/README.md#빌더-내부-mcp-서버-배포공모전-제출)
+
+검토 반영(P3): 신뢰 프록시의 마지막 전달 IP만 한도에 사용하며 유효하지 않거나 없으면 소켓 주소로 처리합니다. Node 시험 29개를 확인했습니다.
