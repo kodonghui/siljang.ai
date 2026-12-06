@@ -45,8 +45,13 @@ import {
 } from "./payment-claim-presentation";
 import { ApiError, fieldError } from "./problem";
 import { requireShownQuoteIsCurrentAndAccepted } from "./quote-acceptance";
-import { quoteDraftInTransaction } from "./quotes";
 import { pathId, type ShopDb, type ShopRequestDb, withShopSavepoint } from "./shop-scope";
+
+// 견적 엔진은 상담 응답 모듈을 참조하므로 카드 모듈 초기화가 끝난 뒤 불러옵니다.
+async function refreshQuoteInTransaction(...args: Parameters<typeof import("./quotes").quoteDraftInTransaction>) {
+  const { quoteDraftInTransaction } = await import("./quotes");
+  return quoteDraftInTransaction(...args);
+}
 
 export const CUSTOMER_COMMAND_KINDS = [
   "order_request",
@@ -922,7 +927,7 @@ async function processVerifiedCard(
     initial.draft_id !== null &&
     quoteMessageId !== undefined
   ) {
-    const refreshed = await quoteDraftInTransaction(tx, {
+    const refreshed = await refreshQuoteInTransaction(tx, {
       draftId: initial.draft_id,
       sourceMessageId: quoteMessageId,
       now: input.now,
@@ -1104,7 +1109,7 @@ async function processOrdererCard(
       };
       let current = await readSource(tx, nextTarget);
       if (!current && quoteMessageId !== undefined) {
-        const refreshed = await quoteDraftInTransaction(tx, {
+        const refreshed = await refreshQuoteInTransaction(tx, {
           draftId: initial.draft_id,
           sourceMessageId: quoteMessageId,
           now: input.now,
@@ -1160,7 +1165,7 @@ async function processOrdererCard(
     let current = await readSource(tx, nextTarget);
     let currentQuoteId = current?.orderRequest?.quoteId;
     if (currentQuoteId === undefined && quoteMessageId !== undefined) {
-      const refreshed = await quoteDraftInTransaction(tx, {
+      const refreshed = await refreshQuoteInTransaction(tx, {
         draftId: initial.draft_id,
         sourceMessageId: quoteMessageId,
         now: input.now,
@@ -1237,7 +1242,7 @@ async function processOrdererCard(
   };
   let nextSource = await readSource(tx, nextTarget);
   if (nextSource === null && quoteMessageId !== undefined) {
-    const quote = await quoteDraftInTransaction(tx, {
+    const quote = await refreshQuoteInTransaction(tx, {
       draftId: initial.draft_id,
       sourceMessageId: quoteMessageId,
       now: input.now,
@@ -1355,7 +1360,7 @@ async function checkOrdererReplacementQuote(tx: ShopDb, card: CardRow, input: Pr
   let currentId = await currentOrdererQuoteId(tx, card.draft_id, input.now);
   const quoteMessageId = card.payload.quoteSourceMessageId ?? card.payload.sourceMessageId;
   if (!currentId && quoteMessageId !== undefined) {
-    const quote = await quoteDraftInTransaction(tx, {
+    const quote = await refreshQuoteInTransaction(tx, {
       draftId: card.draft_id,
       sourceMessageId: quoteMessageId,
       now: input.now,
@@ -1476,7 +1481,7 @@ async function replayCardReplacement(
     current.draft_id !== null &&
     quoteMessageId !== undefined
   ) {
-    const refreshed = await quoteDraftInTransaction(tx, {
+    const refreshed = await refreshQuoteInTransaction(tx, {
       draftId: current.draft_id,
       sourceMessageId: quoteMessageId,
       now: input.now,
