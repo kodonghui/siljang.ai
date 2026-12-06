@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import { FIRST_ATTEMPT, nextAttempt } from "../src/ai-calls";
+import { type Attempt, FIRST_ATTEMPT, nextAttempt } from "../src/ai-calls";
 import {
   AI_CONNECT_TIMEOUT_MS,
   AI_ORIGINS,
@@ -146,7 +146,7 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
   async function run(
     provider: AiProvider,
     reply: Reply,
-    opts: { appEnv?: AppEnv; key?: boolean; model?: AiModelOptions; modelId?: string } = {},
+    opts: { appEnv?: AppEnv; key?: boolean; model?: AiModelOptions; modelId?: string; attempt?: Attempt } = {},
   ): Promise<{ outcome: AiCallOutcome; row: AiCallDbRow; seen: ReturnType<typeof recordingFetch>["seen"] }> {
     const rec = recordingFetch(reply);
     const config = settings(provider, opts.key ?? true);
@@ -159,7 +159,7 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
       db: shopDb,
       consultationId: f.consultationId,
       traceId: `t-${newUuid()}`,
-      attempt: FIRST_ATTEMPT,
+      attempt: opts.attempt ?? FIRST_ATTEMPT,
       promptVersion: "ai1-test-v1",
       stableSystemPrompt: STABLE_SYSTEM_PROMPT,
       messages: MESSAGES,
@@ -456,6 +456,37 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     expect(seen).toHaveLength(1);
     expect(outcome).toMatchObject({ ok: false, failure: "limit_reached", retryable: true });
     expect(row).toMatchObject({ result: "limit_reached", error_kind: "stream_rate_limit", cost_krw: null });
+  });
+
+  it("상담 첫 시도·재시도의 응답 머리 대기만 늘리고 전체 기한 및 도구 뒤 예산은 유지한다", async () => {
+    const cases: { attempt: Attempt; totalTimeoutMs?: number; expected: number }[] = [
+      { attempt: FIRST_ATTEMPT, expected: 18_000 },
+      { attempt: nextAttempt(FIRST_ATTEMPT, "retry"), expected: 18_000 },
+      { attempt: nextAttempt(FIRST_ATTEMPT, "after_tool"), expected: 10_000 },
+      { attempt: FIRST_ATTEMPT, totalTimeoutMs: 12_000, expected: 18_000 },
+    ];
+    for (const { attempt, totalTimeoutMs, expected } of cases) {
+      const timer = vi.spyOn(globalThis, "setTimeout");
+      try {
+        const { outcome } = await run("anthropic", streamReply("anthropic", JSON.stringify({ reply: "확인" })), {
+          attempt,
+          model: { outputSchema: "consultation", ...(totalTimeoutMs === undefined ? {} : { totalTimeoutMs }) },
+        });
+        expect(outcome.ok).toBe(true);
+        expect(timer.mock.calls.map((call) => call[1])).toContain(expected);
+        expect(timer.mock.calls.map((call) => call[1])).toContain(totalTimeoutMs ?? 20_000);
+      } finally {
+        timer.mockRestore();
+      }
+    }
+  });
+
+  it("상담 첫 연결이 늦더라도 콜백 남은 전체 기한에서 끊는다", async () => {
+    const { outcome, row } = await run("anthropic", (_req, signal) => never(signal), {
+      model: { outputSchema: "consultation", totalTimeoutMs: 40 },
+    });
+    expect(outcome).toMatchObject({ ok: false, failure: "timeout", retryable: true });
+    expect(row.error_kind).toBe("total_timeout");
   });
 
   it("응답 머리·전체 시간에서 끊고 result timeout(시험은 짧은 값으로)", async () => {
