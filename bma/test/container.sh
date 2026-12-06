@@ -8,6 +8,21 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# 실행 이미지에는 비루트 Node와 번들만 필요하며 Node 패키지 관리자는 없어야 합니다.
+docker run --rm --entrypoint node "$image" -e '
+  const assert = require("node:assert/strict");
+  const fs = require("node:fs");
+  assert.notEqual(process.getuid(), 0, "root 실행 금지");
+  for (const path of [
+    "/usr/local/lib/node_modules/npm", "/usr/local/lib/node_modules/corepack",
+    "/usr/local/bin/npm", "/usr/local/bin/npx", "/usr/local/bin/corepack",
+    "/usr/local/bin/yarn", "/usr/local/bin/yarnpkg"
+  ]) {
+    assert.equal(fs.lstatSync(path, { throwIfNoEntry: false }), undefined, path);
+  }
+  assert.equal(fs.readdirSync("/opt").some(name => name.startsWith("yarn-v")), false);
+'
+
 start() {
   local port="$1"
   shift
