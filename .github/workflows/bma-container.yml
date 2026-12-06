@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  container-check:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
