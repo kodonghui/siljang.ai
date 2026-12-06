@@ -64,6 +64,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     options: {
       readonly blockId?: string;
       readonly params?: Record<string, unknown>;
+      readonly userParams?: Record<string, unknown>;
       readonly detailParams?: Record<string, unknown>;
     } = {},
   ) {
@@ -82,6 +83,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
             utterance,
             callbackUrl: "https://bot-api.kakao.com/v1/callback/synthetic_input",
             block: { id: options.blockId ?? "input" },
+            params: options.userParams,
             user: {
               id: user,
               type: "botUserKey",
@@ -1091,6 +1093,31 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([]);
   });
 
+  it("일반 메시지 스킬은 주문자 전용 블록과 입력 항목을 접수하지 않는다 (SPEC-072)", async () => {
+    const user = newUuid();
+    const { rows } = await isolated.db.query<{ orderer_block_id: string }>(
+      "SELECT orderer_block_id FROM kakao_channels WHERE id=$1",
+      [shop.channelId],
+    );
+    const inputs = [
+      { blockId: required(rows[0]).orderer_block_id },
+      ...["customer_name", "customer_phone"].flatMap((field) => [
+        { params: { [field]: "" } },
+        { userParams: { [field]: "" } },
+        { detailParams: { [field]: {} } },
+      ]),
+    ];
+    for (const input of inputs) {
+      const response = await send(user, "합성 주문 문의", true, shop, key, input);
+      expect(response.status).toBe(422);
+    }
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(
+      (await isolated.db.query("SELECT id FROM customers WHERE shop_id=$1 AND kakao_user_key=$2", [shop.shopId, user]))
+        .rows,
+    ).toEqual([]);
+  });
+
   it.each([
     "agreed",
     "declined",
@@ -1102,6 +1129,9 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     "missing_orderer",
     "declined_missing_orderer",
     "missing_orderer_quote_expired",
+    "missing_orderer_recover_expired",
+    "declined_missing_orderer_recover_expired",
+    "missing_orderer_recover_changed",
     "retry",
     "delayed",
     "lost_replacement",
@@ -1110,10 +1140,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   ] as const)(
     "SPEC-075 알레르기 전용 카드 제출과 재사용 (%s)",
     async (mode) => {
-      const declines = mode === "declined" || mode === "declined_missing_orderer";
-      const missingOrderer = ["missing_orderer", "declined_missing_orderer", "missing_orderer_quote_expired"].includes(
-        mode,
-      );
+      const declines = mode.startsWith("declined");
+      const missingOrderer = mode.includes("missing_orderer");
       const initiallyWithoutConsent = mode === "not_required" || mode === "consent_enabled_before_delivery";
       if (initiallyWithoutConsent) env.ALLERGY_CONSENT_REQUIRED = "false";
       try {
@@ -1383,8 +1411,34 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
           const ordererCard = JSON.parse(result).template.outputs.find(
             (output: { textCard?: { title: string } }) => output.textCard?.title === "주문자 정보",
           ).textCard;
-          const button = ordererCard.buttons[0];
+          let button = ordererCard.buttons[0];
           expect(button.blockId).toBe("orderer");
+          if (mode.endsWith("recover_expired")) {
+            const oldKey = button.extra.cardKey;
+            const before = await draft();
+            now = new Date(now.getTime() + 31 * 60_000);
+            const recovery = await press(first, "우유");
+            expect(recovery.headers.get("Siljang-Outcome")).toBe("card_used");
+            const recovered = JSON.parse(await recovery.text());
+            button = recovered.template.outputs.find(
+              (output: { textCard?: { title: string } }) => output.textCard?.title === "주문자 정보",
+            )?.textCard.buttons[0];
+            expect(button?.extra.cardKey).toBeDefined();
+            expect(button.extra.cardKey).not.toBe(oldKey);
+            expect(await (await press(first, "우유")).json()).toEqual(recovered);
+            expect(await draft()).toEqual(before);
+          }
+          if (mode === "missing_orderer_recover_changed") {
+            const before = await draft();
+            await isolated.db.query("UPDATE order_drafts SET revision=revision+1 WHERE id=$1", [before.id]);
+            const recovery = await press(first, "우유");
+            expect(recovery.headers.get("Siljang-Outcome")).toBe("card_used");
+            const text = await recovery.text();
+            expect(text).toContain("채널 대화에서 주문 내용을 다시 말씀해 주세요");
+            expect(text).not.toContain("규정에 동의하고 주문 요청");
+            expect(await draft()).toEqual(before);
+            return;
+          }
           if (mode === "missing_orderer_quote_expired")
             await isolated.db.query("UPDATE quotes SET valid_until=$2 WHERE draft_id=$1 AND valid_until>$2", [
               (await draft()).id,

@@ -138,7 +138,7 @@ export function kakaoConfirmAnswerMessage(answer: ConfirmCardAnswer) {
   if (answer.firstResult?.outcome === "allergy_saved" || answer.firstResult?.outcome === "allergy_declined")
     return template(
       answer.card === undefined
-        ? [answer.firstResult.text]
+        ? [answer.text]
         : answer.card.kind === "orderer_info"
           ? [answer.firstResult.text, answer.card]
           : [answer.card],

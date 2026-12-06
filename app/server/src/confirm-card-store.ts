@@ -820,14 +820,22 @@ async function allergyOrderCard(
   }
   if (forOrderer) {
     if (previousKey === undefined) return { card: await insertCard(tx, order, source) };
-    if (
-      !previous?.payload.presentation ||
-      previous.used_at !== null ||
-      previous.expires_at <= target.now ||
-      previous.draft_revision !== source.draftRevision ||
-      previous.kind !== "orderer_info"
-    )
-      return undefined;
+    if (!previous?.payload.presentation || previous.kind !== "orderer_info" || ordererReady) return undefined;
+    // 같은 손님·초안과 여전히 수락한 견적이면 잃어버린 주문자 카드도 교체/재전송한다.
+    if (previous.used_at !== null) {
+      if (previous.payload.replacedBy === undefined) return undefined;
+      const replay = await replayCardReplacement(tx, previous, {
+        ...target,
+        cardKey: previous.card_key,
+        choice: "confirm",
+      });
+      return replay.card === undefined ? undefined : { card: replay.card };
+    }
+    const expired = previous.expires_at <= target.now;
+    if (expired || previous.draft_revision !== source.draftRevision) {
+      const replacement = await replaceCard(tx, previous, order, source, expired ? "expired" : "stale");
+      return replacement.card === undefined ? undefined : { card: replacement.card };
+    }
     return { card: withCardPresentation(previous.payload.presentation, source, previous.expires_at) };
   }
   if (source.orderRequest === undefined) return undefined;
@@ -878,8 +886,8 @@ async function processVerifiedCard(
   if (initial.kind === "allergy_info")
     return allergy === undefined
       ? NOT_YOURS
-      : pressAllergyCard(tx, input, initial, allergy, (target, declined, ordererReady, previousKey) =>
-          allergyOrderCard(tx, target, initial.payload, declined, ordererReady, knownBlockId, previousKey),
+      : pressAllergyCard(tx, input, initial, allergy, (target, declined, ordererReady, binding, previousKey) =>
+          allergyOrderCard(tx, target, binding, declined, ordererReady, knownBlockId, previousKey),
         );
   if (allergy?.answerBlock) return NOT_YOURS;
   if (!CUSTOMER_COMMAND_KINDS.includes(initial.kind)) return RETRY_NEEDED;

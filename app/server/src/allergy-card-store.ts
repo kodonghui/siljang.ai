@@ -231,6 +231,7 @@ type NextCard = (
   target: Target,
   declined: boolean,
   ordererReady: boolean,
+  binding: Pick<AllergyCardRow["payload"], "sourceMessageId" | "quoteId" | "acceptedQuoteId">,
   previousKey?: string,
 ) => Promise<(Pick<ConfirmCardAnswer, "card"> & { readonly text?: string }) | undefined>;
 
@@ -265,9 +266,30 @@ export async function pressAllergyCard(
     const next =
       done.payload.nextCardKey === undefined
         ? undefined
-        : (await nextCard(target, first.outcome === "allergy_declined", source.orderer_ready, done.payload.nextCardKey))
-            ?.card;
-    return { ...first, outcome: "card_used", firstResult: first, ...(next === undefined ? {} : { card: next }) };
+        : await nextCard(
+            target,
+            first.outcome === "allergy_declined",
+            source.orderer_ready,
+            done.payload,
+            done.payload.nextCardKey,
+          );
+    // 교체된 후속 카드 키만 갱신한다. 첫 동의·답과 저장 결과는 바꾸지 않는다.
+    if (next?.card !== undefined && next.card.cardKey !== done.payload.nextCardKey)
+      await db.run(
+        "UPDATE confirm_cards SET payload=jsonb_set(payload,'{nextCardKey}',to_jsonb($3::text)) WHERE shop_id=$1 AND id=$2",
+        [done.id, next.card.cardKey],
+      );
+    const recoveryText =
+      next?.card === undefined && done.payload.nextCardKey !== undefined && !source.orderer_ready
+        ? (next?.text ?? CONTINUE)
+        : undefined;
+    return {
+      ...first,
+      outcome: "card_used",
+      text: recoveryText === undefined ? first.text : `${first.text}\n${recoveryText}`,
+      firstResult: first,
+      ...(next?.card === undefined ? {} : { card: next.card }),
+    };
   }
   if (source.answered || source.allergy_consent === "declined")
     return { outcome: "card_used", text: source.allergy_consent === "declined" ? ALLERGY_DECLINED : SAVED };
@@ -297,7 +319,7 @@ export async function pressAllergyCard(
      WHERE shop_id=$1 AND id=$2`,
     [target.draftId, consent, consentVersion, input.now, declined ? null : value],
   );
-  const next = await nextCard(target, declined, source.orderer_ready);
+  const next = await nextCard(target, declined, source.orderer_ready, card.payload);
   const summary = declined ? ALLERGY_DECLINED : SAVED;
   const result: Result = {
     outcome: declined ? "allergy_declined" : "allergy_saved",
