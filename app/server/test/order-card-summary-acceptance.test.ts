@@ -144,3 +144,22 @@ it("이름 없는 긴 디자인과 긴 문구·알레르기 답도 변경 고지
   const output = body.template.outputs.at(-1);
   expect(output).toMatchObject({ textCard: { description: expect.stringContaining("내용이 바뀌었어요") } });
 });
+
+it("SPEC-028 필수 주문 정보는 400자 한도를 맞추려고 줄이지 않는다", async () => {
+  const customerName = "가".repeat(30);
+  const required = { customer_name: customerName, design_notes: "설".repeat(400), lettering: "문".repeat(40),
+    colors: "색".repeat(20), allergy_consent: "agreed", excluded_ingredients: "재".repeat(20) };
+  for (const allergyLength of [60, 100]) {
+    const run = vi.fn().mockResolvedValue({ rows: [{ ...row, ...required, allergy_answer: "알".repeat(allergyLength) }] });
+    const summary = await readPreparedOrderSummary({ run } as unknown as ShopDb, {
+      draftId: "draft", consultationId: "consultation",
+      quote: { amount: 50000, amountMax: 70000, displayKind: "range", orderKind: "custom", priceListId: "price" },
+    });
+    const text = summary?.textFor(expiry, "stale");
+    if (allergyLength === 100) expect(text).toBeNull();
+    else {
+      for (const value of [`주문자 ${customerName} · 010-0000-0000`, "크기 1호 · 맛 바닐라", "디자인 꽃", "디자인 설명은 대화 내용 참고"])
+        expect(text).toContain(value);
+    }
+  }
+});

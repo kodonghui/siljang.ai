@@ -1095,6 +1095,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     "agreed",
     "declined",
     "not_required",
+    "consent_enabled_before_delivery",
+    "consent_disabled_before_delivery",
     "compact_summary",
     "oversized_summary",
     "missing_orderer",
@@ -1106,7 +1108,8 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   ] as const)(
     "SPEC-075 알레르기 전용 카드 제출과 재사용 (%s)",
     async (mode) => {
-      if (mode === "not_required") env.ALLERGY_CONSENT_REQUIRED = "false";
+      const initiallyWithoutConsent = mode === "not_required" || mode === "consent_enabled_before_delivery";
+      if (initiallyWithoutConsent) env.ALLERGY_CONSENT_REQUIRED = "false";
       try {
         const user = newUuid();
         const ai = consultationModel({
@@ -1151,9 +1154,9 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         const card = body.template.outputs[0].textCard;
         expect(card?.title).toBe("알레르기 정보");
         expect(card.buttons.map((button: { label: string }) => button.label)).toEqual(
-          mode === "not_required" ? ["알레르기 알려 주기"] : ["동의하고 알려 주기", "동의 안 함"],
+          initiallyWithoutConsent ? ["알레르기 알려 주기"] : ["동의하고 알려 주기", "동의 안 함"],
         );
-        if (mode !== "not_required")
+        if (!initiallyWithoutConsent)
           for (const text of ["쓰는 목적", "받는 항목", "보는 사람", "지우는 때", "동의하지 않아도"])
             expect(card.description).toContain(text);
         let first = card.buttons[mode === "declined" ? 1 : 0];
@@ -1187,7 +1190,32 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
             ).rows[0],
           );
         }
-        expect((await draft()).allergy_consent).toBe(mode === "not_required" ? "not_required" : null);
+        expect((await draft()).allergy_consent).toBe(initiallyWithoutConsent ? "not_required" : null);
+        if (mode === "consent_enabled_before_delivery" || mode === "consent_disabled_before_delivery") {
+          const consentRequired = mode === "consent_enabled_before_delivery";
+          await isolated.db.query(
+            "UPDATE messages SET delivery='deferred',sent_at=NULL WHERE shop_id=$1 AND trace_id=$2 AND direction='outbound' AND kind='card'",
+            [shop.shopId, required(jobs[1]).messageId],
+          );
+          env.ALLERGY_CONSENT_REQUIRED = String(consentRequired);
+          now = new Date(NOW.getTime() + 29 * 60_000);
+          const delivered = JSON.parse(await (await send(user, "", true)).text()).template.outputs[0].textCard;
+          expect(delivered.buttons.map((button: { label: string }) => button.label)).toEqual(
+            consentRequired ? ["동의하고 알려 주기", "동의 안 함"] : ["알레르기 알려 주기"],
+          );
+          const replacement = delivered.buttons[0];
+          expect(replacement.extra.cardKey).not.toBe(first.extra.cardKey);
+          expect(await draft()).toMatchObject({ allergy_consent: consentRequired ? null : "not_required", allergy_answer: null });
+          const old = await press(first, "땅콩");
+          expect(old.headers.get("Siljang-Outcome")).toBe("card_used");
+          expect((await draft()).allergy_answer).toBeNull();
+          const refreshed = JSON.parse(await old.text()).template.outputs[1].textCard.buttons[0];
+          expect(refreshed.extra.cardKey).toBe(replacement.extra.cardKey);
+          now = new Date(now.getTime() + 29 * 60_000);
+          expect((await press(refreshed, "땅콩")).headers.get("Siljang-Outcome")).toBe("allergy_saved");
+          expect(await draft()).toMatchObject({ allergy_consent: consentRequired ? "agreed" : "not_required", allergy_answer: "땅콩" });
+          return;
+        }
         now = new Date(now.getTime() + 1500);
         expect((await press(first, "땅콩", user, "invalid-key")).status).toBe(401);
         expect((await press(first, "땅콩", shop.userKey)).headers.get("Siljang-Outcome")).toBe("card_not_yours");

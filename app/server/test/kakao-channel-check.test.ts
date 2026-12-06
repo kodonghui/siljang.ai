@@ -155,6 +155,13 @@ describeDb("TASK-043 연결 확인 시작과 시험 버튼", () => {
       (await db.query("SELECT check_started_at FROM kakao_channels WHERE shop_id=$1", [h.shop.shopId])).rows,
     ).toEqual([{ check_started_at: null }]);
   });
+  it("기존 설정의 확인 카드와 알레르기 답 블록이 같으면 연결을 시작하지 않음", async () => {
+    const h = await fixture();
+    await db.query("UPDATE kakao_channels SET allergy_block_id=card_block_id WHERE shop_id=$1", [h.shop.shopId]);
+    await expectProblem(await h.call(), "channel_setup_incomplete");
+    expect((await db.query("SELECT check_started_at FROM kakao_channels WHERE shop_id=$1", [h.shop.shopId])).rows)
+      .toEqual([{ check_started_at: null }]);
+  });
   it("설정이 없으면404 not_set", async () => {
     const h = await fixture();
     await db.query("UPDATE kakao_channels SET status='retired',retired_at=$2,claim_expires_at=NULL WHERE shop_id=$1", [
