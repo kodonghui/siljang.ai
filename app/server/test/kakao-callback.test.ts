@@ -533,6 +533,8 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
       { type: "text", text: expect.stringContaining("가게의 오늘 날짜:") },
     ]);
     expect(request.system[0].text).not.toContain("가게의 오늘 날짜:");
+    expect(request.system[0].text).not.toContain("알레르기가 없다는 진술을 반복하거나 평가하지 말고");
+    expect(request.system[1].text).toContain("알레르기가 없다는 진술을 반복하거나 평가하지 말고");
     expect(request.messages).toEqual([{ role: "user", content: "문구는 생일 축하로 해 주세요" }]);
     expect(callback).toHaveBeenCalledTimes(1);
     const body = JSON.parse(String(callback.mock.calls[0]?.[1]?.body));
@@ -542,7 +544,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
        WHERE shop_id=$1 AND consultation_id=$2 AND result='success'`,
       [shop.shopId, inbound?.consultation_id],
     );
-    expect(calls.rows).toEqual([{ n: 1, prompt_version: "consultation-2026-11-30-cache" }]);
+    expect(calls.rows).toEqual([{ n: 1, prompt_version: "consultation-2026-12-06-allergy-order" }]);
     const drafts = await db.query<{ lettering: string; revision: number }>(
       "SELECT lettering, revision FROM order_drafts WHERE shop_id=$1 AND consultation_id=$2",
       [shop.shopId, inbound?.consultation_id],

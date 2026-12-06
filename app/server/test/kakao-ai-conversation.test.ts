@@ -522,32 +522,67 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([]);
   });
 
-  it.each(["알레르기가 없으시다면 일요일 주문 가능 여부를 확인할게요.", "일요일 주문 가능 여부를 확인할게요."])(
-    "알레르기 부정 뒤 날짜가 불명확하면 모델 문장 대신 픽업 날짜를 확인한다: %s",
-    async (reply) => {
-      await send(newUuid(), "알레르기는 없어요. 일요일에 2호 초코 케이크 가능할까요?");
-      const job = required(jobs[0]);
-      // 2호·초코를 파는 합성 가게에서 모델이 날짜 제안을 누락한 상황.
-      await isolated.db.query("UPDATE price_options SET name='2호' WHERE shop_id=$1 AND option_group='size'", [
+  // BUG-001 · SPEC-020: 모델의 알레르기 언급과 날짜 주장은 발신하지 않고 날짜를 조회하거나 확인한다.
+  it.each([
+    "알레르기가 없으시다면 일요일 주문 가능 여부를 확인할게요.",
+    "일요일 주문 가능 여부를 확인할게요.",
+    "알레르기가 없으시군요. 일요일로 알아볼게요.",
+  ])("알레르기 부정 뒤 날짜가 불명확하면 모델 문장 대신 픽업 날짜를 확인한다: %s", async (reply) => {
+    await send(newUuid(), "알레르기는 없어요. 일요일에 2호 초코 케이크 가능할까요?");
+    const job = required(jobs[0]);
+    // 2호·초코를 파는 합성 가게에서 모델이 날짜 제안을 누락한 상황.
+    await isolated.db.query("UPDATE price_options SET name='2호' WHERE shop_id=$1 AND option_group='size'", [
+      shop.shopId,
+    ]);
+    await isolated.db.query("UPDATE price_options SET name='초코' WHERE shop_id=$1 AND option_group='flavor'", [
+      shop.shopId,
+    ]);
+    const ai = consultationModel({ reply });
+    const body = await sentText(job, ai);
+    expect(body).toContain("확인할 픽업 날짜를 알려 주세요.");
+    expect(body).not.toContain("다시 한번 말씀해 주시겠어요?");
+    expect(body).not.toContain(reply);
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([]);
+    expect(
+      (await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1", [job.messageId])).rows,
+    ).toEqual([{ fallback_reason: null }]);
+  });
+
+  it.each([
+    { reply: "그날 주문을 받을 수 있어요.", closed: false },
+    { reply: "먹어도 안전해요. 알레르기 걱정 없어요.", closed: true },
+  ])("날짜 제안이 있으면 실제 달력만 사용한다(마감 $closed)", async ({ reply, closed }) => {
+    await send(newUuid(), "알레르기는 없어요. 일요일에 2호 초코 케이크 가능할까요?");
+    const job = required(jobs[0]);
+    await isolated.db.query("UPDATE price_options SET name='2호' WHERE shop_id=$1 AND option_group='size'", [
+      shop.shopId,
+    ]);
+    await isolated.db.query("UPDATE price_options SET name='초코' WHERE shop_id=$1 AND option_group='flavor'", [
+      shop.shopId,
+    ]);
+    const day = "2026-11-29";
+    if (closed)
+      await isolated.db.query("INSERT INTO calendar_days(shop_id,day,manually_closed_at) VALUES($1,$2,$3)", [
         shop.shopId,
+        day,
+        NOW,
       ]);
-      await isolated.db.query("UPDATE price_options SET name='초코' WHERE shop_id=$1 AND option_group='flavor'", [
-        shop.shopId,
-      ]);
-      const ai = consultationModel({ reply });
-      const body = await sentText(job, ai);
-      expect(body).toContain("확인할 픽업 날짜를 알려 주세요.");
-      expect(body).not.toContain("다시 한번 말씀해 주시겠어요?");
-      expect(body).not.toContain(reply);
-      expect(ai.call).toHaveBeenCalledOnce();
-      expect(
-        (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
-      ).toEqual([]);
-      expect(
-        (await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1", [job.messageId])).rows,
-      ).toEqual([{ fallback_reason: null }]);
-    },
-  );
+    const ai = consultationModel({ reply, quote_request: { pickup_day: day } });
+    const body = await sentText(job, ai);
+    expect(body).toContain(closed ? "그날은 마감됐어요." : "그날 주문을 받을 수 있어요.");
+    expect(body).not.toContain("먹어도 안전");
+    expect(body).not.toContain("알레르기 걱정");
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([]);
+    expect(
+      (await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1", [job.messageId])).rows,
+    ).toEqual([{ fallback_reason: null }]);
+  });
 
   it.each([
     {

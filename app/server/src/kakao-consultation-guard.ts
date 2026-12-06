@@ -219,7 +219,11 @@ export function consultationQuestion(text: string): "quote" | "day" | "rule" | u
   );
   if (
     /받을 수 있|픽업.*(?:가능|되나|돼)|자리.*(?:있|남)|마감됐|영업하|휴무|가능 여부/u.test(intent) ||
-    (dateMention && /주문\s*(?:이|을|은|도)?\s*(?:가능|되나|될까|돼|할 수 있)/u.test(intent))
+    (dateMention &&
+      (/주문\s*(?:이|을|은|도)?\s*(?:가능|되나|될까|돼|할 수 있)/u.test(intent) ||
+        /케이크\s*(?:가|는|도)?\s*(?:가능할까요|가능한가요|가능해요|가능합니까|되나요|될까요|돼요)[?？.! ]*$/u.test(
+          intent,
+        )))
   )
     return "day";
   return undefined;
