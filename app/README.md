@@ -5,20 +5,20 @@
 저장소 루트에서 실행합니다. Supabase와 같은 주 버전인 PostgreSQL 17만 사용합니다. 앱 CI는 PostgreSQL 16에서도 실행하므로 로컬 통과가 CI 통과를 보장하지 않습니다. DB 시험은 SQL 직접 접속을 사용하므로 Supabase Auth·Storage 전체 스택은 필요하지 않습니다. DB는 로컬 합성 자료 전용이며 암호 없는 trust 접속이므로 공유 서버의 다른 사용자도 접속할 수 있습니다. 실제 계정이나 운영 자료는 넣지 마세요.
 
 ```bash
-sg docker -c 'docker compose -p siljang-dev up -d --wait'
+docker compose -p siljang-dev up -d --wait
 # 빈 app_test DB에만 실행합니다. psql 클라이언트가 필요합니다.
 bash tools/db-migrate.sh 'host=127.0.0.1 port=35600 user=postgres dbname=app_test'
 cd app
 npm ci
 TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:35600/app_test REQUIRE_DATABASE_TESTS=1 npm test
 cd ..
-sg docker -c 'docker compose -p siljang-dev exec postgres psql -U postgres -d app_test'
-sg docker -c 'docker compose -p siljang-dev stop'
-# 초기화: 이 프로젝트의 DB 볼륨을 삭제합니다.
-sg docker -c 'docker compose -p siljang-dev down -v'
+docker compose -p siljang-dev exec postgres psql -U postgres -d app_test
+docker compose -p siljang-dev stop
+# 컨테이너와 네트워크만 내립니다 (볼륨 유지).
+docker compose -p siljang-dev down
 ```
 
-서버 재부팅 전까지 현재 셸의 Docker 그룹 반영을 위해 `sg docker -c`를 사용합니다. `.env.example`을 `.env`로 복사하고 `SILJANG_PG_PORT`를 35600~35699의 빈 포트로 바꾸면 포트를 변경할 수 있습니다. 다른 워크트리와 함께 사용할 때는 `COMPOSE_PROJECT_NAME`도 각기 다르게 정하고 위 명령의 `-p siljang-dev`를 그 이름으로 바꾸세요. 접속 문자열의 포트도 함께 바꿉니다. 마이그레이션은 빈 DB에서 한 번만 실행하며 초기화하면 다시 실행합니다. 앱 개발에 DB가 필요하면 별도 로컬 데이터베이스를 만들고 `app/server/.dev.vars`의 `DATABASE_URL`에 그 주소를 설정합니다. 시험용 DB는 개발 데이터와 분리합니다. 외부 인증과 객체 저장소는 별도의 모의 설정이 필요합니다.
+서울 서버에서는 rootless Docker context를 사용합니다. `docker context show`가 `rootless`인지 확인하고 `DOCKER_HOST`와 `DOCKER_CONTEXT`가 다른 엔진을 지정하지 않도록 합니다. `.env.example`을 `.env`로 복사하고 `SILJANG_PG_PORT`를 35600~35699의 빈 포트로 바꾸면 포트를 변경할 수 있습니다. 다른 워크트리와 함께 사용할 때는 `COMPOSE_PROJECT_NAME`도 각기 다르게 정하고 위 명령의 `-p siljang-dev`를 그 이름으로 바꾸세요. 접속 문자열의 포트도 함께 바꿉니다. 마이그레이션은 빈 DB에서 한 번만 실행하며 초기화하면 다시 실행합니다. 앱 개발에 DB가 필요하면 별도 로컬 데이터베이스를 만들고 `app/server/.dev.vars`의 `DATABASE_URL`에 그 주소를 설정합니다. 시험용 DB는 개발 데이터와 분리합니다. 외부 인증과 객체 저장소는 별도의 모의 설정이 필요합니다.
 
 
 
