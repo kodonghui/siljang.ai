@@ -1,6 +1,11 @@
 /** API-042: 답변, 할 일 종료, 손님 안내를 하나의 명령으로 기록한다. */
 import { requireJson } from "./body";
 import { prepareLimitRetryCard } from "./confirm-card-store";
+import {
+  consultationOrderFamily,
+  consultationOrderIds,
+  hasPendingConsultationOrders,
+} from "./consultation-order-state";
 import { eventKeys, insertOnce } from "./event-keys";
 import { handoffRevision } from "./handoff-revision";
 import { ownerHandoffDetails, ownerHandoffScope } from "./owner-handoff-detail";
@@ -108,14 +113,14 @@ async function closeHandoff(tx: ShopDb, id: string, consultationId: string, inpu
   );
   // 추가 질문은 건의 일부다. 원본은 보존하고 같은 건의 할 일을 종료한다.
   await tx.run("SELECT public.close_answered_handoff_tasks($1,$2) FROM shops WHERE id=$1", [id]);
+  const orders = await consultationOrderIds(tx, consultationId);
+  const pending = await hasPendingConsultationOrders(tx, await consultationOrderFamily(tx, orders));
   await tx.run(
-    `UPDATE consultations c SET status=CASE WHEN EXISTS (
-       SELECT 1 FROM orders o WHERE o.shop_id=$1 AND o.consultation_id=c.id
-     ) THEN 'ordered' ELSE 'open' END
+    `UPDATE consultations c SET status=$3
      WHERE c.shop_id=$1 AND c.id=$2 AND c.status='awaiting_owner' AND NOT EXISTS (
        SELECT 1 FROM handoffs h WHERE h.shop_id=$1 AND h.consultation_id=c.id AND h.status='open'
      )`,
-    [consultationId],
+    [consultationId, pending ? "ordered" : "open"],
   );
 }
 
@@ -181,6 +186,18 @@ export async function answerOwnerHandoff(r: AccessRequest): Promise<Response> {
       const send = r.services.customerNoticeSendEnabled && handoff.channel_friend && handoff.can_send;
       const delivery = send ? "sent" : "deferred";
       const summary = decisionText(input);
+      // 새 카드를 준비하지 못하면 건을 닫지 않고 새 견적 뒤 같은 건에서 다시 답할 수 있게 한다.
+      if (
+        input.limit === "accepted" &&
+        !(await prepareLimitRetryCard(tx, {
+          handoffId: id,
+          customerId: handoff.customer_id,
+          consultationId: handoff.consultation_id,
+          sourceMessageId: handoff.source_message_id,
+          now,
+        }))
+      )
+        throw new ApiError("invalid_state");
       await closeHandoff(tx, id, handoff.consultation_id, input, now);
       await storeReplyNotice(
         tx,
@@ -191,16 +208,7 @@ export async function answerOwnerHandoff(r: AccessRequest): Promise<Response> {
         send,
         now,
       );
-      if (
-        input.limit === "accepted" &&
-        (await prepareLimitRetryCard(tx, {
-          handoffId: id,
-          customerId: handoff.customer_id,
-          consultationId: handoff.consultation_id,
-          sourceMessageId: handoff.source_message_id,
-          now,
-        }))
-      ) {
+      if (input.limit === "accepted") {
         // 규정 글과 카드가 최대 세 출력을 쓰므로 수락 안내 뒤에 별도 안내로 전한다.
         await storeReplyNotice(
           tx,

@@ -396,7 +396,20 @@ describeDb("사장님 답변 API-042", () => {
     ]);
   });
   it("Worker 복구 SQL 뒤 제한 함수를 보존하고 재배포 권한을 다시 적용한다", async () => {
-    await db.db.query(readFileSync(new URL("../../../db/rollback/owner_handoff_answer.sql", import.meta.url), "utf8"));
+    await db.db.query(
+      readFileSync(new URL("../../../db/rollback/owner_handoff_answer.sql", import.meta.url), "utf8").replaceAll(
+        "siljang_runtime",
+        role,
+      ),
+    );
+    expect(
+      (
+        await db.db.query(
+          "SELECT has_function_privilege($1,'public.close_answered_handoff_tasks(uuid,uuid)','EXECUTE') AS allowed",
+          [role],
+        )
+      ).rows,
+    ).toEqual([{ allowed: false }]);
     expect(
       (
         await db.db.query(

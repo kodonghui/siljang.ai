@@ -4041,7 +4041,9 @@ Claude 리뷰 반영: 부정한 옵션은 초안과 견적에서 제외하고 �
 
 날짜 추가 수락과 결제 기다림 한도 예외는 각각 24시간 유지됩니다. 날짜 추가 수락은 기존 자리 함수로 한 번만 쓰이는지 시험합니다. 한도 예외의 실제 주문·자리 생성, 사용한 주문 연결, 다음 한도 건 생성은 TASK-083에서 같은 주문 트랜잭션에 연결합니다. 답 없어 닫힘은 PR #345 병합 뒤 후속 변경에서 켭니다.
 
-로컬에서는 PostgreSQL에 이행을 적용하고 `TEST_DATABASE_URL`을 설정한 뒤 `npx vitest run --root server test/owner-handoff-answer.test.ts test/owner-handoff-detail.test.ts test/slot-holds.test.ts`로 계약, 모의 전달과 날짜 추가 수락을 확인합니다. 배포 역할은 답변·결정·기한만 직접 기록합니다. 할 일 종료는 답한 같은 가게의 건을 확인하는 제한 함수에 맡깁니다. 이전 Worker로 복구한 뒤 함수와 권한을 정리해야 하면 `db/rollback/owner_handoff_answer.sql`을 사용합니다.
+로컬에서는 PostgreSQL에 이행을 적용하고 `TEST_DATABASE_URL`을 설정한 뒤 `npx vitest run --root server test/owner-handoff-answer.test.ts test/owner-handoff-detail.test.ts test/slot-holds.test.ts`로 계약, 모의 전달과 날짜 추가 수락을 확인합니다. 배포 역할은 답변·결정·기한만 직접 기록합니다. 할 일 종료는 답한 같은 가게의 건을 확인하는 제한 함수에 맡깁니다. 이전 Worker로 복구한 뒤 답변 권한을 회수해야 하면 `db/rollback/owner_handoff_answer.sql`을 사용합니다. 이행 원장에 기록된 제한 함수는 보존하며 재배포에서 권한을 다시 적용합니다.
+
+재기준과 검토 반영: 유효한 견적과 주문서로 새 카드를 준비할 수 없으면 한도 수락은 409 invalid_state로 응답하고 건·할 일·전달 대기를 변경하지 않습니다. 손님이 새 견적을 확인한 뒤 사장님은 같은 건에서 수락을 다시 요청할 수 있습니다. 종료되지 않은 다룬 주문이 있는지는 문의 끊김 처리와 공통 판정을 사용합니다. 이행은 0064이며 #345와 둘 중 나중에 합치는 PR에서 미적용 이행 번호를 조정합니다.
 
 ### 457. 공모전 MCP 시연 기준일 고정
 
