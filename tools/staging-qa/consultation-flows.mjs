@@ -84,11 +84,16 @@ export function buildScenarios(now = new Date()) {
     ], { paid: true, expect: answered({ exactReply: "알레르기 정보", draft }), body: { latest: true, action: "quote_accept", allergyConsentRequired: required } }),
   ];
   const summary = (allergy, friend = true) => [
-    ["summary-fields", (s) => has(out(s, "order_request")?.body, [
-      pickup.date, "15:00", "1호", "생크림", "문구 축하해", "색 분홍", "35,000원", "기본 디자인",
-      orderer.customerName, "[PHONE:***0000]", allergy,
-    ]) && eq(out(s, "order_request")?.buttons, ["규정에 동의하고 주문 요청", "안 할래요"]) &&
-      out(s, "order_request")?.channelAdd === !friend && !text(s).includes("사진 게시 동의")],
+    ["summary-pickup-date", (s) => out(s, "order_request")?.body.split("\n").some((line) => line.startsWith(`픽업 ${pickup.date} `))],
+    ["summary-pickup-time", (s) => out(s, "order_request")?.body.split("\n").some((line) => line.startsWith("픽업 ") && line.endsWith(" 15:00"))],
+    ...[
+      ["size", "1호"], ["flavor", "생크림"], ["lettering", "문구 축하해"], ["color", "색 분홍"],
+      ["amount", "35,000원"], ["order-kind", "기본 디자인"], ["orderer", orderer.customerName],
+      ["contact", "[PHONE:***0000]"], ["allergy", allergy],
+    ].map(([name, expected]) => [`summary-${name}`, (s) => has(out(s, "order_request")?.body, [expected])]),
+    ["summary-buttons", (s) => eq(out(s, "order_request")?.buttons, ["규정에 동의하고 주문 요청", "안 할래요"])],
+    ["summary-channel-add", (s) => out(s, "order_request")?.channelAdd === !friend],
+    ["summary-no-photo-consent", (s) => !text(s).includes("사진 게시 동의")],
     ["separate-refund-policy", (s) => {
       const terms = s.outbound?.filter((item) => item.kind === "text").map((item) => item.body).join("\n") ?? "";
       return has(terms, ["취소·환불 규정", "운영규정 버전", "제작 전 취소", "전액 환불", "청약철회", "미성년자", "법정대리인"]) &&

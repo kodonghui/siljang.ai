@@ -195,9 +195,23 @@ test("모의 HTTP 서버에서 카드 키의 다른 손님 제출, 전화 입력
   const allergy = card("allergy_info", "쓰는 목적 이 주문의 케이크 만들기\n받는 항목 알레르기가 있는 재료\n보는 사람 이 가게 사장님\n지우는 때 30일 뒤\n동의하지 않아도 빼야 할 재료만으로 주문해요",
     ["동의하고 알려 주기", "동의 안 함"], "demo_00000000-0000-4000-8000-000000000001");
   const ordererCard = card("orderer_info", "픽업과 급한 연락에 써요", ["이름·연락처 넣기"], "demo_00000000-0000-4000-8000-000000000002");
-  const orderCard = card("order_request", "픽업 2026-12-10 15:00\n크기 1호 · 맛 생크림\n문구 축하해\n색 분홍\n금액 35,000원 · 기본 디자인\n합성 주문자 [PHONE:***0000]\n알레르기 [MASKED]",
+  const orderCard = card("order_request", "픽업 2026-12-10 15:00\n크기 1호 · 맛 생크림\n디자인 달빛 레터링\n문구 축하해\n색 분홍\n주문자 합성 주문자 · [PHONE:***0000]\n알레르기 [MASKED]\n금액 35,000원 · 기본 디자인",
     ["규정에 동의하고 주문 요청", "안 할래요"], "demo_00000000-0000-4000-8000-000000000003");
   const terms = { kind: "text", body: "취소·환불 규정(운영규정 버전 1)\n· 제작 전 취소: 결제 금액 전액 환불\n주문제작이라 청약철회가 제한될 수 있어요\n미성년자가 법정대리인의 동의 없이 한 주문은 취소할 수 있어요" };
+  // 스테이징에서 보고된 합성 관찰 오류: 날짜와 시간만 실패로 표시해야 한다.
+  for (const [name, cardBody, channelAdd] of [
+    ["allergy-accept", orderCard.body, false],
+    ["allergy-decline", orderCard.body.replace("알레르기 [MASKED]", "알레르기 정보 동의 안 함"), true],
+  ]) {
+    const step = scenario(name).steps.find((step) => step.checks?.some(([label]) => label === "summary-pickup-date"));
+    const state = { ...base, result:{outcome:"orderer_saved"}, guestState:guestState(2,{...consent,ordererName:"합성 주문자",ordererPhone:"[PHONE:***0000]"}),
+      outbound:[terms,{...orderCard,body:cardBody,channelAdd}] };
+    assert.equal(evaluateResponse(step,state).pass,true);
+    const bad = {...state,outbound:[terms,{...orderCard,body:cardBody.replace("2026-12-10 15","[MASKED]"),channelAdd}]};
+    const result = evaluateResponse(step,bad);
+    assert.equal(result.pass,false);
+    assert.deepEqual(result.fields.split(",").filter((part) => part.endsWith(":✗")),["summary-pickup-date:✗","summary-pickup-time:✗"]);
+  }
   const requests = [];
   const server = createServer(async (req, res) => {
     let raw = "";
