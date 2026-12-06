@@ -144,11 +144,15 @@ describeDb("사장님 답변 API-042", () => {
       [id, reason],
     );
   }
-  async function deliverOnReply() {
+  async function deliverOnReply(at = now, callback = false) {
     return shopRequestDb(scope(), db.db).transaction(async (tx) => {
-      const { messages } = await deferredKakaoBatch(tx, shop.customerId, { now, allowFullOrderCard: true });
+      const { messages } = await deferredKakaoBatch(tx, shop.customerId, {
+        now: at,
+        allowFullOrderCard: true,
+        ...(callback ? { callbackClaim: { id: newUuid(), until: new Date(at.getTime() + 10000) } } : {}),
+      });
       const template = kakaoMessageTemplate(deferredKakaoTexts(messages));
-      await markDeferredKakaoMessages(tx, shop.customerId, messages, now);
+      await markDeferredKakaoMessages(tx, shop.customerId, messages, at);
       return template.outputs;
     });
   }
@@ -342,7 +346,8 @@ describeDb("사장님 답변 API-042", () => {
       "UPDATE quotes SET quoted_at=$2::timestamptz-interval '2 hours',valid_until=$2::timestamptz-interval '1 second' WHERE id=$1",
       [shop.quoteId, now],
     );
-    await expectProblem(await post({ baseRevision, limitDecision: "accepted" }), "invalid_state");
+    const problem = await expectProblem(await post({ baseRevision, limitDecision: "accepted" }), "invalid_state");
+    expect(problem.detail).toBe("주문 내용과 견적을 다시 확인해야 해요. 손님이 새 견적을 받은 뒤 같은 건에서 다시 답해 주세요.");
     expect(await revision()).toBe(baseRevision);
     expect((await notices()).rows).toEqual([]);
     expect((await db.db.query("SELECT status,limit_decision FROM handoffs WHERE id=$1", [id])).rows).toEqual([
@@ -354,6 +359,28 @@ describeDb("사장님 답변 API-042", () => {
     await prepareOrderCardSource(db.db, shop, now);
     await success(await post({ baseRevision, limitDecision: "accepted" }));
     expect((await deliverOnReply()).some((output) => "textCard" in output)).toBe(true);
+  });
+  it.each([false, true])("수락 뒤 견적 만료로 이월된 카드를 새 견적 뒤에 한 번 전한다 (콜백 %s)", async (callback) => {
+    await openLimitCard();
+    await success(await post({ baseRevision: await revision(), limitDecision: "accepted" }, { runtime: true }));
+    const later = new Date(now.getTime() + 3600000);
+    await db.db.query("UPDATE quotes SET valid_until=$2 WHERE id=$1", [shop.quoteId, later]);
+    const outputs = await deliverOnReply(later, callback);
+    expect(outputs).toEqual([
+      { simpleText: { text: "사장님이 주문을 받기로 했어요" } },
+      { simpleText: { text: expect.stringContaining("견적을 다시 확인") } },
+    ]);
+    const noticesAfterPrompt = (await notices()).rows;
+    expect(noticesAfterPrompt.map((row) => row.status)).toEqual(["delivered_on_reply", "deferred"]);
+    expect(await deliverOnReply(later, callback)).toEqual([]);
+    await prepareOrderCardSource(db.db, shop, later);
+    const recovered = await deliverOnReply(later, callback);
+    expect(recovered.some((output) => "textCard" in output)).toBe(true);
+    expect((await notices()).rows.map((row) => row.status)).toEqual(["delivered_on_reply", "delivered_on_reply"]);
+    expect(await deliverOnReply(later, callback)).toEqual([]);
+    expect((await db.db.query("SELECT status,limit_decision,limit_used_order_id FROM handoffs WHERE id=$1", [id])).rows).toEqual([
+      { status: "answered", limit_decision: "accepted", limit_used_order_id: null },
+    ]);
   });
   it("답한 상담에는 끝난 주문만 있으면 다시 열림 상태를 표시한다", async () => {
     await db.db.transaction(async (tx) => {
