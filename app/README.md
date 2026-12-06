@@ -3918,7 +3918,7 @@ Anthropic 요청의 첫 시스템 블록은 고정 상담 지시입니다. 블�
 
 합성 상담의 모의 HTTP 요청에서 첫 블록은 782자였습니다. 이 블록을 로컬 `@anthropic-ai/tokenizer@0.0.4`의 `countTokens`로 세면 약 722토큰입니다. 공급사 문서상 선택 모델의 최소 길이는 512토큰입니다. 실제 모델의 토큰 수와 캐시 적중률은 미확인입니다. 모의 스트림의 캐시 쓰기·읽기 800토큰이 각각 `ai_calls`의 토큰 열과 금액에 반영되는 것을 시험했습니다. [Anthropic 프롬프트 캐시](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-limitations)
 
-스테이징은 `AI_PROVIDER`, `AI_MODEL`, `AI_USD_KRW`, `AI_USD_KRW_DATE`로 설정합니다. `AI_EFFORT`를 생략해 모델 기본값을 사용합니다. GitHub Actions의 스테이징 배포 단계에는 `ANTHROPIC_API_KEY` 전달이 없습니다. 권한이 있는 환경의 `app/`에서 `npx --no-install wrangler secret put ANTHROPIC_API_KEY --config server/wrangler.jsonc --env staging`으로 스테이징 키를 등록하고, `npx --no-install wrangler secret list --config server/wrangler.jsonc --env staging`으로 이름을 확인합니다. 등록 명령은 새 Worker 버전을 즉시 배포합니다. 대시보드에서 등록해 원격 변경 충돌이 생기면 CI의 `wrangler deploy --strict`가 중단됩니다. [Cloudflare의 Worker 비밀 값 안내](https://developers.cloudflare.com/workers/configuration/secrets/)
+스테이징은 `AI_PROVIDER`, `AI_MODEL`, `AI_USD_KRW`, `AI_USD_KRW_DATE`로 설정합니다. `AI_EFFORT`를 생략해 모델 기본값을 사용합니다. GitHub Actions의 스테이징 배포 단계에는 `ANTHROPIC_API_KEY` 전달이 없습니다. 스테이징 키 교체는 저장소에서 `gh secret set ANTHROPIC_API_KEY --env staging`을 실행해 프롬프트에 새 값을 입력한 뒤, `gh workflow run staging-secret-sync.yml --ref main -f secret_name=ANTHROPIC_API_KEY`로 동기화합니다. 이미 GitHub staging 환경에 새 값이 있으면 두 번째 명령만 실행하고, 실행 결과 요약에 비밀 이름과 커밋이 표시되는지 확인합니다. 등록 명령은 새 Worker 버전을 즉시 배포합니다. 대시보드에서 등록하면 원격 변경 충돌로 CI의 `wrangler deploy --strict`가 중단될 수 있으므로 사용하지 않습니다. [Cloudflare의 Worker 비밀 값 안내](https://developers.cloudflare.com/workers/configuration/secrets/)
 
 프롬프트 버전 `consultation-2026-11-30-cache`를 호출 기록에 남깁니다. 운영자 시연 화면에서 **실제 AI로 보내기(유료)**를 선택하면 모델 처리 결과와 비용을 봅니다. 비용 기록이 있는 가게의 시연 초기화는 비용을 보존하기 위해 차단됩니다. [운영자 시연 계약](../docs/06-api/operator-demo.md)
 
@@ -4032,3 +4032,7 @@ Claude 리뷰 반영: 부정한 옵션은 초안과 견적에서 제외하고 �
 검토 반영: 안내의 1,000자 제한과 마감일 재요청 및 운영자 시연 실패의 채널 권유를 반영합니다.
 
 재검토 반영: 보류 중 마감이 풀리면 재전달할 때 현재 날짜 안내로 바꾸고, 발신 직전 상태가 다시 달라지면 보류합니다.
+
+### 462. 스테이징 비밀 값 수동 동기화
+
+main에서 수동 실행한 [동기화 워크플로](../.github/workflows/staging-secret-sync.yml)만 GitHub의 staging 환경 비밀 값을 `siljang-staging`에 전달합니다. 허용 목록의 `ANTHROPIC_API_KEY`만 갱신하며 값이 없거나 등록·이름 확인에 실패하면 중단합니다. 값은 표준 입력으로만 전달하고 로그 저장과 명령 추적을 끕니다. 기존 스테이징 배포와 같은 동시 실행 그룹을 사용하며, Wrangler CLI를 사용하므로 대시보드 변경을 만들지 않고 일반 배포의 `--strict`를 유지합니다. 교체 절차는 431을 따릅니다. 실제 동기화 및 다음 배포 확인은 실행 후 남습니다.
