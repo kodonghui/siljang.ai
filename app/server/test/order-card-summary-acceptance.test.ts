@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { kakaoOrderRequestMessage } from "../src/kakao-order-request-message";
-import { readPreparedOrderSummary } from "../src/order-card-presentation";
+import { orderCardDeadline, readPreparedOrderSummary } from "../src/order-card-presentation";
 import type { ShopDb } from "../src/shop-scope";
 
 const row = {
@@ -28,6 +28,7 @@ const card = {
   blockId: "synthetic-card",
   cardKey: "synthetic_order_card_1234",
 };
+const expiry = new Date("2026-11-19T06:30:00Z");
 const policy = { version: 3, clauses: [{ title: "취소", condition: "제작 전", effect: "환불" }] };
 
 it("SPEC-028 #4: 서버 초안과 범위 견적을 그대로 카드에 표시한다", async () => {
@@ -35,7 +36,6 @@ it("SPEC-028 #4: 서버 초안과 범위 견적을 그대로 카드에 표시한
   const summary = await readPreparedOrderSummary({ run } as unknown as ShopDb, {
     draftId: "draft",
     consultationId: "consultation",
-    expiresAt: new Date("2026-11-19T06:30:00Z"),
     quote: { amount: 50000, amountMax: 70000, displayKind: "range", orderKind: "custom", priceListId: "price" },
   });
   expect(summary).not.toBeNull();
@@ -43,7 +43,14 @@ it("SPEC-028 #4: 서버 초안과 범위 견적을 그대로 카드에 표시한
     state: "normal",
     policy,
     isFriend: true,
-    card: { ...card, description: summary?.text ?? "" },
+    card: {
+      ...card,
+      description: orderCardDeadline(
+        summary?.textFor(expiry, "normal") ?? "",
+        summary?.timeZone ?? "Asia/Seoul",
+        expiry,
+      ),
+    },
   });
   const text = JSON.stringify(body);
   expect(text).toContain("50,000~70,000원");
@@ -56,12 +63,11 @@ it("SPEC-028 #6: 날짜·시각·문구·색·금액을 서버 초안 그대로 
   const summary = await readPreparedOrderSummary({ run } as unknown as ShopDb, {
     draftId: "draft",
     consultationId: "consultation",
-    expiresAt: new Date("2026-11-19T06:30:00Z"),
     quote: { amount: 35000, amountMax: null, displayKind: "fixed", orderKind: "standard", priceListId: "price" },
   });
   expect(summary).not.toBeNull();
   for (const value of ["2026-11-20 15:00", "Happy Birthday 지우", "분홍", "35,000원"])
-    expect(summary?.text).toContain(value);
+    expect(summary?.textFor(expiry, "stale")).toContain(value);
   expect(run).toHaveBeenCalledOnce();
   expect(run.mock.calls[0]?.[0]).toMatch(/^SELECT/);
 });
@@ -80,7 +86,6 @@ it.each([
     const summary = await readPreparedOrderSummary({ run } as unknown as ShopDb, {
       draftId: "draft",
       consultationId: "consultation",
-      expiresAt: new Date("2026-11-19T06:30:00Z"),
       quote: { amount: 50000, amountMax: 70000, displayKind: "range", orderKind: "custom", priceListId: "price" },
     });
     expect(summary).not.toBeNull();
@@ -93,12 +98,12 @@ it.each([
       "알레르기 정보 동의 안 함",
       "디자인 설명은 대화 내용 참고",
     ])
-      expect(summary?.text).toContain(value);
+      expect(summary?.textFor(expiry, "stale")).toContain(value);
     const body = kakaoOrderRequestMessage({
       state: "stale",
       policy,
       isFriend: false,
-      card: { ...card, description: `${summary?.text}\n15:30까지 눌러 주세요` },
+      card: { ...card, description: `${summary?.textFor(expiry, "stale")}\n15:30까지 눌러 주세요` },
     });
     const output = body.template.outputs.at(-1);
     expect(output).toHaveProperty("textCard");
@@ -124,17 +129,17 @@ it("이름 없는 긴 디자인과 긴 문구·알레르기 답도 변경 고지
   const summary = await readPreparedOrderSummary({ run } as unknown as ShopDb, {
     draftId: "draft",
     consultationId: "consultation",
-    expiresAt: new Date("2026-11-19T06:30:00Z"),
     quote: { amount: 50000, amountMax: 70000, displayKind: "range", orderKind: "custom", priceListId: "price" },
   });
   expect(summary).not.toBeNull();
-  expect(summary?.text.match(/대화 내용 참고/g)).toHaveLength(1);
-  for (const value of [lettering, allergy, "분홍", "50,000~70,000원"]) expect(summary?.text).toContain(value);
+  expect(summary?.textFor(expiry, "stale")?.match(/대화 내용 참고/g)).toHaveLength(1);
+  for (const value of [lettering, allergy, "분홍", "50,000~70,000원"])
+    expect(summary?.textFor(expiry, "stale")).toContain(value);
   const body = kakaoOrderRequestMessage({
     state: "stale",
     policy,
     isFriend: false,
-    card: { ...card, description: `${summary?.text}\n15:30까지 눌러 주세요` },
+    card: { ...card, description: `${summary?.textFor(expiry, "stale")}\n15:30까지 눌러 주세요` },
   });
   const output = body.template.outputs.at(-1);
   expect(output).toMatchObject({ textCard: { description: expect.stringContaining("내용이 바뀌었어요") } });

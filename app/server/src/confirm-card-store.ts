@@ -1,7 +1,7 @@
 /** TASK-081: 카드 생성·검증·한 번 실행을 같은 가게 트랜잭션에 묶습니다. 업무 명령은 각 담당 모듈이 연결합니다. */
 
-import { type CancelCardSource, readPreparedCancelCard } from "./cancel-card-presentation";
 import { type AllergyCardRow, pressAllergyCard, readAllergyCardDelivery } from "./allergy-card-store";
+import { type CancelCardSource, readPreparedCancelCard } from "./cancel-card-presentation";
 import { type ChangeCardSource, type ChangeRequestStatus, readPreparedChangeCard } from "./change-card-presentation";
 import { cardExpiresAt, judgeCardPress } from "./confirm-card";
 import {
@@ -1237,7 +1237,12 @@ export async function readConfirmCardDelivery(
     const next = result.card;
     return {
       text: next.title,
-      card: next.orderRequest === undefined ? next : { ...next, orderRequest: { ...next.orderRequest, state } },
+      card:
+        next.cancel !== undefined
+          ? { ...next, cancelState: state }
+          : next.orderRequest === undefined
+            ? next
+            : { ...next, orderRequest: { ...next.orderRequest, state } },
     };
   }
   const presentation = card.payload.presentation;
@@ -1245,7 +1250,15 @@ export async function readConfirmCardDelivery(
     ? unavailable
     : {
         text: presentation.title,
-        card: withCardPresentation({ ...presentation, kind: initial.kind, ...(initial.kind === "cancel" ? { cancelState: "normal" as const } : {}) }, source, card.expires_at),
+        card: withCardPresentation(
+          {
+            ...presentation,
+            kind: initial.kind,
+            ...(initial.kind === "cancel" ? { cancelState: "normal" as const } : {}),
+          },
+          source,
+          card.expires_at,
+        ),
       };
 }
 

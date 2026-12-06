@@ -130,7 +130,18 @@ export async function readPreparedOrderSummary(
         ...ORDER_REQUEST_TITLE,
         ...kakaoOrderDescription(orderCardDeadline("", row.time_zone, expiresAt), state, afterAllergyDeclined),
       ].length;
-      return fitSummary(lines, ORDER_REQUEST_CARD_LIMIT - reserved);
+      const budget = ORDER_REQUEST_CARD_LIMIT - reserved;
+      const full = lines.map(({ label, text }) => (label ?? "") + text).join("\n");
+      if ([...full].length <= budget) return full;
+      // 긴 디자인 설명은 잘라 일부를 보여 주는 대신 기존 대화의 원문을 참고하게 한다(TASK-078).
+      const compactDesign = row.design_notes
+        ? lines.map((line) =>
+            line.label === (row.design_name ? "디자인 설명 " : "디자인 ")
+              ? { text: "디자인 설명은 대화 내용 참고" }
+              : line,
+          )
+        : lines;
+      return fitSummary(compactDesign, budget);
     },
   };
 }
