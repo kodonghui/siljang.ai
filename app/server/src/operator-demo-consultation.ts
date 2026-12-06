@@ -39,6 +39,12 @@ export async function demoGuest(db: ShopDb, guest: number) {
   return row;
 }
 
+/** 합성 손님의 친구 여부 변경은 가게·채널·손님을 확인한 범위에서만 수행한다. */
+export async function setDemoFriend(db: ShopDb, guest: number, isFriend: boolean) {
+  const customer = await demoGuest(db, guest);
+  await db.run("UPDATE customers SET channel_friend=$3 WHERE shop_id=$1 AND id=$2", [customer.id, isFriend]);
+}
+
 /** 응답용 마스킹만 수행한다. 전용 입력의 원문을 상담/요청 키에 새로 저장하지 않는다. */
 export function demoMaskedText(text: string): string {
   let result = text;

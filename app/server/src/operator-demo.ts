@@ -29,6 +29,7 @@ import {
   demoMaskedOutputs,
   demoOutbound,
   guestKey,
+  setDemoFriend,
   withDemoLimitFixture,
 } from "./operator-demo-consultation";
 import {
@@ -241,10 +242,7 @@ export const operatorDemoRoutes = [
                   if (sqlStateOf(error) === "55000") throw new ApiError("invalid_state");
                   throw error;
                 }
-                await db.run("UPDATE customers SET channel_friend=$3 WHERE shop_id=$1 AND id=$2", [
-                  customers[0],
-                  input.isFriend ?? true,
-                ]);
+                await setDemoFriend(db, input.guest, input.isFriend ?? true);
                 subjects = customers;
                 observation = { guestState: await demoGuestState(db, input.guest) };
               } else if (message || input.kind === "card-action") {
