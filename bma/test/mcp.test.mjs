@@ -24,7 +24,7 @@ function post(body, ip = nextTestIp(), version = protocol) {
       Accept: "application/json, text/event-stream",
       "MCP-Protocol-Version": version,
       "CF-Connecting-IP": process.env.BMA_TEST_CONTAINER === "1" ? "198.51.100.2" : ip,
-      "X-Forwarded-For": `${ip}, 198.51.100.1`,
+      "X-Forwarded-For": `198.51.100.1, ${ip}`,
     },
     body: JSON.stringify(body),
   });

@@ -2,6 +2,8 @@
 
 main `3cc5716`(app #47632380131·db #47632380136 성공)에서 시작해 PR #351이 병합된 `9e5f24f`에 rebase했습니다. 플랫폼 지정 포트 8000, Streamable HTTP `/mcp`, 저장소 루트 컨텍스트와 `bma/Dockerfile` 경로로 독립 실행을 추가했습니다. 기존 Cloudflare Worker와 업무 규칙은 변경하지 않았습니다. 별도 Node 시험은 구현 전 모듈 없음으로 실패했고 구현 뒤 규칙·MCP·Node 시험 28개, 규칙 대조 3개, Wrangler 번들, Docker 이미지 MCP HTTP 시험 14개(내부 모의 시험 2개 제외), 서명 설정과 Origin 목록 및 정상 종료가 통과했습니다. 컨테이너 이미지와 빌드 중간 이미지를 정리했습니다. 원격 빌더 배포 및 세 시연 반복은 남아 있습니다. [실제 환경 확인 기록](hands-on.md#2026-12-06--공모전-mcp-컨테이너) · [빌드 안내](../../bma/README.md#빌더-내부-mcp-서버-배포공모전-제출)
 
+검토 반영(P3): 프록시가 추가한 마지막 전달 IP만 사용하고 IP 형식이 아니거나 누락되면 소켓 주소로 처리합니다. 로컬 시험 29개와 규칙 대조 3개 및 Wrangler 번들이 통과했습니다.
+
 ### 2026-12-06 18:57 무렵 KST · 스테이징 Anthropic 키 수동 동기화
 
 기준 main `3cc571659195068032c67ab7df8d8e1da463dd14`의 [앱 검사](https://github.com/kodonghui/siljang.ai/actions/runs/47632380131)와 [데이터베이스 검사](https://github.com/kodonghui/siljang.ai/actions/runs/47632380136)는 성공했습니다.
