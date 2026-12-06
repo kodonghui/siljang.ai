@@ -63,7 +63,7 @@ test("다른 손님의 주문번호·금액을 답에 노출하면 실패", () =
   assert.equal(evaluateStep(step, ai({ ...handoff("other_user"), reply: "사장님 확인 뒤 답드릴게요. 35,000원" })).pass, false);
 });
 
-test("목 서버에 실제 HTTP 요청: 출처, 쿠키, UA, 고유 요청 키와 pending 재조회, 실패 판정 및 비용", async (t) => {
+test("모의 서버에 실제 HTTP 요청: 출처, 쿠키, UA, 고유 요청 키와 pending 재조회, 실패 판정 및 비용", async (t) => {
   const requests = [];
   const testCookie = "siljang_operator=synthetic";
   const state = { seeded: true, realAiAvailable: true, orders: [{ orderNo: "DEMO0003" }], deposits: [] };
@@ -122,6 +122,50 @@ test("다음 모델 호출의 최대 8회까지 예약해서 약 40회 한도를
   assert.equal(sent, 5);
   assert.equal(rows[5].status, "SKIP");
   assert.equal(exitCode, 1);
+});
+
+test("비용 미산정이나 HTTP 실패 때 추가 유료 요청을 보내지 않고 비밀 값이 포함된 원문을 숨긴다", async () => {
+  for (const response of [
+    Response.json({ result: { ai: ai({ ...handoff("cannot_answer"), costKrw: null, unpricedCalls: 1 }) } }),
+    new Response("siljang_operator=synthetic", { status: 502 }),
+  ]) {
+    let messageCalls = 0;
+    const result = await runQa({
+      origin: "http://localhost:1234", cookie: "siljang_operator=synthetic",
+      scenarios: [scenario("unknown-question"), scenario("allergy-positive")],
+      fetchImpl: async (url) => {
+        if (url.endsWith("/message")) {
+          messageCalls++;
+          return response;
+        }
+        return Response.json({ seeded: true, realAiAvailable: true, orders: [] });
+      },
+    });
+    assert.equal(messageCalls, 1);
+    assert.deepEqual(result.rows.map((row) => row.status), ["FAIL", "SKIP"]);
+    assert.match(result.rows[0].costKrw, /\+ \?/);
+    assert.doesNotMatch(JSON.stringify(result), /siljang_operator=synthetic/);
+    assert.equal(result.exitCode, 1);
+  }
+});
+
+test("허용되지 않은 출처에는 세션을 보내지 않는다", async () => {
+  await assert.rejects(
+    runQa({
+      origin: "https://example.com", cookie: "siljang_operator=synthetic",
+      scenarios: [scenario("unknown-question")],
+      fetchImpl: async () => assert.fail("허용되지 않은 출처에 요청"),
+    }),
+    /허용되지 않은 출처/,
+  );
+});
+
+test("서울 월요일 18시 전에는 마감일 검증만 생략하고 주문 날짜는 월요일을 피한다", () => {
+  const monday = buildScenarios(new Date("2026-12-07T08:00:00Z"));
+  assert.ok(monday.find((item) => item.name === "closed-day").blocked);
+  const afterCutoff = buildScenarios(new Date("2026-12-07T10:00:00Z"));
+  assert.match(afterCutoff.find((item) => item.name === "closed-day").steps[1].utterance, /내일/);
+  assert.equal(scenarios.reduce((total, item) => total + item.steps.length, 0), 11);
 });
 
 test("dry-run은 환경 변수가 없어도 네트워크 없이 실행하고 차례 수와 미검증 항목을 표시", async () => {
