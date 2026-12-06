@@ -306,6 +306,36 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     }
   });
 
+  it.each(PROVIDERS)("상담 전송 스키마(%s)는 지원하지 않는 제안을 제외한다", async (provider) => {
+    const { seen, outcome } = await run(provider, streamReply(provider, JSON.stringify({ reply: "확인했어요." })), {
+      model: { outputSchema: "consultation" },
+    });
+    expect(outcome.ok).toBe(true);
+    const body = seen[0]?.body ?? {};
+    const format = provider === "anthropic" ? body.output_config : body.text;
+    const schema = (format as { format: { schema: Record<string, unknown> } }).format.schema;
+    const props = schema.properties as Record<string, Record<string, unknown>>;
+    expect(Object.keys(props)).toEqual(["reply", "draft_patch", "quote_request", "handoff", "card"]);
+    const card = (props.card?.anyOf as Record<string, unknown>[] | undefined)?.[0] ?? props.card;
+    expect(Object.keys((card?.properties ?? {}) as Record<string, unknown>)).toEqual(["kind", "order_no"]);
+    if (provider === "anthropic") {
+      expect(props.quote_request?.required ?? []).toEqual([]);
+      expect(props.draft_patch?.required ?? []).toEqual([]);
+    }
+  });
+
+  it.each([
+    { issue_patch: { order_no: "", photo_positions: [], health_concern: false } },
+    { refund_account_patch: { account_number: "[계좌번호1]", bank_name: "", holder_name: "" } },
+    { card: { kind: "issue_report", order_no: "", changes: { size: "", flavor: "", design: "", extras: [], pickupAt: null } } },
+  ])("상담에서 지원하지 않는 실제 제안은 거절한다: %j", async (unsupported) => {
+    const { outcome, row } = await run("anthropic", streamReply("anthropic", JSON.stringify({ reply: "확인", ...unsupported })), {
+      model: { outputSchema: "consultation" },
+    });
+    expect(outcome).toMatchObject({ ok: false, failure: "schema_invalid" });
+    expect(row.fallback_reason).toBe("schema_invalid");
+  });
+
   it("Anthropic 스트리밍 응답의 날짜·크기·맛 견적 인자와 초안을 보존한다", async () => {
     const draft = {
       pickup_day: "2026-12-13",

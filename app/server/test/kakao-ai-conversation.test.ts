@@ -649,6 +649,55 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([]);
   });
 
+  it.each(["unregistered", "excluded"])("날짜 확인만으로 등록되지 않거나 제외된 옵션을 가능하다고 하지 않는다: %s", async (kind) => {
+    if (kind === "excluded") {
+      await isolated.db.query("UPDATE price_options SET name='초코' WHERE shop_id=$1 AND option_group='flavor'", [shop.shopId]);
+      await isolated.db.query(`INSERT INTO price_option_rules(shop_id,price_list_id,rule_kind,option_a_id,option_b_id)
+        SELECT $1,$2,'exclude',s.id,f.id FROM price_options s CROSS JOIN price_options f
+        WHERE s.shop_id=$1 AND f.shop_id=$1 AND s.option_group='size' AND f.option_group='flavor'`, [shop.shopId,shop.priceListId]);
+    }
+    await send(newUuid(), "일요일에 1호 초코 케이크 가능할까요?");
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "", quote_request: { pickup_day: "2026-12-13", extras: [] } }));
+    expect(body).toContain("사장님");
+    expect(body).not.toContain("그날 주문을 받을 수 있어요.");
+    expect((await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows).toEqual([{reason: "cannot_answer"}]);
+  });
+
+  it("견적 제안의 확인된 날짜를 초안에 남기고 다음 차례의 픽업 시간을 받는다", async () => {
+    const user = newUuid();
+    await send(user, "일요일에 1호 생크림 케이크 가능할까요?");
+    const job = required(jobs[0]);
+    await sentText(job, consultationModel({ reply: "", quote_request: { pickup_day: "2026-12-13" } }));
+    const before = await isolated.db.query(`SELECT d.pickup_day::text,d.pickup_time::text FROM order_drafts d
+      JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1`,[job.messageId]);
+    expect(before.rows).toEqual([{pickup_day:"2026-12-13",pickup_time:null}]);
+    now = new Date(NOW.getTime() + 5000);
+    await send(user, "오후 3시요.");
+    const body = await sentText(required(jobs[1]), consultationModel({ reply: "픽업 시간을 확인했어요.", draft_patch: {pickup_time:"15:00"} }));
+    expect(body).not.toContain("픽업 날짜를 다시 알려");
+    const after = await isolated.db.query(`SELECT d.pickup_day::text,d.pickup_time::text FROM order_drafts d
+      JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1`,[job.messageId]);
+    expect(after.rows).toEqual([{pickup_day:"2026-12-13",pickup_time:"15:00:00"}]);
+  });
+
+  it.each([{ extras: [] }, { size: "1호" }, { pickup_day: "2026-12-13" }])("전체 주문에서 빈·부분 견적 제안 뒤 인계 대신 누락 주문 항목을 묻는다: %j", async (request) => {
+    await isolated.db.query("UPDATE designs SET name='달빛 레터링' WHERE id=$1", [shop.designId]);
+    await send(newUuid(), "12월 13일 오후 3시 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.");
+    const job = required(jobs[0]);
+    const ai = consultationModel({ reply: "", handoff: { reason: "cannot_answer" } });
+    const invoke = required(ai.call.getMockImplementation());
+    ai.call.mockImplementationOnce(async (input) => {
+      const result = await invoke(input);
+      return result.ok ? { ...result, output: { reply: "", quote_request: request } } : result;
+    });
+    const body = await sentText(job, ai);
+    expect(body).toContain("알려 주세요");
+    expect(body).not.toContain("사장님 확인");
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect((await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows).toEqual([]);
+  });
+
   it.each([
     {
       source: "알레르기 없어요. 이번 주 일요일에 1호 생크림 케이크 가능할까요?",
