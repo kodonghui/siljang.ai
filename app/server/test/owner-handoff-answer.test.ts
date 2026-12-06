@@ -432,6 +432,11 @@ describeDb("사장님 답변 API-042", () => {
     const { original } = await openLimitCard(true);
     expect(original.orderRequest?.quoteId).toBeDefined();
     await success(await post({ baseRevision: await revision(), limitDecision: "accepted" }, { runtime: true }));
+    const before = await db.db.query<{ card_key: string }>(
+      "SELECT card_key FROM confirm_cards WHERE shop_id=$1 AND payload->>'retryHandoffId'=$2 AND used_at IS NULL",
+      [shop.shopId, id],
+    );
+    expect(before.rows).toHaveLength(1);
     const later = new Date(now.getTime() + 3600000);
     await db.db.query("UPDATE quotes SET valid_until=$2 WHERE shop_id=$1 AND draft_id=$3", [
       shop.shopId,
@@ -462,11 +467,12 @@ describeDb("사장님 답변 API-042", () => {
     expect(recovered.some((output) => "textCard" in output)).toBe(true);
     expect((await notices()).rows.map((row) => row.status)).toEqual(["delivered_on_reply", "delivered_on_reply"]);
     expect(await deliverOnReply(later, callback)).toEqual([]);
-    const retry = await db.db.query<{ payload: Record<string, unknown> }>(
-      "SELECT payload FROM confirm_cards WHERE shop_id=$1 AND payload->>'retryHandoffId'=$2 AND used_at IS NULL",
+    const retry = await db.db.query<{ card_key: string; payload: Record<string, unknown> }>(
+      "SELECT card_key,payload FROM confirm_cards WHERE shop_id=$1 AND payload->>'retryHandoffId'=$2 AND used_at IS NULL",
       [shop.shopId, id],
     );
     expect(retry.rows).toHaveLength(1);
+    expect(retry.rows[0]?.card_key).not.toBe(before.rows[0]?.card_key);
     expect(retry.rows[0]?.payload).toMatchObject({
       retryHandoffId: id,
       presentation: { orderRequest: { quoteId: renewed.quote.id } },

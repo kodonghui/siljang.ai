@@ -13,6 +13,8 @@ const BOT_ID_FORMAT = /^([0-9a-f]{24})!?$/i;
 const utf8 = new TextEncoder();
 
 type RecordValue = Readonly<Record<string, unknown>>;
+export const DEDICATED_INPUT_FIELDS = ["allergy_answer", "customer_name", "customer_phone"] as const;
+type DedicatedInputField = (typeof DEDICATED_INPUT_FIELDS)[number];
 
 export interface KakaoSkillPayload {
   readonly botId: string;
@@ -22,7 +24,7 @@ export interface KakaoSkillPayload {
   readonly callbackUrl: string | undefined;
   readonly isFriend: boolean;
   readonly params: RecordValue;
-  readonly hasAllergyDetail?: true;
+  readonly dedicatedDetailField?: DedicatedInputField;
   readonly action: { readonly params: RecordValue; readonly clientExtra: RecordValue };
 }
 
@@ -79,6 +81,10 @@ export function parseKakaoSkillPayload(body: unknown): KakaoSkillPayload {
   const action = record(root.action, "/action");
   text(action.id, "/action/id", 1, 200);
   const detail = action.detailParams;
+  const dedicatedDetailField =
+    detail !== null && typeof detail === "object"
+      ? DEDICATED_INPUT_FIELDS.find((field) => Object.hasOwn(detail, field))
+      : undefined;
   const block = request.block === undefined ? undefined : record(request.block, "/userRequest/block");
   const callbackUrl =
     request.callbackUrl === undefined ? undefined : text(request.callbackUrl, "/userRequest/callbackUrl", 9, 2_048);
@@ -90,9 +96,7 @@ export function parseKakaoSkillPayload(body: unknown): KakaoSkillPayload {
     callbackUrl,
     isFriend: properties.isFriend === true,
     params: optionalRecord(request.params, "/userRequest/params"),
-    ...(detail !== null && typeof detail === "object" && Object.hasOwn(detail, "allergy_answer")
-      ? { hasAllergyDetail: true as const }
-      : {}),
+    ...(dedicatedDetailField === undefined ? {} : { dedicatedDetailField }),
     action: {
       params: optionalRecord(action.params, "/action/params"),
       clientExtra: optionalRecord(action.clientExtra, "/action/clientExtra"),

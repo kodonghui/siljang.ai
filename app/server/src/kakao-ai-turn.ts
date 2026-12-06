@@ -5,7 +5,7 @@ import { hasAiPlaceholders, readAiConversation, stripAiPlaceholders } from "./ai
 import { AI_TOTAL_TIMEOUT_MS, type AiFailure, type AiMessage } from "./ai-model";
 import { type AiTurnOutput, checkTurnOutput } from "./ai-turn-output";
 import { prepareAllergyCard } from "./allergy-card-store";
-import { type ConfirmCardView, readConfirmCardDelivery } from "./confirm-card-store";
+import { type ConfirmCardView, prepareConfirmCardInTransaction, readConfirmCardDelivery } from "./confirm-card-store";
 import { CustomerNoticeTemporarilyUnavailable } from "./customer-notice-content";
 import { FieldCryptoError } from "./field-crypto";
 import { handoffSourceMatch } from "./handoff-source";
@@ -20,7 +20,6 @@ import { prepareConsultationDecision, readConsultationTool } from "./kakao-consu
 import { formatHandoffText, handoffFriend, recordKakaoHandoff, recordOtherUserHandoff } from "./kakao-handoff";
 import type { KakaoMessageContent, KakaoPickupDayContent } from "./kakao-message-content";
 import type { KakaoOrderReference } from "./kakao-order-reference";
-import { ORDERER_INFO_CONTINUE } from "./kakao-order-request-content";
 import { MaskingFailedError } from "./masked-values";
 import { messageNumbers } from "./message-masking";
 import type { Services } from "./services";
@@ -438,27 +437,23 @@ export async function runKakaoAiTurn(
               text: emptyHandoff ? KAKAO_CONSULTATION_TEXT.handoff : fixedReply,
               ...(rejectedAfterRewrite ? { outcome: "ai_output_rejected" as const } : {}),
             };
-      const decision =
-        "next" in next && next.next === "orderer"
-          ? {
-              text: ORDERER_INFO_CONTINUE,
-            }
-          : next;
-      const prepared =
-        "next" in next && next.next === "allergy"
+      const decision = next;
+      let prepared =
+        "next" in decision && decision.next === "allergy"
           ? await prepareAllergyCard(
               tx,
               {
                 customerId: claim.customer_id,
                 consultationId: claim.consultation_id,
                 sourceMessageId: messageId,
-                draftId: next.draftId,
-                quoteId: next.quoteId,
+                draftId: decision.draftId,
+                quoteId: decision.quoteId,
+                acceptedQuoteId: decision.acceptedQuoteId,
                 now: now(),
               },
               services.allergyConsentRequired,
             )
-          : "text" in decision || validated.card === undefined
+          : "text" in decision || validated.card === undefined || ("next" in decision && decision.next === "orderer")
             ? undefined
             : await prepareAiConfirmCard(
                 tx,
@@ -468,10 +463,27 @@ export async function runKakaoAiTurn(
                   consultationId: claim.consultation_id,
                   sourceMessageId: messageId,
                   now: now(),
+                  ...("next" in decision && decision.next === "order_card"
+                    ? { acceptedQuoteId: decision.acceptedQuoteId }
+                    : {}),
                 },
                 reference,
               );
-      if (prepared === null && (!("next" in decision) || !["order_card", "allergy"].includes(decision.next))) {
+      if ("next" in decision && decision.next === "orderer")
+        prepared = await prepareConfirmCardInTransaction(tx, {
+          kind: "orderer_info",
+          draftId: decision.draftId,
+          ordererQuoteId: decision.quoteId,
+          acceptedQuoteId: decision.acceptedQuoteId,
+          customerId: claim.customer_id,
+          consultationId: claim.consultation_id,
+          sourceMessageId: messageId,
+          now: now(),
+        });
+      if (
+        prepared === null &&
+        (!("next" in decision) || !["order_card", "allergy", "orderer"].includes(decision.next))
+      ) {
         await markAiCallUnused(tx, callId, claim.consultation_id, "schema_invalid");
         return { kind: "failure", failure: "schema_invalid" } as const;
       }
@@ -484,7 +496,7 @@ export async function runKakaoAiTurn(
         card?.title ??
         ("text" in decision
           ? decision.text
-          : decision.next === "order_card" || decision.next === "allergy"
+          : ["order_card", "allergy", "orderer"].includes(decision.next)
             ? "주문 내용을 확인할 수 없어요. 잠시 뒤 다시 말씀해 주세요."
             : "질문을 확인했어요.");
       const author = "author" in decision ? (decision.author ?? "system") : "system";

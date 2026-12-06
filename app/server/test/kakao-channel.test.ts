@@ -558,6 +558,12 @@ describeDb("TASK-042 채널 설정과 스킬 키 API-030/031/079", () => {
     expect(JSON.stringify(problem)).not.toContain("synthetic private");
   });
 
+  it("확인과 주문자 블록이 같으면 설정을 거부한다", async () => {
+    const body = input();
+    expect(() =>
+      parseChannelInput({ ...body, blockIds: { ...body.blockIds, ordererInfo: body.blockIds.card } }),
+    ).toThrowError(ApiError);
+  });
   it("없는 blockIds 객체은 required임", async () => {
     const h = await fixture();
     const missing = await expectProblem(

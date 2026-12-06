@@ -26,6 +26,7 @@ export interface AllergyCardRow {
     readonly sourceMessageId: string;
     readonly consentVersion: string | null;
     readonly quoteId?: string;
+    readonly acceptedQuoteId?: string;
     readonly issuedInReply?: true;
     readonly replacedBy?: { readonly cardKey: string };
     readonly result?: Result;
@@ -86,7 +87,12 @@ function view(
 
 async function issue(
   db: ShopDb,
-  target: Target & { readonly sourceMessageId: string; readonly quoteId?: string; readonly issuedInReply?: true },
+  target: Target & {
+    readonly sourceMessageId: string;
+    readonly quoteId?: string;
+    readonly acceptedQuoteId?: string;
+    readonly issuedInReply?: true;
+  },
   source: Source,
   consentVersion: string | null,
 ) {
@@ -116,6 +122,7 @@ async function issue(
         sourceMessageId: target.sourceMessageId,
         consentVersion,
         quoteId: target.quoteId,
+        acceptedQuoteId: target.acceptedQuoteId,
         issuedInReply: target.issuedInReply,
       }),
       target.now,
@@ -127,7 +134,7 @@ async function issue(
 
 export async function prepareAllergyCard(
   db: ShopDb,
-  target: Target & { readonly sourceMessageId: string; readonly quoteId?: string },
+  target: Target & { readonly sourceMessageId: string; readonly quoteId?: string; readonly acceptedQuoteId?: string },
   consentRequired: boolean,
 ) {
   const source = await readSource(db, target);
@@ -182,6 +189,7 @@ async function refresh(
       sourceMessageId: current.payload.sourceMessageId,
       ...(issuedInReply ? { issuedInReply: true as const } : {}),
       ...(current.payload.quoteId === undefined ? {} : { quoteId: current.payload.quoteId }),
+      ...(current.payload.acceptedQuoteId === undefined ? {} : { acceptedQuoteId: current.payload.acceptedQuoteId }),
     },
     source,
     consentVersion,
@@ -222,6 +230,8 @@ interface AllergyInput {
 type NextCard = (
   target: Target,
   declined: boolean,
+  ordererReady: boolean,
+  binding: Pick<AllergyCardRow["payload"], "sourceMessageId" | "quoteId" | "acceptedQuoteId">,
   previousKey?: string,
 ) => Promise<(Pick<ConfirmCardAnswer, "card"> & { readonly text?: string }) | undefined>;
 
@@ -256,8 +266,30 @@ export async function pressAllergyCard(
     const next =
       done.payload.nextCardKey === undefined
         ? undefined
-        : (await nextCard(target, first.outcome === "allergy_declined", done.payload.nextCardKey))?.card;
-    return { ...first, outcome: "card_used", firstResult: first, ...(next === undefined ? {} : { card: next }) };
+        : await nextCard(
+            target,
+            first.outcome === "allergy_declined",
+            source.orderer_ready,
+            done.payload,
+            done.payload.nextCardKey,
+          );
+    // 교체된 후속 카드 키만 갱신한다. 첫 동의·답과 저장 결과는 바꾸지 않는다.
+    if (next?.card !== undefined && next.card.cardKey !== done.payload.nextCardKey)
+      await db.run(
+        "UPDATE confirm_cards SET payload=jsonb_set(payload,'{nextCardKey}',to_jsonb($3::text)) WHERE shop_id=$1 AND id=$2",
+        [done.id, next.card.cardKey],
+      );
+    const recoveryText =
+      next?.card === undefined && done.payload.nextCardKey !== undefined && !source.orderer_ready
+        ? (next?.text ?? CONTINUE)
+        : undefined;
+    return {
+      ...first,
+      outcome: "card_used",
+      text: recoveryText === undefined ? first.text : `${first.text}\n${recoveryText}`,
+      firstResult: first,
+      ...(next?.card === undefined ? {} : { card: next.card }),
+    };
   }
   if (source.answered || source.allergy_consent === "declined")
     return { outcome: "card_used", text: source.allergy_consent === "declined" ? ALLERGY_DECLINED : SAVED };
@@ -287,7 +319,7 @@ export async function pressAllergyCard(
      WHERE shop_id=$1 AND id=$2`,
     [target.draftId, consent, consentVersion, input.now, declined ? null : value],
   );
-  const next = source.orderer_ready ? await nextCard(target, declined) : undefined;
+  const next = await nextCard(target, declined, source.orderer_ready, card.payload);
   const summary = declined ? ALLERGY_DECLINED : SAVED;
   const result: Result = {
     outcome: declined ? "allergy_declined" : "allergy_saved",

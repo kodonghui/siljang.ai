@@ -136,7 +136,13 @@ export function kakaoConfirmAnswerMessage(answer: ConfirmCardAnswer) {
   if (answer.card?.allergyInput !== undefined)
     return template(answer.outcome === "input_invalid" ? [answer.card] : [answer.text, answer.card]);
   if (answer.firstResult?.outcome === "allergy_saved" || answer.firstResult?.outcome === "allergy_declined")
-    return template(answer.card === undefined ? [answer.firstResult.text] : [answer.card]);
+    return template(
+      answer.card === undefined
+        ? [answer.text]
+        : answer.card.kind === "orderer_info"
+          ? [answer.firstResult.text, answer.card]
+          : [answer.card],
+    );
   if (answer.kind === "consent_withdrawal") {
     const result = answer.outcome === "card_used" ? answer.firstResult : answer;
     if (result?.outcome === "consent_withdrawn" || result?.outcome === "declined")
@@ -204,6 +210,13 @@ export function kakaoConfirmAnswerMessage(answer: ConfirmCardAnswer) {
       ...answer.card.paymentClaim,
     });
   }
+  if (answer.card?.kind === "orderer_info")
+    return template([
+      ...(["card_expired", "card_stale", "allergy_saved", "allergy_declined"].includes(answer.outcome)
+        ? [answer.text]
+        : []),
+      answer.card,
+    ]);
   if (answer.card?.kind === "order_request") {
     if (
       !answer.card.orderRequest ||

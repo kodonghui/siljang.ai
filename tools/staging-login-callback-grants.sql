@@ -76,6 +76,8 @@ GRANT SELECT (price_list_id, pickup_day, pickup_time, customer_name, customer_ph
 -- TASK-079: 알레르기 전용 블록에서 동의와 답을 저장하고 동의 생략 시 먼저 기록한 시각을 보존한다.
 GRANT SELECT (allergy_consent_at), UPDATE (allergy_consent, allergy_consent_version, allergy_consent_at, allergy_answer)
   ON order_drafts TO :"runtime_role";
+-- TASK-080: 인증된 전용 입력 블록에서 검증한 주문자 정보만 저장한다.
+GRANT UPDATE (customer_name, customer_phone) ON order_drafts TO :"runtime_role";
 -- TASK-028: 번호를 가린 본문과 원본 최소 정보는 같은 수신 트랜잭션에서 새로 남긴다.
 GRANT SELECT, INSERT ON masked_values TO :"runtime_role";
 -- TASK-028: 미전달 일반 글은 다음 응답/콜백에 전한 뒤 상태와 시각만 고친다.
