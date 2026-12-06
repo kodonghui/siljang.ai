@@ -585,6 +585,35 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   });
 
   it.each([
+    { flavor: " 초코", request: { extras: [] }, expected: "픽업 시간" },
+    { flavor: "", request: { size: "1호" }, expected: "맛" },
+    { flavor: " 초코", request: { size: "1호", flavor: "초코" }, expected: "35,000원" },
+  ])("날짜 조회 뒤 빈·부분·완성 견적 제안은 서버에서 마무리한다: $expected", async ({ flavor, request, expected }) => {
+    await isolated.db.query("UPDATE price_options SET name='초코' WHERE shop_id=$1 AND option_group='flavor'", [
+      shop.shopId,
+    ]);
+    await send(newUuid(), `알레르기는 없어요. 일요일에 1호${flavor} 케이크 가능할까요?`);
+    const job = required(jobs[0]);
+    const ai = consultationModel({ reply: "", handoff: { reason: "cannot_answer" } });
+    const invoke = required(ai.call.getMockImplementation());
+    ai.call.mockImplementationOnce(async (input) => {
+      const result = await invoke(input);
+      return result.ok
+        ? { ...result, output: { reply: "", quote_request: { pickup_day: "2026-12-13", ...request } } }
+        : result;
+    });
+    const body = await sentText(job, ai);
+    expect(body).toContain("그날 주문을 받을 수 있어요.");
+    expect(body).toContain(expected);
+    expect(body).not.toContain("사장님 확인");
+    expect(body).not.toContain("먹어도");
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([]);
+  });
+
+  it.each([
     {
       source: "알레르기 없어요. 이번 주 일요일에 1호 생크림 케이크 가능할까요?",
       output: { reply: "그날 주문을 받을 수 있어요." },

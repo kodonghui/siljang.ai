@@ -213,7 +213,23 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     expect(ab.model).toBe("claude-sonnet-5-5");
     expect(ab.stream).toBe(true);
     expect(ab.max_tokens).toBe(4096);
-    expect((ab.output_config as { format?: { type?: string } }).format?.type).toBe("json_schema");
+    const anthropicFormat = (ab.output_config as { format?: { type?: string; schema?: Record<string, unknown> } }).format;
+    expect(anthropicFormat?.type).toBe("json_schema");
+    const quote = (anthropicFormat?.schema?.properties as Record<string, Record<string, unknown>>).quote_request;
+    expect(quote).toMatchObject({
+      type: "object",
+      properties: {
+        size: { type: "string", minLength: 0 },
+        flavor: { type: "string", minLength: 0 },
+        design: { type: "string", minLength: 0 },
+        design_option: { type: "string", minLength: 0 },
+        extras: { type: "array", items: { type: "string" } },
+        pickup_day: { anyOf: [{ type: "string", format: "date" }, { type: "null" }] },
+      },
+      required: ["size", "flavor", "design_option", "design", "pickup_day"],
+      additionalProperties: false,
+    });
+    expect(ab.tools).toBeUndefined(); // tool_use 대신 구조화 출력의 quote_request를 서버가 실행한다.
     expect(a.seen[0]?.headerNames).toEqual(expect.arrayContaining(["authorization", "anthropic-version"]));
 
     const o = await run("openai", streamReply("openai", outputText("openai", OUTPUT)));
@@ -286,6 +302,36 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
       expect(row.first_token_ms).not.toBeNull();
       expect(row.total_ms).not.toBeNull();
     }
+  });
+
+  it("Anthropic 스트리밍 응답의 날짜·크기·맛 견적 인자와 초안을 보존한다", async () => {
+    const draft = {
+      pickup_day: "2026-12-13",
+      pickup_time: "15:00",
+      size: "1호",
+      flavor: "초코",
+      lettering: "생일 축하해",
+    };
+    const selection = { pickup_day: draft.pickup_day, size: draft.size, flavor: draft.flavor };
+    const wireOutput = {
+      reply: "",
+      draft_patch: { ...draft, design: "", design_option: "" },
+      quote_request: { ...selection, design: "", design_option: "" },
+      issue_patch: {},
+    };
+    const { outcome, row } = await run("anthropic", streamReply("anthropic", JSON.stringify(wireOutput)));
+    expect(outcome).toMatchObject({ ok: true, output: { reply: "", draft_patch: draft, quote_request: selection } });
+    if (outcome.ok) expect(outcome.output).not.toHaveProperty("issue_patch");
+    expect(row).toMatchObject({ fallback_reason: null, error_kind: null });
+  });
+
+  it("Anthropic의 무관한 질문 답에 빈 선택 제안이 붙어도 실제 답만 남긴다", async () => {
+    const reply = "이 가게 주문 상담만 도와드려요.";
+    const wireOutput = { reply, draft_patch: {}, quote_request: {}, issue_patch: {} };
+    const { outcome, row } = await run("anthropic", streamReply("anthropic", JSON.stringify(wireOutput)));
+    expect(outcome).toMatchObject({ ok: true, output: { reply } });
+    if (outcome.ok) expect(outcome.output).toEqual({ reply });
+    expect(row).toMatchObject({ fallback_reason: null, error_kind: null });
   });
 
   it("스키마에 맞지 않는 출력은 schema_invalid(토큰·금액은 남김), JSON이 아니어도 같음", async () => {
