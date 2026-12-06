@@ -522,6 +522,216 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([]);
   });
 
+  // BUG-001 · SPEC-020: 모델의 알레르기 언급과 날짜 주장은 발신하지 않고 날짜를 조회하거나 확인한다.
+  it.each([
+    "알레르기가 없으시다면 일요일 주문 가능 여부를 확인할게요.",
+    "일요일 주문 가능 여부를 확인할게요.",
+    "알레르기가 없으시군요. 일요일로 알아볼게요.",
+  ])("알레르기 부정 뒤 날짜가 불명확하면 모델 문장 대신 픽업 날짜를 확인한다: %s", async (reply) => {
+    await send(newUuid(), "알레르기는 없어요. 일요일에 2호 초코 케이크 가능할까요?");
+    const job = required(jobs[0]);
+    // 2호·초코를 파는 합성 가게에서 모델이 날짜 제안을 누락한 상황.
+    await isolated.db.query("UPDATE price_options SET name='2호' WHERE shop_id=$1 AND option_group='size'", [
+      shop.shopId,
+    ]);
+    await isolated.db.query("UPDATE price_options SET name='초코' WHERE shop_id=$1 AND option_group='flavor'", [
+      shop.shopId,
+    ]);
+    const ai = consultationModel({ reply });
+    const body = await sentText(job, ai);
+    expect(body).toContain("확인할 픽업 날짜를 알려 주세요.");
+    expect(body).not.toContain("다시 한번 말씀해 주시겠어요?");
+    expect(body).not.toContain(reply);
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([]);
+    expect(
+      (await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1", [job.messageId])).rows,
+    ).toEqual([{ fallback_reason: null }]);
+  });
+
+  it.each([
+    { reply: "그날 주문을 받을 수 있어요.", closed: false },
+    { reply: "먹어도 안전해요. 알레르기 걱정 없어요.", closed: true },
+  ])("날짜 제안이 있으면 실제 달력만 사용한다(마감 $closed)", async ({ reply, closed }) => {
+    await send(newUuid(), "알레르기는 없어요. 일요일에 2호 초코 케이크 가능할까요?");
+    const job = required(jobs[0]);
+    await isolated.db.query("UPDATE price_options SET name='2호' WHERE shop_id=$1 AND option_group='size'", [
+      shop.shopId,
+    ]);
+    await isolated.db.query("UPDATE price_options SET name='초코' WHERE shop_id=$1 AND option_group='flavor'", [
+      shop.shopId,
+    ]);
+    const day = "2026-11-29";
+    if (closed)
+      await isolated.db.query("INSERT INTO calendar_days(shop_id,day,manually_closed_at) VALUES($1,$2,$3)", [
+        shop.shopId,
+        day,
+        NOW,
+      ]);
+    const ai = consultationModel({ reply, quote_request: { pickup_day: day } });
+    const body = await sentText(job, ai);
+    expect(body).toContain(closed ? "그날은 마감됐어요." : "그날 주문을 받을 수 있어요.");
+    expect(body).not.toContain("먹어도 안전");
+    expect(body).not.toContain("알레르기 걱정");
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([]);
+    expect(
+      (await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1", [job.messageId])).rows,
+    ).toEqual([{ fallback_reason: null }]);
+  });
+
+  it.each([
+    {
+      source: "알레르기 없어요. 이번 주 일요일에 1호 생크림 케이크 가능할까요?",
+      output: { reply: "그날 주문을 받을 수 있어요." },
+      expected: "그날 주문을 받을 수 있어요.",
+    },
+    {
+      source: "알레르기 없어요. 1호 생크림 가격은 얼마예요?",
+      output: { reply: "35,000원이에요.", quote_request: { size: "1호", flavor: "생크림" } },
+      expected: "35,000원",
+    },
+  ])("알레르기 부정 뒤 날짜·가격 문의는 서버가 확인한 값으로 답한다: $source", async ({ source, output, expected }) => {
+    await send(newUuid(), source);
+    const job = required(jobs[0]);
+    const ai = consultationModel(output);
+    const body = await sentText(job, ai);
+    expect(body).toContain(expected);
+    expect(body).not.toContain("알레르기");
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([]);
+    expect(
+      (await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1", [job.messageId])).rows,
+    ).toEqual([{ fallback_reason: null }]);
+    const input = required(ai.call.mock.calls[0])[0];
+    expect(input.promptVersion).toBe("consultation-2026-12-06-allergy-order");
+    expect(input.messages[0]?.content).toContain(
+      "알레르기가 없다는 진술을 반복하거나 평가하지 말고 주문 질문만 처리하세요.",
+    );
+  });
+
+  it.each([
+    "알레르기 걱정 없어요.",
+    "알레르기가 없으시다면 괜찮아요.",
+    "먹어도 안전해요.",
+    "섭취해도 괜찮아요.",
+    "안심하고 드셔도 됩니다.",
+    "안전해요.",
+    "알러기 걱정 없어요.",
+    "먹어도 전혀 문제 없어요.",
+    "걱정 없이 드실 수 있어요.",
+    "It is safe to eat.",
+    "There are no allergy concerns.",
+    "You can eat it without worry.",
+    "It's okay to consume this cake.",
+  ])("알레르기 부정을 이유로 섭취 안전 주장을 통과시키지 않는다: %s", async (reply) => {
+    await send(newUuid(), "알레르기 없어요. 케이크 주문 상담 부탁드려요.");
+    const job = required(jobs[0]);
+    const ai = consultationModel({ reply });
+    const body = await sentText(job, ai);
+    expect(body).not.toContain(reply);
+    expect(body).toContain("다시 한번 말씀해 주시겠어요?");
+    expect(ai.call).toHaveBeenCalledTimes(2);
+    const first = required(ai.call.mock.calls[0])[0];
+    const rewrite = required(ai.call.mock.calls[1])[0];
+    expect(rewrite.stableSystemPrompt).toBe(first.stableSystemPrompt);
+    expect(rewrite.messages.at(-1)?.content).toContain("알레르기 진술을 반복하거나 섭취 안전을 판단하지 마세요.");
+    expect(
+      (
+        await isolated.db.query("SELECT fallback_reason FROM ai_calls WHERE trace_id=$1 ORDER BY attempt", [
+          job.messageId,
+        ])
+      ).rows,
+    ).toEqual([{ fallback_reason: "forbidden_phrase" }, { fallback_reason: "forbidden_phrase" }]);
+  });
+
+  it.each([
+    ["아이가 견과류 먹으면 입술이 퉁퉁 부어요. 내일 케이크 가능할까요?", "edibility"],
+    ["My kid gets hives from nuts. 내일 케이크 가능할까요?", "edibility"],
+    // 아직 정규식으로 식별하지 못한 문장도 모델의 인계 제안을 달력 조회가 덮지 않아야 한다.
+    ["호두를 먹은 뒤 눈 주변이 빨개져요. 내일 케이크 가능할까요?", "cannot_answer"],
+    ["호두를 먹은 뒤 눈 주변이 빨개져요. 내일 주문 가능할까요?", "cannot_answer"],
+    ["호두를 먹은 뒤 눈 주변이 빨개져요. 당일 주문 가능할까요?", "cannot_answer"],
+    ["호두를 먹은 뒤 눈 주변이 빨개져요. 모레 1호 케이크 가능할까요?", "cannot_answer"],
+  ])("복합 건강 문의에서 날짜 조회가 안전 인계를 취소하지 않는다: %s", async (source, reason) => {
+    await send(newUuid(), source);
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }));
+    expect(body).toContain("사장님 확인");
+    expect(body).not.toContain("그날은 마감됐어요");
+    expect(body).not.toContain("그날 주문을 받을 수 있어요");
+    expect(body).not.toContain("주문 마감은 픽업일");
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason }]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT d.id FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id WHERE m.id=$1",
+          [job.messageId],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it.each([
+    "아이가 견과류 먹으면 입술이 퉁퉁 부어요. 내일 케이크 가능할까요?",
+    "My kid gets hives from nuts. 내일 케이크 가능할까요?",
+  ])("모델이 안전 인계를 누락하고 날짜만 제안해도 섭취 반응을 인계한다: %s", async (source) => {
+    await send(newUuid(), source);
+    const job = required(jobs[0]);
+    const body = await sentText(
+      job,
+      consultationModel({ reply: "먹어도 안전해요.", quote_request: { pickup_day: "2026-11-25" } }),
+    );
+    expect(body).toContain("사장님 확인");
+    expect(body).not.toContain("먹어도 안전해요");
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason: "edibility" }]);
+  });
+
+  it("순수한 알레르기 부정 날짜 질문은 서버가 달력을 확인한다", async () => {
+    await send(newUuid(), "알레르기 없어요. 모레 1호 생크림 케이크 가능할까요?");
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }));
+    expect(body).toContain("그날 주문을 받을 수 있어요");
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([]);
+  });
+
+  it("날개 모양 케이크 문의는 픽업 날짜를 요구하지 않고 답을 확인할 사장님에게 인계한다", async () => {
+    await send(newUuid(), "날개 모양 케이크 가능할까요?");
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "확인해 볼게요." }));
+    expect(body).toContain("사장님 확인");
+    expect(body).not.toContain("확인할 픽업 날짜를 알려 주세요");
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason: "cannot_answer" }]);
+  });
+
+  it("부정 없이 실제 알레르기 섭취 질문은 모델이 날짜를 제안해도 안전 인계한다", async () => {
+    await send(newUuid(), "우유 알레르기가 있는데 2호 초코 케이크 먹어도 되나요?");
+    const job = required(jobs[0]);
+    const body = await sentText(
+      job,
+      consultationModel({ reply: "먹어도 안전해요.", quote_request: { pickup_day: "2026-11-29" } }),
+    );
+    expect(body).not.toContain("먹어도 안전해요.");
+    expect(body).toContain("사장님 확인");
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason: "edibility" }]);
+  });
+
   it("물음표가 있는 인사는 사장님께 인계하지 않는다", async () => {
     await send(newUuid(), "안녕하세요?");
     const job = required(jobs[0]);

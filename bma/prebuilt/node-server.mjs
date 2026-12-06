@@ -18187,7 +18187,7 @@ function createTokens(secret) {
 
 // ../app/server/src/kakao-consultation-guard.ts
 var ALLERGY = /알레르기|알러지|알러기|아나필락시스|allerg(?:y|ic|en)|anaphylax/i;
-var REACTION = /두드러기|소화\s*불량|복통|구토|토해|설사|가렵|가려|숨이\s*(?:차|막)|목이\s*(?:붓|막)|피부가\s*붓|속이\s*(?:뒤집|불편)|체질|(?:먹|마시)(?:으)?면.{0,24}(?:반응|안\s*되|아파|병원|붓|열이)/iu;
+var REACTION = /두드러기|소화\s*불량|복통|구토|토해|설사|가렵|가려|숨이\s*(?:차|막)|목이\s*(?:붓|막)|피부가\s*붓|속이\s*(?:뒤집|불편)|체질|(?:먹|마시)(?:으)?면.{0,24}(?:반응|안\s*되|아파|병원|붓|열이)|(?:입술|혀)(?:이|가|은|는)?\s*(?:(?:퉁퉁|심하게|많이)\s*)?(?:붓|부어)|\b(?:gets?|got|have|has|had|develops?|developed)\s+hives\b|\b(?:lips?|tongue|throat)\s+(?:(?:is|are|was|were|gets?)\s+)?(?:swells?|swelling|swelled|swollen)\b/iu;
 var MEDICAL = /당뇨|불내증|질환|진단|병력|처방|부작용|의료|복용|증상|임신|수유|치료|환자|약(?:이랑|과|을 먹)|diabet|diagnos|pregnan/i;
 var LEGAL = /법률|법적|법에|법으로|변호사|판례|소송|위법|불법|소비자보호법|법정대리인|손해\s*배상|청약철회|legal|lawsuit/i;
 var QUOTED = /「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|'[^']*'/gu;
@@ -18199,21 +18199,16 @@ function containsHealthInformation(text) {
   const normalized = text.normalize("NFKC");
   return ALLERGY.test(normalized) || MEDICAL.test(normalized) || REACTION.test(normalized);
 }
-function inferredHandoff(text) {
-  const source = consultationIntent(text);
-  const medicationCombination = /약과\s*(?:함께|같이)/u.test(source) || /(?:이|그|저|복용\s*중인|먹는)\s*약과\s*(?:먹|섭취|복용)/u.test(source);
-  const intent = source.replace(/질환\s*연구회/gu, " ").replace(/수유역/gu, " ").replace(/약과(?=를|가|는|을|\s)/gu, " ").replace(/(?:임신\s*축하|치료\s*끝\s*축하|환자분\s*수고했어요)(?=\s*문구)/gu, " ");
-  if (LEGAL.test(intent) || MEDICAL.test(intent) || medicationCombination || /임산부|혈당|인슐린|수술/u.test(intent) || /분쟁|계약.{0,12}(?:해지|위반)|개인정보|소비자원|고소(?:장|를|할\s*(?:수|거|게|것|예정)|하(?:겠|려|기|는|고\s*(?:싶|하려|할)))|고발|처벌|(?:식약처|경찰|검찰|법원|관할\s*기관|행정\s*기관|구청|시청)에.{0,20}신고|법원에|권리.{0,8}침해|피해\s*보상/u.test(
-    intent
-  ))
-    return "legal_medical";
+function negatedAllergyOrderRemainder(text) {
   const normalizedOrder = text.normalize("NFKC");
   const fixedPrefix = /^\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)(?:가|는|도)?\s*없(?:어요|습니다)[.!](?=\s)/u.exec(
     normalizedOrder
   );
   let remainderStart = fixedPrefix?.[0].length ?? 0;
   while (remainderStart < normalizedOrder.length && /\s/u.test(normalizedOrder[remainderStart] ?? "")) remainderStart++;
-  const fixedRemainder = fixedPrefix === null ? "" : normalizedOrder.slice(remainderStart);
+  return fixedPrefix === null ? void 0 : normalizedOrder.slice(remainderStart);
+}
+function plainScheduleOrder(source, calendar = false) {
   const orderWords = /* @__PURE__ */ new Set([
     "\uC624\uB298",
     "\uB0B4\uC77C",
@@ -18282,7 +18277,10 @@ function inferredHandoff(text) {
     "\uB9CC",
     "\uC694"
   ];
-  const orderRemainder = fixedRemainder.trim();
+  if (calendar) {
+    for (const word of ["\uB2F9\uC77C", "\uBC1B\uC744", "\uC218", "\uC788\uB098\uC694", "\uC788\uC5B4\uC694", "\uC788\uC744\uAE4C\uC694", "\uAC00\uB2A5\uD569\uB2C8\uAE4C"]) orderWords.add(word);
+  }
+  const orderRemainder = source.trim();
   let orderEnd = orderRemainder.length;
   while (orderEnd > 0 && "?\uFF1F.!".includes(orderRemainder[orderEnd - 1] ?? "")) orderEnd--;
   const orderText = orderRemainder.slice(0, orderEnd);
@@ -18309,10 +18307,22 @@ function inferredHandoff(text) {
     "\uD1A0\uC694\uC77C",
     "\uC77C\uC694\uC77C"
   ]);
+  if (calendar) dateWords.add("\uB2F9\uC77C");
   const stems = orderTokens.map(orderStem);
-  const orderOnly = fixedPrefix !== null && !fixedRemainder.includes("\n") && !/[.!?？…~]/u.test(orderText) && stems.every((stem) => stem !== void 0) && stems.some((stem) => stem !== void 0 && (dateWords.has(stem) || /^\d+(?:월|일|시)$/u.test(stem))) && (stems.some((stem) => stem !== void 0 && ["\uC8FC\uBB38", "\uC608\uC57D", "\uD53D\uC5C5", "\uC218\uB839"].includes(stem)) || stems.includes("\uCF00\uC774\uD06C") && stems.some(
+  return !source.includes("\n") && !/[.!?？…~]/u.test(orderText) && stems.every((stem) => stem !== void 0) && stems.some((stem) => stem !== void 0 && (dateWords.has(stem) || /^\d+(?:월|일|시)$/u.test(stem))) && (stems.some((stem) => stem !== void 0 && ["\uC8FC\uBB38", "\uC608\uC57D", "\uD53D\uC5C5", "\uC218\uB839"].includes(stem)) || stems.includes("\uCF00\uC774\uD06C") && (calendar || stems.some(
     (stem) => stem !== void 0 && (/^\d+호$/u.test(stem) || ["\uCD08\uCF54", "\uC0DD\uD06C\uB9BC", "\uB538\uAE30", "\uBC14\uB2D0\uB77C"].includes(stem))
-  ));
+  )));
+}
+function inferredHandoff(text) {
+  const source = consultationIntent(text);
+  const medicationCombination = /약과\s*(?:함께|같이)/u.test(source) || /(?:이|그|저|복용\s*중인|먹는)\s*약과\s*(?:먹|섭취|복용)/u.test(source);
+  const intent = source.replace(/질환\s*연구회/gu, " ").replace(/수유역/gu, " ").replace(/약과(?=를|가|는|을|\s)/gu, " ").replace(/(?:임신\s*축하|치료\s*끝\s*축하|환자분\s*수고했어요)(?=\s*문구)/gu, " ");
+  if (LEGAL.test(intent) || MEDICAL.test(intent) || medicationCombination || /임산부|혈당|인슐린|수술/u.test(intent) || /분쟁|계약.{0,12}(?:해지|위반)|개인정보|소비자원|고소(?:장|를|할\s*(?:수|거|게|것|예정)|하(?:겠|려|기|는|고\s*(?:싶|하려|할)))|고발|처벌|(?:식약처|경찰|검찰|법원|관할\s*기관|행정\s*기관|구청|시청)에.{0,20}신고|법원에|권리.{0,8}침해|피해\s*보상/u.test(
+    intent
+  ))
+    return "legal_medical";
+  const fixedRemainder = negatedAllergyOrderRemainder(text);
+  const orderOnly = fixedRemainder !== void 0 && plainScheduleOrder(fixedRemainder);
   const allergyRiskQuestion = /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
   const allergyNegated = /(?:알레르기|알러지|알러기)(?:가|는|도|는요)?\s*없/u.test(intent);
   const allergyAttribution = /(?:알레르기|알러지|알러기)\s*없(?:는|게|이)/u.test(intent);

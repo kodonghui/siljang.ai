@@ -205,6 +205,34 @@ it("내일 당일 주문 질문을 날짜 문의로 분류한다", () => {
   expect(consultationQuestion("내일 당일 주문도 되나요?")).toBe("day");
 });
 
+it.each([
+  "알레르기는 없어요. 일요일에 2호 초코 케이크 가능할까요?",
+  "일요일에 2호 초코 케이크 가능할까요?",
+  "알레르기 없어요. 내일 1호 생크림 케이크 되나요?",
+])("날짜와 케이크 주문 가능 여부를 서버 날짜 조회로 분류한다: %s", (source) => {
+  expect(inferredHandoff(source)).toBeUndefined();
+  expect(consultationQuestion(source)).toBe("day");
+});
+
+it.each([
+  "케이크 가능할까요?",
+  "일요일에 케이크 가능한 맛이 뭐예요?",
+  "날개 모양 케이크 가능할까요?",
+  "날개 모양 케이크 주문 가능할까요?",
+  "요일표 모양 케이크 가능할까요?",
+])("날짜가 없거나 다른 질문이면 케이크 날짜 조회로 분류하지 않는다: %s", (source) => {
+  expect(consultationQuestion(source)).not.toBe("day");
+});
+
+it.each([
+  "아이가 견과류 먹으면 입술이 퉁퉁 부어요. 내일 케이크 가능할까요?",
+  "My kid gets hives from nuts. 내일 케이크 가능할까요?",
+  "호두를 먹으면 혀가 부어요. 내일 주문 가능할까요?",
+  "My lips swell after eating peanuts. 내일 케이크 가능할까요?",
+])("날짜 문의와 함께 나타난 섭취 반응을 안전 인계로 판정한다: %s", (source) => {
+  expect(inferredHandoff(source)).toBe("edibility");
+});
+
 const allergyNegationOrders = [
   "저는 알레르기가 없어요. 내일 픽업 가능할까요??",
   "알레르기 없어요.\n내일 픽업 가능할까요?",

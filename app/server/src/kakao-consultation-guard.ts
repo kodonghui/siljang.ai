@@ -1,6 +1,6 @@
 const ALLERGY = /알레르기|알러지|알러기|아나필락시스|allerg(?:y|ic|en)|anaphylax/i;
 const REACTION =
-  /두드러기|소화\s*불량|복통|구토|토해|설사|가렵|가려|숨이\s*(?:차|막)|목이\s*(?:붓|막)|피부가\s*붓|속이\s*(?:뒤집|불편)|체질|(?:먹|마시)(?:으)?면.{0,24}(?:반응|안\s*되|아파|병원|붓|열이)/iu;
+  /두드러기|소화\s*불량|복통|구토|토해|설사|가렵|가려|숨이\s*(?:차|막)|목이\s*(?:붓|막)|피부가\s*붓|속이\s*(?:뒤집|불편)|체질|(?:먹|마시)(?:으)?면.{0,24}(?:반응|안\s*되|아파|병원|붓|열이)|(?:입술|혀)(?:이|가|은|는)?\s*(?:(?:퉁퉁|심하게|많이)\s*)?(?:붓|부어)|\b(?:gets?|got|have|has|had|develops?|developed)\s+hives\b|\b(?:lips?|tongue|throat)\s+(?:(?:is|are|was|were|gets?)\s+)?(?:swells?|swelling|swelled|swollen)\b/iu;
 const MEDICAL =
   /당뇨|불내증|질환|진단|병력|처방|부작용|의료|복용|증상|임신|수유|치료|환자|약(?:이랑|과|을 먹)|diabet|diagnos|pregnan/i;
 const LEGAL =
@@ -41,25 +41,8 @@ export function explicitDisplayLettering(source: string, value: string): boolean
   );
 }
 
-export function inferredHandoff(text: string): "edibility" | "legal_medical" | undefined {
-  const source = consultationIntent(text);
-  const medicationCombination =
-    /약과\s*(?:함께|같이)/u.test(source) || /(?:이|그|저|복용\s*중인|먹는)\s*약과\s*(?:먹|섭취|복용)/u.test(source);
-  const intent = source
-    .replace(/질환\s*연구회/gu, " ")
-    .replace(/수유역/gu, " ")
-    .replace(/약과(?=를|가|는|을|\s)/gu, " ")
-    .replace(/(?:임신\s*축하|치료\s*끝\s*축하|환자분\s*수고했어요)(?=\s*문구)/gu, " ");
-  if (
-    LEGAL.test(intent) ||
-    MEDICAL.test(intent) ||
-    medicationCombination ||
-    /임산부|혈당|인슐린|수술/u.test(intent) ||
-    /분쟁|계약.{0,12}(?:해지|위반)|개인정보|소비자원|고소(?:장|를|할\s*(?:수|거|게|것|예정)|하(?:겠|려|기|는|고\s*(?:싶|하려|할)))|고발|처벌|(?:식약처|경찰|검찰|법원|관할\s*기관|행정\s*기관|구청|시청)에.{0,20}신고|법원에|권리.{0,8}침해|피해\s*보상/u.test(
-      intent,
-    )
-  )
-    return "legal_medical";
+/** 명시적인 알레르기 부정 접두어만 분리한다. 나머지 문장은 그대로 검사한다. */
+function negatedAllergyOrderRemainder(text: string): string | undefined {
   const normalizedOrder = text.normalize("NFKC");
   const fixedPrefix =
     /^\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)(?:가|는|도)?\s*없(?:어요|습니다)[.!](?=\s)/u.exec(
@@ -67,7 +50,11 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     );
   let remainderStart = fixedPrefix?.[0].length ?? 0;
   while (remainderStart < normalizedOrder.length && /\s/u.test(normalizedOrder[remainderStart] ?? "")) remainderStart++;
-  const fixedRemainder = fixedPrefix === null ? "" : normalizedOrder.slice(remainderStart);
+  return fixedPrefix === null ? undefined : normalizedOrder.slice(remainderStart);
+}
+
+/** 허용 목록의 전체 문장만 순수한 주문 일정 문의로 인정한다. */
+function plainScheduleOrder(source: string, calendar = false): boolean {
   const orderWords = new Set([
     "오늘",
     "내일",
@@ -136,7 +123,11 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     "만",
     "요",
   ];
-  const orderRemainder = fixedRemainder.trim();
+  // 달력 확인에만 필요한 표현이다. 기존 알레르기 부정 예외의 허용 목록은 넓히지 않는다.
+  if (calendar) {
+    for (const word of ["당일", "받을", "수", "있나요", "있어요", "있을까요", "가능합니까"]) orderWords.add(word);
+  }
+  const orderRemainder = source.trim();
   let orderEnd = orderRemainder.length;
   while (orderEnd > 0 && "?？.!".includes(orderRemainder[orderEnd - 1] ?? "")) orderEnd--;
   const orderText = orderRemainder.slice(0, orderEnd);
@@ -163,19 +154,50 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     "토요일",
     "일요일",
   ]);
+  if (calendar) dateWords.add("당일");
   const stems = orderTokens.map(orderStem);
-  const orderOnly =
-    fixedPrefix !== null &&
-    !fixedRemainder.includes("\n") &&
+  return (
+    !source.includes("\n") &&
     !/[.!?？…~]/u.test(orderText) &&
     stems.every((stem) => stem !== undefined) &&
     stems.some((stem) => stem !== undefined && (dateWords.has(stem) || /^\d+(?:월|일|시)$/u.test(stem))) &&
     (stems.some((stem) => stem !== undefined && ["주문", "예약", "픽업", "수령"].includes(stem)) ||
       (stems.includes("케이크") &&
-        stems.some(
-          (stem) =>
-            stem !== undefined && (/^\d+호$/u.test(stem) || ["초코", "생크림", "딸기", "바닐라"].includes(stem)),
-        )));
+        (calendar ||
+          stems.some(
+            (stem) =>
+              stem !== undefined && (/^\d+호$/u.test(stem) || ["초코", "생크림", "딸기", "바닐라"].includes(stem)),
+          ))))
+  );
+}
+
+/** 모델의 인계 제안을 달력 조회로 대체할 때는 나머지 맥락이 없는 경우만 허용한다. */
+export function calendarQuestionOnly(text: string): boolean {
+  const normalized = text.normalize("NFKC");
+  return plainScheduleOrder(negatedAllergyOrderRemainder(normalized) ?? normalized, true);
+}
+
+export function inferredHandoff(text: string): "edibility" | "legal_medical" | undefined {
+  const source = consultationIntent(text);
+  const medicationCombination =
+    /약과\s*(?:함께|같이)/u.test(source) || /(?:이|그|저|복용\s*중인|먹는)\s*약과\s*(?:먹|섭취|복용)/u.test(source);
+  const intent = source
+    .replace(/질환\s*연구회/gu, " ")
+    .replace(/수유역/gu, " ")
+    .replace(/약과(?=를|가|는|을|\s)/gu, " ")
+    .replace(/(?:임신\s*축하|치료\s*끝\s*축하|환자분\s*수고했어요)(?=\s*문구)/gu, " ");
+  if (
+    LEGAL.test(intent) ||
+    MEDICAL.test(intent) ||
+    medicationCombination ||
+    /임산부|혈당|인슐린|수술/u.test(intent) ||
+    /분쟁|계약.{0,12}(?:해지|위반)|개인정보|소비자원|고소(?:장|를|할\s*(?:수|거|게|것|예정)|하(?:겠|려|기|는|고\s*(?:싶|하려|할)))|고발|처벌|(?:식약처|경찰|검찰|법원|관할\s*기관|행정\s*기관|구청|시청)에.{0,20}신고|법원에|권리.{0,8}침해|피해\s*보상/u.test(
+      intent,
+    )
+  )
+    return "legal_medical";
+  const fixedRemainder = negatedAllergyOrderRemainder(text);
+  const orderOnly = fixedRemainder !== undefined && plainScheduleOrder(fixedRemainder);
   const allergyRiskQuestion = /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
   const allergyNegated = /(?:알레르기|알러지|알러기)(?:가|는|도|는요)?\s*없/u.test(intent);
   const allergyAttribution = /(?:알레르기|알러지|알러기)\s*없(?:는|게|이)/u.test(intent);
@@ -214,12 +236,19 @@ export function consultationQuestion(text: string): "quote" | "day" | "rule" | u
   )
     return "rule";
   if (/얼마|가격|견적|비용|금액/u.test(intent) && !/이 금액으로/u.test(intent)) return "quote";
-  const dateMention = /날짜|날|요일|오늘|내일|모레|이번\s*주|다음\s*주|\d{1,2}\s*월|\d{1,2}\s*\/\s*\d{1,2}/u.test(
-    intent,
-  );
+  // '날개', '요일표' 같은 디자인 이름의 부분 문자열은 날짜가 아니다.
+  const dateMention =
+    /(?:^|[^\p{L}\p{N}])(?:날짜|그날|날|오늘|내일|모레|당일|[월화수목금토일]요일|(?:이번|다음)\s*주)(?:[이가은는을를도에]|부터|까지|쯤|로)?(?=$|[^\p{L}\p{N}])/u.test(
+      intent,
+    ) ||
+    /(?:^|[^\d])\d{1,2}\s*(?:월|일|\/\s*\d{1,2})(?:[이가은는을를도에]|부터|까지|쯤|로)?(?=$|[^\p{L}]|\d)/u.test(intent);
   if (
     /받을 수 있|픽업.*(?:가능|되나|돼)|자리.*(?:있|남)|마감됐|영업하|휴무|가능 여부/u.test(intent) ||
-    (dateMention && /주문\s*(?:이|을|은|도)?\s*(?:가능|되나|될까|돼|할 수 있)/u.test(intent))
+    (dateMention &&
+      (/주문\s*(?:이|을|은|도)?\s*(?:가능|되나|될까|돼|할 수 있)/u.test(intent) ||
+        /케이크\s*(?:가|는|도)?\s*(?:가능할까요|가능한가요|가능해요|가능합니까|되나요|될까요|돼요)[?？.! ]*$/u.test(
+          intent,
+        )))
   )
     return "day";
   return undefined;
