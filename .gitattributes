@@ -50,3 +50,7 @@ docs/records/booking-link/2026-11-25-runtime/*.json -text
 docs/records/booking-link/2026-11-25-runtime/main266-deployment.json -diff
 docs/records/booking-link/2026-11-25-runtime/parent266-checks.json -diff
 docs/records/booking-link/2026-11-25-runtime/stage-checks.json -diff
+
+# 사전 빌드 번들은 생성기의 바이트를 유지한다. 문자열 내부의 행 끝 공백도 원본대로 둔다.
+bma/prebuilt/node-server.mjs text eol=lf whitespace=-blank-at-eol linguist-generated=true
+bma/prebuilt/THIRD_PARTY_NOTICES.txt text eol=lf linguist-generated=true

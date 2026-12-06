@@ -1,0 +1,5 @@
+# bma/ 컨텍스트: 실행 번들만 전달합니다.
+**
+!Dockerfile
+!prebuilt/node-server.mjs
+!prebuilt/THIRD_PARTY_NOTICES.txt
