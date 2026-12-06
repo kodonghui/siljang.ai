@@ -4,11 +4,12 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { buildScenarios, evaluateStep, MAX_CALLS, runQa } from "./consultation-flows.mjs";
+import { buildScenarios, evaluateResponse, evaluateStep, MAX_CALLS, runQa } from "./consultation-flows.mjs";
 
 const now = new Date("2026-12-06T05:00:00Z");
 const scenarios = buildScenarios(now);
-const scenario = (name) => scenarios.find((item) => item.name === name);
+const scenario = (name) => scenarios.find((item) => item.name === name || item.aliases?.includes(name));
+const firstStep = (name) => ({ ...scenario(name), steps: scenario(name).steps.slice(0, 1) });
 const ai = (overrides = {}) => ({
   status: "answered",
   handoff: null,
@@ -40,7 +41,7 @@ test("알레르기 부정은 handoff=null, answered, 구체적인 날짜 안내�
   assert.equal(evaluateStep(step, ai({ handoff: "edibility" })).pass, false);
 });
 
-test("알레르기 정보 제목의 확인은 실제 카드 본문 또는 동의 처리의 확인과 구별", () => {
+test("알레르기 정보 제목만으로 통과하지 않고 카드 본문과 버튼을 모두 검사", () => {
   const steps = scenario("allergy-card-title").steps;
   const draft = {
     pickupDay: "2026-12-10", pickupTime: "15:00", size: "1호", flavor: "생크림", design: "달빛 레터링", lettering: "축하해",
@@ -48,12 +49,14 @@ test("알레르기 정보 제목의 확인은 실제 카드 본문 또는 동의
   assert.equal(evaluateStep(steps[1], ai({ reply: "알레르기 정보", draft })).pass, true);
   assert.equal(evaluateStep(steps[1], ai({ reply: "알레르기 정보", draft: { ...draft, pickupTime: null } })).pass, false);
   assert.equal(evaluateStep(steps[1], ai({ reply: "주문자 정보", draft })).pass, false);
-  assert.ok(scenario("allergy-accept").blocked);
-  assert.ok(scenario("allergy-decline").blocked);
-  assert.ok(scenario("orderer-invalid-valid").blocked);
-  assert.ok(scenario("order-summary").blocked);
-  assert.ok(scenario("owner-answer").blocked);
-  assert.ok(scenario("non-friend-limit").blocked);
+  const response = { result: { ai: ai({ reply: "알레르기 정보", draft }) } };
+  assert.equal(evaluateResponse(steps[1], response).pass, false);
+  response.outbound = [{ kind: "allergy_info", body: "쓰는 목적: 이 주문의 케이크 만들기\n받는 항목: 알레르기가 있는 재료\n보는 사람: 이 가게 사장님\n지우는 때: 30일 뒤\n동의하지 않아도 빼야 할 재료만으로 주문해요", buttons: ["동의하고 알려 주기", "동의 안 함"] }];
+  assert.equal(evaluateResponse(steps[1], response).pass, true);
+  for (const name of ["allergy-accept", "allergy-decline", "orderer-invalid-valid", "order-summary", "owner-answer", "non-friend-limit"]) {
+    assert.ok(scenario(name) && !scenario(name).blocked);
+  }
+  assert.match(scenario("order-limit-consume").blocked, /TASK-083\/084/);
 });
 
 test("다른 손님의 주문번호·금액을 답에 노출하면 실패", () => {
@@ -87,7 +90,7 @@ test("모의 서버에 실제 HTTP 요청: 출처, 쿠키, UA, 고유 요청 키
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`;
   const { rows, calls, costKrw, exitCode } = await runQa({
-    origin, cookie: testCookie, scenarios: [scenario("unknown-question"), scenario("allergy-positive")], sleep: async () => {},
+    origin, cookie: testCookie, scenarios: [firstStep("unknown-question"), firstStep("allergy-positive")], sleep: async () => {},
   });
   assert.deepEqual(rows.map((row) => row.status), ["PASS", "FAIL"]);
   assert.equal(calls, 2);
@@ -111,7 +114,7 @@ test("다음 모델 호출의 최대 8회까지 예약해서 약 40회 한도를
   const state = { seeded: true, realAiAvailable: true, orders: [], deposits: [] };
   const { rows, calls, exitCode } = await runQa({
     origin: "http://localhost:1234", cookie: "siljang_operator=synthetic",
-    scenarios: Array.from({ length: 7 }, () => scenario("unknown-question")),
+    scenarios: Array.from({ length: 7 }, () => firstStep("unknown-question")),
     fetchImpl: async (url) => {
       const next = url.endsWith("/message");
       if (next) sent++;
@@ -165,7 +168,7 @@ test("서울 월요일 18시 전에는 마감일 검증만 생략하고 주문 �
   assert.ok(monday.find((item) => item.name === "closed-day").blocked);
   const afterCutoff = buildScenarios(new Date("2026-12-07T10:00:00Z"));
   assert.match(afterCutoff.find((item) => item.name === "closed-day").steps[1].utterance, /내일/);
-  assert.equal(scenarios.reduce((total, item) => total + item.steps.length, 0), 11);
+  assert.equal(scenarios.reduce((total, item) => total + item.steps.filter((step) => step.paid).length, 0), 22);
 });
 
 test("dry-run은 환경 변수가 없어도 네트워크 없이 실행하고 차례 수와 미검증 항목을 표시", async () => {
@@ -181,4 +184,82 @@ test("dry-run은 환경 변수가 없어도 네트워크 없이 실행하고 차
   assert.match(output, /allergy-card-title/);
   assert.match(output, /order-summary/);
   assert.doesNotMatch(output, /never-print-this/);
+});
+
+test("모의 HTTP 서버에서 카드 키의 다른 손님 제출, 전화 입력, 요약·규정, 모델 입력 감사를 연속 검사", async (t) => {
+  const base = { seeded: true, realAiAvailable: true, orders: [], deposits: [] };
+  const draft = { pickupDay: "2026-12-10", pickupTime: "15:00", size: "1호", flavor: "생크림", lettering: "축하해" };
+  const consent = { allergyConsent: "agreed", allergyConsentVersionPresent: true, allergyConsentAt: now.toISOString(), allergyAnswerPresent: true, ordererName: null, ordererPhone: null };
+  const guestState = (guest, draft) => ({ guest, draft, isFriend: true });
+  const card = (kind, body, buttons, cardKey) => ({ kind, title: kind, body, buttons, cardKey, channelAdd: false });
+  const allergy = card("allergy_info", "쓰는 목적 이 주문의 케이크 만들기\n받는 항목 알레르기가 있는 재료\n보는 사람 이 가게 사장님\n지우는 때 30일 뒤\n동의하지 않아도 빼야 할 재료만으로 주문해요",
+    ["동의하고 알려 주기", "동의 안 함"], "synthetic_allergy_card");
+  const ordererCard = card("orderer_info", "픽업과 급한 연락에 써요", ["이름·연락처 넣기"], "synthetic_orderer_card");
+  const orderCard = card("order_request", "픽업 2026-12-10 15:00\n크기 1호 · 맛 생크림\n문구 축하해\n색 분홍\n금액 35,000원 · 기본 디자인\n합성 주문자 [PHONE:***0000]\n알레르기 QA전용알레르기표식",
+    ["규정에 동의하고 주문 요청", "안 할래요"], "synthetic_order_card");
+  const terms = { kind: "text", body: "취소·환불 규정(운영규정 버전 1)\n· 제작 전 취소: 결제 금액 전액 환불\n주문제작이라 청약철회가 제한될 수 있어요\n미성년자가 법정대리인의 동의 없이 한 주문은 취소할 수 있어요" };
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) : null;
+    requests.push({ path: req.url, body, key: req.headers["idempotency-key"] });
+    let data = base;
+    if (req.url.endsWith("/new-consultation")) data = { ...base, guestState: guestState(body.guest, null) };
+    else if (req.url.endsWith("/message")) {
+      data = body.privacyAudit
+        ? { ...base, result: { ai: handoff("cannot_answer") }, privacy: { checkedCalls: 1, allergyAnswerPresent: true, ordererPresent: true, blocked: false } }
+        : { ...base, result: { ai: ai({ reply: "35,000원입니다. 이 금액으로 주문할게요", draft }) } };
+    } else if (req.url.endsWith("/card-action")) {
+      const response = (outcome, outbound, draft) => ({ ...base, result: { outcome }, outbound, guestState: guestState(body.guest, draft) });
+      switch (body.action) {
+        case "quote_accept": data = { ...base, result: { ai: ai({ reply: "알레르기 정보", draft }) }, outbound: [allergy] }; break;
+        case "allergy_accept": data = response("allergy_saved", [ordererCard], consent); break;
+        case "orderer_submit":
+          if (body.guest === 3) data = response("card_not_yours", [], null);
+          else if (body.fields.customerPhone === "1234") data = response("input_invalid", [ordererCard], consent);
+          else data = response("orderer_saved", [terms, orderCard], { ...consent, ordererName: "합성 주문자", ordererPhone: "[PHONE:***0000]" });
+          break;
+        case "order_cancel": data = response("declined", [], consent); break;
+      }
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(data));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const result = await runQa({
+    origin: `http://127.0.0.1:${server.address().port}`, cookie: "siljang_operator=synthetic", scenarios: [scenario("allergy-accept")],
+  });
+  assert.equal(result.rows[0].status, "PASS", result.rows[0].fields);
+  assert.equal(result.calls, 3);
+  assert.equal(requests.find((r) => r.body?.guest === 3 && r.body?.action === "orderer_submit").body.cardKey, ordererCard.cardKey);
+  assert.ok(requests.filter((r) => r.body).every((r) => typeof r.key === "string"));
+  assert.doesNotMatch(JSON.stringify(result), /synthetic_orderer_card|010-0000-0000/);
+});
+
+test("인계 조회와 사장님 답변은 같은 건 ID로 이어지며 미전달·정확한 답을 검사", async () => {
+  const state = { seeded: true, realAiAvailable: true, orders: [], deposits: [] };
+  const detail = { handoffId: "00000000-0000-4000-8000-000000000001", reason: "cannot_answer", status: "open",
+    customerLines: [{ text: "가게 앞에 주차할 수 있나요?" }], tasks: [{ closedAt: null }], alerts: [{ kind: "new_task" }] };
+  const requests = [];
+  const result = await runQa({
+    origin: "http://localhost:1234", cookie: "siljang_operator=synthetic", scenarios: [scenario("unknown-question")],
+    fetchImpl: async (url, options) => {
+      requests.push({ url, body: options.body ? JSON.parse(options.body) : null, method: options.method });
+      if (url.endsWith("/message")) return Response.json({ ...state, result: { ai: handoff("cannot_answer") } });
+      if (url.endsWith("/handoffs?guest=0")) return Response.json({ guest: 0, handoffs: [detail] });
+      if (url.endsWith("/owner-answer")) return Response.json({ ...state,
+        result: { handoff: { ...detail, status: "answered", tasks: [{ closedAt: now.toISOString() }] }, delivery: "sent", simulated: true },
+        outbound: [{ body: "합성 사장님 답변입니다.", kind: "text" }],
+      });
+      return Response.json(state);
+    },
+  });
+  assert.equal(result.rows[0].status, "PASS", result.rows[0].fields);
+  assert.equal(result.calls, 1);
+  assert.equal(requests.find((r) => r.url.endsWith("/handoffs?guest=0")).method, "GET");
+  assert.equal(requests.find((r) => r.url.endsWith("/owner-answer")).body.handoffId, detail.handoffId);
+  const answerStep = scenario("unknown-question").steps[2];
+  assert.equal(evaluateResponse(answerStep, { result: { handoff: { ...detail, status: "answered" }, delivery: "sent", simulated: true }, outbound: [] }).pass, false);
 });

@@ -33936,6 +33936,134 @@ components:
           maxLength: 500
         realAi:
           type: boolean
+        isFriend:
+          type: boolean
+        allergyConsentRequired:
+          type: boolean
+        privacyAudit:
+          type: boolean
+      additionalProperties: false
+    OperatorDemoGuestState:
+      type: object
+      required:
+      - guest
+      - consultationId
+      - isFriend
+      - draft
+      properties:
+        guest:
+          type: integer
+          minimum: 0
+          maximum: 3
+        consultationId:
+          type:
+          - string
+          - "null"
+          format: uuid
+        isFriend:
+          type: boolean
+        draft:
+          type:
+          - object
+          - "null"
+          required:
+          - allergyConsent
+          - allergyConsentVersionPresent
+          - allergyConsentAt
+          - allergyAnswerPresent
+          - ordererName
+          - ordererPhone
+          properties:
+            allergyConsent:
+              type:
+              - string
+              - "null"
+              enum:
+              - agreed
+              - declined
+              - not_required
+              - null
+            allergyConsentVersionPresent:
+              type: boolean
+            allergyConsentAt:
+              type:
+              - string
+              - "null"
+              format: date-time
+            allergyAnswerPresent:
+              type: boolean
+            ordererName:
+              type:
+              - string
+              - "null"
+              minLength: 1
+            ordererPhone:
+              type:
+              - string
+              - "null"
+              minLength: 1
+          additionalProperties: false
+      additionalProperties: false
+    OperatorDemoOutbound:
+      type: object
+      required:
+      - kind
+      - title
+      - body
+      - buttons
+      - cardKey
+      - channelAdd
+      properties:
+        kind:
+          type: string
+          enum:
+          - text
+          - allergy_info
+          - orderer_info
+          - order_request
+          - card
+        title:
+          type:
+          - string
+          - "null"
+          minLength: 1
+        body:
+          type: string
+          minLength: 1
+        buttons:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          minItems: 0
+          maxItems: 3
+        cardKey:
+          type:
+          - string
+          - "null"
+          minLength: 16
+          maxLength: 64
+        channelAdd:
+          type: boolean
+      additionalProperties: false
+    OperatorDemoPrivacy:
+      type: object
+      required:
+      - checkedCalls
+      - allergyAnswerPresent
+      - ordererPresent
+      - blocked
+      properties:
+        checkedCalls:
+          type: integer
+          minimum: 0
+          maximum: 8
+        allergyAnswerPresent:
+          type: boolean
+        ordererPresent:
+          type: boolean
+        blocked:
+          type: boolean
       additionalProperties: false
     OperatorDemoAiResult:
       type: object
@@ -34129,6 +34257,15 @@ components:
           maxItems: 20
         replayed:
           type: boolean
+        guestState:
+          $ref: '#/components/schemas/OperatorDemoGuestState'
+        outbound:
+          type: array
+          items:
+            $ref: '#/components/schemas/OperatorDemoOutbound'
+          minItems: 0
+        privacy:
+          $ref: '#/components/schemas/OperatorDemoPrivacy'
         result:
           oneOf:
           - type: object
@@ -34149,6 +34286,539 @@ components:
               ai:
                 $ref: '#/components/schemas/OperatorDemoAiResult'
             additionalProperties: false
+      additionalProperties: false
+    OperatorDemoCardActionInput:
+      type: object
+      required:
+      - guest
+      - action
+      properties:
+        guest:
+          type: integer
+          minimum: 0
+          maximum: 3
+        cardKey:
+          type: string
+          minLength: 16
+          maxLength: 64
+        latest:
+          const: true
+        action:
+          type: string
+          enum:
+          - quote_accept
+          - allergy_accept
+          - allergy_decline
+          - allergy_answer
+          - orderer_submit
+          - order_confirm
+          - order_cancel
+        fields:
+          type: object
+          properties:
+            allergyAnswer:
+              type: string
+              minLength: 0
+              maxLength: 210
+            customerName:
+              type: string
+              minLength: 0
+              maxLength: 210
+            customerPhone:
+              type: string
+              minLength: 4
+              maxLength: 13
+              pattern: ^(?:1234|010-0000-000[0-9]|0100000000[0-9])$
+          additionalProperties: false
+        allergyConsentRequired:
+          type: boolean
+        limitFixture:
+          const: true
+      additionalProperties: false
+      oneOf:
+      - required:
+        - cardKey
+      - required:
+        - latest
+    OperatorDemoCardActionState:
+      type: object
+      required:
+      - seeded
+      - shopId
+      - orders
+      - deposits
+      properties:
+        seeded:
+          type: boolean
+        shopId:
+          type:
+          - string
+          - "null"
+          format: uuid
+        realAiAvailable:
+          type: boolean
+        orders:
+          type: array
+          items:
+            type: object
+            required:
+            - orderNo
+            - status
+            - pickupDay
+            - paymentRequestId
+            - paymentStatus
+            - amount
+            - hasPickupNotice
+            properties:
+              orderNo:
+                type: string
+                minLength: 6
+                maxLength: 8
+                pattern: ^[0-9A-Z]{6,8}$
+                description: 주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)
+              status:
+                type: string
+                enum:
+                - requested
+                - awaiting_payment
+                - payment_overdue
+                - confirmed
+                - received
+                - no_pickup
+                - rejected
+                - cancelled
+              pickupDay:
+                type: string
+                format: date
+              paymentRequestId:
+                type: string
+                format: uuid
+              paymentStatus:
+                type: string
+                minLength: 1
+                maxLength: 30
+              amount:
+                type: integer
+                minimum: 0
+                maximum: 100000000
+              hasPickupNotice:
+                type: boolean
+            additionalProperties: false
+          minItems: 0
+          maxItems: 50
+        deposits:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - orderNo
+            - amount
+            - receivedAt
+            properties:
+              id:
+                type: string
+                format: uuid
+              orderNo:
+                type: string
+                minLength: 6
+                maxLength: 8
+                pattern: ^[0-9A-Z]{6,8}$
+                description: 주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)
+              amount:
+                type: integer
+                minimum: 1
+                maximum: 100000000
+              receivedAt:
+                type: string
+                format: date-time
+            additionalProperties: false
+          minItems: 0
+          maxItems: 20
+        replayed:
+          type: boolean
+        guestState:
+          $ref: '#/components/schemas/OperatorDemoGuestState'
+        outbound:
+          type: array
+          items:
+            $ref: '#/components/schemas/OperatorDemoOutbound'
+          minItems: 0
+        result:
+          oneOf:
+          - type: object
+            required:
+            - outcome
+            properties:
+              outcome:
+                type: string
+                minLength: 1
+            additionalProperties: false
+          - type: object
+            required:
+            - ai
+            properties:
+              ai:
+                $ref: '#/components/schemas/OperatorDemoAiResult'
+            additionalProperties: false
+      additionalProperties: false
+    OperatorDemoHandoff:
+      type: object
+      required:
+      - handoffId
+      - consultationId
+      - reason
+      - status
+      - requestedDay
+      - order
+      - customerLines
+      - customerChannelFriend
+      - answerText
+      - dayDecision
+      - dayAcceptExpiresAt
+      - dayUsedOrder
+      - limitDecision
+      - limitAcceptExpiresAt
+      - limitUsedOrder
+      - awaitingPaymentOrders
+      - issueReport
+      - answeredAt
+      - closedAt
+      - createdAt
+      - revision
+      - tasks
+      - alerts
+      properties:
+        handoffId:
+          type: string
+          format: uuid
+        consultationId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          enum:
+          - edibility
+          - cannot_answer
+          - closed_day
+          - legal_medical
+          - customer_request
+          - other_user
+          - pre_receipt_issue
+          - ai_failure
+          - ai_cost_limit
+          - callback_timeout
+          - masking_failed
+          - empty_answer
+          - clause_missing
+          - order_limit
+        status:
+          type: string
+          enum:
+          - open
+          - answered
+          - closed_no_answer
+          description: 열림·답함·답 없어 닫힘(남긴 지 7일 동안 사장님 답이 없음, REQ-216)
+        requestedDay:
+          type:
+          - string
+          - "null"
+          format: date
+        order:
+          anyOf:
+          - $ref: '#/components/schemas/OrderRef'
+          - type: "null"
+        customerLines:
+          type: array
+          items:
+            $ref: '#/components/schemas/CustomerLine'
+          minItems: 1
+          maxItems: 50
+          description: 에스컬레이션한 손님 말과 그 뒤 이 건에 덧붙은 질문(질문마다 사유와 관련 주문, SPEC-022)
+        customerChannelFriend:
+          type: boolean
+        answerText:
+          type:
+          - string
+          - "null"
+          minLength: 1
+          maxLength: 1000
+        dayDecision:
+          type:
+          - string
+          - "null"
+          enum:
+          - accepted
+          - declined
+          - null
+        dayAcceptExpiresAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+        dayUsedOrder:
+          anyOf:
+          - $ref: '#/components/schemas/OrderRef'
+          - type: "null"
+          description: '추가 수락을 쓴 주문 요청: dayAcceptExpiresAt 전에 그 날짜로 와서 마감 후 추가 수락으로 자리를 잡은 주문 하나. 쓰면 다시 쓰지 않음(SPEC-023). 아니면 null'
+        limitDecision:
+          type:
+          - string
+          - "null"
+          enum:
+          - accepted
+          - declined
+          - null
+          description: '결제 기다림 주문 한도 건(사유 order_limit)에서 사장님이 고른 것: 한도를 넘겨 받기·받지 않음(SPEC-023, REQ-264). 아니면 null'
+        limitAcceptExpiresAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          description: 한도를 넘겨 받은 24시간이 끝나는 시각(REQ-264). 아니면 null
+        limitUsedOrder:
+          anyOf:
+          - $ref: '#/components/schemas/OrderRef'
+          - type: "null"
+          description: '한도를 넘겨 받은 것을 쓴 주문 요청: limitAcceptExpiresAt 전에 그 상담에서 와서 한도를 넘겨 남은 기본 디자인 주문 요청 하나. 쓰면 다시 쓰지 않음(SPEC-023, REQ-264). 아니면 null'
+        awaitingPaymentOrders:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderRef'
+          minItems: 0
+          maxItems: 20
+          description: 사유가 order_limit이면 그 손님의 이 가게 결제 기다림 주문(지금 값, 결제 기한이 이른 순, 20건까지). 사장님이 보고 한도를 넘겨 받을지 고름(SPEC-023). 다른 사유는 빈 목록
+        issueReport:
+          anyOf:
+          - $ref: '#/components/schemas/IssueReportSummary'
+          - type: "null"
+          description: 사장님이 이 건에서 남긴 문제 신고(API-083, SPEC-079). 한 건에 하나이고 없으면 null. 사유가 other_user이고 관련 주문이 받은 주문인 열린 건에서만 남길 수 있음
+        answeredAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+        closedAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          description: 답 없어 닫힌 시각(남긴 지 7일, REQ-216). 닫힌 건에 답하면 409 invalid_state
+        createdAt:
+          type: string
+          format: date-time
+        revision:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[A-Za-z0-9._-]+$
+          description: 서버가 만든 버전 표시. 명령의 baseRevision에 그대로 보냄(DEC-05)
+        tasks:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - kind
+            - closedAt
+            properties:
+              id:
+                type: string
+                format: uuid
+              kind:
+                type: string
+                minLength: 1
+              closedAt:
+                type:
+                - string
+                - "null"
+                format: date-time
+            additionalProperties: false
+          minItems: 0
+        alerts:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - kind
+            - status
+            properties:
+              id:
+                type: string
+                format: uuid
+              kind:
+                type: string
+                minLength: 1
+              status:
+                type: string
+                minLength: 1
+            additionalProperties: false
+          minItems: 0
+      additionalProperties: false
+    OperatorDemoHandoffs:
+      type: object
+      required:
+      - guest
+      - handoffs
+      properties:
+        guest:
+          type: integer
+          minimum: 0
+          maximum: 3
+        handoffs:
+          type: array
+          items:
+            $ref: '#/components/schemas/OperatorDemoHandoff'
+          minItems: 0
+          maxItems: 30
+      additionalProperties: false
+    OperatorDemoOwnerAnswerInput:
+      type: object
+      properties:
+        handoffId:
+          type: string
+          format: uuid
+        latestForGuest:
+          type: integer
+          minimum: 0
+          maximum: 3
+        answer:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        accept:
+          type: boolean
+      additionalProperties: false
+      oneOf:
+      - required:
+        - handoffId
+      - required:
+        - latestForGuest
+      anyOf:
+      - required:
+        - answer
+      - required:
+        - accept
+    OperatorDemoOwnerAnswerState:
+      type: object
+      required:
+      - seeded
+      - shopId
+      - orders
+      - deposits
+      properties:
+        seeded:
+          type: boolean
+        shopId:
+          type:
+          - string
+          - "null"
+          format: uuid
+        realAiAvailable:
+          type: boolean
+        orders:
+          type: array
+          items:
+            type: object
+            required:
+            - orderNo
+            - status
+            - pickupDay
+            - paymentRequestId
+            - paymentStatus
+            - amount
+            - hasPickupNotice
+            properties:
+              orderNo:
+                type: string
+                minLength: 6
+                maxLength: 8
+                pattern: ^[0-9A-Z]{6,8}$
+                description: 주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)
+              status:
+                type: string
+                enum:
+                - requested
+                - awaiting_payment
+                - payment_overdue
+                - confirmed
+                - received
+                - no_pickup
+                - rejected
+                - cancelled
+              pickupDay:
+                type: string
+                format: date
+              paymentRequestId:
+                type: string
+                format: uuid
+              paymentStatus:
+                type: string
+                minLength: 1
+                maxLength: 30
+              amount:
+                type: integer
+                minimum: 0
+                maximum: 100000000
+              hasPickupNotice:
+                type: boolean
+            additionalProperties: false
+          minItems: 0
+          maxItems: 50
+        deposits:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - orderNo
+            - amount
+            - receivedAt
+            properties:
+              id:
+                type: string
+                format: uuid
+              orderNo:
+                type: string
+                minLength: 6
+                maxLength: 8
+                pattern: ^[0-9A-Z]{6,8}$
+                description: 주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)
+              amount:
+                type: integer
+                minimum: 1
+                maximum: 100000000
+              receivedAt:
+                type: string
+                format: date-time
+            additionalProperties: false
+          minItems: 0
+          maxItems: 20
+        replayed:
+          type: boolean
+        outbound:
+          type: array
+          items:
+            $ref: '#/components/schemas/OperatorDemoOutbound'
+          minItems: 0
+        result:
+          type: object
+          required:
+          - handoff
+          - delivery
+          - simulated
+          properties:
+            handoff:
+              $ref: '#/components/schemas/OperatorDemoHandoff'
+            delivery:
+              type: string
+              enum:
+              - sent
+              - deferred
+            simulated:
+              const: true
+          additionalProperties: false
       additionalProperties: false
   parameters:
     Cursor:
@@ -34530,6 +35200,678 @@ components:
               - 409:request_in_progress
               반복:
               - idem
+              노출:
+              - closed
+              화면:
+              - screen
+      /operator/demo/card-action:
+        post:
+          operationId: pressOperatorDemoCard
+          summary: 합성 손님의 확인 카드와 전용 입력
+          description: |-
+            스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 기존 실제 AI 상담을 사용한다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.
+
+            SPEC: SPEC-071, SPEC-072, SPEC-075, SPEC-028
+          tags:
+          - 운영자
+          parameters:
+          - $ref: '#/components/parameters/IdempotencyKey'
+          security:
+          - operatorSession: []
+          servers:
+          - url: https://staging.siljang.example/api
+            description: 스테이징 예시 주소
+          externalDocs:
+            description: 시연 명령 계약
+            url: ../docs/06-api/operator-demo.md
+          requestBody:
+            required: true
+            content:
+              application/json:
+                schema:
+                  $ref: '#/components/schemas/OperatorDemoCardActionInput'
+                examples:
+                  decline:
+                    value:
+                      guest: 0
+                      latest: true
+                      action: allergy_decline
+          responses:
+            "200":
+              description: '성공. 예시: declined'
+              headers:
+                Idempotency-Replayed:
+                  $ref: '#/components/headers/IdempotencyReplayed'
+              content:
+                application/json:
+                  schema:
+                    $ref: '#/components/schemas/OperatorDemoCardActionState'
+                  examples:
+                    declined:
+                      value:
+                        seeded: true
+                        shopId: de000000-0000-4000-8000-000000000001
+                        orders: []
+                        deposits: []
+                        realAiAvailable: true
+                        result:
+                          outcome: allergy_declined
+                        outbound: []
+            "401":
+              description: |-
+                로그인이나 스킬 키가 없거나 맞지 않음
+
+                - `unauthenticated`: 로그인(세션 쿠키)이 없거나 만료됨
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    unauthenticated:
+                      value:
+                        type: /problems/unauthenticated
+                        title: 다시 로그인해 주세요
+                        status: 401
+                        detail: 로그인(세션 쿠키)이 없거나 만료됨
+                        instance: /operator/demo/card-action
+                        code: unauthenticated
+                        traceId: 8e9e29cf7b89f018fb31e9288c72d308
+            "404":
+              description: |-
+                찾을 수 없음(DEC-02)
+
+                - `not_found`: 경로의 기록이 없거나, 다른 가게 것이거나, ID 형식이 틀림. 셋을 구분하지 않음
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    not_found:
+                      value:
+                        type: /problems/not_found
+                        title: 찾을 수 없어요
+                        status: 404
+                        detail: 경로의 기록이 없거나, 다른 가게 것이거나, ID 형식이 틀림
+                        instance: /operator/demo/card-action
+                        code: not_found
+                        traceId: e2b6babb0f1f8cab77b40668778e8e1c
+            "409":
+              description: |-
+                지금 상태와 충돌해 아무것도 바꾸지 않음
+
+                - `request_in_progress`: 같은 요청 키의 첫 요청을 아직 처리하는 중(받은 뒤 60초가 지나도 끝나지 않으면 다음 요청이 이어받음, DEC-04)
+                - `invalid_state`: 지금 상태에서는 할 수 없는 명령(상태 머신 1-1~1-8이 허용하지 않음)
+                - `request_in_progress`: 같은 요청 키의 첫 요청을 아직 처리하는 중(받은 뒤 60초가 지나도 끝나지 않으면 다음 요청이 이어받음, DEC-04)
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    request_in_progress:
+                      value:
+                        type: /problems/request_in_progress
+                        title: 처리하고 있어요. 잠시 뒤 다시 확인해 주세요
+                        status: 409
+                        detail: 같은 요청 키의 첫 요청을 아직 처리하는 중(받은 뒤 60초가 지나도 끝나지 않으면 다음 요청이 이어받음, DEC-04)
+                        instance: /operator/demo/card-action
+                        code: request_in_progress
+                        traceId: 4349f44e502c13eff2cc85def59f4fc9
+                    invalid_state:
+                      value:
+                        type: /problems/invalid_state
+                        title: 지금 상태에서는 할 수 없어요
+                        status: 409
+                        detail: 지금 상태에서는 할 수 없는 명령(상태 머신 1-1~1-8이 허용하지 않음)
+                        instance: /operator/demo/card-action
+                        code: invalid_state
+                        traceId: d4acb6688d8d3811e945adcdbcd7802d
+            "422":
+              description: |-
+                입력이 계약에 맞지 않아 아무것도 바꾸지 않음(DEC-01)
+
+                - `validation_failed`: 입력 필드가 계약의 한도나 형식에 맞지 않음. 필드마다 errors에 위치와 사유 코드
+                - `idempotency_key_reused`: 같은 요청 키로 다른 명령이나 다른 내용을 보냄(서버가 요청 지문으로 가림, DEC-04)
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    validation_failed:
+                      value:
+                        type: /problems/validation_failed
+                        title: 입력한 내용을 확인해 주세요
+                        status: 422
+                        detail: 입력 필드가 계약의 한도나 형식에 맞지 않음
+                        instance: /operator/demo/card-action
+                        code: validation_failed
+                        traceId: 8a45aa90dc93b84a0fecaa8ff033a62f
+                        errors:
+                        - field: /cardKey
+                          code: bad_format
+                    idempotency_key_reused:
+                      value:
+                        type: /problems/idempotency_key_reused
+                        title: 다시 시도해 주세요
+                        status: 422
+                        detail: 같은 요청 키로 다른 명령이나 다른 내용을 보냄(서버가 요청 지문으로 가림, DEC-04)
+                        instance: /operator/demo/card-action
+                        code: idempotency_key_reused
+                        traceId: 89f1553109da3597bf4f171d845fef69
+                    missing_idempotency_key:
+                      summary: 요청 키 헤더가 없음(DEC-04)
+                      value:
+                        type: /problems/validation_failed
+                        title: 입력한 내용을 확인해 주세요
+                        status: 422
+                        detail: 요청 키 헤더가 없음
+                        instance: /operator/demo/card-action
+                        code: validation_failed
+                        traceId: 29227da10f72872892d39f46a19b16fe
+                        errors:
+                        - field: header:Idempotency-Key
+                          code: required
+            "429":
+              description: |-
+                너무 자주 호출함(DEC-16)
+
+                - `rate_limited`: 같은 곳에서 너무 자주 호출함(예약 링크 페이지 1분 60번, 사장님 로그인 1분 10번)
+              headers:
+                Retry-After:
+                  $ref: '#/components/headers/RetryAfter'
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    rate_limited:
+                      value:
+                        type: /problems/rate_limited
+                        title: 잠시 뒤 다시 시도해 주세요
+                        status: 429
+                        detail: 같은 곳에서 너무 자주 호출함(예약 링크 페이지 1분 60번, 사장님 로그인 1분 10번)
+                        instance: /operator/demo/card-action
+                        code: rate_limited
+                        traceId: ad188fbcd715a88b0b3609ac49aeabe9
+                        retryAfterSeconds: 30
+            default:
+              description: 예상하지 못한 서버 오류(500). 내용은 로그에만
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    internal:
+                      value:
+                        type: /problems/internal
+                        title: 문제가 생겼어요. 다시 시도해 주세요
+                        status: 500
+                        detail: 예상하지 못한 서버 오류
+                        instance: /operator/demo/card-action
+                        code: internal
+                        traceId: c4d6871233b6d04449d4466958d88bd0
+          x-corthex:
+            id: API-087
+            spec:
+            - SPEC-071
+            - SPEC-072
+            - SPEC-075
+            - SPEC-028
+            omit:
+              "403": 운영자 계정은 모두 같은 권한(첫 버전)
+            kinds:
+              접근:
+              - security
+              - 401:unauthenticated
+              입력:
+              - 422:validation_failed
+              대상:
+              - 404:not_found
+              상태:
+              - 409:invalid_state
+              반복:
+              - idem
+              한도:
+              - 429:rate_limited
+              노출:
+              - closed
+              화면:
+              - screen
+      /operator/demo/handoffs:
+        get:
+          operationId: getOperatorDemoHandoffs
+          summary: 합성 상담의 인계 상세 조회
+          description: |-
+            고정 합성 손님의 현재 상담에서 마스킹을 유지한 API-041 상세와 할 일·알림을 읽는다.
+
+            SPEC: SPEC-071, SPEC-022
+          tags:
+          - 운영자
+          parameters:
+          - name: guest
+            in: query
+            required: true
+            schema:
+              type: integer
+              minimum: 0
+              maximum: 3
+          security:
+          - operatorSession: []
+          servers:
+          - url: https://staging.siljang.example/api
+            description: 스테이징 예시 주소
+          externalDocs:
+            description: 시연 명령 계약
+            url: ../docs/06-api/operator-demo.md
+          responses:
+            "200":
+              description: '성공. 예시: empty'
+              content:
+                application/json:
+                  schema:
+                    $ref: '#/components/schemas/OperatorDemoHandoffs'
+                  examples:
+                    empty:
+                      summary: 빈 목록
+                      value:
+                        guest: 0
+                        handoffs: []
+            "401":
+              description: |-
+                로그인이나 스킬 키가 없거나 맞지 않음
+
+                - `unauthenticated`: 로그인(세션 쿠키)이 없거나 만료됨
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    unauthenticated:
+                      value:
+                        type: /problems/unauthenticated
+                        title: 다시 로그인해 주세요
+                        status: 401
+                        detail: 로그인(세션 쿠키)이 없거나 만료됨
+                        instance: /operator/demo/handoffs
+                        code: unauthenticated
+                        traceId: 732c7c87018fd2e9fcdfb973988080b2
+            "404":
+              description: |-
+                찾을 수 없음(DEC-02)
+
+                - `not_found`: 경로의 기록이 없거나, 다른 가게 것이거나, ID 형식이 틀림. 셋을 구분하지 않음
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    not_found:
+                      value:
+                        type: /problems/not_found
+                        title: 찾을 수 없어요
+                        status: 404
+                        detail: 경로의 기록이 없거나, 다른 가게 것이거나, ID 형식이 틀림
+                        instance: /operator/demo/handoffs
+                        code: not_found
+                        traceId: 5fcc9868fc8e0db6c031c899dabf5978
+            "422":
+              description: |-
+                입력이 계약에 맞지 않아 아무것도 바꾸지 않음(DEC-01)
+
+                - `validation_failed`: 입력 필드가 계약의 한도나 형식에 맞지 않음. 필드마다 errors에 위치와 사유 코드
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    validation_failed:
+                      value:
+                        type: /problems/validation_failed
+                        title: 입력한 내용을 확인해 주세요
+                        status: 422
+                        detail: 입력 필드가 계약의 한도나 형식에 맞지 않음
+                        instance: /operator/demo/handoffs
+                        code: validation_failed
+                        traceId: 34928c7b1cf3a3ba74a8ae2e4d75554a
+                        errors:
+                        - field: /guest
+                          code: bad_format
+            "429":
+              description: |-
+                너무 자주 호출함(DEC-16)
+
+                - `rate_limited`: 같은 곳에서 너무 자주 호출함(예약 링크 페이지 1분 60번, 사장님 로그인 1분 10번)
+              headers:
+                Retry-After:
+                  $ref: '#/components/headers/RetryAfter'
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    rate_limited:
+                      value:
+                        type: /problems/rate_limited
+                        title: 잠시 뒤 다시 시도해 주세요
+                        status: 429
+                        detail: 같은 곳에서 너무 자주 호출함(예약 링크 페이지 1분 60번, 사장님 로그인 1분 10번)
+                        instance: /operator/demo/handoffs
+                        code: rate_limited
+                        traceId: 651cec2549e82e888c1bdc6c51332e04
+                        retryAfterSeconds: 30
+            default:
+              description: 예상하지 못한 서버 오류(500). 내용은 로그에만
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    internal:
+                      value:
+                        type: /problems/internal
+                        title: 문제가 생겼어요. 다시 시도해 주세요
+                        status: 500
+                        detail: 예상하지 못한 서버 오류
+                        instance: /operator/demo/handoffs
+                        code: internal
+                        traceId: 6f925dc5add30cd1137fcef5a2f00c43
+          x-corthex:
+            id: API-088
+            spec:
+            - SPEC-071
+            - SPEC-022
+            omit:
+              "403": 운영자 계정은 모두 같은 권한(첫 버전)
+              "409": 읽기만 함
+            kinds:
+              접근:
+              - security
+              - 401:unauthenticated
+              입력:
+              - 422:validation_failed
+              대상:
+              - 404:not_found
+              한도:
+              - 429:rate_limited
+              노출:
+              - closed
+              빈·끊김:
+              - example:empty
+              화면:
+              - screen
+      /operator/demo/owner-answer:
+        post:
+          operationId: answerOperatorDemoHandoff
+          summary: 합성 가게의 사장님 답변 시연
+          description: |-
+            고정 합성 가게 사장님 ID와 현재 인계 버전으로 API-042 업무 처리기를 사용한다. 운영자 세션을 유지하며 실제 발신은 하지 않는다.
+
+            SPEC: SPEC-071, SPEC-023
+          tags:
+          - 운영자
+          parameters:
+          - $ref: '#/components/parameters/IdempotencyKey'
+          security:
+          - operatorSession: []
+          servers:
+          - url: https://staging.siljang.example/api
+            description: 스테이징 예시 주소
+          externalDocs:
+            description: 시연 명령 계약
+            url: ../docs/06-api/operator-demo.md
+          requestBody:
+            required: true
+            content:
+              application/json:
+                schema:
+                  $ref: '#/components/schemas/OperatorDemoOwnerAnswerInput'
+                examples:
+                  answer:
+                    value:
+                      latestForGuest: 0
+                      answer: 합성 답변입니다.
+          responses:
+            "200":
+              description: '성공. 예시: answered'
+              headers:
+                Idempotency-Replayed:
+                  $ref: '#/components/headers/IdempotencyReplayed'
+              content:
+                application/json:
+                  schema:
+                    $ref: '#/components/schemas/OperatorDemoOwnerAnswerState'
+                  examples:
+                    answered:
+                      value:
+                        seeded: true
+                        shopId: de000000-0000-4000-8000-000000000001
+                        orders: []
+                        deposits: []
+                        result:
+                          handoff:
+                            handoffId: 1acf198e-ed93-5325-a5a7-f7aeed2ba3c4
+                            consultationId: bcd84dae-e6a0-5123-9b55-01b028834b28
+                            reason: edibility
+                            status: answered
+                            requestedDay: null
+                            order: null
+                            customerLines:
+                            - at: '2026-11-12T12:40:00+09:00'
+                              text: 땅콩 알레르기가 있는데 먹어도 되나요?
+                              photos: []
+                              reason: edibility
+                              order: null
+                            customerChannelFriend: true
+                            answerText: 땅콩은 쓰지 않지만 같은 주방에서 견과류를 다뤄요. 걱정되시면 드시지 않는 게 좋아요.
+                            dayDecision: null
+                            dayAcceptExpiresAt: null
+                            dayUsedOrder: null
+                            limitDecision: null
+                            limitAcceptExpiresAt: null
+                            limitUsedOrder: null
+                            awaitingPaymentOrders: []
+                            issueReport: null
+                            answeredAt: '2026-11-12T13:00:00+09:00'
+                            closedAt: null
+                            createdAt: '2026-11-12T12:40:00+09:00'
+                            revision: e725557d3898
+                            tasks: []
+                            alerts: []
+                          delivery: sent
+                          simulated: true
+                        outbound: []
+            "401":
+              description: |-
+                로그인이나 스킬 키가 없거나 맞지 않음
+
+                - `unauthenticated`: 로그인(세션 쿠키)이 없거나 만료됨
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    unauthenticated:
+                      value:
+                        type: /problems/unauthenticated
+                        title: 다시 로그인해 주세요
+                        status: 401
+                        detail: 로그인(세션 쿠키)이 없거나 만료됨
+                        instance: /operator/demo/owner-answer
+                        code: unauthenticated
+                        traceId: 4d0ee727efe38dff74bcfdfbbaa1e0a8
+            "404":
+              description: |-
+                찾을 수 없음(DEC-02)
+
+                - `not_found`: 경로의 기록이 없거나, 다른 가게 것이거나, ID 형식이 틀림. 셋을 구분하지 않음
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    not_found:
+                      value:
+                        type: /problems/not_found
+                        title: 찾을 수 없어요
+                        status: 404
+                        detail: 경로의 기록이 없거나, 다른 가게 것이거나, ID 형식이 틀림
+                        instance: /operator/demo/owner-answer
+                        code: not_found
+                        traceId: 86e8ed6770b9ba01be690e859f0f99d4
+            "409":
+              description: |-
+                지금 상태와 충돌해 아무것도 바꾸지 않음
+
+                - `request_in_progress`: 같은 요청 키의 첫 요청을 아직 처리하는 중(받은 뒤 60초가 지나도 끝나지 않으면 다음 요청이 이어받음, DEC-04)
+                - `invalid_state`: 지금 상태에서는 할 수 없는 명령(상태 머신 1-1~1-8이 허용하지 않음)
+                - `already_decided`: 다른 결정이 이미 남음(이미 처리됨·이미 답함)
+                - `version_conflict`: 화면이 본 뒤에 그 기록이 바뀜(baseRevision이 지금과 다름). 아무것도 바꾸지 않음
+                - `request_in_progress`: 같은 요청 키의 첫 요청을 아직 처리하는 중(받은 뒤 60초가 지나도 끝나지 않으면 다음 요청이 이어받음, DEC-04)
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    request_in_progress:
+                      value:
+                        type: /problems/request_in_progress
+                        title: 처리하고 있어요. 잠시 뒤 다시 확인해 주세요
+                        status: 409
+                        detail: 같은 요청 키의 첫 요청을 아직 처리하는 중(받은 뒤 60초가 지나도 끝나지 않으면 다음 요청이 이어받음, DEC-04)
+                        instance: /operator/demo/owner-answer
+                        code: request_in_progress
+                        traceId: d545e25a9f74b20c66c2b5298c393b7b
+                    invalid_state:
+                      value:
+                        type: /problems/invalid_state
+                        title: 지금 상태에서는 할 수 없어요
+                        status: 409
+                        detail: 지금 상태에서는 할 수 없는 명령(상태 머신 1-1~1-8이 허용하지 않음)
+                        instance: /operator/demo/owner-answer
+                        code: invalid_state
+                        traceId: d38666bdecc8fe69bceb533517f6b8a3
+                    already_decided:
+                      value:
+                        type: /problems/already_decided
+                        title: 이미 처리됐어요
+                        status: 409
+                        detail: 다른 결정이 이미 남음(이미 처리됨·이미 답함)
+                        instance: /operator/demo/owner-answer
+                        code: already_decided
+                        traceId: f317c7832b05a17f760b1579ed4ac2c8
+                    version_conflict:
+                      value:
+                        type: /problems/version_conflict
+                        title: 그 사이 바뀌었어요. 지금 상태를 확인해 주세요
+                        status: 409
+                        detail: 화면이 본 뒤에 그 기록이 바뀜(baseRevision이 지금과 다름)
+                        instance: /operator/demo/owner-answer
+                        code: version_conflict
+                        traceId: 0b73ceeb07c71fae0cd7ed73244ee7de
+            "422":
+              description: |-
+                입력이 계약에 맞지 않아 아무것도 바꾸지 않음(DEC-01)
+
+                - `validation_failed`: 입력 필드가 계약의 한도나 형식에 맞지 않음. 필드마다 errors에 위치와 사유 코드
+                - `idempotency_key_reused`: 같은 요청 키로 다른 명령이나 다른 내용을 보냄(서버가 요청 지문으로 가림, DEC-04)
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    validation_failed:
+                      value:
+                        type: /problems/validation_failed
+                        title: 입력한 내용을 확인해 주세요
+                        status: 422
+                        detail: 입력 필드가 계약의 한도나 형식에 맞지 않음
+                        instance: /operator/demo/owner-answer
+                        code: validation_failed
+                        traceId: b742183b5ff2bc0c14eab8f84a510c63
+                        errors:
+                        - field: /answer
+                          code: bad_format
+                    idempotency_key_reused:
+                      value:
+                        type: /problems/idempotency_key_reused
+                        title: 다시 시도해 주세요
+                        status: 422
+                        detail: 같은 요청 키로 다른 명령이나 다른 내용을 보냄(서버가 요청 지문으로 가림, DEC-04)
+                        instance: /operator/demo/owner-answer
+                        code: idempotency_key_reused
+                        traceId: 0f6e5acef9394dfa857ffb1ee5e84123
+                    missing_idempotency_key:
+                      summary: 요청 키 헤더가 없음(DEC-04)
+                      value:
+                        type: /problems/validation_failed
+                        title: 입력한 내용을 확인해 주세요
+                        status: 422
+                        detail: 요청 키 헤더가 없음
+                        instance: /operator/demo/owner-answer
+                        code: validation_failed
+                        traceId: 7c63d47a9d6ad44536f5a2bc5ddfd6b4
+                        errors:
+                        - field: header:Idempotency-Key
+                          code: required
+            "429":
+              description: |-
+                너무 자주 호출함(DEC-16)
+
+                - `rate_limited`: 같은 곳에서 너무 자주 호출함(예약 링크 페이지 1분 60번, 사장님 로그인 1분 10번)
+              headers:
+                Retry-After:
+                  $ref: '#/components/headers/RetryAfter'
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    rate_limited:
+                      value:
+                        type: /problems/rate_limited
+                        title: 잠시 뒤 다시 시도해 주세요
+                        status: 429
+                        detail: 같은 곳에서 너무 자주 호출함(예약 링크 페이지 1분 60번, 사장님 로그인 1분 10번)
+                        instance: /operator/demo/owner-answer
+                        code: rate_limited
+                        traceId: 2822dd2628dd7d0317f4563d21cb70f6
+                        retryAfterSeconds: 30
+            default:
+              description: 예상하지 못한 서버 오류(500). 내용은 로그에만
+              content:
+                application/problem+json:
+                  schema:
+                    $ref: '#/components/schemas/Problem'
+                  examples:
+                    internal:
+                      value:
+                        type: /problems/internal
+                        title: 문제가 생겼어요. 다시 시도해 주세요
+                        status: 500
+                        detail: 예상하지 못한 서버 오류
+                        instance: /operator/demo/owner-answer
+                        code: internal
+                        traceId: d16fc97e566968e8429c1dd20e417ce1
+          x-corthex:
+            id: API-089
+            spec:
+            - SPEC-071
+            - SPEC-023
+            omit:
+              "403": 운영자 계정은 모두 같은 권한(첫 버전)
+            kinds:
+              접근:
+              - security
+              - 401:unauthenticated
+              입력:
+              - 422:validation_failed
+              대상:
+              - 404:not_found
+              상태:
+              - 409:invalid_state
+              반복:
+              - idem
+              한도:
+              - 429:rate_limited
               노출:
               - closed
               화면:

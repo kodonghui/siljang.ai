@@ -1,10 +1,36 @@
 import { readJsonBody } from "./body";
 import { sqlStateOf } from "./db";
-import { DEMO_API_ID, DEMO_BOT_ID, DEMO_CHANNEL_ID, DEMO_MESSAGE_API_ID, DEMO_SHOP_ID } from "./demo-config";
+import {
+  DEMO_ANSWER_API_ID,
+  DEMO_API_ID,
+  DEMO_BOT_ID,
+  DEMO_CARD_API_ID,
+  DEMO_CHANNEL_ID,
+  DEMO_HANDOFF_API_ID,
+  DEMO_MESSAGE_API_ID,
+  DEMO_SHOP_ID,
+} from "./demo-config";
+import { type KakaoMessageOutput, kakaoMessageOutputs } from "./kakao-message-content";
 import { isKakaoPhotoUtterance } from "./kakao-photo-inbound";
 import { handleSkill } from "./kakao-skill";
 import { parseKakaoSkillPayload } from "./kakao-skill-auth";
 import { demoAiPending, emptyDemoAiResult, processDemoAi, readDemoAiResult, reserveDemoAi } from "./operator-demo-ai";
+import {
+  type DemoAnswerInput,
+  type DemoCardInput,
+  demoAnswer,
+  demoAnswerInput,
+  demoCardInput,
+  demoCardPayload,
+  demoGuest,
+  demoGuestState,
+  demoHandoffDetail,
+  demoHandoffs,
+  demoMaskedOutputs,
+  demoOutbound,
+  guestKey,
+  withDemoLimitFixture,
+} from "./operator-demo-consultation";
 import {
   active,
   changeFixtures,
@@ -18,6 +44,7 @@ import {
   snapshot,
 } from "./operator-demo-store";
 import { ApiError, fieldError } from "./problem";
+import { DEMO_QA_RATE } from "./rate-limit";
 import { MissingSettingError, readRequestKey, runCommand } from "./request-key";
 import { operatorDemoRoute, shopRequest, startRouteAccessLog } from "./routes";
 import type { Services } from "./services";
@@ -25,7 +52,12 @@ import { createShopScope, isUuid, type ShopDb, shopDb, shopRequestDb, shopTransa
 
 const API = "/operator/demo";
 
-type Action = "seed" | "clear" | "message" | "deposit" | "job" | "new-consultation";
+async function limitDemoQa(services: Services, operatorId: string) {
+  if (!(await services.limiter(DEMO_QA_RATE).limit(`operator-demo-qa:${operatorId}`)))
+    throw new ApiError("rate_limited", { retryAfterSeconds: DEMO_QA_RATE.periodSeconds });
+}
+
+type Action = "seed" | "clear" | "message" | "deposit" | "job" | "new-consultation" | "card-action" | "owner-answer";
 
 function aiAvailable(services: Services): boolean {
   return services.aiConfigured && services.privacyPolicy !== null && services.publicAppOrigin !== null;
@@ -33,21 +65,37 @@ function aiAvailable(services: Services): boolean {
 
 type DemoInput =
   | { readonly kind: "seed" | "clear" }
-  | { readonly kind: "new-consultation"; readonly guest: number }
-  | { readonly kind: "message"; readonly guest: number; readonly utterance: string; readonly realAi?: true }
+  | { readonly kind: "new-consultation"; readonly guest: number; readonly isFriend?: boolean }
+  | {
+      readonly kind: "message";
+      readonly guest: number;
+      readonly utterance: string;
+      readonly realAi?: true;
+      readonly isFriend?: boolean;
+      readonly allergyConsentRequired?: boolean;
+      readonly privacyAudit?: true;
+    }
   | { readonly kind: "deposit"; readonly paymentRequestId: string; readonly amount: number }
-  | { readonly kind: "job"; readonly job: Job };
+  | { readonly kind: "job"; readonly job: Job }
+  | DemoCardInput
+  | DemoAnswerInput;
 
 function inputFor(action: Action, body: unknown): DemoInput {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw fieldError("/", "bad_format");
+  if (action === "card-action") return demoCardInput(body as Record<string, unknown>);
+  if (action === "owner-answer") return demoAnswerInput(body as Record<string, unknown>);
   if (action === "new-consultation") {
-    const { guest } = body as Record<string, unknown>;
+    const { guest, isFriend } = body as Record<string, unknown>;
     if (typeof guest !== "number" || ![0, 1, 2, 3].includes(guest)) throw fieldError("/guest", "not_allowed");
-    if (Object.keys(body).some((key) => key !== "guest")) throw fieldError("/", "not_allowed");
-    return { kind: action, guest };
+    if (isFriend !== undefined && typeof isFriend !== "boolean") throw fieldError("/isFriend", "bad_format");
+    if (Object.keys(body).some((key) => key !== "guest" && key !== "isFriend")) throw fieldError("/", "not_allowed");
+    return { kind: action, guest, ...(isFriend === undefined ? {} : { isFriend }) };
   }
   if (action === "message") {
-    const { utterance, guest, realAi } = body as Record<string, unknown>;
+    const { utterance, guest, realAi, isFriend, allergyConsentRequired, privacyAudit } = body as Record<
+      string,
+      unknown
+    >;
     if (typeof guest !== "number" || ![0, 1, 2, 3].includes(guest)) throw fieldError("/guest", "not_allowed");
     if (typeof utterance !== "string" || !utterance.trim() || utterance.includes("\0")) {
       throw fieldError("/utterance", "bad_format");
@@ -55,9 +103,26 @@ function inputFor(action: Action, body: unknown): DemoInput {
     if ([...utterance].length > 500) throw fieldError("/utterance", "too_long");
     if (isKakaoPhotoUtterance(utterance)) throw fieldError("/utterance", "not_allowed");
     if (realAi !== undefined && typeof realAi !== "boolean") throw fieldError("/realAi", "bad_format");
-    if (Object.keys(body).some((key) => !["guest", "utterance", "realAi"].includes(key)))
+    if (isFriend !== undefined && typeof isFriend !== "boolean") throw fieldError("/isFriend", "bad_format");
+    if (allergyConsentRequired !== undefined && typeof allergyConsentRequired !== "boolean")
+      throw fieldError("/allergyConsentRequired", "bad_format");
+    if (privacyAudit !== undefined && (privacyAudit !== true || realAi !== true))
+      throw fieldError("/privacyAudit", "not_allowed");
+    if (
+      Object.keys(body).some(
+        (key) => !["guest", "utterance", "realAi", "isFriend", "allergyConsentRequired", "privacyAudit"].includes(key),
+      )
+    )
       throw fieldError("/", "not_allowed");
-    return { kind: action, utterance: utterance.trim(), guest, ...(realAi === true ? { realAi } : {}) } as const;
+    return {
+      kind: action,
+      utterance: utterance.trim(),
+      guest,
+      ...(realAi === true ? { realAi } : {}),
+      ...(isFriend === undefined ? {} : { isFriend }),
+      ...(allergyConsentRequired === undefined ? {} : { allergyConsentRequired }),
+      ...(privacyAudit === true ? { privacyAudit } : {}),
+    } as const;
   }
   if (action === "deposit") {
     const { paymentRequestId, amount } = body as Record<string, unknown>;
@@ -87,150 +152,288 @@ export const operatorDemoRoutes = [
     });
     return c.json(data, 200, { "cache-control": "no-store" });
   }),
-  ...(["seed", "clear", "message", "deposit", "job", "new-consultation"] as const).map((action) =>
-    operatorDemoRoute("POST", `${API}/${action}`, async (c, { operatorId }) => {
-      const actor = { kind: "operator", id: operatorId } as const;
-      const scope = createShopScope(DEMO_SHOP_ID, { kind: "operator", operatorId });
-      const input = inputFor(action, await readJsonBody(c));
-      const services = c.get("services");
-      const realAi = input.kind === "message" && input.realAi === true;
-      const canUseAi = aiAvailable(services);
-      if (realAi && !canUseAi) throw new ApiError("not_found");
-      // 기존 시뮬레이션의 요청 키 지문을 유지합니다.
-      const apiId = realAi ? DEMO_MESSAGE_API_ID : DEMO_API_ID;
-      const recorder = startRouteAccessLog(c, actor, apiId);
-      let pending: { messageId: string; deadline: number } | undefined;
-      const view = async (db: ShopDb, seeded: boolean) => ({
-        ...(await snapshot(db, seeded)),
-        realAiAvailable: seeded && canUseAi,
-      });
-      const response = await runCommand(c, {
-        command: apiId,
-        actor,
-        pathIds: [DEMO_SHOP_ID],
-        body: input,
-        async execute(tx) {
-          const db = shopDb(scope, tx);
-          let seeded = await active(db, operatorId);
-          const now = services.now();
-          let result: unknown;
-          let subjects: string[] = [];
-          if (input.kind === "seed" || input.kind === "clear") {
-            if (input.kind === "clear" && !(await hasDemoAnchor(db))) throw new ApiError("not_found");
-            const account =
-              input.kind === "seed" && !seeded
-                ? await c.get("services").fieldCrypto().seal("000000000000", {
-                    purpose: "payment_accounts.account_number",
-                    shopId: DEMO_SHOP_ID,
-                  })
-                : null;
-            seeded =
-              input.kind === "clear"
-                ? await clearFixtures(db, operatorId, now)
-                : await changeFixtures(db, operatorId, account, now, false);
-          } else {
-            if (!seeded) throw new ApiError("not_found");
-            if (input.kind === "new-consultation") {
-              if (await demoAiPending(db)) throw new ApiError("invalid_state");
-              const customers = await demoSubjects(db, `siljang-demo-guest-${input.guest}`);
-              if (customers.length !== 1) throw new ApiError("not_found");
-              try {
-                await db.run("SELECT public.operator_demo_new_consultation($2,$1,$3)", [operatorId, input.guest]);
-              } catch (error) {
-                if (sqlStateOf(error) === "55000") throw new ApiError("invalid_state");
-                throw error;
-              }
-              subjects = customers;
-            } else if (input.kind === "message") {
-              const secret = c.get("settings").secrets.REQUEST_HASH_KEY;
-              if (secret === null) throw new MissingSettingError("REQUEST_HASH_KEY is not set");
-              const customerScope = createShopScope(DEMO_SHOP_ID, { kind: "customer", channelId: DEMO_CHANNEL_ID });
-              const userId = `siljang-demo-guest-${input.guest}`;
-              const payload = parseKakaoSkillPayload({
-                bot: { id: DEMO_BOT_ID, name: "Siljang Test" },
-                userRequest: {
-                  user: { id: userId, type: "botUserKey", properties: { isFriend: true } },
-                  block: { id: `demo-message-${operatorId}-${readRequestKey(c.req.raw.headers)}` },
-                  utterance: input.utterance,
-                },
-                action: { id: "demo-message", params: {}, clientExtra: {} },
-              });
-              const customerDb = shopTransactionDb(customerScope, tx);
-              const kakaoSkill = {
-                scope: customerScope,
-                status: "linked",
-                channelId: DEMO_CHANNEL_ID,
-                receivedAt: now,
-                payload,
-                requestKeySecret: secret,
-              } as const;
-              const demoRequest = { ...shopRequest(c, customerScope), db: customerDb, kakaoSkill };
-              if (input.realAi) {
-                if (await demoAiPending(db)) throw new ApiError("invalid_state");
-                const reservation = await reserveDemoAi(demoRequest);
-                subjects = await demoSubjects(db, userId);
-                await recorder.record(db, { action: "change", subjects });
-                if (reservation.status === "pending") pending = reservation;
-                const messageId = "messageId" in reservation ? reservation.messageId : undefined;
-                const ai =
-                  messageId === undefined || reservation.status === "pending"
-                    ? emptyDemoAiResult(reservation.status)
-                    : await readDemoAiResult(db, messageId);
-                return {
-                  status: 200,
-                  code: reservation.status,
-                  ref: messageId === undefined ? {} : { messageId },
-                  body: { ...(await view(db, seeded)), result: { ai } },
-                };
-              }
-              const simulated = await handleSkill(demoRequest, "message", true);
-              const outcome = simulated.headers.get("Siljang-Outcome");
-              if (!simulated.ok || outcome === "server_error") throw new ApiError("internal");
-              subjects = await demoSubjects(db, userId);
-              result = { outcome, card: await simulated.json() };
-            } else if (input.kind === "deposit") {
-              await recordDeposit(db, input.paymentRequestId, input.amount, now);
-            } else if (input.kind === "job") {
-              result = await runJob(db, input.job, now);
-            }
-          }
-          await recorder.record(db, { action: "change", subjects });
-          return { status: 200, code: "demo_action", ref: {}, body: { ...(await view(db, seeded)), result } };
-        },
-        async render(tx, stored) {
-          const db = shopDb(scope, tx);
-          const seeded = await active(db, operatorId);
-          const subjects =
-            ((realAi && input.kind === "message") || input.kind === "new-consultation") && seeded
-              ? await demoSubjects(db, `siljang-demo-guest-${input.guest}`)
-              : [];
-          await recorder.record(db, { action: "read", subjects }, { replay: true });
-          const state = { ...(await view(db, seeded)), replayed: true };
-          if (!realAi) return state;
-          const messageId = stored.ref.messageId;
-          const ai =
-            seeded && isUuid(messageId)
-              ? await readDemoAiResult(db, messageId)
-              : emptyDemoAiResult(stored.code === "cost_limit" ? "cost_limit" : "not_received");
-          return { ...state, result: { ai } };
-        },
-      });
-      recorder.markCommitted();
-      recorder.assertLogged(response.status);
-      if (pending !== undefined && input.kind === "message") {
-        const { messageId, deadline } = pending;
-        const connection = c.get("db");
-        const customerScope = createShopScope(DEMO_SHOP_ID, { kind: "customer", channelId: DEMO_CHANNEL_ID });
-        await processDemoAi(shopRequestDb(customerScope, connection), messageId, deadline, input.utterance, services);
-        const result = await connection.transaction(async (tx) => {
-          const db = shopDb(scope, tx);
-          const seeded = await readActive(db, operatorId);
-          const ai = seeded ? await readDemoAiResult(db, messageId) : emptyDemoAiResult("no_reply");
-          return { ...(await view(db, seeded)), result: { ai } };
+  operatorDemoRoute("GET", `${API}/handoffs`, async (c, { operatorId }) => {
+    await limitDemoQa(c.get("services"), operatorId);
+    const raw = c.req.query("guest");
+    if (raw === undefined || !/^[0-3]$/.test(raw)) throw fieldError("/guest", "bad_format");
+    const scope = createShopScope(DEMO_SHOP_ID, { kind: "operator", operatorId });
+    const recorder = startRouteAccessLog(c, { kind: "operator", id: operatorId }, DEMO_HANDOFF_API_ID);
+    const data = await c.get("db").transaction(async (tx) => {
+      const db = shopDb(scope, tx);
+      if (!(await active(db, operatorId))) throw new ApiError("not_found");
+      const result = await demoHandoffs(db, { scope, req: c.req, services: c.get("services") }, Number(raw));
+      await recorder.record(db, { action: "read", subjects: result.subjects });
+      return result.body;
+    });
+    recorder.markCommitted();
+    recorder.assertLogged(200);
+    return c.json(data, 200, { "cache-control": "no-store" });
+  }),
+  ...(["seed", "clear", "message", "deposit", "job", "new-consultation", "card-action", "owner-answer"] as const).map(
+    (action) =>
+      operatorDemoRoute("POST", `${API}/${action}`, async (c, { operatorId }) => {
+        const actor = { kind: "operator", id: operatorId } as const;
+        const scope = createShopScope(DEMO_SHOP_ID, { kind: "operator", operatorId });
+        if (action === "card-action" || action === "owner-answer") await limitDemoQa(c.get("services"), operatorId);
+        const input = inputFor(action, await readJsonBody(c));
+        const services =
+          (input.kind === "message" || input.kind === "card-action") && input.allergyConsentRequired !== undefined
+            ? { ...c.get("services"), allergyConsentRequired: input.allergyConsentRequired }
+            : c.get("services");
+        const message = input.kind === "message" || (input.kind === "card-action" && input.action === "quote_accept");
+        const realAi =
+          (input.kind === "message" && input.realAi === true) ||
+          (input.kind === "card-action" && input.action === "quote_accept");
+        const utterance = input.kind === "message" ? input.utterance : "이 금액으로 주문할게요.";
+        const canUseAi = aiAvailable(services);
+        if (realAi && !canUseAi) throw new ApiError("not_found");
+        // 기존 시뮬레이션의 요청 키 지문을 유지합니다.
+        const apiId =
+          input.kind === "card-action"
+            ? DEMO_CARD_API_ID
+            : input.kind === "owner-answer"
+              ? DEMO_ANSWER_API_ID
+              : realAi
+                ? DEMO_MESSAGE_API_ID
+                : DEMO_API_ID;
+        const recorder = startRouteAccessLog(c, actor, apiId);
+        let pending: { messageId: string; deadline: number } | undefined;
+        const view = async (db: ShopDb, seeded: boolean) => ({
+          ...(await snapshot(db, seeded)),
+          realAiAvailable: seeded && canUseAi,
         });
-        return c.json(result, 200, { "cache-control": "no-store" });
-      }
-      return response;
-    }),
+        const response = await runCommand(c, {
+          command: apiId,
+          actor,
+          pathIds: [DEMO_SHOP_ID],
+          body: input,
+          async execute(tx) {
+            const db = shopDb(scope, tx);
+            let seeded = await active(db, operatorId);
+            const now = services.now();
+            let result: unknown;
+            let observation: Record<string, unknown> = {};
+            let resultCode = "demo_action";
+            let resultRef: Record<string, string | number | null> = {};
+            let subjects: string[] = [];
+            if (input.kind === "seed" || input.kind === "clear") {
+              if (input.kind === "clear" && !(await hasDemoAnchor(db))) throw new ApiError("not_found");
+              const account =
+                input.kind === "seed" && !seeded
+                  ? await c.get("services").fieldCrypto().seal("000000000000", {
+                      purpose: "payment_accounts.account_number",
+                      shopId: DEMO_SHOP_ID,
+                    })
+                  : null;
+              seeded =
+                input.kind === "clear"
+                  ? await clearFixtures(db, operatorId, now)
+                  : await changeFixtures(db, operatorId, account, now, false);
+            } else {
+              if (!seeded) throw new ApiError("not_found");
+              if (input.kind === "new-consultation") {
+                if (await demoAiPending(db)) throw new ApiError("invalid_state");
+                const customers = await demoSubjects(db, `siljang-demo-guest-${input.guest}`);
+                if (customers.length !== 1) throw new ApiError("not_found");
+                try {
+                  await db.run("SELECT public.operator_demo_new_consultation($2,$1,$3)", [operatorId, input.guest]);
+                } catch (error) {
+                  if (sqlStateOf(error) === "55000") throw new ApiError("invalid_state");
+                  throw error;
+                }
+                await db.run("UPDATE customers SET channel_friend=$3 WHERE shop_id=$1 AND id=$2", [
+                  customers[0],
+                  input.isFriend ?? true,
+                ]);
+                subjects = customers;
+                observation = { guestState: await demoGuestState(db, input.guest) };
+              } else if (message || input.kind === "card-action") {
+                if (await demoAiPending(db)) throw new ApiError("invalid_state");
+                const secret = c.get("settings").secrets.REQUEST_HASH_KEY;
+                if (secret === null) throw new MissingSettingError("REQUEST_HASH_KEY is not set");
+                const customerScope = createShopScope(DEMO_SHOP_ID, { kind: "customer", channelId: DEMO_CHANNEL_ID });
+                const userId = guestKey(input.guest);
+                const guest = await demoGuest(db, input.guest);
+                const card =
+                  input.kind === "card-action" && input.action !== "quote_accept"
+                    ? await demoCardPayload(db, input)
+                    : undefined;
+                const payload = parseKakaoSkillPayload({
+                  bot: { id: DEMO_BOT_ID, name: "Siljang Test" },
+                  userRequest: {
+                    user: {
+                      id: userId,
+                      type: "botUserKey",
+                      properties: {
+                        isFriend:
+                          input.kind === "message" ? (input.isFriend ?? guest.channel_friend) : guest.channel_friend,
+                      },
+                    },
+                    block: { id: card?.blockId ?? `demo-message-${operatorId}-${readRequestKey(c.req.raw.headers)}` },
+                    utterance: card ? "" : utterance,
+                  },
+                  action: {
+                    id: card ? "demo-card" : "demo-message",
+                    params: card?.params ?? {},
+                    clientExtra: card ? { cardKey: card.cardKey, choice: card.choice } : {},
+                  },
+                });
+                const customerDb = shopTransactionDb(customerScope, tx);
+                const kakaoSkill = {
+                  scope: customerScope,
+                  status: "linked",
+                  channelId: DEMO_CHANNEL_ID,
+                  receivedAt: now,
+                  payload,
+                  requestKeySecret: secret,
+                } as const;
+                const demoRequest = { ...shopRequest(c, customerScope), services, db: customerDb, kakaoSkill };
+                if (realAi) {
+                  if (await demoAiPending(db)) throw new ApiError("invalid_state");
+                  const reservation = await reserveDemoAi(demoRequest);
+                  subjects = await demoSubjects(db, userId);
+                  await recorder.record(db, { action: "change", subjects });
+                  if (reservation.status === "pending") pending = reservation;
+                  const messageId = "messageId" in reservation ? reservation.messageId : undefined;
+                  const ai =
+                    messageId === undefined || reservation.status === "pending"
+                      ? emptyDemoAiResult(reservation.status)
+                      : await readDemoAiResult(db, messageId);
+                  return {
+                    status: 200,
+                    code: reservation.status,
+                    ref: messageId === undefined ? {} : { messageId },
+                    body: {
+                      ...(await view(db, seeded)),
+                      result: { ai },
+                      guestState: await demoGuestState(db, input.guest),
+                    },
+                  };
+                }
+                const run = () => handleSkill(demoRequest, card ? "card" : "message", true);
+                const simulated =
+                  input.kind === "card-action" && input.limitFixture && card
+                    ? await withDemoLimitFixture(db, card.customerId, run)
+                    : await run();
+                const outcome = simulated.headers.get("Siljang-Outcome");
+                if (!simulated.ok || outcome === "server_error") throw new ApiError("internal");
+                subjects = await demoSubjects(db, userId);
+                const response = (await simulated.json()) as { template?: { outputs?: KakaoMessageOutput[] } };
+                observation = {
+                  guestState: await demoGuestState(db, input.guest),
+                  outbound: demoOutbound(response.template?.outputs ?? []),
+                };
+                // 기존 시뮬레이션 응답은 호환성을 유지한다. 전용 카드의 민감한 본문은 마스킹 관찰만 반환한다.
+                result = card
+                  ? { outcome }
+                  : {
+                      outcome,
+                      card:
+                        response.template?.outputs === undefined
+                          ? response
+                          : {
+                              ...response,
+                              template: { ...response.template, outputs: demoMaskedOutputs(response.template.outputs) },
+                            },
+                    };
+                if (card) {
+                  resultCode = outcome ?? "demo_action";
+                  resultRef = { guest: input.guest };
+                }
+              } else if (input.kind === "owner-answer") {
+                if (await demoAiPending(db)) throw new ApiError("invalid_state");
+                const answered = await demoAnswer(db, { scope, req: c.req, services }, input);
+                subjects = [...answered.subjects];
+                result = { handoff: answered.handoff, delivery: answered.delivery, simulated: true };
+                observation = { outbound: answered.outbound };
+                resultCode = "done";
+                resultRef = { handoffId: answered.handoffId, delivery: answered.delivery };
+              } else if (input.kind === "deposit") {
+                await recordDeposit(db, input.paymentRequestId, input.amount, now);
+              } else if (input.kind === "job") {
+                result = await runJob(db, input.job, now);
+              }
+            }
+            await recorder.record(db, { action: "change", subjects });
+            return {
+              status: 200,
+              code: resultCode,
+              ref: resultRef,
+              body: { ...(await view(db, seeded)), result, ...observation },
+            };
+          },
+          async render(tx, stored) {
+            const db = shopDb(scope, tx);
+            const seeded = await active(db, operatorId);
+            let subjects =
+              "guest" in input && seeded ? await demoSubjects(db, `siljang-demo-guest-${input.guest}`) : [];
+            const answered =
+              seeded && input.kind === "owner-answer" && isUuid(stored.ref.handoffId)
+                ? await demoHandoffDetail(db, { scope, req: c.req, services }, stored.ref.handoffId)
+                : null;
+            if (answered) subjects = [...answered.subjects];
+            await recorder.record(db, { action: "read", subjects }, { replay: true });
+            const state = { ...(await view(db, seeded)), replayed: true };
+            if (!realAi)
+              return answered
+                ? {
+                    ...state,
+                    result: { handoff: answered.body, delivery: stored.ref.delivery, simulated: true },
+                    outbound: [],
+                  }
+                : seeded && input.kind === "card-action"
+                  ? {
+                      ...state,
+                      result: { outcome: stored.code },
+                      guestState: await demoGuestState(db, input.guest),
+                      outbound: [],
+                    }
+                  : state;
+            const messageId = stored.ref.messageId;
+            const ai =
+              seeded && isUuid(messageId)
+                ? await readDemoAiResult(db, messageId)
+                : emptyDemoAiResult(stored.code === "cost_limit" ? "cost_limit" : "not_received");
+            return {
+              ...state,
+              result: { ai },
+              ...(seeded && "guest" in input ? { guestState: await demoGuestState(db, input.guest) } : {}),
+            };
+          },
+        });
+        recorder.markCommitted();
+        recorder.assertLogged(response.status);
+        if (pending !== undefined && "guest" in input) {
+          const { messageId, deadline } = pending;
+          const connection = c.get("db");
+          const customerScope = createShopScope(DEMO_SHOP_ID, { kind: "customer", channelId: DEMO_CHANNEL_ID });
+          const presentation = await processDemoAi(
+            shopRequestDb(customerScope, connection),
+            messageId,
+            deadline,
+            utterance,
+            services,
+            input.kind === "message" && input.privacyAudit === true,
+          );
+          const result = await connection.transaction(async (tx) => {
+            const db = shopDb(scope, tx);
+            const seeded = await readActive(db, operatorId);
+            const ai = seeded ? await readDemoAiResult(db, messageId) : emptyDemoAiResult("no_reply");
+            return {
+              ...(await view(db, seeded)),
+              result: { ai },
+              ...(seeded ? { guestState: await demoGuestState(db, input.guest) } : {}),
+              ...presentation,
+              outbound: presentation?.outbound.length
+                ? presentation.outbound
+                : ai.reply
+                  ? demoOutbound(kakaoMessageOutputs([ai.reply]))
+                  : [],
+            };
+          });
+          return c.json(result, 200, { "cache-control": "no-store" });
+        }
+        return response;
+      }),
   ),
 ];

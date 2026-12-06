@@ -6,6 +6,7 @@ import {
   consultationOrderIds,
   hasPendingConsultationOrders,
 } from "./consultation-order-state";
+import { DEMO_OWNER_ID, DEMO_SHOP_ID } from "./demo-config";
 import { eventKeys, insertOnce } from "./event-keys";
 import { handoffRevision } from "./handoff-revision";
 import { ownerHandoffDetails, ownerHandoffScope } from "./owner-handoff-detail";
@@ -16,7 +17,7 @@ import { addAllDay } from "./time";
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 type Decision = "accepted" | "declined";
-interface AnswerInput {
+export interface AnswerInput {
   readonly revision: string;
   readonly text: string | null;
   readonly day: Decision | null;
@@ -29,7 +30,7 @@ function decision(value: unknown, field: string): Decision | null {
   throw fieldError(field, "not_allowed");
 }
 
-function answerInput(body: unknown): AnswerInput {
+export function answerInput(body: unknown): AnswerInput {
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw fieldError("/", "bad_format");
   const input = body as Record<string, unknown>;
   for (const key of Object.keys(input)) {
@@ -155,6 +156,73 @@ async function storeReplyNotice(
   );
 }
 
+/** API-042와 합성 시연 명령이 사용하는 동일한 트랜잭션 업무 처리기입니다. */
+export async function answerHandoffInTransaction(
+  tx: ShopDb,
+  id: string,
+  owner: string,
+  input: AnswerInput,
+  now: Date,
+  sendEnabled: boolean,
+) {
+  const { scope } = tx;
+  if (
+    !(scope.via.kind === "owner" && scope.via.ownerId === owner) &&
+    !(scope.via.kind === "operator" && scope.shopId === DEMO_SHOP_ID && owner === DEMO_OWNER_ID && !sendEnabled)
+  )
+    throw new ApiError("not_found");
+  const handoff = await lockHandoff(tx, id, owner);
+  if (handoff.status === "answered") throw new ApiError("already_decided");
+  if (handoff.status !== "open") throw new ApiError("invalid_state");
+  if ((await handoffRevision(tx, id, handoff.revision)) !== input.revision) throw new ApiError("version_conflict");
+  if (input.day !== null && handoff.reason !== "closed_day") throw fieldError("/dayDecision", "not_allowed");
+  if (input.limit !== null && handoff.reason !== "order_limit") throw fieldError("/limitDecision", "not_allowed");
+  if (handoff.reason === "closed_day" && input.day === null) throw fieldError("/dayDecision", "required");
+  if (handoff.reason === "order_limit" && input.limit === null) throw fieldError("/limitDecision", "required");
+
+  const send = sendEnabled && handoff.channel_friend && handoff.can_send;
+  const delivery = send ? "sent" : "deferred";
+  const summary = decisionText(input);
+  // 새 카드를 준비하지 못하면 건을 닫지 않고 새 견적 뒤 같은 건에서 다시 답할 수 있게 한다.
+  if (
+    input.limit === "accepted" &&
+    !(await prepareLimitRetryCard(tx, {
+      handoffId: id,
+      customerId: handoff.customer_id,
+      consultationId: handoff.consultation_id,
+      sourceMessageId: handoff.source_message_id,
+      now,
+    }))
+  )
+    throw new ApiError("invalid_state", {
+      detail: "주문 내용과 견적을 다시 확인해야 해요. 손님이 새 견적을 받은 뒤 같은 건에서 다시 답해 주세요.",
+    });
+  await closeHandoff(tx, id, handoff.consultation_id, input, now);
+  await storeReplyNotice(
+    tx,
+    handoff,
+    id,
+    summary !== null && input.text !== null ? "handoff_answer:v1:decision_and_text" : "handoff_answer:v1",
+    [summary, input.text].filter((part) => part !== null).join("\n"),
+    send,
+    now,
+  );
+  if (input.limit === "accepted") {
+    // 규정 글과 카드가 최대 세 출력을 쓰므로 수락 안내 뒤에 별도 안내로 전한다.
+    await storeReplyNotice(
+      tx,
+      handoff,
+      handoff.source_message_id,
+      `handoff_limit_card:v1:${id}`,
+      "주문 요청 확인",
+      send,
+      now,
+      true,
+    );
+  }
+  return { delivery, customerId: handoff.customer_id, consultationId: handoff.consultation_id } as const;
+}
+
 export async function answerOwnerHandoff(r: AccessRequest): Promise<Response> {
   const owner = ownerHandoffScope(r);
   const id = r.pathId("handoffId");
@@ -173,56 +241,14 @@ export async function answerOwnerHandoff(r: AccessRequest): Promise<Response> {
     pathIds: [id],
     body,
     async execute(tx) {
-      const handoff = await lockHandoff(tx, id, owner);
-      if (handoff.status === "answered") throw new ApiError("already_decided");
-      if (handoff.status !== "open") throw new ApiError("invalid_state");
-      if ((await handoffRevision(tx, id, handoff.revision)) !== input.revision) throw new ApiError("version_conflict");
-      if (input.day !== null && handoff.reason !== "closed_day") throw fieldError("/dayDecision", "not_allowed");
-      if (input.limit !== null && handoff.reason !== "order_limit") throw fieldError("/limitDecision", "not_allowed");
-      if (handoff.reason === "closed_day" && input.day === null) throw fieldError("/dayDecision", "required");
-      if (handoff.reason === "order_limit" && input.limit === null) throw fieldError("/limitDecision", "required");
-
-      const now = r.services.now();
-      const send = r.services.customerNoticeSendEnabled && handoff.channel_friend && handoff.can_send;
-      const delivery = send ? "sent" : "deferred";
-      const summary = decisionText(input);
-      // 새 카드를 준비하지 못하면 건을 닫지 않고 새 견적 뒤 같은 건에서 다시 답할 수 있게 한다.
-      if (
-        input.limit === "accepted" &&
-        !(await prepareLimitRetryCard(tx, {
-          handoffId: id,
-          customerId: handoff.customer_id,
-          consultationId: handoff.consultation_id,
-          sourceMessageId: handoff.source_message_id,
-          now,
-        }))
-      )
-        throw new ApiError("invalid_state", {
-          detail: "주문 내용과 견적을 다시 확인해야 해요. 손님이 새 견적을 받은 뒤 같은 건에서 다시 답해 주세요.",
-        });
-      await closeHandoff(tx, id, handoff.consultation_id, input, now);
-      await storeReplyNotice(
+      const { delivery } = await answerHandoffInTransaction(
         tx,
-        handoff,
         id,
-        summary !== null && input.text !== null ? "handoff_answer:v1:decision_and_text" : "handoff_answer:v1",
-        [summary, input.text].filter((part) => part !== null).join("\n"),
-        send,
-        now,
+        owner,
+        input,
+        r.services.now(),
+        r.services.customerNoticeSendEnabled,
       );
-      if (input.limit === "accepted") {
-        // 규정 글과 카드가 최대 세 출력을 쓰므로 수락 안내 뒤에 별도 안내로 전한다.
-        await storeReplyNotice(
-          tx,
-          handoff,
-          handoff.source_message_id,
-          `handoff_limit_card:v1:${id}`,
-          "주문 요청 확인",
-          send,
-          now,
-          true,
-        );
-      }
       const result = await display(tx, delivery);
       return {
         result: { status: 200, code: "done", ref: { handoffId: id, delivery }, body: result.body },

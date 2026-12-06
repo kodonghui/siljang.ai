@@ -9,12 +9,16 @@ import {
 import { runKakaoAiTurn } from "./kakao-ai-turn";
 import { KAKAO_CALLBACK_RETRY_SECONDS, SKILL_CALLBACK_MS } from "./kakao-callback";
 import { claimKakaoCallback, finishKakaoCallback, prepareKakaoCallbackHandoff } from "./kakao-callback-store";
+import { readClaimedKakaoCard } from "./kakao-card-delivery";
 import { consultationReplyTrace } from "./kakao-consultation-trace";
+import { deferredKakaoBatch, deferredKakaoTexts, releaseDeferredKakaoClaim } from "./kakao-deferred";
 import { handoffText, replyKakaoHandoffInTransaction } from "./kakao-handoff";
+import { kakaoMessageOutputs } from "./kakao-message-content";
 import { kakaoOrderReference } from "./kakao-order-reference";
 import { kakaoReply } from "./kakao-reply";
 import type { AuthorizedKakaoSkill } from "./kakao-skill-auth";
 import { prepareKakaoTextReceipt, receiveAndHandleKakaoMessage } from "./kakao-skill-store";
+import { demoOutbound } from "./operator-demo-consultation";
 import { ApiError } from "./problem";
 import type { ShopRequest } from "./routes";
 import type { Services } from "./services";
@@ -119,16 +123,24 @@ export async function processDemoAi(
   deadline: number,
   text: string,
   services: Services,
+  auditPrivacy = false,
 ) {
   const retryMs = KAKAO_CALLBACK_RETRY_SECONDS * 1000;
   for (let delay = 0; delay < SKILL_CALLBACK_MS; delay += retryMs) {
-    if ((await processDemoAiAttempt(db, messageId, text, services)) !== "retry") return;
+    const result = await processDemoAiAttempt(db, messageId, text, services, auditPrivacy);
+    if (result !== "retry") return result;
     if (delay + retryMs >= SKILL_CALLBACK_MS || services.now().getTime() + retryMs >= deadline) return;
     await services.wait(retryMs);
   }
 }
 
-async function processDemoAiAttempt(db: ShopRequestDb, messageId: string, text: string, services: Services) {
+async function processDemoAiAttempt(
+  db: ShopRequestDb,
+  messageId: string,
+  text: string,
+  services: Services,
+  auditPrivacy: boolean,
+) {
   const now = services.now;
   const claim = await claimKakaoCallback(db, messageId, now(), { operatorDemo: true });
   if (claim === "busy") return "retry";
@@ -136,15 +148,67 @@ async function processDemoAiAttempt(db: ShopRequestDb, messageId: string, text: 
   if ((await services.fieldCrypto().open(claim.kakao_callback_enc, RESERVATION_SCOPE)) !== messageId)
     throw new Error("demo AI reservation does not match the source message");
   const disclosure = await prepareKakaoAiDisclosure(db, claim, services);
+  // 원문을 저장하거나 응답에 싣지 않고 실제 모델 인수에서 합성 전용 입력의 유무만 확인한다.
+  const sensitive = auditPrivacy
+    ? await db.transaction(
+        async (tx) =>
+          (
+            await tx.run<{
+              allergy_answer: string | null;
+              customer_name: string | null;
+              customer_phone: string | null;
+            }>(
+              "SELECT allergy_answer,customer_name,customer_phone FROM order_drafts WHERE shop_id=$1 AND consultation_id=$2 AND status='active' ORDER BY created_at DESC,id DESC LIMIT 1",
+              [claim.consultation_id],
+            )
+          ).rows[0],
+      )
+    : undefined;
+  const privacy = {
+    checkedCalls: 0,
+    allergyAnswerPresent: sensitive?.allergy_answer != null,
+    ordererPresent: sensitive?.customer_name != null && sensitive?.customer_phone != null,
+    blocked: false,
+  };
+  const blocked = new Error("demo privacy audit blocked model input");
+  const audited: Services = auditPrivacy
+    ? {
+        ...services,
+        aiModel(options) {
+          const model = services.aiModel(options);
+          return {
+            ...model,
+            async call(input) {
+              privacy.checkedCalls++;
+              const values = [
+                sensitive?.allergy_answer,
+                sensitive?.customer_name,
+                sensitive?.customer_phone,
+                sensitive?.customer_phone?.replace(/\D/g, ""),
+              ].filter((value): value is string => typeof value === "string" && value.length > 2);
+              const texts = [input.stableSystemPrompt ?? "", ...input.messages.map((message) => message.content)];
+              if (values.some((value) => texts.some((part) => part.includes(value)))) {
+                privacy.blocked = true;
+                throw blocked;
+              }
+              return model.call(input);
+            },
+          };
+        },
+      }
+    : services;
   const turn = await runKakaoAiTurn(
     db,
     messageId,
     claim,
-    services,
+    audited,
     now,
     disclosure ?? undefined,
     kakaoOrderReference(text),
-  );
+  ).catch((error: unknown) => {
+    if (error !== blocked) throw error;
+    return { kind: "failure", failure: "schema_invalid" } as const;
+  });
   if (turn.kind === "busy") return "retry";
   if (turn.kind === "gone") return;
   const reply = turn.kind === "reply" ? turn.reply : undefined;
@@ -168,12 +232,48 @@ async function processDemoAiAttempt(db: ShopRequestDb, messageId: string, text: 
           ...(fresh ? { disclosure: fresh } : {}),
         },
       );
-    return;
+    return { ...(auditPrivacy ? { privacy } : {}), outbound: [] };
   }
-  await finishKakaoCallback(db, messageId, claim, reply.text, now(), [], reply.id, {
-    operatorDemo: true,
-    ...(fresh ? { disclosure: fresh } : {}),
-  });
+  const rendered =
+    reply.card !== undefined || reply.contents !== undefined
+      ? await readClaimedKakaoCard(db, messageId, claim, now, services.allergyConsentRequired)
+      : undefined;
+  if (rendered === null) return { outbound: [], ...(auditPrivacy ? { privacy } : {}) };
+  const current = kakaoMessageOutputs(
+    rendered !== undefined
+      ? (rendered.contents ?? [rendered.card ?? rendered.text])
+      : (reply.contents ?? [reply.card ?? reply.dayNotice ?? reply.text]),
+  );
+  const callbackClaim = { id: crypto.randomUUID(), until: claim.kakao_callback_claim_until };
+  try {
+    // 실제 콜백과 같은 대기 안내의 선점·순서·전달 표시를 사용하되 외부 발신은 없다.
+    const batch = await db.transaction((tx) =>
+      deferredKakaoBatch(tx, claim.customer_id, {
+        disclosureConsultationId: fresh?.consultationId,
+        excludeMessageId: reply.id,
+        now: now(),
+        allowFullOrderCard: true,
+        fields: () => services.fieldCrypto(),
+        allergyConsentRequired: services.allergyConsentRequired,
+        callbackClaim,
+      }),
+    );
+    const previous = kakaoMessageOutputs(deferredKakaoTexts(batch.messages));
+    const replyIncluded =
+      reply.deferredCard !== true && !batch.currentBlocked && previous.length + current.length + (fresh ? 1 : 0) <= 3;
+    await finishKakaoCallback(db, messageId, claim, reply.text, now(), batch.messages, reply.id, {
+      operatorDemo: true,
+      callbackClaim,
+      replyIncluded,
+      ...(fresh ? { disclosure: fresh } : {}),
+    });
+    return {
+      outbound: demoOutbound([...previous, ...(replyIncluded ? current : [])]),
+      ...(auditPrivacy ? { privacy } : {}),
+    };
+  } finally {
+    await db.transaction((tx) => releaseDeferredKakaoClaim(tx, claim.customer_id, callbackClaim));
+  }
 }
 
 export async function readDemoAiResult(db: ShopDb, messageId: string) {

@@ -3990,3 +3990,7 @@ Wrangler 4.158.0의 루프백 Workers 런타임에서 합성 값으로 MCP HTTP 
 ### 2026-12-06 · 상담 스테이징 QA 실행기
 
 Docker Node 22.23.4(`--network none`)에서 루프백 모의 HTTP 서버 및 합성 응답으로 실행기 시험 10개, dry-run의 예정 메시지 11개(예상 모델 호출 11~22개)를 확인했습니다. 증거: `node --test tools/staging-qa/consultation-flows.test.mjs`와 `node tools/staging-qa/consultation-flows.mjs --scenario all --dry-run`. 실제 스테이징·카카오·유료 모델·운영 데이터는 사용하지 않았습니다. 계약상 도달 불가 항목은 [실행 안내](../../tools/staging-qa/README.md#데모-api로-확인할-수-없는-수락-기준)에 남겼습니다.
+
+### 2026-12-06 · 운영자 시연 카드·인계 QA 확장
+
+Docker Node 22.23.4와 별도 PostgreSQL 17 합성 데이터베이스에서 운영자 세션·운영 환경 차단·출처·요청 키·카드 전용 입력·인계 답변·친구/비친구 모의 전달을 시험했습니다. AI는 공급사 모의 응답만 사용했으며 전용 입력 원문은 감사 결과에 기록하지 않습니다. Node 22의 루프백 모의 HTTP 시험 12개와 dry-run의 예정 유료 차례 22개를 확인했습니다. 실제 카카오 발송·유료 모델·스테이징 및 운영 데이터베이스는 사용하지 않았습니다. [남은 수락 기준](../../tools/staging-qa/README.md#별도-확인미구현)은 실행 담당자 및 TASK-083/084의 후속 작업으로 남깁니다.

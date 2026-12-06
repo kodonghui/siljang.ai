@@ -9,6 +9,9 @@ export const DEMO_CHANNEL_ID = "de000000-0000-4000-8000-000000000003";
 export const DEMO_BOT_ID = "de0000000000000000000001";
 export const DEMO_API_ID = "API-085";
 export const DEMO_MESSAGE_API_ID = "API-086";
+export const DEMO_CARD_API_ID = "API-087";
+export const DEMO_HANDOFF_API_ID = "API-088";
+export const DEMO_ANSWER_API_ID = "API-089";
 export const DEMO_AI_TRACE = "operator-demo-ai";
 export const DEMO_ENABLED_HEADER = "Siljang-Operator-Demo";
 

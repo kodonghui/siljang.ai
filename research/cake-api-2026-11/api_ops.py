@@ -1571,3 +1571,35 @@ op(id="API-086", method="post", path="/operator/demo/message", op="sendOperatorD
    fields=[("/utterance", "bad_format")], omit={"403": O403_OPERATOR},
    kinds={"접근": ["security", "401:unauthenticated"], "입력": ["422:validation_failed"], "대상": ["404:not_found"],
           "상태": ["409:request_in_progress"], "반복": ["idem"], "노출": ["closed"], "화면": ["screen"]})
+
+op(id="API-087", method="post", path="/operator/demo/card-action", op="pressOperatorDemoCard", tag="운영자",
+   summary="합성 손님의 확인 카드와 전용 입력", spec=["SPEC-071", "SPEC-072", "SPEC-075", "SPEC-028"], auth="operator", staging=True, idem=True,
+   desc="스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 기존 실제 AI 상담을 사용한다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.",
+   body="OperatorDemoCardActionInput", body_examples={"decline": {"guest": 0, "latest": True, "action": "allergy_decline"}},
+   ok=[(200, "OperatorDemoCardActionState", {"declined": {"seeded": True, "shopId": "de000000-0000-4000-8000-000000000001",
+       "orders": [], "deposits": [], "realAiAvailable": True, "result": {"outcome": "allergy_declined"}, "outbound": []}})],
+   errors={404: ["not_found"], 409: ["request_in_progress", "invalid_state"], 429: ["rate_limited"]},
+   fields=[("/cardKey", "bad_format")], omit={"403": O403_OPERATOR},
+   kinds={"접근": ["security", "401:unauthenticated"], "입력": ["422:validation_failed"], "대상": ["404:not_found"],
+          "상태": ["409:invalid_state"], "반복": ["idem"], "한도": ["429:rate_limited"], "노출": ["closed"], "화면": ["screen"]})
+
+op(id="API-088", method="get", path="/operator/demo/handoffs", op="getOperatorDemoHandoffs", tag="운영자",
+   summary="합성 상담의 인계 상세 조회", spec=["SPEC-071", "SPEC-022"], auth="operator", staging=True,
+   desc="고정 합성 손님의 현재 상담에서 마스킹을 유지한 API-041 상세와 할 일·알림을 읽는다.",
+   params=[{"name": "guest", "in": "query", "required": True, "schema": {"type": "integer", "minimum": 0, "maximum": 3}}],
+   ok=[(200, "OperatorDemoHandoffs", {"empty": {"guest": 0, "handoffs": []}})],
+   errors={404: ["not_found"], 429: ["rate_limited"]}, fields=[("/guest", "bad_format")], omit={"403": O403_OPERATOR, "409": O409_READ},
+   kinds={"접근": ["security", "401:unauthenticated"], "입력": ["422:validation_failed"], "대상": ["404:not_found"],
+          "한도": ["429:rate_limited"], "노출": ["closed"], "빈·끊김": ["example:empty"], "화면": ["screen"]})
+
+op(id="API-089", method="post", path="/operator/demo/owner-answer", op="answerOperatorDemoHandoff", tag="운영자",
+   summary="합성 가게의 사장님 답변 시연", spec=["SPEC-071", "SPEC-023"], auth="operator", staging=True, idem=True,
+   desc="고정 합성 가게 사장님 ID와 현재 인계 버전으로 API-042 업무 처리기를 사용한다. 운영자 세션을 유지하며 실제 발신은 하지 않는다.",
+   body="OperatorDemoOwnerAnswerInput", body_examples={"answer": {"latestForGuest": 0, "answer": "합성 답변입니다."}},
+   ok=[(200, "OperatorDemoOwnerAnswerState", {"answered": {"seeded": True, "shopId": "de000000-0000-4000-8000-000000000001",
+       "orders": [], "deposits": [], "result": {"handoff": {**E.HANDOFF_ANSWERED, "tasks": [], "alerts": []}, "delivery": "sent", "simulated": True},
+       "outbound": []}})],
+   errors={404: ["not_found"], 409: ["request_in_progress", "invalid_state", "already_decided", "version_conflict"], 429: ["rate_limited"]},
+   fields=[("/answer", "bad_format")], omit={"403": O403_OPERATOR},
+   kinds={"접근": ["security", "401:unauthenticated"], "입력": ["422:validation_failed"], "대상": ["404:not_found"],
+          "상태": ["409:invalid_state"], "반복": ["idem"], "한도": ["429:rate_limited"], "노출": ["closed"], "화면": ["screen"]})

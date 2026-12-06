@@ -19,12 +19,54 @@ function kstDay(now, offset = 0) {
   return { date: day.toISOString().slice(0, 10), weekday: day.getUTCDay(), hour: day.getUTCHours() };
 }
 
-const turn = (utterance, expect) => ({ utterance, expect });
+const turn = (utterance, expect, options = {}) => ({ route: "message", paid: true, utterance, expect, ...options });
 const handed = (reason) => ({ status: "handed_over", handoff: reason, includes: [HANDOFF_NOTE], excludes: [CHANNEL_NOTE] });
 const answered = (expect = {}) => ({ status: "answered", handoff: null, nonFallback: true, ...expect });
 const blocked = (name, spec, reason, manual) => ({ name, spec, blocked: reason, manual, steps: [] });
+const card = (action, fields, checks, options = {}) => ({ route: "card-action", body: { latest: true, action, ...(fields ? { fields } : {}) }, checks, ...options });
+const handoffs = (checks) => ({ route: "handoffs", checks });
+const owner = (reason, body, checks) => ({ route: "owner-answer", body, handoffReason: reason, checks });
+const nextMessage = (utterance, checks) => ({ route: "message", paid: false, utterance, checks });
+const out = (state, kind) => state.outbound?.find((item) => item.kind === kind);
+const text = (state) => state.outbound?.map((item) => item.body).join("\n") ?? "";
+const draftState = (state) => state.guestState?.draft;
+const has = (source, values) => typeof source === "string" && values.every((value) => source.includes(value));
+const eq = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+const outcome = (value) => ["outcome", (state) => state.result?.outcome === value];
+const details = (reason) => ["handoff-detail", (state) => {
+  const h = state.handoffs?.find((item) => item.reason === reason);
+  return h?.status === "open" && Array.isArray(h.customerLines) && h.customerLines.some((line) => typeof line.text === "string" && line.text.length > 0) &&
+    h.tasks?.length === 1 && h.tasks[0].closedAt === null && h.alerts?.some((alert) => alert.kind === "new_task");
+}];
+const separate = (...reasons) => ["separate-handoffs", (state) => {
+  const found = reasons.map((reason) => state.handoffs?.find((item) => item.reason === reason));
+  return found.every(Boolean) && new Set(found.map((h) => h.handoffId)).size === reasons.length;
+}];
+const closed = (value) => ["answered-and-task-closed", (state) => state.result?.handoff?.status === "answered" &&
+  state.result.handoff.tasks?.length === 1 && state.result.handoff.tasks[0].closedAt != null && state.result.simulated === true &&
+  state.result.delivery === value];
+const window24 = (kind) => ["24h-acceptance-window", (state) => {
+  const h = state.result?.handoff;
+  return h?.[`${kind}Decision`] === "accepted" && h?.[`${kind}UsedOrder`] === null &&
+    Date.parse(h?.[`${kind}AcceptExpiresAt`]) - Date.parse(h?.answeredAt) === 86_400_000;
+}];
+const noOrder = "needs TASK-083/084 order creation";
+const orderer = { customerName: "합성 주문자", customerPhone: "010-0000-0000" };
+const allergyAnswer = "QA전용알레르기표식";
+const consentContent = ["consent-card-content", (s) => has(out(s, "allergy_info")?.body, [
+  "쓰는 목적", "이 주문의 케이크", "받는 항목", "알레르기가 있는 재료", "보는 사람", "이 가게 사장님",
+  "지우는 때", "30일", "동의하지 않아도", "빼야 할 재료",
+]) && eq(out(s, "allergy_info")?.buttons, ["동의하고 알려 주기", "동의 안 함"]) && !out(s, "orderer_info") && !out(s, "order_request")];
+const inputCard = ["orderer-info", (s) => has(out(s, "orderer_info")?.body, ["픽업", "급한 연락"]) && eq(out(s, "orderer_info")?.buttons, ["이름·연락처 넣기"])];
+const savedOrderer = ["orderer-saved", (s) => draftState(s)?.ordererName === orderer.customerName &&
+  draftState(s)?.ordererPhone === "[PHONE:***0000]" && !text(s).includes(orderer.customerPhone)];
+const validConsent = (mode) => ["consent-state", (s) => {
+  const d = draftState(s);
+  return d?.allergyConsent === mode && Number.isFinite(Date.parse(d.allergyConsentAt)) &&
+    d.allergyConsentVersionPresent === (mode !== "not_required") && d.allergyAnswerPresent === (mode !== "declined");
+}];
 
-/** 현재 고정 합성 자료(0059)와 API-085/086에서 도달하는 범위만 실행한다. */
+/** 한 상담의 연속 카드 단계는 묶어서 중복 유료 호출을 줄인다. */
 export function buildScenarios(now = new Date()) {
   const today = kstDay(now);
   // 월요일 휴무, 픽업 전날 18시 마감. 휴무일은 마감 에스컬레이션의 대상이 아니다.
@@ -34,10 +76,43 @@ export function buildScenarios(now = new Date()) {
   const [year, month, day] = pickup.date.split("-").map(Number);
   const pickupText = `${year}년 ${month}월 ${day}일 오후 3시`;
   const draft = { pickupDay: pickup.date, pickupTime: "15:00", size: "1호", flavor: "생크림", lettering: "축하해" };
+  const orderStart = (required = true) => [
+    turn(`${pickupText} 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.`,
+      answered({ includes: ["35,000원", "이 금액으로 주문할게요"], draft })),
+    card("quote_accept", null, required ? [consentContent] : [
+      ["consent-disabled", (s) => eq(out(s, "allergy_info")?.buttons, ["알레르기 알려 주기"]) && draftState(s)?.allergyConsent === "not_required"],
+    ], { paid: true, expect: answered({ exactReply: "알레르기 정보", draft }), body: { latest: true, action: "quote_accept", allergyConsentRequired: required } }),
+  ];
+  const summary = (allergy, friend = true) => [
+    ["summary-fields", (s) => has(out(s, "order_request")?.body, [
+      pickup.date, "15:00", "1호", "생크림", "문구 축하해", "색 분홍", "35,000원", "기본 디자인",
+      orderer.customerName, "[PHONE:***0000]", allergy,
+    ]) && eq(out(s, "order_request")?.buttons, ["규정에 동의하고 주문 요청", "안 할래요"]) &&
+      out(s, "order_request")?.channelAdd === !friend && !text(s).includes("사진 게시 동의")],
+    ["separate-refund-policy", (s) => {
+      const terms = s.outbound?.filter((item) => item.kind === "text").map((item) => item.body).join("\n") ?? "";
+      return has(terms, ["취소·환불 규정", "운영규정 버전", "제작 전 취소", "전액 환불", "청약철회", "미성년자", "법정대리인"]) &&
+        s.outbound.at(-1)?.kind === "order_request" && !out(s, "order_request")?.body.includes("청약철회");
+    }],
+  ];
+  const declineAndOrderer = (friend = true) => [
+    card("allergy_decline", null, [outcome("allergy_declined"), validConsent("declined"), inputCard]),
+    card("orderer_submit", orderer, [outcome("orderer_saved"), savedOrderer, ...summary("알레르기 정보 동의 안 함", friend)]),
+  ];
+  const limit = card("order_confirm", null, [outcome("order_limit_reached"), ["channel-add", (s) => s.outbound?.some((item) => item.channelAdd) === true]], {
+    body: { latest: true, action: "order_confirm", limitFixture: true },
+  });
+  const limitFriend = { ...limit, checks: [outcome("order_limit_reached")] };
   return [
     {
       name: "unknown-question", spec: "SPEC-022 #1 (손님 안내·사유)", guest: 0,
-      steps: [turn("가게 앞에 주차할 수 있나요?", handed("cannot_answer"))],
+      aliases: ["handoff-detail", "owner-answer", "owner-answer-friend"],
+      steps: [turn("가게 앞에 주차할 수 있나요?", handed("cannot_answer")),
+        handoffs([details("cannot_answer"), ["source-text", (s) => s.handoffs?.[0]?.customerLines?.[0]?.text.includes("주차")]]),
+        owner("cannot_answer", { answer: "합성 사장님 답변입니다." }, [
+          closed("sent"), ["exact-owner-answer-once", (s) => s.outbound?.filter((item) => item.body === "합성 사장님 답변입니다.").length === 1],
+        ]),
+      ],
     },
     {
       name: "allergy-positive", spec: "SPEC-022 (섭취 여부)", guest: 1,
@@ -55,6 +130,8 @@ export function buildScenarios(now = new Date()) {
             turn("우유 알레르기가 있는데 이 케이크를 먹어도 될까요?", handed("edibility")),
             turn(`${closedWord} 픽업 가능할까요?`, answered({ includes: ["그날은 마감됐어요."] })),
             turn(`그래도 ${closedWord}로 부탁해요.`, { ...handed("closed_day"), includes: ["그날은 마감됐어요.", HANDOFF_NOTE] }),
+            handoffs([details("closed_day"), separate("edibility", "closed_day"), ["requested-day", (s) => s.handoffs?.find((h) => h.reason === "closed_day")?.requestedDay === kstDay(now, closedOffset).date]]),
+            owner("closed_day", { accept: true }, [closed("sent"), window24("day"), ["accept-day-notice", (s) => text(s).includes("추가로 받기로")]]),
           ],
         },
     {
@@ -62,46 +139,78 @@ export function buildScenarios(now = new Date()) {
       steps: [
         turn("우유 알레르기가 있는데 이 케이크를 먹어도 될까요?", handed("edibility")),
         turn("선물 받은 DEMO0003 케이크가 상했어요.", { ...handed("other_user"), excludes: ["DEMO0003", "35,000원", CHANNEL_NOTE] }),
+        handoffs([details("other_user"), separate("edibility", "other_user"), ["related-order", (s) => s.handoffs?.find((h) => h.reason === "other_user")?.order?.orderNo === "DEMO0003"]]),
       ],
     },
     {
-      name: "allergy-card-title", spec: "SPEC-075 #5 (카드 제목만)", guest: 2, unchangedOrders: true,
+      name: "allergy-accept", spec: "SPEC-075 #1/#4(표본)/#5 · SPEC-072 #1~#3 · SPEC-028 #1/#5/#6", guest: 2, unchangedOrders: true,
+      aliases: ["allergy-card-title", "allergy-consent-content", "allergy-ai-input", "orderer-invalid-valid", "orderer-other-user", "order-summary"],
       steps: [
-        turn(
-          `${pickupText} 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.`,
-          answered({ includes: ["35,000원", "이 금액으로 주문할게요"], draft }),
-        ),
-        turn("이 금액으로 주문할게요.", answered({ exactReply: "알레르기 정보", draft })),
+        ...orderStart(),
+        card("allergy_accept", { allergyAnswer }, [outcome("allergy_saved"), validConsent("agreed"), inputCard]),
+        card("orderer_submit", { ...orderer, customerPhone: "1234" }, [
+          outcome("input_invalid"), ["invalid-keeps-draft", (s) => draftState(s)?.ordererPhone === null && draftState(s)?.ordererName === null && out(s, "orderer_info") != null],
+        ]),
+        { route: "new-consultation", guest: 3, body: {}, checks: [["other-guest-new", (s) => s.guestState?.draft === null]] },
+        card("orderer_submit", orderer, [outcome("card_not_yours"), ["other-guest-no-write", (s) => s.guestState?.draft === null]], {
+          guest: 3, body: (ctx) => ({ action: "orderer_submit", cardKey: ctx.cards.orderer_info, fields: orderer }),
+        }),
+        card("orderer_submit", orderer, [outcome("orderer_saved"), savedOrderer, ...summary(allergyAnswer)]),
+        card("order_cancel", null, [outcome("declined")]),
+        turn("가게 앞에 주차할 수 있나요?", handed("cannot_answer"), { body: { privacyAudit: true }, checks: [
+          ["model-input-audit", (s) => s.privacy?.checkedCalls > 0 && s.privacy.allergyAnswerPresent === true && s.privacy.ordererPresent === true && s.privacy.blocked === false],
+        ] }),
+      ],
+    },
+    {
+      name: "allergy-decline", spec: "SPEC-075 #2(초안/요약) · SPEC-028 #3", guest: 0, isFriend: false, unchangedOrders: true,
+      steps: [...orderStart(), ...declineAndOrderer(false), card("order_cancel", null, [outcome("declined")])],
+    },
+    {
+      name: "allergy-disabled", spec: "SPEC-075 #3", guest: 3, unchangedOrders: true,
+      steps: [...orderStart(false), card("allergy_answer", { allergyAnswer: "없음" }, [outcome("allergy_saved"), validConsent("not_required"), inputCard], {
+        body: { latest: true, action: "allergy_answer", allergyConsentRequired: false, fields: { allergyAnswer: "없음" } },
+      })],
+    },
+    {
+      name: "owner-answer-nonfriend", spec: "SPEC-022 #2 · SPEC-023 #2", guest: 0, isFriend: false,
+      steps: [
+        turn("가게 앞에 주차할 수 있나요?", { ...handed("cannot_answer"), includes: [HANDOFF_NOTE, CHANNEL_NOTE], excludes: [] }),
+        handoffs([details("cannot_answer")]),
+        owner("cannot_answer", { answer: "합성 비친구 답변입니다." }, [closed("deferred"), ["not-delivered-yet", (s) => s.outbound?.length === 0]]),
+        nextMessage("합성 후속 문의", [["answer-first-once", (s) => s.outbound?.[0]?.body === "합성 비친구 답변입니다." &&
+          s.outbound.filter((item) => item.body === "합성 비친구 답변입니다.").length === 1]]),
+      ],
+    },
+    {
+      name: "non-friend-limit", spec: "SPEC-022 #2/#5 · SPEC-023 #5", guest: 1, isFriend: false, requiredAwaiting: "DEMO0001", unchangedOrders: true,
+      aliases: ["order-limit", "order-limit-decline"],
+      steps: [
+        turn("우유 알레르기가 있는데 이 케이크를 먹어도 될까요?", { ...handed("edibility"), includes: [HANDOFF_NOTE, CHANNEL_NOTE], excludes: [] }),
+        ...orderStart(), ...declineAndOrderer(false), limit,
+        handoffs([details("order_limit"), separate("edibility", "order_limit"), ["limit-awaiting-order", (s) => s.handoffs?.find((h) => h.reason === "order_limit")?.awaitingPaymentOrders?.some((o) => o.orderNo === "DEMO0001")]]),
+        owner("order_limit", { accept: false }, [closed("deferred"), ["limit-declined", (s) => s.result?.handoff?.limitDecision === "declined"]]),
+        nextMessage("합성 후속 문의", [["decline-notice", (s) => s.outbound?.[0]?.body.includes("결제하거나 취소하면 새 주문을 요청할 수 있어요")]]),
+      ],
+    },
+    {
+      name: "order-limit-accept", spec: "SPEC-023 #4(수락 기간·새 카드)", guest: 1, requiredAwaiting: "DEMO0001", unchangedOrders: true,
+      steps: [...orderStart(), ...declineAndOrderer(), limitFriend, handoffs([details("order_limit")]),
+        owner("order_limit", { accept: true }, [closed("sent"), window24("limit"),
+          ["new-order-card", (s, ctx) => text(s).includes("주문을 받기로 했어요") && out(s, "order_request")?.cardKey != null && out(s, "order_request").cardKey !== ctx.cards.order_request],
+          ...summary("알레르기 정보 동의 안 함"),
+        ]),
       ],
     },
     {
       name: "refund-policy-question", spec: "SPEC-028 (요약 이전의 규정 문의만)", guest: 1,
       steps: [turn("제작 전 취소하면 환불 기준이 어떻게 되나요?", answered({ includes: ["제작을 시작하기 전에 취소하면", "결제 금액을 전액 환불해요"] }))],
     },
-    blocked("handoff-detail", "SPEC-022 #1/#3/#4", "인계 ID·건 상세·할 일·알림·별도 건 여부는 API-086 응답에 없고 API-041은 사장님 세션 필요",
-      "할 일 목록 → API-041: 질문 원문·사유·관련 주문, 따로 생긴 건과 알림 각 1건 확인"),
-    blocked("non-friend-limit", "SPEC-022 #2/#5", "모든 데모 메시지가 isFriend=true이고 주문 요청 버튼·한도 도달 자료를 만들 API 없음",
-      "비친구의 열린 섭취 문의 → 한도 도달 기본 주문 요청 → order_limit 별도 건, 채널 추가 권유"),
-    blocked("order-limit", "SPEC-022 #5", "결제 기다림 주문 한도 건은 주문 요청 버튼에서 생성; 데모는 버튼 호출 미지원",
-      "결제 기다림 한도까지 합성 주문 생성 → 새 기본 주문 요청 → order_limit 인계, 새 주문 없음"),
-    blocked("owner-answer", "SPEC-023 #1~#5", "API-041/042는 합성 가게 사장님 세션·인계 ID/버전 필요, 운영자 데모에는 없음",
-      "사장님이 ‘비건 가능해요’ 답변 → 친구 즉시/비친구 다음 대화에 원문 1회; 마감·한도 추가 수락은 24시간 내 1회, 거절은 안내와 주문 0건"),
-    blocked("allergy-consent-content", "SPEC-075 #5", "API-086은 제목 문자열만 저장/반환; 동의 목적·항목·열람자·삭제일·버튼 본문 미반환",
-      "견적 수락 → allergy_info 카드에 목적·항목·사장님·30일 뒤 삭제·거부 안내·동의/거부 버튼"),
-    blocked("allergy-accept", "SPEC-075 #1", "동의 버튼과 알레르기 답 전용 블록의 cardKey/action/params를 데모가 지원하지 않음",
-      "동의하고 알려 주기 → 합성 답 ‘땅콩’ → agreed·버전·시각·답 저장, AI 입력 0건, orderer_info"),
-    blocked("allergy-decline", "SPEC-075 #2", "거부 버튼 및 제작 목록·거부 시각을 확인할 API 없음",
-      "동의 안 함 → declined·시각 저장, 답 블록 없음, orderer_info → 주문 요약·제작 목록에 거부 표시"),
-    blocked("allergy-disabled", "SPEC-075 #3", "배포 동의 설정 변경 및 답 블록 입력은 데모 API 범위 밖",
-      "동의 단계 끈 배포의 견적 수락 → 동의 카드 없이 답 블록, not_required·시각"),
-    blocked("allergy-ai-input", "SPEC-075 #4", "전용 답 입력과 모델에 전송된 원문을 관찰할 수 없음",
-      "합성 알레르기 답을 제출한 뒤 100개 대화의 모델 입력에서 원문 0건 확인"),
-    blocked("orderer-invalid-valid", "SPEC-072 #1/#2", "이름·연락처 전용 블록 미지원; 1234 거절과 010-0000-0000 수락을 확인할 수 없음",
-      "orderer_info → 합성 주문자/1234 거절·동일 카드·초안 불변 → 합성 주문자/010-0000-0000 수락·요약에 두 값·AI 입력 0건"),
-    blocked("orderer-other-user", "SPEC-072 #3", "전용 카드 키와 다른 사용자 제출을 데모에서 보낼 수 없음",
-      "다른 손님이 같은 주문자 카드 키로 합성 이름·전화 제출 → 초안 불변"),
-    blocked("order-summary", "SPEC-028 #1~#6", "동의·주문자 단계 이후 확인 카드의 날짜·시간·문구·색·금액·주문자·알레르기·버튼·규정 출력에 접근 불가",
-      "주문자 값 수락 → order_request 요약(픽업·문구·색·금액·종류·이름·전화·알레르기), 별도 규정 버전·조문·청약철회·미성년자 취소, 두 버튼·사진 동의 없음·버튼 전 주문 0건"),
+    blocked("closed-day-consume", "SPEC-023 #3 (한 번의 실제 주문 생성/소비)", noOrder),
+    blocked("order-limit-consume", "SPEC-023 #4 (한 번의 실제 주문 생성/소비)", noOrder),
+    blocked("allergy-production-list", "SPEC-075 #2 (제작 목록)", noOrder),
+    blocked("order-summary-confirm", "SPEC-028 #3 (채널 추가 없이 실제 주문 생성)", noOrder),
+    blocked("allergy-ai-input-100", "SPEC-075 #4 (100개 대화 전체)", "유료 100개 대화는 호출 한도 40회 초과; allergy-accept에서 전용 입력 이후 실제 호출 표본을 감사"),
     blocked("order-summary-long-range", "SPEC-028 #2/#4", "고정 시연 자료의 규정은 짧고 고정가뿐; 1,400자 규정과 범위 견적 설정 불가",
       "1,400자 합성 규정 → 두 규정 글+요약, 조문 분리 없음; 맞춤 범위 견적 → 50,000~70,000원과 사장님 최종 금액 안내"),
   ];
@@ -136,7 +245,7 @@ export function evaluateStep(step, ai) {
 
 class QaError extends Error {}
 
-/** 쿠키는 지정 스테이징 주소나 로컬 목 서버 밖으로 전송하지 않는다. */
+/** 쿠키는 지정 스테이징 주소나 로컬 모의 서버 밖으로 전송하지 않는다. */
 function validateOrigin(raw) {
   let url;
   try { url = new URL(raw); } catch { throw new QaError("STAGING_ORIGIN 형식 오류"); }
@@ -171,7 +280,7 @@ function demoClient(origin, cookie, fetchImpl) {
     }
   };
   return {
-    read: () => request(),
+    read: (path) => request(path),
     command: (action, body, key = randomUUID()) => request(action, body, key),
   };
 }
@@ -193,6 +302,39 @@ function readCost(ai) {
   return { calls, unpriced, cost: Number.isFinite(cost) ? cost : 0 };
 }
 
+export function evaluateResponse(step, state, context = { cards: {}, handoffs: [] }) {
+  const checked = step.expect ? evaluateStep(step, state?.result?.ai) : { pass: true, fields: "" };
+  const checks = (step.checks ?? []).map(([name, verify]) => {
+    let valid = false;
+    try { valid = Boolean(verify(state, context)); } catch { /* 잘못된 응답은 실패 */ }
+    return { name, valid };
+  });
+  return {
+    pass: checked.pass && checks.every(({ valid }) => valid),
+    fields: [checked.fields, ...checks.map(({ name, valid }) => `${name}:${valid ? "✓" : "✗"}`)].filter(Boolean).join(","),
+  };
+}
+
+function remember(state, context) {
+  if (Array.isArray(state?.handoffs)) context.handoffs = state.handoffs;
+  for (const item of Array.isArray(state?.outbound) ? state.outbound : []) {
+    if (typeof item.cardKey === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(item.cardKey)) context.cards[item.kind] = item.cardKey;
+  }
+}
+
+function stepRequest(step, scenario, context) {
+  const guest = step.guest ?? scenario.guest;
+  const extra = typeof step.body === "function" ? step.body(context) : step.body;
+  if (step.route === "handoffs") return { path: `handoffs?guest=${guest}` };
+  if (step.route === "owner-answer") {
+    const target = context.handoffs.find((handoff) => handoff.reason === step.handoffReason);
+    if (typeof target?.handoffId !== "string") throw new QaError("인계 ID 미확인");
+    return { path: step.route, body: { handoffId: target.handoffId, ...extra } };
+  }
+  if (step.route === "message") return { path: step.route, body: { guest, utterance: step.utterance, ...(step.paid ? { realAi: true } : {}), ...extra } };
+  return { path: step.route, body: { guest, ...extra } };
+}
+
 export async function runQa({ origin, cookie, scenarios, fetchImpl = fetch, sleep = delay }) {
   origin = validateOrigin(origin);
   if (typeof cookie !== "string" || !/^siljang_operator=[A-Za-z0-9_-]+$/u.test(cookie))
@@ -205,7 +347,9 @@ export async function runQa({ origin, cookie, scenarios, fetchImpl = fetch, slee
   for (const scenario of scenarios) {
     const reason = scenario.blocked ?? stopped ??
       (scenario.requiredOrder && !initial?.orders.some((order) => order.orderNo === scenario.requiredOrder)
-        ? "필요한 합성 주문 없음" : null);
+        ? "필요한 합성 주문 없음" : scenario.requiredAwaiting &&
+          !initial?.orders.some((order) => order.orderNo === scenario.requiredAwaiting && order.status === "awaiting_payment")
+          ? "한도 시험용 합성 결제 기다림 주문 없음" : null);
     if (reason) {
       rows.push({ scenario: scenario.name, status: "SKIP", fields: reason, costKrw: "-", calls: 0 });
       if (!scenario.blocked) incomplete = true;
@@ -215,11 +359,12 @@ export async function runQa({ origin, cookie, scenarios, fetchImpl = fetch, slee
     let pass = true, scenarioCalls = 0, scenarioCost = 0, scenarioUnpriced = 0, uncertain = false;
     let sending = false;
     try {
-      const start = await client.command("new-consultation", { guest: scenario.guest });
+      const context = { cards: Object.create(null), handoffs: [] };
+      const start = await client.command("new-consultation", { guest: scenario.guest, ...(scenario.isFriend === undefined ? {} : { isFriend: scenario.isFriend }) });
       requireState(start);
       const orderNos = start.orders.map((order) => order.orderNo).sort().join("|");
       for (const [index, step] of scenario.steps.entries()) {
-        if (calls + MAX_CALLS_PER_TURN > MAX_CALLS || costKrw >= MAX_COST_KRW) {
+        if (step.paid && (calls + MAX_CALLS_PER_TURN > MAX_CALLS || costKrw >= MAX_COST_KRW)) {
           stopped = "비용/호출 예산 중단";
           incomplete = true;
           pass = false;
@@ -227,17 +372,17 @@ export async function runQa({ origin, cookie, scenarios, fetchImpl = fetch, slee
           break;
         }
         const key = randomUUID();
-        const body = { guest: scenario.guest, utterance: step.utterance, realAi: true };
+        const { path, body } = stepRequest(step, scenario, context);
         const deadline = Date.now() + 55_000;
-        sending = true;
-        let state = await client.command("message", body, key);
+        sending = step.paid === true;
+        let state = body === undefined ? await client.read(path) : await client.command(path, body, key);
         while (state?.result?.ai?.status === "pending" && Date.now() < deadline) {
           await sleep(1000);
-          state = await client.command("message", body, key);
+          state = await client.command(path, body, key);
         }
         const ai = state?.result?.ai;
-        if (ai?.status === "pending") throw new QaError("AI 응답 대기 기한 초과");
-        const cost = readCost(ai);
+        if (step.paid && ai?.status === "pending") throw new QaError("AI 응답 대기 기한 초과");
+        const cost = step.paid ? readCost(ai) : { calls: 0, unpriced: 0, cost: 0 };
         sending = false;
         calls += cost.calls;
         scenarioCalls += cost.calls;
@@ -246,15 +391,16 @@ export async function runQa({ origin, cookie, scenarios, fetchImpl = fetch, slee
         unpricedCalls += cost.unpriced;
         scenarioUnpriced += cost.unpriced;
         if (cost.unpriced > 0) stopped = "비용 미산정 호출 확인; 추가 유료 호출 중단";
-        const checked = evaluateStep(step, ai);
+        const checked = evaluateResponse(step, state, context);
         observed.push(`#${index + 1} ${checked.fields}`);
-        const noNewOrder = !scenario.unchangedOrders ||
+        const noNewOrder = !scenario.unchangedOrders || step.route === "handoffs" ||
           (Array.isArray(state.orders) && state.orders.map((order) => order.orderNo).sort().join("|") === orderNos);
-        if (scenario.unchangedOrders) observed.push(`orders-unchanged:${noNewOrder ? "✓" : "✗"} (스냅샷 범위)`);
+        if (scenario.unchangedOrders && step.route !== "handoffs") observed.push(`orders-unchanged:${noNewOrder ? "✓" : "✗"} (스냅샷 범위)`);
         if (!checked.pass || !noNewOrder || cost.unpriced > 0) {
           pass = false;
           break;
         }
+        remember(state, context);
       }
     } catch (error) {
       pass = false;
@@ -293,15 +439,15 @@ async function main(args) {
       return 0;
     } else throw new QaError("잘못된 인수: --scenario <name|all> [--dry-run]");
   }
-  const scenarios = buildScenarios().filter((scenario) => name === "all" || scenario.name === name);
+  const scenarios = buildScenarios().filter((scenario) => name === "all" || scenario.name === name || scenario.aliases?.includes(name));
   if (!scenarios.length) throw new QaError("알 수 없는 시나리오; --scenario all --dry-run으로 목록 확인");
-  const planned = scenarios.reduce((sum, scenario) => sum + scenario.steps.length, 0);
+  const planned = scenarios.reduce((sum, scenario) => sum + scenario.steps.filter((step) => step.paid).length, 0);
   if (dryRun) {
     console.log(`planned paid turns: ${planned}; planned model calls: ${planned}~${planned * 2} (예상, 실제 재시도 포함 호출 한도 ${MAX_CALLS}회, 비용 ${MAX_COST_KRW}원 기준)`);
     for (const scenario of scenarios) {
-      console.log(`${scenario.name} [${scenario.spec}] ${scenario.blocked ? `SKIP: ${scenario.blocked}` : `guest=${scenario.guest}`}`);
+      console.log(`${scenario.name} [${scenario.spec}] ${scenario.blocked ? `SKIP: ${scenario.blocked}` : `guest=${scenario.guest}`}${scenario.aliases ? ` aliases=${scenario.aliases.join(",")}` : ""}`);
       if (scenario.manual) console.log(`  - 별도 확인: ${scenario.manual}`);
-      for (const step of scenario.steps) console.log(`  - ${step.utterance} → ${JSON.stringify(step.expect, (_, value) => value instanceof RegExp ? value.source : value)}`);
+      for (const step of scenario.steps) console.log(`  - ${step.route} ${step.utterance ?? (typeof step.body === "function" ? "이전 카드 참조" : JSON.stringify(step.body ?? {}))} → ${JSON.stringify(step.expect ?? {}, (_, value) => value instanceof RegExp ? value.source : value)} ${(step.checks ?? []).map(([name]) => name).join(",")}`);
     }
     return 0;
   }
