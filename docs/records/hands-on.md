@@ -3982,3 +3982,7 @@ Wrangler 4.158.0의 루프백 Workers 런타임에서 합성 값으로 MCP HTTP 
 제보: 스테이징 main `9e5f24f`의 알레르기 부정 주문은 안전 인계 없이 모델 호출 두 번에서 `forbidden_phrase`가 남고 다시 말해 달라는 대체 안내가 전송됐습니다. 비교 질문은 `edibility`로 인계됐습니다. 폐기된 답 내용은 보관되지 않았습니다. 이번 작업에서는 독립 PostgreSQL 17.11 컨테이너와 모의 모델·카카오 발신만 사용했고, 실제 모델 호출·카카오 발송·스테이징 배포 및 캐시 적중 확인은 하지 않았습니다. [회귀 근거](kakao-consultation/2026-12-06-allergy-order/BUG-001.md)
 
 재검토 수정은 독립 PostgreSQL 17.11에서 합성 마이그레이션 63개를 적용한 뒤 확인했습니다. 상담·가드·콜백 시험 440건 및 공모전 MCP 시험 24건이 통과했습니다. 실제 외부 모델 요청·카카오 발송·배포는 실행하지 않았습니다.
+
+### 2026-12-06 · 상담 스테이징 QA 실행기
+
+Docker Node 22.23.4(`--network none`)에서 루프백 모의 HTTP 서버 및 합성 응답으로 실행기 시험 10개, dry-run의 예정 메시지 11개(예상 모델 호출 11~22개)를 확인했습니다. 증거: `node --test tools/staging-qa/consultation-flows.test.mjs`와 `node tools/staging-qa/consultation-flows.mjs --scenario all --dry-run`. 실제 스테이징·카카오·유료 모델·운영 데이터는 사용하지 않았습니다. 계약상 도달 불가 항목은 [실행 안내](../../tools/staging-qa/README.md#데모-api로-확인할-수-없는-수락-기준)에 남겼습니다.
