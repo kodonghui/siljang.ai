@@ -1,11 +1,5 @@
-# BMA Git 빌드에는 번들에 필요한 코드와 잠금 파일만 전달합니다.
+# 저장소 루트 컨텍스트: 실행 번들만 전달합니다.
 **
-!bma/Dockerfile
-!bma/package.json
-!bma/package-lock.json
-!bma/src/*.mjs
-!app/server/src/calendar-input.ts
-!app/server/src/time.ts
-!app/server/src/encoding.ts
-!app/server/src/kakao-consultation-guard.ts
-!app/server/src/problem.ts
+!bma.Dockerfile
+!bma/prebuilt/node-server.mjs
+!bma/prebuilt/THIRD_PARTY_NOTICES.txt

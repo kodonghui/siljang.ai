@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - bma/**
+      - bma.Dockerfile
       - app/server/src/**
       - .dockerignore
       - .github/workflows/bma-container.yml
@@ -12,6 +13,7 @@ on:
     branches: [main]
     paths:
       - bma/**
+      - bma.Dockerfile
       - app/server/src/**
       - .dockerignore
       - .github/workflows/bma-container.yml
@@ -36,11 +38,18 @@ jobs:
         run: |
           npm ci --prefix bma --no-audit --no-fund
           npm test --prefix bma
-      - name: 컨테이너 빌드 및 HTTP 시험
+      - name: 사전 빌드 번들 일치 확인
         run: |
-          docker build -f bma/Dockerfile -t siljang-bma:ci .
-          docker image inspect siljang-bma:ci --format '이미지 크기: {{.Size}} bytes'
-          bash bma/test/container.sh siljang-bma:ci
+          npm run build:node --prefix bma
+          cmp bma/dist/node-server.mjs bma/prebuilt/node-server.mjs
+          cmp bma/dist/THIRD_PARTY_NOTICES.txt bma/prebuilt/THIRD_PARTY_NOTICES.txt
+      - name: 두 컨텍스트의 컨테이너 빌드 및 HTTP 시험
+        run: |
+          docker build --network none -f bma.Dockerfile -t siljang-bma:ci-root .
+          docker build --network none -f bma/Dockerfile -t siljang-bma:ci-subdir bma/
+          docker image inspect siljang-bma:ci-root --format '이미지 크기: {{.Size}} bytes'
+          bash bma/test/container.sh siljang-bma:ci-root
+          bash bma/test/container.sh siljang-bma:ci-subdir
       - name: 시험 이미지 정리
         if: always()
-        run: docker image rm siljang-bma:ci || true
+        run: docker image rm siljang-bma:ci-root siljang-bma:ci-subdir || true
