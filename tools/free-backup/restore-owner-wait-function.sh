@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 격리된 복구 데이터베이스에서 0064의 앱 함수가 빠진 경우에만 복구한다.
+# 격리된 복구 데이터베이스에서 0065의 앱 함수가 빠진 경우에만 복구한다.
 set -euo pipefail
 if [[ ${SILJANG_OWNER_WAIT_RESTORE:-} != 1 || ! ${PGDATABASE:-} =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ || -z ${PGHOST:-} || ! ${PGPORT:-} =~ ^[0-9]+$ || ${PGUSER:-} != postgres ]]; then
   echo '격리된 복구 대상 PGHOST·PGPORT·PGDATABASE, PGUSER=postgres와 SILJANG_OWNER_WAIT_RESTORE=1이 필요합니다.' >&2
@@ -32,5 +32,5 @@ BEGIN
 END
 $restore_guard$;
 SQL
-  cat "$root/db/migrations/0064_owner_wait_close.sql"
+  cat "$root/db/migrations/0065_owner_wait_close.sql"
 } | psql -X -q -v ON_ERROR_STOP=1 --single-transaction

@@ -4209,7 +4209,7 @@ BEGIN
   FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role') LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.close_owner_wait_tasks(uuid,text,uuid,timestamptz) FROM %I', denied);
     IF pg_catalog.has_function_privilege(denied, 'public.close_owner_wait_tasks(uuid,text,uuid,timestamptz)', 'EXECUTE') THEN
-      RAISE EXCEPTION '0064: 공개 API 역할에서 앱 함수 권한 상속';
+      RAISE EXCEPTION '0065: 공개 API 역할에서 앱 함수 권한 상속';
     END IF;
   END LOOP;
 END
