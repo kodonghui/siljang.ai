@@ -149,7 +149,23 @@ export interface AiTurnOutput {
   };
 }
 
+/** 일반 상담은 신고·환불 계좌의 전용 입력이나 카드의 변경 내용을 직접 제안하지 않는다. */
+export type AiOutputScope = "contract" | "consultation";
+const contractProperties = AI_TURN_OUTPUT_SCHEMA.properties as Record<string, Json>;
+const contractCard = contractProperties.card as Json;
+const cardProperties = contractCard.properties as Record<string, Json>;
+const CONSULTATION_SCHEMA: Json = {
+  ...AI_TURN_OUTPUT_SCHEMA,
+  properties: {
+    reply: contractProperties.reply,
+    draft_patch: contractProperties.draft_patch,
+    quote_request: contractProperties.quote_request,
+    handoff: contractProperties.handoff,
+    card: { ...contractCard, properties: { kind: cardProperties.kind, order_no: cardProperties.order_no } },
+  },
+};
 const validator = new Validator(AI_TURN_OUTPUT_SCHEMA, "2020-12", false);
+const consultationValidator = new Validator(CONSULTATION_SCHEMA, "2020-12", false);
 
 export type TurnOutputCheck =
   | { readonly ok: true; readonly value: AiTurnOutput }
@@ -157,9 +173,9 @@ export type TurnOutputCheck =
   | { readonly ok: false; readonly paths: readonly string[] };
 
 /** 계약 스키마로 다시 확인한다. 회사가 무엇이든 같은 검사다. */
-export function checkTurnOutput(value: unknown): TurnOutputCheck {
+export function checkTurnOutput(value: unknown, scope: AiOutputScope = "contract"): TurnOutputCheck {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return { ok: false, paths: ["#"] };
-  const result = validator.validate(value);
+  const result = (scope === "consultation" ? consultationValidator : validator).validate(value);
   if (result.valid) return { ok: true, value: value as AiTurnOutput };
   const paths = [...new Set(result.errors.map((e) => e.instanceLocation))].sort();
   return { ok: false, paths };
@@ -216,30 +232,41 @@ function anthropicSchema(schema: Json): Json {
         ? { anyOf: [field, { type: "null" }], description: "Return null when this field is absent." }
         : {
             ...field,
-            description: "Return an empty string when absent. The constraints below apply to nonempty values.",
+            // SDK는 길이·정규식 제약을 설명으로 옮긴다. 빈 자리표와 충돌하지 않게 전송 스키마도 맞춘다.
+            minLength: 0,
+            ...(typeof field.pattern === "string" ? { pattern: `^(?:$|${field.pattern})$` } : {}),
+            description: "Return an empty string when absent. Nonempty values must satisfy the field constraints.",
           };
   }
   return { ...schema, properties, required };
 }
 
 const ANTHROPIC_SCHEMA = anthropicSchema(AI_TURN_OUTPUT_SCHEMA);
+const OPENAI_CONSULTATION_SCHEMA = openaiStrict(CONSULTATION_SCHEMA);
 
 /** 회사에 보낼 출력 스키마. 받은 뒤의 확인은 언제나 계약 스키마(checkTurnOutput)다. */
-export function providerOutputSchema(provider: AiProvider): Json {
+export function providerOutputSchema(provider: AiProvider, scope: AiOutputScope = "contract"): Json {
+  // 상담은 선택 필드가 24개 이하여서 Anthropic의 원래 선택 필드를 그대로 쓸 수 있다.
+  if (scope === "consultation") return provider === "openai" ? OPENAI_CONSULTATION_SCHEMA : CONSULTATION_SCHEMA;
   return provider === "openai" ? OPENAI_SCHEMA : ANTHROPIC_SCHEMA;
 }
 
-function stripOpenaiNulls(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripOpenaiNulls);
+function stripOpenaiNulls(value: unknown, schema?: Json): unknown {
+  if (Array.isArray(value)) return value.map((entry) => stripOpenaiNulls(entry));
   if (typeof value !== "object" || value === null) return value;
+  const props = schema?.properties as Record<string, Json> | undefined;
+  const required = (schema?.required ?? []) as string[];
   return Object.fromEntries(
     Object.entries(value)
-      .filter(([, entry]) => entry !== null)
-      .map(([name, entry]) => [name, stripOpenaiNulls(entry)]),
+      .filter(
+        ([name, entry]) =>
+          entry !== null || (schema !== undefined && (props?.[name] === undefined || required.includes(name))),
+      )
+      .map(([name, entry]) => [name, stripOpenaiNulls(entry, props?.[name])]),
   );
 }
 
-function stripAnthropicPlaceholders(schema: Json, value: unknown): unknown {
+function stripAnthropicPlaceholders(schema: Json, value: unknown, placeholders = true): unknown {
   if (schema.type !== "object" || typeof value !== "object" || value === null || Array.isArray(value)) return value;
   const properties = schema.properties as Record<string, Json>;
   const required = (schema.required ?? []) as string[];
@@ -251,17 +278,28 @@ function stripAnthropicPlaceholders(schema: Json, value: unknown): unknown {
       continue;
     }
     const field = properties[name] as Json;
-    const absence = required.includes(name) ? undefined : anthropicAbsence(field);
+    const absence = !placeholders || required.includes(name) ? undefined : anthropicAbsence(field);
     if (absence !== undefined && entry === absence) continue;
-    const clean = stripAnthropicPlaceholders(field, entry);
+    const clean = stripAnthropicPlaceholders(field, entry, placeholders);
     if (clean !== undefined) normalized.push([name, clean]);
   }
-  // 자리표만 있던 선택 수정 항목은 생략한다. 실제 빈 객체와 틀린 값은 계약 검사에서 거른다.
-  if (schema.minProperties === 1 && normalized.length === 0 && entries.length > 0) return undefined;
+  // SDK가 minProperties를 강제하지 않으므로 아무 제안도 없는 선택 객체(빈 객체·자리표만 있는 객체)는 생략한다.
+  // 필수 구분자가 있는 handoff/card 등과 실제로 틀린 값은 그대로 계약 검사에서 거른다.
+  if (schema.minProperties === 1 && normalized.length === 0) return undefined;
   return Object.fromEntries(normalized);
 }
 
 /** 회사 스키마에서 '없음'을 나타내는 값을 없앤 후 계약 스키마로 검증한다. */
-export function normalizeProviderOutput(provider: AiProvider, value: unknown): unknown {
-  return provider === "openai" ? stripOpenaiNulls(value) : stripAnthropicPlaceholders(AI_TURN_OUTPUT_SCHEMA, value);
+export function normalizeProviderOutput(
+  provider: AiProvider,
+  value: unknown,
+  scope: AiOutputScope = "contract",
+): unknown {
+  return provider === "openai"
+    ? stripOpenaiNulls(value, scope === "consultation" ? CONSULTATION_SCHEMA : undefined)
+    : stripAnthropicPlaceholders(
+        scope === "consultation" ? CONSULTATION_SCHEMA : AI_TURN_OUTPUT_SCHEMA,
+        value,
+        scope !== "consultation",
+      );
 }
