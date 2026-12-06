@@ -38,7 +38,7 @@ docker compose -p siljang-dev down -v
 `.env.example`을 `.env`로 복사하고 `SILJANG_PG_PORT`를 35600~35699의 빈 포트로 바꾸면 포트를 변경할 수 있습니다. 다른 워크트리와 함께 사용할 때는 `COMPOSE_PROJECT_NAME`도 각기 다르게 정하고 위 명령의 `-p siljang-dev`를 그 이름으로 바꾸세요. 접속 문자열의 포트도 함께 바꿉니다. 마이그레이션은 빈 데이터베이스에서 한 번만 실행합니다. 앱 개발에 DB가 필요하면 별도 로컬 데이터베이스를 만들고 `app/server/.dev.vars`의 `DATABASE_URL`에 그 주소를 설정합니다. 시험용 DB는 개발 데이터와 분리합니다. 외부 인증과 객체 저장소는 별도의 모의 설정이 필요합니다.
 
 별도 공모전 MCP 서버의 시연 기준일 고정은 457번에 기록합니다.
-공모전 빌더 계약과 수동 배포 준비는 458번에 기록합니다.
+공모전 빌더 계약과 수동 배포 준비는 458번에, 빌더 내부 컨테이너 배포는 463번에 기록합니다.
 
 로컬 Docker 환경의 삭제 범위와 context 사전 확인은 460번에 기록합니다.
 
@@ -4036,3 +4036,7 @@ Claude 리뷰 반영: 부정한 옵션은 초안과 견적에서 제외하고 �
 ### 462. 스테이징 비밀 값 수동 동기화
 
 main에서 수동 실행한 [동기화 워크플로](../.github/workflows/staging-secret-sync.yml)만 GitHub의 staging 환경 비밀 값을 `siljang-staging`에 전달합니다. 허용 목록의 `ANTHROPIC_API_KEY`만 갱신하며 값이 없거나 등록·이름 확인에 실패하면 중단합니다. 값은 표준 입력으로만 전달하고 로그 저장과 명령 추적을 끕니다. 기존 스테이징 배포와 같은 동시 실행 그룹을 사용하며, Wrangler CLI를 사용하므로 대시보드 변경을 만들지 않고 일반 배포의 `--strict`를 유지합니다. 교체 절차는 431을 따릅니다. 실제 동기화 및 다음 배포 확인은 실행 후 남습니다.
+
+### 463. 공모전 빌더 내부 MCP 컨테이너
+
+별도 `bma/Dockerfile`은 저장소 루트를 빌드 컨텍스트로 사용하며 본 앱 공용 함수를 esbuild로 묶습니다. Node 22 HTTP 어댑터로 `0.0.0.0:8000/mcp`의 Streamable HTTP와 `GET /healthz`를 제공합니다. `BMA_HMAC_KEY`는 비밀 값으로 등록하고 누락 시 503을 반환합니다. 선택 설정은 `BMA_PORT`, `BMA_ALLOWED_ORIGIN`, 로컬 합성 시연용 `BMA_GENERATE_EPHEMERAL_KEY`입니다. 기존 Worker와 본 앱 코드는 그대로 둡니다. 로컬 규칙·MCP·Node 시험 28개, 규칙 대조 3개, Wrangler 번들 및 Docker 이미지 MCP HTTP 시험 14개(프로세스 내부 모의 시험 2개는 HTTP에서 제외)가 통과했습니다. 빌더 실제 배포와 연결은 후속 확인입니다. [Git 빌드 및 실행 방법](../bma/README.md#빌더-내부-mcp-서버-배포공모전-제출)
