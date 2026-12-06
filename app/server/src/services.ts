@@ -34,6 +34,7 @@ export interface Services {
   readonly confirmCardCommand: ConfirmCardCommand | undefined;
   now(): Date;
   readonly privacyPolicy: PrivacyPolicySettings | null;
+  readonly allergyConsentRequired: boolean;
   readonly publicAppOrigin: string | null;
   /** 사진 저장소. 설정(STORAGE_*)이 없으면 MissingSettingError. */
   storage(): ObjectStore;
@@ -117,6 +118,7 @@ export function createServices(env: Bindings, settings: Settings, overrides: Ser
   let ledgerConfirmationService = overrides.ledgerConfirmation;
   return {
     now: overrides.now ?? (() => new Date()),
+    allergyConsentRequired: settings.allergyConsentRequired,
     publicAppOrigin: overrides.publicAppOrigin === undefined ? settings.publicAppOrigin : overrides.publicAppOrigin,
     privacyPolicy: overrides.privacyPolicy === undefined ? settings.privacyPolicy : overrides.privacyPolicy,
     aiProviderConfigured: overrides.privacyPolicy !== undefined || settings.ai !== null,

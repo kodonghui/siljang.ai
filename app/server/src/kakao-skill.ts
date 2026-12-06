@@ -19,6 +19,7 @@ import {
   receiveAndHandleKakaoMessage,
   receiveKakaoMessage,
 } from "./kakao-skill-store";
+import { fieldError } from "./problem";
 import { type ShopRequest, shopRoute } from "./routes";
 import { ForgedScopeError } from "./shop-scope";
 
@@ -35,6 +36,21 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
   const request = r.kakaoSkill;
   if (request === undefined || request.scope !== r.scope) {
     throw new ForgedScopeError("missing authorized Kakao skill scope");
+  }
+  // 전용 입력은 일반 메시지·후기·안내 경로의 저장이나 콜백을 시작하기 전에 거절한다.
+  if (kind !== "card" && request.status === "linked") {
+    const { blockId, action, params, hasAllergyDetail } = request.payload;
+    if (Object.hasOwn(action.params, "allergy_answer"))
+      throw fieldError("/action/params/allergy_answer", "not_allowed");
+    if (Object.hasOwn(params, "allergy_answer")) throw fieldError("/userRequest/params/allergy_answer", "not_allowed");
+    if (hasAllergyDetail) throw fieldError("/action/detailParams/allergy_answer", "not_allowed");
+    if (!simulation && blockId !== "") {
+      const dedicated = await r.db.run(
+        "SELECT id FROM kakao_channels WHERE shop_id=$1 AND id=$2 AND allergy_block_id=$3",
+        [request.channelId, blockId],
+      );
+      if (dedicated.rowCount !== 0) throw fieldError("/userRequest/block/id", "not_allowed");
+    }
   }
   if (kind === "event") return receiveKakaoNotice(r);
 
@@ -110,6 +126,8 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
               admission,
               disclosurePolicy,
               () => r.services.fieldCrypto(),
+              false,
+              r.services.allergyConsentRequired,
             );
           }
           if (queue !== undefined && callback !== null && timeLeft() > 0) {
@@ -132,6 +150,8 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
             "ai_failure",
             disclosurePolicy,
             () => r.services.fieldCrypto(),
+            false,
+            r.services.allergyConsentRequired,
           );
         },
       );
@@ -154,6 +174,8 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
             "ai_failure",
             disclosurePolicy,
             () => r.services.fieldCrypto(),
+            false,
+            r.services.allergyConsentRequired,
           ),
       );
       return publication.kind === "callback" ? kakaoReply(r, "callback_pending") : publication.value;
@@ -171,6 +193,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
         receipt.consultationId,
         disclosurePolicy,
         () => r.services.fieldCrypto(),
+        r.services.allergyConsentRequired,
       );
     return reply("unsupported_message");
   } catch (error) {

@@ -4,6 +4,7 @@ import { prepareAiConfirmCard, supportedCardProposal } from "./ai-confirm-card";
 import { hasAiPlaceholders, readAiConversation, stripAiPlaceholders } from "./ai-conversation";
 import { AI_TOTAL_TIMEOUT_MS, type AiFailure, type AiMessage } from "./ai-model";
 import { type AiTurnOutput, checkTurnOutput } from "./ai-turn-output";
+import { prepareAllergyCard } from "./allergy-card-store";
 import { type ConfirmCardView, readConfirmCardDelivery } from "./confirm-card-store";
 import { CustomerNoticeTemporarilyUnavailable } from "./customer-notice-content";
 import { FieldCryptoError } from "./field-crypto";
@@ -19,6 +20,7 @@ import { prepareConsultationDecision, readConsultationTool } from "./kakao-consu
 import { formatHandoffText, handoffFriend, recordKakaoHandoff, recordOtherUserHandoff } from "./kakao-handoff";
 import type { KakaoMessageContent, KakaoPickupDayContent } from "./kakao-message-content";
 import type { KakaoOrderReference } from "./kakao-order-reference";
+import { ORDERER_INFO_CONTINUE } from "./kakao-order-request-content";
 import { MaskingFailedError } from "./masked-values";
 import { messageNumbers } from "./message-masking";
 import type { Services } from "./services";
@@ -73,6 +75,7 @@ async function currentReply(
   consultationId: string,
   customerId: string,
   now: Date,
+  allergyConsentRequired: boolean,
 ): Promise<KakaoAiReply | null> {
   const rows = await db.run<{
     id: string;
@@ -99,7 +102,13 @@ async function currentReply(
   try {
     return {
       ...reply,
-      ...(await readConfirmCardDelivery(db, { customerId, consultationId, sourceMessageId: messageId, now })),
+      ...(await readConfirmCardDelivery(db, {
+        customerId,
+        consultationId,
+        sourceMessageId: messageId,
+        now,
+        allergyConsentRequired,
+      })),
     };
   } catch (error) {
     if (!(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
@@ -140,7 +149,14 @@ export async function runKakaoAiTurn(
       (consultation.ai_disclosed_at === null && disclosure?.consultationId !== claim.consultation_id)
     )
       return { kind: "failure", failure: "unavailable" } as const;
-    const reply = await currentReply(tx, messageId, claim.consultation_id, claim.customer_id, now());
+    const reply = await currentReply(
+      tx,
+      messageId,
+      claim.consultation_id,
+      claim.customer_id,
+      now(),
+      services.allergyConsentRequired,
+    );
     if (reply !== null) return { kind: "reply", reply } as const;
     const handedOff = await tx.run(
       `SELECT h.id FROM handoffs h WHERE h.shop_id = $1 AND h.consultation_id = $2
@@ -423,26 +439,39 @@ export async function runKakaoAiTurn(
               ...(rejectedAfterRewrite ? { outcome: "ai_output_rejected" as const } : {}),
             };
       const decision =
-        "next" in next && (next.next === "allergy" || next.next === "orderer")
+        "next" in next && next.next === "orderer"
           ? {
-              text: `금액을 확인했어요. 주문을 이어가려면 ${next.next === "allergy" ? "알레르기 정보" : "주문자 정보"} 단계가 필요해요.`,
+              text: ORDERER_INFO_CONTINUE,
             }
           : next;
       const prepared =
-        "text" in decision || validated.card === undefined
-          ? undefined
-          : await prepareAiConfirmCard(
+        "next" in next && next.next === "allergy"
+          ? await prepareAllergyCard(
               tx,
-              validated.card,
               {
                 customerId: claim.customer_id,
                 consultationId: claim.consultation_id,
                 sourceMessageId: messageId,
+                draftId: next.draftId,
+                quoteId: next.quoteId,
                 now: now(),
               },
-              reference,
-            );
-      if (prepared === null && (!("next" in decision) || decision.next !== "order_card")) {
+              services.allergyConsentRequired,
+            )
+          : "text" in decision || validated.card === undefined
+            ? undefined
+            : await prepareAiConfirmCard(
+                tx,
+                validated.card,
+                {
+                  customerId: claim.customer_id,
+                  consultationId: claim.consultation_id,
+                  sourceMessageId: messageId,
+                  now: now(),
+                },
+                reference,
+              );
+      if (prepared === null && (!("next" in decision) || !["order_card", "allergy"].includes(decision.next))) {
         await markAiCallUnused(tx, callId, claim.consultation_id, "schema_invalid");
         return { kind: "failure", failure: "schema_invalid" } as const;
       }
@@ -455,7 +484,7 @@ export async function runKakaoAiTurn(
         card?.title ??
         ("text" in decision
           ? decision.text
-          : decision.next === "order_card"
+          : decision.next === "order_card" || decision.next === "allergy"
             ? "주문 내용을 확인할 수 없어요. 잠시 뒤 다시 말씀해 주세요."
             : "질문을 확인했어요.");
       const author = "author" in decision ? (decision.author ?? "system") : "system";

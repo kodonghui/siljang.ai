@@ -178,6 +178,7 @@ export interface Settings {
   readonly ledgerOAuth: GoogleLedgerOAuthSettings | null;
   readonly ownerAlerts: OwnerAlertSettings;
   readonly privacyPolicy: PrivacyPolicySettings | null;
+  readonly allergyConsentRequired: boolean;
   readonly publicAppOrigin: string | null;
 }
 
@@ -219,6 +220,9 @@ function readDatabaseUrl(
 /** Worker의 env(바인딩·변수·비밀 값)에서 설정을 읽는다. */
 export function readSettings(env: Readonly<Record<string, unknown>>): Settings {
   const appEnv = readAppEnv(env.APP_ENV);
+  const allergyConsent = env.ALLERGY_CONSENT_REQUIRED;
+  if (allergyConsent !== undefined && allergyConsent !== "true" && allergyConsent !== "false")
+    throw new SettingsError("ALLERGY_CONSENT_REQUIRED must be true or false");
   const secrets = {} as Record<SecretName, Secret | null>;
   const missingSecrets: SecretName[] = [];
   for (const name of SECRET_NAMES) {
@@ -252,6 +256,7 @@ export function readSettings(env: Readonly<Record<string, unknown>>): Settings {
   const ownerAuth = readOwnerAuth(env);
   return {
     appEnv,
+    allergyConsentRequired: allergyConsent !== "false",
     secrets,
     missingSecrets,
     storage: readStorage(env, appEnv),

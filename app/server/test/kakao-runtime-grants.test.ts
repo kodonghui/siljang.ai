@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { sealAccountNumber } from "../src/account-number";
 import { createAiModel } from "../src/ai-model";
+import { prepareAllergyCard } from "../src/allergy-card-store";
 import { createApp } from "../src/app";
 import { assessPickupDay, closedDayNoticeTrace, requestClosedPickupDay } from "../src/booking-capacity";
-import { pressConfirmCard, showConfirmCard } from "../src/confirm-card-store";
+import { pressConfirmCard, pressKakaoConfirmCardInTransaction, showConfirmCard } from "../src/confirm-card-store";
 import { customerNoticeContents } from "../src/customer-notice-content";
 import { createOrderConfirmedNotice } from "../src/customer-notice-store";
 import { createCustomerNoticeHandler } from "../src/customer-notices";
@@ -118,6 +119,66 @@ describeDb("스테이징 권한 파일로 제한한 카카오 실패 처리(TASK
       await runtime.close();
     }
   });
+
+  it.each(["not_required", "agreed", "declined"] as const)(
+    "TASK-079 제한 역할의 알레르기 제출 (%s)",
+    async (consent) => {
+      const target = await createShop(db, "제한 역할 알레르기 카드 가게");
+      await issueTestBookingLink(db, target);
+      await linkTestChannel(db, target.channelId);
+      const now = new Date("2026-11-25T03:00:00Z");
+      await prepareOrderCardSource(db, target, now);
+      await db.query(
+        `UPDATE order_drafts SET status='active',allergy_consent=NULL,allergy_consent_version=NULL,allergy_consent_at=NULL
+       WHERE shop_id=$1 AND id=$2`,
+        [target.shopId, target.draftId],
+      );
+      const runtime = pgConnector(new Secret(databaseUrl));
+      const consentRequired = consent !== "not_required";
+      const declined = consent === "declined";
+      const pressedAt = new Date(now.getTime() + 1000);
+      try {
+        const scoped = shopRequestDb(createShopScope(target.shopId, { kind: "job", job: "kakao_callback" }), runtime);
+        const card = await scoped.transaction((tx) =>
+          prepareAllergyCard(tx, { ...target, sourceMessageId: target.messageId, now }, consentRequired),
+        );
+        if (!card?.allergyInput) throw new Error("알레르기 답 카드가 필요해요");
+        const { answerBlockId } = card.allergyInput;
+        const result = await scoped.transaction((tx) =>
+          pressKakaoConfirmCardInTransaction(tx, {
+            channelId: target.channelId,
+            userId: target.userKey,
+            cardKey: card.cardKey,
+            blockId: declined ? card.blockId : answerBlockId,
+            choice: declined ? "decline" : "confirm",
+            allergyAnswer: "없음",
+            allergyConsentRequired: consentRequired,
+            now: pressedAt,
+          }),
+        );
+        expect(result?.outcome).toBe(declined ? "allergy_declined" : "allergy_saved");
+        expect(result?.card?.kind).toBe("order_request");
+        expect(
+          (
+            await db.query(
+              "SELECT allergy_consent,allergy_consent_version,allergy_consent_at,allergy_answer FROM order_drafts WHERE id=$1",
+              [target.draftId],
+            )
+          ).rows,
+        ).toEqual([
+          {
+            allergy_consent: consent,
+            allergy_consent_version: consentRequired ? "allergy-v1" : null,
+            allergy_consent_at: consentRequired ? pressedAt : now,
+            allergy_answer: declined ? null : "없음",
+          },
+        ]);
+      } finally {
+        await runtime.close();
+      }
+    },
+    20_000,
+  );
 
   it("제한 역할에서 카드 생성·기한 지난 카드의 결과 기록을 하되 키·받는 사람·버전과 삭제는 막힘", async () => {
     const target = await createShop(db, "제한 역할 확인 카드 가게");

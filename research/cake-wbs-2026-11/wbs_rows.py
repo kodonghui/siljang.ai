@@ -227,7 +227,7 @@ TASKS = [
     dict(id='TASK-076', it=3, name='문의 끊김으로 닫기와 이어가기', owner='Claude', size=1, src=['SPEC-025'], rules=['A22'], dep=['TASK-063', 'TASK-023', 'TASK-037']),
     dict(id='TASK-077', it=3, name='상담 대화 조회(가린 값)', owner='Claude', size=1, src=['SPEC-021', 'SPEC-019', 'SPEC-065'], api=['API-043'], dep=['TASK-066', 'TASK-024'], noac=True),
     dict(id='TASK-078', it=3, name='주문 내용 요약과 취소·환불 규정 따로 알리기', owner='Claude', size=2, src=['SPEC-028', 'REQ-240'], api=['API-070'], rules=['A21'], dep=['TASK-071', 'TASK-039'], done='주문 요약과 규정 표시는 [PR #277](https://github.com/kodonghui/siljang.ai/pull/277)에 있음. 남은 것: TASK-083에서 실제 주문 명령을 연결하고 채널 친구가 아닌 손님의 API-071 응답과 주문 행 1건을 검증함.'),
-    dict(id='TASK-079', it=3, name='알레르기 정보 동의와 알레르기 답 받기', owner='Claude', size=1, src=['SPEC-075'], api=['API-070', 'API-071'], rules=['A26'], dep=['TASK-078'], done='남은 것: 알레르기 정보 동의·답을 받는 전용 입력 카드를 연결하고 시험한다(PR #331 검토).'),
+    dict(id='TASK-079', it=3, name='알레르기 정보 동의와 알레르기 답 받기', owner='Claude', size=1, src=['SPEC-075'], api=['API-070', 'API-071'], rules=['A26'], dep=['TASK-078'], done='동의 카드와 전용 블록을 연결하고 동의·답 또는 거부를 초안에 저장함. 남은 것: TASK-080의 주문자 정보 카드 연결, 실제 채널 블록 확인, TASK-083과 이어 주문 뒤 제작 목록 확인.'),
     dict(id='TASK-080', it=3, name='주문자 이름·연락처 받기', owner='Claude', size=1, src=['SPEC-072'], api=['API-070', 'API-071'], dep=['TASK-078'], done='남은 것: 주문자 이름·연락처를 받는 전용 입력 카드를 연결하고 시험한다(PR #331 검토).'),
     dict(id='TASK-081', it=3, name='손님 명령 확인 버튼(카드 키·30분·받은 사람만)', owner='Claude', size=1, src=['SPEC-069'], api=['API-070', 'API-071'], rules=['A7', 'A8'], dep=['TASK-028']),
     dict(id='TASK-082', it=3, name='가예약·해제·옮기기', owner='Claude', size=2, src=['SPEC-015'], rules=['A3', 'A6'], dep=['TASK-041']),

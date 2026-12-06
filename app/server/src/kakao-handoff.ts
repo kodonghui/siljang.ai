@@ -80,6 +80,7 @@ export async function replyKakaoHandoffInTransaction(
   policy?: KakaoDisclosurePolicy,
   fields?: () => FieldCrypto,
   operatorDemo = false,
+  allergyConsentRequired = true,
 ): Promise<Response> {
   await tx.found("SELECT id FROM customers WHERE shop_id = $1 AND id = $2 FOR UPDATE", [receipt.customerId]);
   const consultation = await tx.found<{ status: string }>(
@@ -109,6 +110,7 @@ export async function replyKakaoHandoffInTransaction(
           now,
           allowFullOrderCard: true,
           fields,
+          allergyConsentRequired,
         })
       : { messages: [], currentBlocked: false };
   const previous = previousBatch.messages;

@@ -66,6 +66,8 @@ export function parseChannelInput(raw: unknown): ChannelInput {
     const blocks = input.blockIds as Record<string, unknown>;
     unknownKeys(blocks, CHANNEL_BLOCKS, "/blockIds", errors);
     for (const key of CHANNEL_BLOCKS) blockIds[key] = text(blocks, key, 100, true, "/blockIds", errors);
+    if (blockIds.allergyAnswer !== null && blockIds.allergyAnswer === blockIds.card)
+      errors.push({ field: "/blockIds/allergyAnswer", code: "duplicate" });
   }
   if (errors.length) throw new ApiError("validation_failed", { errors: errors.slice(0, 50) });
   return { baseRevision, botId, channelPublicId, blockIds };

@@ -1,5 +1,15 @@
 /** 서버의 현재 초안/견적만으로 주문 카드의 표시를 준비한다. 값을 고치거나 주문을 실행하지 않는다. */
+import {
+  type KakaoOrderCardState,
+  kakaoOrderDescription,
+  ORDER_REQUEST_CARD_LIMIT,
+  ORDER_REQUEST_TITLE,
+} from "./kakao-order-request-content";
 import type { ShopDb } from "./shop-scope";
+
+export const ORDER_SUMMARY_TOO_LONG =
+  "주문 내용이 길어 카드에 전부 담기 어려워요. 대화 내용 참고 후 채널에서 사장님께 주문 확인을 요청해 주세요.";
+
 export interface OrderCardQuote {
   readonly amount: number;
   readonly amountMax: number | null;
@@ -26,6 +36,10 @@ interface SummaryRow {
   time_zone: string;
   has_photos: boolean;
 }
+export interface OrderCardSummary {
+  readonly timeZone: string;
+  textFor(expiresAt: Date, state?: KakaoOrderCardState, afterAllergyDeclined?: boolean): string | null;
+}
 export function orderCardDeadline(text: string, timeZone: string, expiresAt: Date): string {
   const time = new Intl.DateTimeFormat("ko-KR", {
     timeZone,
@@ -41,9 +55,8 @@ export async function readPreparedOrderSummary(
     readonly draftId: string;
     readonly consultationId: string;
     readonly quote: OrderCardQuote;
-    readonly expiresAt: Date;
   },
-): Promise<{ readonly text: string; readonly timeZone: string } | null> {
+): Promise<OrderCardSummary | null> {
   const row = (
     await db.run<SummaryRow>(
       `SELECT d.pickup_day::text,d.pickup_time::text,d.courier_pickup,d.design_notes,d.lettering,d.colors,
@@ -88,7 +101,7 @@ export async function readPreparedOrderSummary(
         ? `${q.amount.toLocaleString("ko-KR")}~${q.amountMax?.toLocaleString("ko-KR")}원`
         : `${q.amount.toLocaleString("ko-KR")}원`;
   const pickupTime = row.pickup_time;
-  const makeLines = (compactDesign: boolean) => [
+  const makeLines = (compactDesign: boolean, compactGuidance: boolean) => [
     `픽업 ${row.pickup_day} ${pickupTime.slice(0, 5)}${row.courier_pickup ? " · 퀵" : ""}`,
     `크기 ${row.size_name} · 맛 ${row.flavor_name}`,
     ...(compactDesign && row.design_notes && !row.design_name
@@ -106,18 +119,32 @@ export async function readPreparedOrderSummary(
     ...(row.excluded_ingredients ? [`빼야 할 재료 ${row.excluded_ingredients}`] : []),
     `금액 ${money} · ${q.orderKind === "standard" ? "기본 디자인" : "맞춤 주문"}`,
     ...(q.orderKind === "custom"
-      ? ["사장님이 보고 금액을 정해 수락한 뒤 결제 안내가 가요. 보신 금액보다 높으면 먼저 확인을 받아요"]
+      ? [
+          compactGuidance
+            ? "사장님 금액 결정·수락 뒤 결제 안내 · 견적보다 높으면 먼저 확인해요"
+            : "사장님이 보고 금액을 정해 수락한 뒤 결제 안내가 가요. 보신 금액보다 높으면 먼저 확인을 받아요",
+        ]
       : []),
   ];
-  // 새 카드의 변경 고지도 자르지 않고 같은 카드에 넣을 수 있어야 한다.
-  const fits = (text: string) =>
-    [
-      ..."주문 요청 확인",
-      ...orderCardDeadline(text, row.time_zone, input.expiresAt),
-      ..."\n내용이 바뀌었어요. 새 카드를 확인해 주세요",
-    ].length <= 400;
-  let text = makeLines(false).join("\n");
-  if (!fits(text) && row.design_notes) text = makeLines(true).join("\n");
-  if (!fits(text)) return null;
-  return { text, timeZone: row.time_zone };
+  return {
+    timeZone: row.time_zone,
+    textFor(expiresAt, state, afterAllergyDeclined) {
+      const reserved = [
+        ...ORDER_REQUEST_TITLE,
+        ...kakaoOrderDescription(orderCardDeadline("", row.time_zone, expiresAt), state, afterAllergyDeclined),
+      ].length;
+      const budget = ORDER_REQUEST_CARD_LIMIT - reserved;
+      // 필수 주문 정보는 그대로 유지한다. 긴 설명만 대화 원문 참고로 바꾸고 안내 문장은 의미를 보존해 줄인다.
+      for (const [compactDesign, compactGuidance] of [
+        [false, false],
+        [true, false],
+        [false, true],
+        [true, true],
+      ] as const) {
+        const summary = makeLines(compactDesign, compactGuidance).join("\n");
+        if ([...summary].length <= budget) return summary;
+      }
+      return null;
+    },
+  };
 }

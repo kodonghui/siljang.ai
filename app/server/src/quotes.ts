@@ -60,6 +60,7 @@ interface QuoteInput {
   readonly now: Date;
   readonly priceListVersion?: number;
   readonly operatingRulesVersion?: number;
+  readonly recordHandoffOnFailure?: false;
   readonly selection?: {
     readonly size?: string;
     readonly flavor?: string;
@@ -107,7 +108,7 @@ export async function quoteDraftInTransaction(tx: ShopDb, input: QuoteInput, pre
     draft.consultation_id,
   ]);
   const fail = async (reason: string) => {
-    if (!preview)
+    if (!preview && input.recordHandoffOnFailure !== false)
       await recordKakaoHandoff(tx, draft.consultation_id, input.sourceMessageId, "cannot_answer", input.now);
     return { kind: "cannot_calculate", reason } as const;
   };

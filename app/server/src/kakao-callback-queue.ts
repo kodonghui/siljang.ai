@@ -152,6 +152,7 @@ export async function consumeKakaoCallback(
               excludeMessageId: photo.reply.id,
               allowFullOrderCard: true,
               fields: () => services.fieldCrypto(),
+              allergyConsentRequired: services.allergyConsentRequired,
               callbackClaim,
             }),
           );
@@ -255,6 +256,7 @@ export async function consumeKakaoCallback(
               now: now(),
               allowFullOrderCard: true,
               fields: () => services.fieldCrypto(),
+              allergyConsentRequired: services.allergyConsentRequired,
               callbackClaim,
             }),
           );
@@ -275,7 +277,7 @@ export async function consumeKakaoCallback(
     ) {
       let fresh: Awaited<ReturnType<typeof readClaimedKakaoCard>> | undefined;
       try {
-        fresh = await readClaimedKakaoCard(db, job.messageId, claim, now);
+        fresh = await readClaimedKakaoCard(db, job.messageId, claim, now, services.allergyConsentRequired);
       } catch (error) {
         if (!(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
         replyIncluded = false;

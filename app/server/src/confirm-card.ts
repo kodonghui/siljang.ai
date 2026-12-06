@@ -8,6 +8,10 @@
 /** 카드 기한: 보낸 뒤 30분(05 confirm_cards_expiry_chk). */
 export const CARD_TTL_MS = 30 * 60_000;
 
+/** 공통 카드 결과 문구. 표시 전용 코드도 저장소 모듈 없이 읽을 수 있다. */
+export const NOT_YOURS = { outcome: "card_not_yours", text: "이 버튼은 카드를 받은 분만 누를 수 있어요" } as const;
+export const RETRY_NEEDED = { outcome: "retry_needed", text: "다시 눌러 주세요" } as const;
+
 /** 보낸 시각으로 기한을 정한다. */
 export function cardExpiresAt(sentAt: Date): Date {
   return new Date(sentAt.getTime() + CARD_TTL_MS);
