@@ -1,3 +1,7 @@
+### 2026-12-06 · TASK-073 인계 상세와 별도 건 병합 확인
+
+[PR #342](https://github.com/kodonghui/siljang.ai/pull/342)를 main `fc979479706195731acf0bd25ca1c3cc2f596d65`에 병합했습니다. [앱 검사와 스테이징 배포](https://github.com/kodonghui/siljang.ai/actions/runs/47639861831), [PostgreSQL 16·17 검사](https://github.com/kodonghui/siljang.ai/actions/runs/47639861890)가 통과했습니다. 배포 작업에서 Worker 배포·공개 주소·배포 태그·데이터베이스 조회·로그인 시작을 확인했습니다. 실제 카카오 발송과 화면 확인은 별도이므로 완료 표시는 유지하지 않습니다. PR #346은 이 main에 재기준합니다.
+
 ### 2026-12-06 · TASK-074 수락 뒤 견적 만료 검토 보완
 
 [PR #346 재기준 리뷰](https://github.com/kodonghui/siljang.ai/pull/346#issuecomment-7455343568)의 P2·P3를 반영했습니다. 수락 뒤 견적이 만료된 카드는 재견적 안내를 전해도 전달 대기로 보존하고, 같은 상담의 유효한 새 견적이 준비되면 같은 미사용 24시간 예외로 새 카드를 전합니다. API-042에서 수락 전 유효 견적이 없을 때의 409 invalid_state 설명과 예시를 추가했습니다. 로컬 PostgreSQL 17.11에서 수정 전 시험 3건 실패, 수정 뒤 관련 12파일 432건 통과를 확인했습니다. 린트·타입·빌드와 WBS 19개 검사도 통과했습니다. 이행은 결정대로 #346의 0064를 보존합니다. #345의 미적용 이행 번호 변경은 그 PR에서 처리합니다. 실제 카카오·스테이징·운영 데이터는 사용하지 않았습니다.
