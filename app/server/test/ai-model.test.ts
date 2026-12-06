@@ -459,25 +459,34 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
   });
 
   it("상담 첫 시도·재시도의 응답 머리 대기만 늘리고 전체 기한 및 도구 뒤 예산은 유지한다", async () => {
-    const cases: {attempt:Attempt; totalTimeoutMs?:number; expected:number}[] = [
-      {attempt:FIRST_ATTEMPT,expected:18_000},
-      {attempt:nextAttempt(FIRST_ATTEMPT,"retry"),expected:18_000},
-      {attempt:nextAttempt(FIRST_ATTEMPT,"after_tool"),expected:10_000},
-      {attempt:FIRST_ATTEMPT,totalTimeoutMs:12_000,expected:12_000},
+    const cases: { attempt: Attempt; totalTimeoutMs?: number; expected: number }[] = [
+      { attempt: FIRST_ATTEMPT, expected: 18_000 },
+      { attempt: nextAttempt(FIRST_ATTEMPT, "retry"), expected: 18_000 },
+      { attempt: nextAttempt(FIRST_ATTEMPT, "after_tool"), expected: 10_000 },
+      { attempt: FIRST_ATTEMPT, totalTimeoutMs: 12_000, expected: 18_000 },
     ];
-    for (const {attempt,totalTimeoutMs,expected} of cases) {
-      const timer = vi.spyOn(globalThis,"setTimeout");
+    for (const { attempt, totalTimeoutMs, expected } of cases) {
+      const timer = vi.spyOn(globalThis, "setTimeout");
       try {
-        const {outcome} = await run("anthropic",streamReply("anthropic",JSON.stringify({reply:"확인"})),{
-          attempt, model:{outputSchema:"consultation",...(totalTimeoutMs===undefined?{}:{totalTimeoutMs})}
+        const { outcome } = await run("anthropic", streamReply("anthropic", JSON.stringify({ reply: "확인" })), {
+          attempt,
+          model: { outputSchema: "consultation", ...(totalTimeoutMs === undefined ? {} : { totalTimeoutMs }) },
         });
         expect(outcome.ok).toBe(true);
-        expect(timer.mock.calls.map((call)=>call[1])).toContain(expected);
-        expect(timer.mock.calls.map((call)=>call[1])).toContain(totalTimeoutMs ?? 20_000);
+        expect(timer.mock.calls.map((call) => call[1])).toContain(expected);
+        expect(timer.mock.calls.map((call) => call[1])).toContain(totalTimeoutMs ?? 20_000);
       } finally {
         timer.mockRestore();
       }
     }
+  });
+
+  it("상담 첫 연결이 늦더라도 콜백 남은 전체 기한에서 끊는다", async () => {
+    const { outcome, row } = await run("anthropic", (_req, signal) => never(signal), {
+      model: { outputSchema: "consultation", totalTimeoutMs: 40 },
+    });
+    expect(outcome).toMatchObject({ ok: false, failure: "timeout", retryable: true });
+    expect(row.error_kind).toBe("total_timeout");
   });
 
   it("응답 머리·전체 시간에서 끊고 result timeout(시험은 짧은 값으로)", async () => {

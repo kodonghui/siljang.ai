@@ -622,6 +622,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     let busyConsultation: string | undefined;
     let failMasking = false;
     let invalidOnce = false;
+    let forcedOutput: Readonly<Record<string, unknown>> | undefined;
     const vendor = recordingFetch(async () => {
       start();
       await held;
@@ -635,10 +636,10 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
           JSON.stringify(
             invalid
               ? { reply: "가".repeat(601) }
-              : {
+              : (forcedOutput ?? {
                   reply: "문구를 적을게요.",
                   draft_patch: { lettering: "생일 축하" },
-                },
+                }),
           ),
           { input: 100, output: 150, cacheWrite: 800, cacheRead: 0 },
         ),
@@ -934,6 +935,50 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       );
       expect(aiAfter.rows).toEqual(aiBefore.rows);
       expect(vendor.seen).toHaveLength(6);
+
+      // 스테이징 QA의 allergy-card-title 대본을 API-086의 실제 처리기와 공급사 모의 응답으로 재생한다.
+      providerStatus = undefined;
+      forcedOutput = { reply: "질문을 확인했어요." };
+      await isolated.db.query("UPDATE shops SET daily_ai_cost_limit_krw=10000 WHERE id=$1", [DEMO_SHOP_ID]);
+      await ok(await post("new-consultation", { guest: 2 }));
+      const orderCount = await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1", [DEMO_SHOP_ID]);
+      const draft = {
+        pickupDay: "2026-12-03",
+        pickupTime: "15:00",
+        size: "1호",
+        flavor: "생크림",
+        lettering: "축하해",
+      };
+      const fullOrder = await ok(
+        await send(newRequestKey(), {
+          guest: 2,
+          utterance:
+            "2026년 12월 3일 오후 3시 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.",
+          realAi: true,
+        }),
+      );
+      expect(fullOrder).toMatchObject({
+        result: {
+          ai: {
+            status: "answered",
+            handoff: null,
+            calls: 1,
+            draft,
+            reply: expect.stringContaining("35,000원"),
+          },
+        },
+      });
+      expect(fullOrder).toMatchObject({ result: { ai: { reply: expect.stringContaining("이 금액으로 주문할게요") } } });
+      expect(
+        await ok(await send(newRequestKey(), { guest: 2, utterance: "이 금액으로 주문할게요.", realAi: true })),
+      ).toMatchObject({
+        result: { ai: { status: "answered", handoff: null, reply: "알레르기 정보", draft, calls: 1 } },
+      });
+      expect((await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1", [DEMO_SHOP_ID])).rows).toEqual(
+        orderCount.rows,
+      );
+      expect(vendor.seen).toHaveLength(8);
+      expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();
     }

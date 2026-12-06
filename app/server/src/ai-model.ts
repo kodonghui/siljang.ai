@@ -37,6 +37,8 @@ import type { ShopDb } from "./shop-scope";
  * https://platform.openai.com/docs/guides/latency-optimization
  * 두 공급사 모두 10초는 관측값을 고려한 앱의 대기 예산이며 공급사 보장값이 아니다. */
 export const AI_CONNECT_TIMEOUT_MS = 10_000;
+/** 상담 첫 시도·재시도는 스키마 컴파일을 위해 머리 대기를 늘리되 기존 전체 기한 안에서만 기다린다. */
+const AI_CONSULTATION_INITIAL_CONNECT_TIMEOUT_MS = 18_000;
 export const AI_TOTAL_TIMEOUT_MS = 20_000;
 /** 출력(추론 포함)의 최대 토큰. AiTurnOutput은 답 600자와 고칠 값 몇 개라 넉넉하다. */
 export const AI_MAX_OUTPUT_TOKENS = 4_096;
@@ -290,7 +292,6 @@ export function createAiModel(appEnv: AppEnv, ai: AiSettings, options: AiModelOp
   const price: ModelPrice = found;
   const clock = options.clock ?? (() => Date.now());
   const now = options.now ?? (() => new Date());
-  const connectMs = options.connectTimeoutMs ?? AI_CONNECT_TIMEOUT_MS;
   const totalMs = options.totalTimeoutMs ?? AI_TOTAL_TIMEOUT_MS;
   const baseFetch = (): typeof fetch => options.fetch ?? globalThis.fetch.bind(globalThis);
   const scope = options.outputSchema ?? "contract";
@@ -341,6 +342,10 @@ export function createAiModel(appEnv: AppEnv, ai: AiSettings, options: AiModelOp
       return fail(missing);
     }
 
+    const initialConsultation = scope === "consultation" && ["first", "retry"].includes(input.attempt.callKind);
+    const connectMs =
+      options.connectTimeoutMs ??
+      (initialConsultation ? AI_CONSULTATION_INITIAL_CONNECT_TIMEOUT_MS : AI_CONNECT_TIMEOUT_MS);
     const watch = new CallWatch(ai.provider, clock, connectMs, totalMs);
     let parsed: unknown;
     try {
