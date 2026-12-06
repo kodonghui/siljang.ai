@@ -762,6 +762,51 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(seen).toHaveLength(1);
   });
 
+  // 실제 스테이징 QA의 연도 포함 문장과 같은 구조. 응답에는 의도적으로 초안 필드를 주지 않는다.
+  it.each([
+    {reply:"질문을 확인했어요."},
+    {reply:"",quote_request:{}},
+    {reply:"",quote_request:{extras:[]}},
+    {reply:"주문 준비",card:{kind:"order_request"}},
+  ])("연도까지 명시한 전체 주문의 필드와 견적을 복구한다: %j", async (first) => {
+    await isolated.db.query("UPDATE designs SET name='달빛 레터링' WHERE id=$1", [shop.designId]);
+    await isolated.db.query("UPDATE price_options SET amount=0 WHERE id=$1", [shop.designOptionId]);
+    const user = newUuid();
+    await send(user, "2026년 12월 13일 오후 3시 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.", true);
+    const job = required(jobs[0]);
+    const {ai,seen} = replayAnthropic(first);
+    const body = await sentText(job, ai);
+    expect(body).toContain("35,000원");
+    expect(body).toContain("이 금액으로 주문할게요");
+    expect(body).not.toContain("사장님 확인");
+    expect(seen).toHaveLength(1);
+    const rows = await isolated.db.query(
+      `SELECT d.pickup_day::text,d.pickup_time::text,s.name AS size,f.name AS flavor,d.design_id,d.lettering,d.colors,d.excluded_ingredients,q.amount
+       FROM order_drafts d JOIN messages m ON m.consultation_id=d.consultation_id
+       JOIN price_options s ON s.id=d.size_option_id JOIN price_options f ON f.id=d.flavor_option_id
+       JOIN quotes q ON q.draft_id=d.id WHERE m.id=$1`,[job.messageId],
+    );
+    expect(rows.rows).toEqual([{pickup_day:"2026-12-13",pickup_time:"15:00:00",size:"1호",flavor:"생크림",design_id:shop.designId,lettering:"축하해",colors:"분홍",excluded_ingredients:"없음",amount:35000}]);
+    expect((await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1",[job.messageId])).rows).toEqual([]);
+    now = new Date(NOW.getTime()+5000);
+    await send(user,"이 금액으로 주문할게요.",true);
+    const accepted = replayAnthropic({reply:"질문을 확인했어요."});
+    expect(await sentText(required(jobs[1]),accepted.ai)).toContain("알레르기 정보");
+  });
+
+  it.each([
+    {reply:"질문을 확인했어요."},
+    {reply:"질문을 확인했어요.",draft_patch:{extras:[]}},
+    {reply:"질문을 확인했어요.",quote_request:{extras:[]}},
+  ])("등록되지 않은 장식 문의에 빈 확인 문장 대신 인계한다: %j", async (output) => {
+    await send(newUuid(),"케이크에 금박 장식도 가능한가요?");
+    const job = required(jobs[0]);
+    const body = await sentText(job,consultationModel(output));
+    expect(body).toContain("사장님 확인");
+    expect(body).not.toContain("질문을 확인했어요");
+    expect((await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1",[job.messageId])).rows).toEqual([{reason:"cannot_answer"}]);
+  });
+
   it("새 전체 주문의 희망 날짜와 시간이 누락되면 이전 초안으로 견적을 확정하지 않는다", async () => {
     const user = newUuid();
     await send(user, "11월 30일 오후 3시 1호 생크림 케이크 주문할게요.", true);
