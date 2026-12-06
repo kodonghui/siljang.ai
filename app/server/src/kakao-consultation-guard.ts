@@ -60,11 +60,135 @@ export function inferredHandoff(text: string): "edibility" | "legal_medical" | u
     )
   )
     return "legal_medical";
+  const normalizedOrder = text.normalize("NFKC");
+  const fixedPrefix =
+    /^\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)(?:가|는|도)?\s*없(?:어요|습니다)[.!](?=\s)/u.exec(
+      normalizedOrder,
+    );
+  let remainderStart = fixedPrefix?.[0].length ?? 0;
+  while (remainderStart < normalizedOrder.length && /\s/u.test(normalizedOrder[remainderStart] ?? "")) remainderStart++;
+  const fixedRemainder = fixedPrefix === null ? "" : normalizedOrder.slice(remainderStart);
+  const orderWords = new Set([
+    "오늘",
+    "내일",
+    "모레",
+    "이번",
+    "다음",
+    "주",
+    "월요일",
+    "화요일",
+    "수요일",
+    "목요일",
+    "금요일",
+    "토요일",
+    "일요일",
+    "오전",
+    "오후",
+    "케이크",
+    "주문",
+    "예약",
+    "픽업",
+    "수령",
+    "초코",
+    "생크림",
+    "딸기",
+    "바닐라",
+    "안녕하세요",
+    "그리고",
+    "혹시",
+    "네",
+    "그럼",
+    "부탁",
+    "문의",
+    "가능",
+    "되나요",
+    "될까요",
+    "돼요",
+    "할게요",
+    "하고",
+    "싶어요",
+    "주세요",
+    "할까요",
+    "가능할까요",
+    "가능해요",
+    "가능한가요",
+  ]);
+  const orderSuffixes = [
+    "가능한가요",
+    "가능할까요",
+    "가능해요",
+    "할게요",
+    "할까요",
+    "인가요",
+    "해요",
+    "되나요",
+    "돼요",
+    "으로",
+    "이요",
+    "은",
+    "는",
+    "이",
+    "가",
+    "을",
+    "를",
+    "에",
+    "로",
+    "만",
+    "요",
+  ];
+  const orderRemainder = fixedRemainder.trim();
+  let orderEnd = orderRemainder.length;
+  while (orderEnd > 0 && "?？.!".includes(orderRemainder[orderEnd - 1] ?? "")) orderEnd--;
+  const orderText = orderRemainder.slice(0, orderEnd);
+  const orderTokens = orderText.split(/\s+/u);
+  const orderStem = (word: string): string | undefined => {
+    if (/^\d+(?:월|일|시|분|호|개)?$/u.test(word) || orderWords.has(word)) return word;
+    const suffix = orderSuffixes.find((ending) => word.endsWith(ending));
+    const stem = suffix === undefined ? "" : word.slice(0, -suffix.length);
+    return orderWords.has(stem) || /^\d+(?:월|일|시|분|호|개)$/u.test(stem) ? stem : undefined;
+  };
+  const dateWords = new Set([
+    "오늘",
+    "내일",
+    "모레",
+    "이번",
+    "다음",
+    "오전",
+    "오후",
+    "월요일",
+    "화요일",
+    "수요일",
+    "목요일",
+    "금요일",
+    "토요일",
+    "일요일",
+  ]);
+  const stems = orderTokens.map(orderStem);
+  const orderOnly =
+    fixedPrefix !== null &&
+    !fixedRemainder.includes("\n") &&
+    !/[.!?？…~]/u.test(orderText) &&
+    stems.every((stem) => stem !== undefined) &&
+    stems.some((stem) => stem !== undefined && (dateWords.has(stem) || /^\d+(?:월|일|시)$/u.test(stem))) &&
+    (stems.some((stem) => stem !== undefined && ["주문", "예약", "픽업", "수령"].includes(stem)) ||
+      (stems.includes("케이크") &&
+        stems.some(
+          (stem) =>
+            stem !== undefined && (/^\d+호$/u.test(stem) || ["초코", "생크림", "딸기", "바닐라"].includes(stem)),
+        )));
   const allergyRiskQuestion = /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
   const allergyNegated = /(?:알레르기|알러지|알러기)(?:가|는|도|는요)?\s*없/u.test(intent);
+  const allergyAttribution = /(?:알레르기|알러지|알러기)\s*없(?:는|게|이)/u.test(intent);
+  const afterNegation = intent.replace(
+    /(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*)?없(?:어요|습니다|음|고|는데|다고)?/gu,
+    " ",
+  );
+  const otherAllergy = afterNegation !== intent && ALLERGY.test(afterNegation);
   const exclusionOnly = explicitIngredientExclusion(intent);
   if (
-    (ALLERGY.test(intent) && (allergyRiskQuestion || (!allergyNegated && !exclusionOnly))) ||
+    (ALLERGY.test(intent) &&
+      !orderOnly &&
+      (allergyRiskQuestion || allergyAttribution || otherAllergy || (!allergyNegated && !exclusionOnly))) ||
     /(?:아기|영아).{0,15}(?:먹|섭취|줘도)/u.test(intent)
   )
     return "edibility";
