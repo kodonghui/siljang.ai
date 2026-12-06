@@ -59,5 +59,7 @@ export async function prepareAiConfirmCard(
         { ...input, kind, orderId: order.id },
         { deferUnreadablePaymentClaim: kind === "payment_claim" },
       )
-    : null;
+    : orderNo === undefined
+      ? null
+      : { unavailable: true as const, text: "찾을 수 없는 주문이에요" };
 }

@@ -18,6 +18,7 @@ import {
   type KakaoConsentWithdrawalView,
   kakaoConsentWithdrawalMessage,
 } from "./kakao-consent-withdrawal-message";
+import { formatHandoffText, handoffFriend, recordOrderLimitHandoff } from "./kakao-handoff";
 import {
   type KakaoIssueReportCard,
   type KakaoIssueReportView,
@@ -750,16 +751,39 @@ async function processVerifiedCard(
       kind: "payment_claim",
       depositorInput: { cardKey: input.cardKey, depositorBlockId: depositor.blockId },
     };
-  if (execute === undefined) return RETRY_NEEDED;
-  const result = await execute(tx, {
-    customerId: input.customerId,
-    consultationId: input.consultationId,
-    id: card.id,
-    kind: card.kind,
-    orderId: card.order_id,
-    draftId: card.draft_id,
-    ...(depositorName === undefined ? {} : { depositorName }),
-  });
+  let fallbackLimit = false;
+  if (execute === undefined && card.kind === "order_request" && source.orderRequest !== undefined) {
+    const quote = await tx.found<{ order_kind: string }>("SELECT order_kind FROM quotes WHERE shop_id=$1 AND id=$2", [
+      source.orderRequest.quoteId,
+    ]);
+    const shop = await tx.found<{ awaiting_payment_limit: number }>(
+      "SELECT awaiting_payment_limit FROM shops WHERE id=$1 FOR SHARE",
+    );
+    if (quote.order_kind === "standard" && shop.awaiting_payment_limit > 0) {
+      const orders = await tx.found<{ count: number }>(
+        "SELECT count(*)::int AS count FROM orders WHERE shop_id=$1 AND customer_id=$2 AND status='awaiting_payment'",
+        [input.customerId],
+      );
+      const exception = await tx.run(
+        "SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND reason='order_limit' AND limit_decision='accepted' AND limit_accept_expires_at>$3 AND limit_used_order_id IS NULL",
+        [input.consultationId, input.now],
+      );
+      fallbackLimit = orders.count >= shop.awaiting_payment_limit && exception.rowCount === 0;
+    }
+  }
+  if (execute === undefined && !fallbackLimit) return RETRY_NEEDED;
+  const result =
+    execute === undefined
+      ? { outcome: "order_limit_reached", text: "사장님 확인 뒤 답드릴게요" }
+      : await execute(tx, {
+          customerId: input.customerId,
+          consultationId: input.consultationId,
+          id: card.id,
+          kind: card.kind,
+          orderId: card.order_id,
+          draftId: card.draft_id,
+          ...(depositorName === undefined ? {} : { depositorName }),
+        });
   if (
     (result.outcome !== SUCCESS_OUTCOMES[card.kind] &&
       !(card.kind === "order_request" && ["day_full", "order_limit_reached"].includes(result.outcome))) ||
@@ -768,13 +792,19 @@ async function processVerifiedCard(
     [...result.text].length > 1000
   )
     throw new Error("invalid card command result");
+  let answer: { readonly outcome: string; readonly text: string } = result;
+  if (card.kind === "order_request" && result.outcome === "order_limit_reached") {
+    if (card.payload.sourceMessageId === undefined) throw new Error("order limit source missing");
+    await recordOrderLimitHandoff(tx, input.consultationId, card.payload.sourceMessageId, input.now);
+    answer = { ...result, text: formatHandoffText(result.text, await handoffFriend(tx, input.consultationId)) };
+  }
   await tx.run(
     "UPDATE confirm_cards SET used_at=$3,outcome='done',payload=jsonb_set(payload,'{result}',$4::jsonb) WHERE shop_id=$1 AND id=$2",
-    [card.id, input.now, JSON.stringify({ outcome: result.outcome, text: result.text })],
+    [card.id, input.now, JSON.stringify({ outcome: answer.outcome, text: answer.text })],
   );
   return {
-    outcome: result.outcome,
-    text: result.text,
+    outcome: answer.outcome,
+    text: answer.text,
     ...(["payment_claim", "change_request", "issue_report", "consent_withdrawal", "cancel"].includes(card.kind)
       ? { kind: card.kind }
       : {}),

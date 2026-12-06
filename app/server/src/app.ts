@@ -33,6 +33,7 @@ import { openOperatorOriginal } from "./operator-originals";
 import { getOperatorConsultation, getOperatorRecordOrder, listOperatorRecords } from "./operator-records";
 import { resolveOperatorShop } from "./operator-shop";
 import { listConsultationMessages } from "./owner-consultation-messages";
+import { getOwnerHandoff } from "./owner-handoff-detail";
 import {
   createOwnerLogin,
   deleteOwnerLogin,
@@ -173,6 +174,7 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("GET", "/operator/shops/:shopId/records", "operator", "API-074", listOperatorRecords),
   accessRoute("GET", "/operator/shops/:shopId/orders/:orderId", "operator", "API-076", getOperatorRecordOrder),
   accessRoute("GET", "/owner/consultations/:consultationId/messages", "owner", "API-043", listConsultationMessages),
+  accessRoute("GET", "/owner/handoffs/:handoffId", "owner", "API-041", getOwnerHandoff),
   accessRoute("GET", "/owner/tasks", "owner", "API-040", listOwnerTasks),
   accessRoute("GET", "/owner/orders/:orderId/refund-preview", "owner", "API-049", getRefundPreview),
   shopRoute("POST", "/owner/tasks/:taskId/ledger-confirmation", "owner", confirmOwnerLedgerOrder),

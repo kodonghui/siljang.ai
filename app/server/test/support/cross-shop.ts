@@ -201,6 +201,13 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
     }),
   },
   {
+    method: "GET",
+    path: "/owner/handoffs/:handoffId",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({ url: `/owner/handoffs/${target.orderId}` }),
+  },
+  {
     method: "POST",
     path: "/owner/tasks/:taskId/ledger-confirmation",
     kind: "path",

@@ -54,7 +54,8 @@ export type KakaoHandoffReason =
   | "legal_medical"
   | "customer_request"
   | "pre_receipt_issue"
-  | "empty_answer";
+  | "empty_answer"
+  | "other_user";
 
 /** 현재 답의 생성·사장님 할 일·이전 답의 전달 표시를 한 트랜잭션으로 기록한다. */
 export async function replyWithKakaoHandoff(
@@ -173,21 +174,7 @@ export async function recordKakaoHandoff(
         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (message_id) DO NOTHING`,
       [existing.id, messageId, reason, now],
     );
-    // 새 질문 알림은 가게 날짜마다 한 번만 예약한다. 실제 발송 시각을 미리 쓰지 않는다.
-    const shop = await db.found<{ time_zone: string }>("SELECT time_zone FROM shops WHERE id = $1");
-    const day = toShopLocal(now, shop.time_zone).date;
-    const task = await db.found<{ id: string }>(
-      "SELECT id FROM owner_tasks WHERE shop_id = $1 AND handoff_id = $2 AND closed_at IS NULL",
-      [existing.id],
-    );
-    await insertOnce(
-      db,
-      "owner_alerts",
-      `INSERT INTO owner_alerts (shop_id, event_key, owner_task_id, kind, next_attempt_at, created_at)
-        VALUES ($1, $2, $3, 'handoff_appended', $4, $4)
-        ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-      [eventKeys.alert("handoff_appended", existing.id, day), task.id, now],
-    );
+    await alertHandoffAppend(db, existing.id, now);
   } else {
     const handoff = await db.found<{ id: string }>(
       `INSERT INTO handoffs (shop_id, consultation_id, source_message_id, reason, created_at)
@@ -197,4 +184,81 @@ export async function recordKakaoHandoff(
     await createHandoffTask(db, handoff.id, now);
   }
   await db.run("UPDATE consultations SET status = 'awaiting_owner' WHERE shop_id = $1 AND id = $2", [consultationId]);
+}
+
+/** 상담 잠금을 보유한 호출자가 한도 건을 별도로 남긴다. */
+export async function recordOrderLimitHandoff(
+  db: ShopDb,
+  consultationId: string,
+  messageId: string,
+  now: Date,
+): Promise<void> {
+  const source = await db.run(
+    "SELECT id FROM messages WHERE shop_id=$1 AND id=$2 AND consultation_id=$3 AND direction='inbound'",
+    [messageId, consultationId],
+  );
+  if (source.rowCount !== 1) throw new Error("invalid handoff source");
+  const existing = await db.run(
+    "SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND status='open' AND reason='order_limit'",
+    [consultationId],
+  );
+  if (existing.rowCount) return;
+  const handoff = await db.found<{ id: string }>(
+    "INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason,created_at) VALUES($1,$2,$3,'order_limit',$4) RETURNING id",
+    [consultationId, messageId, now],
+  );
+  await createHandoffTask(db, handoff.id, now);
+  await db.run("UPDATE consultations SET status='awaiting_owner' WHERE shop_id=$1 AND id=$2", [consultationId]);
+}
+
+/** 다른 사용자의 주문은 같은 상담·주문별로 따로 보관한다. */
+export async function recordOtherUserHandoff(
+  db: ShopDb,
+  consultationId: string,
+  messageId: string,
+  orderId: string,
+  now: Date,
+): Promise<void> {
+  const previous = await db.run<{ id: string }>(
+    `SELECT h.id FROM handoffs h WHERE h.shop_id=$1 AND h.consultation_id=$2 AND ${handoffSourceMatch("$3")}`,
+    [consultationId, messageId],
+  );
+  if (previous.rowCount) return;
+  const existing = await db.run<{ id: string }>(
+    "SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND status='open' AND reason='other_user' AND order_id=$3",
+    [consultationId, orderId],
+  );
+  if (existing.rowCount) {
+    await db.run(
+      "INSERT INTO handoff_questions(shop_id,handoff_id,message_id,reason,order_id,created_at) VALUES($1,$2,$3,'other_user',$4,$5) ON CONFLICT(message_id) DO NOTHING",
+      [existing.rows[0]?.id, messageId, orderId, now],
+    );
+    const handoff = existing.rows[0];
+    if (handoff !== undefined) await alertHandoffAppend(db, handoff.id, now);
+  } else {
+    const h = await db.found<{ id: string }>(
+      "INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason,order_id,created_at) VALUES($1,$2,$3,'other_user',$4,$5) RETURNING id",
+      [consultationId, messageId, orderId, now],
+    );
+    await createHandoffTask(db, h.id, now);
+  }
+  await db.run("UPDATE consultations SET status='awaiting_owner' WHERE shop_id=$1 AND id=$2", [consultationId]);
+}
+
+async function alertHandoffAppend(db: ShopDb, handoffId: string, now: Date): Promise<void> {
+  // 새 질문 알림은 가게 날짜마다 한 번만 예약한다. 실제 발송 시각을 미리 쓰지 않는다.
+  const shop = await db.found<{ time_zone: string }>("SELECT time_zone FROM shops WHERE id = $1");
+  const day = toShopLocal(now, shop.time_zone).date;
+  const task = await db.found<{ id: string }>(
+    "SELECT id FROM owner_tasks WHERE shop_id = $1 AND handoff_id = $2 AND closed_at IS NULL",
+    [handoffId],
+  );
+  await insertOnce(
+    db,
+    "owner_alerts",
+    `INSERT INTO owner_alerts (shop_id, event_key, owner_task_id, kind, next_attempt_at, created_at)
+      VALUES ($1, $2, $3, 'handoff_appended', $4, $4)
+      ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
+    [eventKeys.alert("handoff_appended", handoffId, day), task.id, now],
+  );
 }
