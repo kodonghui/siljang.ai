@@ -19,7 +19,8 @@ export interface RateLimitRule {
     | "OWNER_LOGIN_RATE_LIMITER"
     | "PUBLIC_PRIVACY_RATE_LIMITER"
     | "PUBLIC_BOOKING_RATE_LIMITER"
-    | "FILE_RATE_LIMITER";
+    | "FILE_RATE_LIMITER"
+    | "DEMO_QA_RATE_LIMITER";
   readonly limit: number;
   readonly periodSeconds: 10 | 60;
 }
@@ -57,3 +58,6 @@ export const PUBLIC_BOOKING_RATE: RateLimitRule = {
 
 /** 도안50장+포트폴리오100장을 한IP에서 한 분에 네 번 읽을 수 있는 상한. */
 export const FILE_RATE: RateLimitRule = { binding: "FILE_RATE_LIMITER", limit: 600, periodSeconds: 60 };
+
+/** 스테이징 상담 카드·인계 시연: 로그인한 운영자마다 1분 60번. */
+export const DEMO_QA_RATE: RateLimitRule = { binding: "DEMO_QA_RATE_LIMITER", limit: 60, periodSeconds: 60 };

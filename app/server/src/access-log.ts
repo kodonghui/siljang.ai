@@ -17,7 +17,14 @@
  * - 고치기·지우기·비우기는 데이터베이스 트리거(access_logs_guard)가 막고, 2년 지난 행 지우기는 지우기 작업(SPEC-065, TASK-158).
  */
 import type { Logger } from "./app";
-import { DEMO_API, DEMO_API_ID, DEMO_MESSAGE_API_ID } from "./demo-config";
+import {
+  DEMO_ANSWER_API_ID,
+  DEMO_API,
+  DEMO_API_ID,
+  DEMO_CARD_API_ID,
+  DEMO_HANDOFF_API_ID,
+  DEMO_MESSAGE_API_ID,
+} from "./demo-config";
 import { errorFields } from "./error-name";
 import type { Actor } from "./request-key";
 import { isUuid, type ShopDb } from "./shop-scope";
@@ -195,7 +202,10 @@ export function accessRow(ctx: AccessContext, entry: AccessEntry): AccessRow {
     ((ctx.api === DEMO_API_ID &&
       /^\/(seed|clear|message|deposit|job|new-consultation)$/.test(ctx.path.slice(DEMO_API.length)) &&
       ctx.path.startsWith(DEMO_API)) ||
-      (ctx.api === DEMO_MESSAGE_API_ID && ctx.path === `${DEMO_API}/message`));
+      (ctx.api === DEMO_MESSAGE_API_ID && ctx.path === `${DEMO_API}/message`) ||
+      (ctx.api === DEMO_CARD_API_ID && ctx.path === `${DEMO_API}/card-action`) ||
+      (ctx.api === DEMO_HANDOFF_API_ID && ctx.path === `${DEMO_API}/handoffs`) ||
+      (ctx.api === DEMO_ANSWER_API_ID && ctx.path === `${DEMO_API}/owner-answer`));
   if (!ACCESS_LOG_APIS.has(ctx.api) && !demo) throw new AccessLogError("api_invalid");
   const path = ctx.path;
   if (path.length < 1 || charLength(path) > 300 || !path.startsWith("/") || /[?#]/.test(path)) {

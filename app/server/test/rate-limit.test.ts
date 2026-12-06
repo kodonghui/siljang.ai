@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   bindingLimiter,
+  DEMO_QA_RATE,
   FILE_RATE,
   OWNER_LOGIN_RATE,
   PUBLIC_BOOKING_RATE,
@@ -37,7 +38,10 @@ describe("사진 올리기 한도 묶음(Cloudflare Rate Limiting)", () => {
     ];
     expect(OWNER_LOGIN_RATE).toEqual({ binding: "OWNER_LOGIN_RATE_LIMITER", limit: 10, periodSeconds: 60 });
     expect(wranglerConfig().ratelimits).toEqual(expected);
-    expect(wranglerConfig().env.staging.ratelimits).toEqual(expected);
+    expect(wranglerConfig().env.staging.ratelimits).toEqual([
+      ...expected,
+      { name: DEMO_QA_RATE.binding, namespace_id: "1006", simple: { limit: 60, period: 60 } },
+    ]);
   });
 
   it("묶음에는 키만 넘기고 success를 그대로 돌려줌", async () => {

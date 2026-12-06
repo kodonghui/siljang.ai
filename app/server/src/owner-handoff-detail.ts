@@ -68,7 +68,12 @@ export async function getOwnerHandoff(r: AccessRequest): Promise<Response> {
   return r.read(ownerHandoffDetails(r, id, owner));
 }
 
-export function ownerHandoffDetails(r: AccessRequest, id: string, owner: string): (db: ShopDb) => Promise<AccessRead> {
+export function ownerHandoffDetails(
+  r: Pick<AccessRequest, "scope" | "req" | "services">,
+  id: string,
+  owner: string,
+  masked = false,
+): (db: ShopDb) => Promise<AccessRead> {
   return async (db) => {
     // 인계 행·원본 메시지·질문 및 각 버전을 한 쿼리에서 읽어 동일 스냅샷을 보장한다.
     const rows = (
@@ -126,14 +131,15 @@ export function ownerHandoffDetails(r: AccessRequest, id: string, owner: string)
       ...extra.slice(0, 49),
     ];
     const tokens = [...new Set(lines.flatMap((x) => x.body_masked?.match(maskedValuePlaceholderPattern()) ?? []))];
-    const values = tokens.length
-      ? (
-          await db.run<StoredMaskedValue & { placeholder: string }>(
-            "SELECT placeholder,kind,original_enc,last4 FROM masked_values WHERE shop_id=$1 AND consultation_id=$2 AND placeholder=ANY($3::text[])",
-            [h.consultation_id, tokens],
-          )
-        ).rows
-      : [];
+    const values =
+      !masked && tokens.length
+        ? (
+            await db.run<StoredMaskedValue & { placeholder: string }>(
+              "SELECT placeholder,kind,original_enc,last4 FROM masked_values WHERE shop_id=$1 AND consultation_id=$2 AND placeholder=ANY($3::text[])",
+              [h.consultation_id, tokens],
+            )
+          ).rows
+        : [];
     const replacements = new Map<string, string>();
     for (const row of values) {
       const value = await openStoredMaskedValue(row, r.scope.shopId, () => r.services.fieldCrypto());
@@ -158,7 +164,7 @@ export function ownerHandoffDetails(r: AccessRequest, id: string, owner: string)
       )
     ).rows;
     const photoUrls = new Map<string, { url: string }[]>();
-    for (const photo of [...photos, ...issuePhotos]) {
+    for (const photo of masked ? [] : [...photos, ...issuePhotos]) {
       const list = photoUrls.get(photo.message_id) ?? [];
       if (list.length < 10)
         list.push({

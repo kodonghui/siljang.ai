@@ -1681,7 +1681,29 @@ S["OperatorDemoMessageInput"] = all_required({
     "guest": integer(0, 3),
     "utterance": string(1, 500),
     "realAi": boolean(),
-}, optional=["realAi"])
+    "isFriend": boolean(),
+    "allergyConsentRequired": boolean(),
+    "privacyAudit": boolean(),
+}, optional=["realAi", "isFriend", "allergyConsentRequired", "privacyAudit"])
+S["OperatorDemoGuestState"] = all_required({
+    "guest": integer(0, 3), "consultationId": nullable(UUID), "isFriend": boolean(),
+    "draft": nullable(all_required({
+        "allergyConsent": nullable(enum(["agreed", "declined", "not_required"])),
+        "allergyConsentVersionPresent": boolean(), "allergyConsentAt": nullable(DT),
+        "allergyAnswerPresent": boolean(), "ordererName": nullable(string(1)),
+        "ordererPhone": nullable(string(1)),
+    })),
+})
+DEMO_CARD_REF = string(41, 41, pattern=r"^demo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+S["OperatorDemoOutbound"] = all_required({
+    "kind": enum(["text", "allergy_info", "orderer_info", "order_request", "card"]),
+    "title": nullable(string(1)), "body": string(1), "buttons": arr(string(1), hi=3),
+    "cardKey": nullable(DEMO_CARD_REF), "channelAdd": boolean(),
+})
+S["OperatorDemoPrivacy"] = all_required({
+    "checkedCalls": integer(0, 8), "allergyAnswerPresent": boolean(),
+    "ordererPresent": boolean(), "blocked": boolean(),
+})
 S["OperatorDemoAiResult"] = all_required({
     "status": enum(["pending", "answered", "handed_over", "cost_limit", "not_received", "no_reply"]),
     "reply": nullable(string(1)),
@@ -1702,8 +1724,52 @@ S["OperatorDemoAiResult"] = all_required({
 S["OperatorDemoMessageState"] = all_required({
     **S["OperatorDemoState"]["properties"],
     "replayed": boolean(),
+    "guestState": ref("OperatorDemoGuestState"),
+    "outbound": arr(ref("OperatorDemoOutbound")),
+    "privacy": ref("OperatorDemoPrivacy"),
     "result": {"oneOf": [
         all_required({"outcome": string(1), "card": ref("SkillTemplateResponse")}),
         all_required({"ai": ref("OperatorDemoAiResult")}),
     ]},
-}, optional=["replayed", "result", "realAiAvailable"])
+}, optional=["replayed", "result", "realAiAvailable", "guestState", "outbound", "privacy"])
+
+DEMO_ALLERGY_FIELD = string(0, 210, pattern=r"^[^\u0000]*$")
+DEMO_ORDERER_FIELDS = {"customerName": string(0, 210, pattern=r"^[^\u0000]*$"),
+                       "customerPhone": string(4, 13, pattern=r"^(?:1234|010-0000-000[0-9]|0100000000[0-9])$")}
+S["OperatorDemoCardActionInput"] = obj({
+    "guest": integer(0, 3), "cardKey": DEMO_CARD_REF, "latest": {"const": True},
+    "action": enum(["quote_accept", "allergy_accept", "allergy_decline", "allergy_answer", "orderer_submit", "order_confirm", "order_cancel"]),
+    "fields": obj({"allergyAnswer": DEMO_ALLERGY_FIELD, **DEMO_ORDERER_FIELDS}),
+    "allergyConsentRequired": boolean(), "limitFixture": {"const": True},
+}, ["guest", "action"], oneOf=[{"required": ["cardKey"]}, {"required": ["latest"]}],
+   allOf=[
+       {"if": {"properties": {"action": {"const": "quote_accept"}}}, "then": {"required": ["latest"]}},
+       {"if": {"required": ["limitFixture"]}, "then": {"properties": {"action": {"const": "order_confirm"}}}},
+       {"if": {"properties": {"action": enum(["allergy_accept", "allergy_answer"])}},
+        "then": {"properties": {"fields": obj({"allergyAnswer": DEMO_ALLERGY_FIELD})}},
+        "else": {"if": {"properties": {"action": {"const": "orderer_submit"}}},
+                 "then": {"properties": {"fields": obj(DEMO_ORDERER_FIELDS)}},
+                 "else": {"properties": {"fields": obj({})}}}},
+   ])
+S["OperatorDemoCardActionState"] = all_required({
+    **S["OperatorDemoState"]["properties"], "replayed": boolean(),
+    "guestState": ref("OperatorDemoGuestState"), "outbound": arr(ref("OperatorDemoOutbound")),
+    "result": {"oneOf": [all_required({"outcome": string(1)}), all_required({"ai": ref("OperatorDemoAiResult")})]},
+}, optional=["replayed", "result", "realAiAvailable", "guestState", "outbound"])
+S["OperatorDemoHandoff"] = all_required({
+    **S["Handoff"]["properties"],
+    "tasks": arr(all_required({"id": UUID, "kind": string(1), "closedAt": nullable(DT)})),
+    "alerts": arr(all_required({"id": UUID, "kind": string(1), "status": string(1)})),
+})
+S["OperatorDemoHandoffs"] = all_required({
+    "guest": integer(0, 3), "handoffs": arr(ref("OperatorDemoHandoff"), hi=30),
+})
+S["OperatorDemoOwnerAnswerInput"] = obj({
+    "handoffId": UUID, "latestForGuest": integer(0, 3), "answer": string(1, 1000), "accept": boolean(),
+}, oneOf=[{"required": ["handoffId"]}, {"required": ["latestForGuest"]}],
+   anyOf=[{"required": ["answer"]}, {"required": ["accept"]}])
+S["OperatorDemoOwnerAnswerState"] = all_required({
+    **S["OperatorDemoState"]["properties"], "replayed": boolean(),
+    "outbound": arr(ref("OperatorDemoOutbound")),
+    "result": all_required({"handoff": ref("OperatorDemoHandoff"), "delivery": enum(["sent", "deferred"]), "simulated": {"const": True}}),
+}, optional=["replayed", "result", "realAiAvailable", "outbound"])

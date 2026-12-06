@@ -1,52 +1,62 @@
 # 상담 플로우 스테이징 QA
 
-기준: main `b160bfdd` (PR #342, #346, #344, #343, #340 병합 후). [운영자 시연 API 계약](../../docs/06-api/operator-demo.md)의 API-085/086만 사용합니다. Node.js 22 외 의존성은 없습니다.
+고정 합성 가게의 [운영자 시연 API 계약](../../docs/06-api/operator-demo.md)(API-085~089)만 사용합니다. Node.js 22 외 의존성은 없습니다.
 
 ## 실행
 
-운영자 시연 화면에서 합성 자료를 준비하고 실제 AI 사용 가능 상태인지 확인합니다. 실제 AI 사용료는 실행 담당자가 승인한 범위에서만 발생합니다. 다른 사람이 시연 가게에서 동시에 상담 중이면 실행하지 마세요. 새 상담 명령은 해당 합성 손님의 열린 상담과 인계를 종료하므로 기존 기록을 확인하려면 먼저 확인을 마칩니다. 초기화·주문 생성·결제·카카오 발송 명령은 실행하지 않습니다.
+운영자 시연 화면에서 합성 자료를 준비하고 실제 AI 사용 가능 상태인지 확인합니다. 합성 주문 DEMO0001이 결제 기다림 상태여야 한도 시험을 할 수 있습니다. 실제 AI 사용료는 실행 담당자가 승인한 범위에서만 발생합니다. 다른 사람이 같은 시연 가게에서 상담 중이면 실행하지 마세요. 새 상담 명령은 해당 합성 손님의 열린 상담과 인계를 종료하므로 기존 기록을 확인하려면 먼저 확인을 마칩니다. 초기화·결제·실제 카카오 발송 명령은 실행하지 않습니다.
 
-먼저 요청 횟수와 대본을 조회합니다. 이 명령에는 세션 쿠키가 필요 없고 HTTP 요청도 보내지 않습니다.
+먼저 네트워크나 쿠키 없이 대본과 예정 호출 수를 확인합니다.
 
 ```bash
 node tools/staging-qa/consultation-flows.mjs --scenario all --dry-run
 ```
 
-실행 담당자가 환경에 운영자 세션 쿠키(`SILJANG_OPERATOR_COOKIE`, 값 형식은 `siljang_operator=<세션 값>`)를 비밀 저장소에서 설정한 뒤 실행합니다. 인수·파일·표준 출력에는 값을 남기지 않습니다. `STAGING_ORIGIN`은 기본 스테이징 주소 또는 로컬 모의 서버의 출처만 허용합니다.
+실행 담당자가 환경에 운영자 쿠키(`SILJANG_OPERATOR_COOKIE`, 형식 `siljang_operator=<세션 값>`)를 비밀 저장소에서 설정한 뒤 실행합니다. 인수·파일·표준 출력에는 값이 남지 않습니다. `STAGING_ORIGIN`은 지정 스테이징 주소 또는 루프백 모의 서버만 허용합니다.
 
 ```bash
 export STAGING_ORIGIN=https://staging.siljang.ai.corthex-hq.com
 node tools/staging-qa/consultation-flows.mjs --scenario all
 node tools/staging-qa/consultation-flows.mjs --scenario allergy-negation
+node tools/staging-qa/consultation-flows.mjs --scenario allergy-accept
+node tools/staging-qa/consultation-flows.mjs --scenario order-limit-accept
 ```
 
-새 합성 상담을 시나리오마다 한 번 만들고 메시지를 순서대로 전송합니다. 기본 대본은 11번의 실제 AI 메시지(통상 11~22회 모델 호출 예상, 40회 약 30원 기준)를 사용합니다. 서울 시간 월요일 18시 전에는 마감일 검증이 불가능하여 해당 3번의 메시지를 생략합니다. 서버는 한 메시지당 최대 8회 모델 호출이 가능하므로 다음 차례의 8회까지 고려하여 40회 한도를 넘기지 않게 중단합니다. 누적 비용 30원 이상, 비용 미산정 호출 또는 요청 결과 미확인 시 추가 유료 요청을 중단합니다. 마지막 차례가 얼마를 청구할지는 사전에 알 수 없어 30원은 절대 상한이 아닙니다. pending 응답은 동일 요청 키로만 재조회합니다.
+기본 대본은 12개 실행 시나리오, 실제 AI 메시지 또는 견적 수락 22차례입니다. 서울 시간 월요일 18시 전에는 마감일 시나리오(3차례)를 생략합니다. 카드 전용 블록·인계 조회·사장님 답변·다음 대화에서 대기 안내를 받는 모의 수신은 모델을 부르지 않습니다. 다음 차례의 최대 8회까지 고려하여 관찰 호출 40회를 넘기지 않도록 중단합니다. 누적 비용 30원 이상, 비용 미산정 호출 또는 요청 결과 미확인 시에도 추가 유료 요청을 중단합니다. 마지막 차례의 실제 비용은 미리 알 수 없어 30원은 절대 상한이 아닙니다. 같은 요청 키로만 pending을 재조회하며 카드 표시와 감사 임시 결과를 재전송에 저장하지 않으므로 관찰 결과를 확인할 수 없으면 통과로 표시하지 않습니다.
 
-출력은 탭으로 구분된 시나리오, PASS/FAIL/SKIP, 관찰한 상태·인계 사유·필드별 검증 결과, 호출 수와 원화 비용입니다. PASS는 **표에 적힌 관찰 범위만** 의미합니다. 응답 본문·쿠키·헤더·카드 키를 출력하지 않습니다. FAIL 또는 실행 가능한 시나리오의 예산 중단/자료 부족은 종료 코드 1, 실행 불가능한 항목만 고르면 2, 실행한 항목 모두 통과하면 0입니다. SKIP은 수락 기준 통과가 아닙니다. 전체 실행에서 SKIP 항목은 별도로 확인해야 합니다.
+출력은 시나리오, PASS/FAIL/SKIP, 관찰 상태·인계 사유·필드별 검증 결과, 호출 수와 비용을 탭으로 구분합니다. 쿠키·원본 응답·시연 전용 카드 참조·전화번호를 출력하지 않습니다. 주문 요약의 전용 알레르기 답은 마스킹 표시로 확인하고 원문이 응답에 없는지도 검사합니다. FAIL 또는 실행 가능한 시나리오의 예산 중단/자료 부족은 종료 코드 1, 실행 불가능한 항목만 고르면 2, 실행한 항목 모두 통과하면 0입니다. SKIP은 수락 기준 통과가 아닙니다.
 
-## 실행 범위
+## 수락 기준별 실행 범위
 
-| 시나리오 | 기준 | 응답 검사 |
+| 시나리오 | 확인 기준 | 실제 응답·기록에서 확인하는 내용 |
 | --- | --- | --- |
-| `unknown-question` | SPEC-022 #1 | 주차 문의 → `handed_over`, `cannot_answer`, 사장님 확인 안내 |
-| `allergy-positive` | SPEC-022 섭취 문의 | 합성 땅콩 알레르기 섭취 문의 → `edibility` |
-| `allergy-negation` | SPEC-020/022 | 알레르기 없음+픽업 문의 → `answered`, 인계 없음, 서버 날짜 안내(폴백 불가) |
-| `closed-day` | SPEC-022 #3 일부 | 섭취 문의 뒤 마감일 확인과 재요청 → `closed_day`, 두 사유가 관찰됨 |
-| `other-user` | SPEC-022 #4 일부 | 섭취 문의 뒤 다른 합성 손님의 주문 문제 → `other_user`, 번호와 금액 미노출 |
-| `allergy-card-title` | SPEC-075 #5 일부 | 픽업·옵션·문구 초안과 35,000원 견적 → 수락 → 알레르기 정보 **제목**(전체 카드는 미검증), 주문 목록 불변 |
-| `refund-policy-question` | SPEC-028 사전 확인 | 규정 문의 → 제작 전 취소 조건·전액 환불 안내 (주문 요약의 규정은 미검증) |
+| `unknown-question` | SPEC-022 #1, SPEC-023 #1 | cannot_answer, 읽을 수 있는 질문·할 일 1건·알림, 답변 원문 1회 즉시 모의 전달 및 건·할 일 종료 |
+| `allergy-positive` | SPEC-022 섭취 문의 | edibility, 손님에게 확인 안내 |
+| `allergy-negation` | SPEC-020/022 | 알레르기 부정 뒤 날짜 안내, 인계와 폴백 없음 |
+| `closed-day` | SPEC-022 #3, SPEC-023 #3 일부 | 기존 섭취 문의와 마감일의 별도 ID, 요청 날짜, 추가 수락 24시간과 답 안내 |
+| `other-user` | SPEC-022 #4 | 다른 사용자 사유 별도 ID, 합성 관련 주문 DEMO0003, 손님에게 남의 주문번호·금액 미노출 |
+| `allergy-accept` | SPEC-075 #1/#4 표본/#5, SPEC-072 #1~#3, SPEC-028 #1/#5/#6 | 동의 목적·항목·열람자·삭제·거부, 답·버전·시각, 주문자 카드, 잘못된 번호 거절과 다른 합성 손님 키 거절, 적법한 합성 번호 수락, 요약·정책·두 버튼: 취소 뒤 전용 입력의 실제 모델 인수 제외 감사 |
+| `allergy-decline` | SPEC-075 #2 일부, SPEC-028 #3 일부 | 답 없이 거부 시각, 주문자 정보 단계, 요약의 거부 표시·비친구 채널 추가 권유, 두 버튼 |
+| `allergy-disabled` | SPEC-075 #3 | 동의 생략 설정에서 답 전용 버튼만, not_required 및 시각·답 |
+| `owner-answer-nonfriend` | SPEC-022 #2, SPEC-023 #2 | 비친구 권유, 답변 보류, 다음 합성 수신 첫 표시에서 답변 원문 1회 |
+| `non-friend-limit` | SPEC-022 #2/#5, SPEC-023 #5 | 비친구의 기존 섭취 문의와 별도 order_limit, 한도 도달·채널 추가, 거절 안내 1회와 주문 목록 불변 |
+| `order-limit-accept` | SPEC-023 #4 일부 | 한도 수락 24시간, 미사용 상태, 수락 안내 및 다른 키의 새 요약 카드 |
+| `refund-policy-question` | SPEC-028 사전 확인 | 제작 전 취소·전액 환불 규정 문의 |
 
-## 데모 API로 확인할 수 없는 수락 기준
+중복 유료 호출을 줄이기 위해 이전 시나리오 이름도 별칭으로 받습니다: `handoff-detail`, `owner-answer`, `owner-answer-friend`는 unknown-question, `allergy-card-title`, `allergy-consent-content`, `allergy-ai-input`, `orderer-invalid-valid`, `orderer-other-user`, `order-summary`는 allergy-accept, `order-limit`, `order-limit-decline`은 non-friend-limit입니다. 전체 실행에서는 같은 대본을 한 번만 호출합니다.
 
-다음 항목은 `--dry-run`에도 별도 확인 단계와 기대 결과를 표시합니다. 운영자 세션으로 사장님 API를 우회하거나 전용 블록 입력을 일반 상담 텍스트로 보내지 않습니다.
+### 별도 확인/미구현
 
-- **SPEC-022:** `handoff-detail`(인계의 ID·질문 원문·할 일·알림, 날짜/다른 주문별 별도 건), `non-friend-limit`(비친구 채널 권유), `order-limit`(한도 도달). 모든 데모 메시지가 `isFriend: true`이고 응답에 인계 사유만 있습니다.
-- **SPEC-023:** `owner-answer`(#1~#5). API-041(`GET /api/owner/handoffs/{handoffId}`)과 API-042(`POST /api/owner/handoffs/{handoffId}/answer`)는 합성 가게 사장님 세션·인계 ID 및 버전이 필요합니다. 데모 가게는 가상 사장님 계정에 연결되고 운영자 세션으로 사장님 역할을 제공하는 API는 없습니다. 즉시/다음 대화 전달, 24시간 한 번의 추가 수락, 거부 안내를 별도 확인합니다.
-- **SPEC-075:** `allergy-consent-content`(목적·항목·열람자·삭제일·두 버튼), `allergy-accept`(동의→합성 답→다음 카드), `allergy-decline`(거절→답 블록 생략→제작 목록의 거부), `allergy-disabled`(배포 설정), `allergy-ai-input`(모델 입력에 합성 알레르기 답 0건). API-086은 `result.ai.reply`로 저장한 카드 제목만 돌려줍니다.
-- **SPEC-072:** `orderer-invalid-valid`(#1/#2, 합성 주문자 및 `1234` 거절→`010-0000-0000` 수락), `orderer-other-user`(#3, 다른 사용자 카드 거절). 전용 블록(action.params와 카드 키)은 시연 API에서 받지 않습니다.
-- **SPEC-028:** `order-summary`(#1~#6, 요약 필드와 주문 종류, 규정의 독립 출력, 법률 고지, 버튼·비친구 권유·버튼 전 주문 미생성), `order-summary-long-range`(#2/#4, 1,400자 규정 분리 및 범위 견적). 실제 주문 확인 카드에 접근할 수 없고 고정 자료에서 긴 규정과 범위 견적을 설정할 수도 없습니다. 목록 불변은 50건까지의 API 스냅샷을 비교한 결과이지 전체 데이터베이스의 미생성 증명은 아닙니다.
+| 시나리오 | 남은 기준 | SKIP 이유 |
+| --- | --- | --- |
+| `closed-day-consume` | SPEC-023 #3 실제 주문 및 예외 1회 소비 | needs TASK-083/084 order creation |
+| `order-limit-consume` | SPEC-023 #4 실제 주문 및 예외 1회 소비 | needs TASK-083/084 order creation |
+| `allergy-production-list` | SPEC-075 #2 제작 목록 | needs TASK-083/084 order creation |
+| `order-summary-confirm` | SPEC-028 #3 비친구의 실제 주문 생성 | needs TASK-083/084 order creation |
+| `allergy-ai-input-100` | SPEC-075 #4 100개 합성 대화 전체 | 유료 호출 예산 40회; 실제 호출 표본 감사 및 기존 모의 개인정보 시험만 확인 가능 |
+| `order-summary-long-range` | SPEC-028 #2/#4 긴 정책과 범위 견적 | 고정 합성 자료의 정책은 짧고 고정가. 운영 설정을 변경하거나 별도 자료를 생성하지 않음 |
 
-근거 코드: [operator-demo.ts](../../app/server/src/operator-demo.ts), [operator-demo-ai.ts](../../app/server/src/operator-demo-ai.ts), [kakao-ai-turn.ts](../../app/server/src/kakao-ai-turn.ts), [owner-handoff-detail.ts](../../app/server/src/owner-handoff-detail.ts), [owner-handoff-answer.ts](../../app/server/src/owner-handoff-answer.ts), [합성 자료](../../db/migrations/0059_operator_demo.sql).
+기존 공통 카드·답변 업무 처리기를 재사용하며 가입·사장님 세션 생성·가게 간 권한 우회는 하지 않습니다. 합성 연락처는 010-0000-0000 및 틀린 번호 1234만 사용합니다. 목록 불변은 최대 50건의 시연 API 스냅샷 결과이지 전체 DB의 미생성 증명은 아닙니다. 승인 한도 시험은 기존 합성 결제 기다림 주문이 있을 때 한도 설정을 트랜잭션 안에서 임시 변경한 뒤 복원합니다.
 
 ## 유료 호출 없는 실행기 시험
 
@@ -54,4 +64,4 @@ node tools/staging-qa/consultation-flows.mjs --scenario allergy-negation
 node --test tools/staging-qa/consultation-flows.test.mjs
 ```
 
-루프백 HTTP 모의 서버와 합성 응답으로 요청 헤더, 초기 상담, 요청 키, 결과 판정과 비용 집계·중단을 확인합니다. 실제 모델·스테이징에 접속하지 않습니다.
+모의 HTTP 서버와 합성 응답으로 헤더·요청 키·인계/카드 전달·합성 전용 입력·판정 및 비용 집계·중단을 검사합니다. 실제 모델·스테이징에 접속하지 않습니다.

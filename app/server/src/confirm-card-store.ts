@@ -1049,8 +1049,11 @@ async function processVerifiedCard(
     throw new Error("invalid card command result");
   let answer: { readonly outcome: string; readonly text: string } = result;
   if (card.kind === "order_request" && result.outcome === "order_limit_reached") {
-    if (card.payload.sourceMessageId !== undefined) {
-      await recordOrderLimitHandoff(tx, input.consultationId, card.payload.sourceMessageId, input.now);
+    // 전용 알레르기·주문자 입력 뒤 만든 카드는 견적 수락 메시지를 별도로 보존한다.
+    // 전달용 sourceMessageId는 여러 카드가 같은 응답으로 조회되지 않게 복제하지 않는다.
+    const sourceMessageId = card.payload.sourceMessageId ?? card.payload.quoteSourceMessageId;
+    if (card.payload.retryHandoffId === undefined && sourceMessageId !== undefined) {
+      await recordOrderLimitHandoff(tx, input.consultationId, sourceMessageId, input.now);
       answer = { ...result, text: formatHandoffText(result.text, await handoffFriend(tx, input.consultationId)) };
       // 한도 수락 뒤 새 카드는 원본 메시지가 없다. 새 한도 건은 손님의 새 수신 메시지로 연다(handoffs_source_uq).
     } else if (card.payload.retryHandoffId !== undefined) answer = LIMIT_RETRY_AGAIN;
@@ -1643,7 +1646,8 @@ export async function prepareLimitRetryCard(
     await db.run<{ draft_id: string }>(
       `SELECT draft_id FROM confirm_cards WHERE shop_id=$1 AND consultation_id=$2 AND customer_id=$3
         AND kind='order_request' AND outcome='done' AND used_at IS NOT NULL AND draft_id IS NOT NULL
-        AND payload->>'sourceMessageId'=$4 AND payload->'result'->>'outcome'='order_limit_reached'
+        AND coalesce(payload->>'sourceMessageId',payload->>'quoteSourceMessageId')=$4
+        AND NOT (payload ? 'retryHandoffId') AND payload->'result'->>'outcome'='order_limit_reached'
         ORDER BY used_at DESC,id LIMIT 1`,
       [input.consultationId, input.customerId, input.sourceMessageId],
     )

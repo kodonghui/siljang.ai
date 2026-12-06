@@ -2,8 +2,38 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { createAiModel } from "../src/ai-model";
-import { createApp } from "../src/app";
+import { type Bindings, createApp } from "../src/app";
 import { testEnv } from "./support/db";
+
+it("API-087 입력 계약이 카드 참조·동작별 필드·한도 설정의 서버 검사와 일치한다", () => {
+  const ref = "demo_00000000-0000-4000-8000-000000000001";
+  const base = { guest: 0, latest: true };
+  const cases: [object, boolean][] = [
+    [{ ...base, action: "quote_accept" }, true],
+    [{ guest: 0, cardKey: ref, action: "quote_accept" }, false],
+    [{ guest: 0, cardKey: ref, action: "order_cancel" }, true],
+    [{ guest: 0, cardKey: "invalid raw key", action: "order_cancel" }, false],
+    [{ ...base, cardKey: ref, action: "order_cancel" }, false],
+    [{ ...base, action: "order_confirm", limitFixture: true }, true],
+    [{ ...base, action: "order_cancel", limitFixture: true }, false],
+    [{ ...base, action: "order_confirm", limitFixture: false }, false],
+    [{ ...base, action: "allergy_accept", fields: { allergyAnswer: "합성\n답" } }, true],
+    [{ ...base, action: "allergy_answer", fields: { allergyAnswer: "합성\u0000답" } }, false],
+    [{ ...base, action: "allergy_decline", fields: { allergyAnswer: "합성" } }, false],
+    [{ ...base, action: "allergy_accept", fields: { customerName: "합성" } }, false],
+    [{ ...base, action: "orderer_submit", fields: { customerPhone: "1234" } }, true],
+    [{ ...base, action: "orderer_submit", fields: { allergyAnswer: "합성" } }, false],
+    [{ ...base, action: "order_cancel", fields: {} }, true],
+    [{ ...base, action: "order_cancel", fields: { customerName: "합성" } }, false],
+    [{ guest: 4, latest: true, action: "order_cancel" }, false],
+  ];
+  const validate = contractSchema("OperatorDemoCardActionInput");
+  for (const [input, valid] of cases) {
+    expect(validate(input), JSON.stringify(input)).toBe(valid);
+    if (valid) expect(() => demoCardInput(input as Record<string, unknown>)).not.toThrow();
+    else expect(() => demoCardInput(input as Record<string, unknown>)).toThrow();
+  }
+});
 
 const disabledEnvs = [
   { APP_ENV: "production", ENABLE_OPERATOR_DEMO: "true" },
@@ -31,6 +61,9 @@ describe("운영자 시연 기능 접근", () => {
       ["POST", "/api/operator/demo/deposit"],
       ["POST", "/api/operator/demo/job"],
       ["POST", "/api/operator/demo/new-consultation"],
+      ["POST", "/api/operator/demo/card-action"],
+      ["GET", "/api/operator/demo/handoffs?guest=0"],
+      ["POST", "/api/operator/demo/owner-answer"],
       ["DELETE", "/api/operator/demo"],
       ["GET", "/api/operator/demo/"],
       ["POST", "/api/operator/demo%2Fseed"],
@@ -47,6 +80,9 @@ describe("운영자 시연 기능 접근", () => {
     const env = { ...testEnv(), APP_ENV: "staging", ENABLE_OPERATOR_DEMO: "true" };
     expect((await app.request("/api/operator/demo", {}, env)).status).toBe(401);
     expect((await app.request("/api/operator/demo/seed", { method: "POST" }, env)).status).toBe(401);
+    expect((await app.request("/api/operator/demo/card-action", { method: "POST" }, env)).status).toBe(401);
+    expect((await app.request("/api/operator/demo/handoffs?guest=0", {}, env)).status).toBe(401);
+    expect((await app.request("/api/operator/demo/owner-answer", { method: "POST" }, env)).status).toBe(401);
   });
 });
 
@@ -71,10 +107,11 @@ import { claimKakaoCallback } from "../src/kakao-callback-store";
 import { handoffTextForFriend } from "../src/kakao-handoff";
 import { KAKAO_HANDOFF_TEXT } from "../src/kakao-reply";
 import { readDemoAiResult } from "../src/operator-demo-ai";
+import { demoCardInput } from "../src/operator-demo-consultation";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
-import { expectSchema } from "./support/contract";
+import { contractSchema, expectSchema } from "./support/contract";
 import { describeDb, newRequestKey, testDb } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
@@ -142,7 +179,11 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     );
   const now = new Date("2026-11-29T06:00:00Z");
   const { fc: fieldCrypto } = singleKeyCrypto();
-  const env = testEnv({ APP_ENV: "staging", ENABLE_OPERATOR_DEMO: "true" });
+  let demoQaAllowed = true;
+  const env: Bindings = {
+    ...testEnv({ APP_ENV: "staging", ENABLE_OPERATOR_DEMO: "true" }),
+    DEMO_QA_RATE_LIMITER: { limit: async () => ({ success: demoQaAllowed }) },
+  };
   let cookie: string;
   let operatorId: string;
 
@@ -222,6 +263,22 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       for (const name of createdRoles) await admin.query(`DROP ROLE IF EXISTS "${name}"`);
     } finally {
       await admin.close();
+    }
+  });
+
+  it("카드·인계 조회·답변은 인증된 운영자별 한도 초과 시 429와 Retry-After를 준다", async () => {
+    demoQaAllowed = false;
+    try {
+      for (const response of [
+        await post("card-action", { guest: 0, latest: true, action: "allergy_accept" }),
+        await post("owner-answer", { latestForGuest: 0, answer: "합성 답변" }),
+        await app.request(`${origin}/api/operator/demo/handoffs?guest=0`, { headers: { cookie } }, env),
+      ]) {
+        expect(response.status).toBe(429);
+        expect(response.headers.get("Retry-After")).toBe("60");
+      }
+    } finally {
+      demoQaAllowed = true;
     }
   });
 
@@ -408,6 +465,20 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
          due_at=$2::timestamptz-interval '1 hour',due_cap_at=$2::timestamptz+interval '1 day' WHERE id=$1`,
       [realShop.paymentRequestId, now],
     );
+    const otherCard = (
+      await isolated.db.query<{ id: string }>(
+        `INSERT INTO confirm_cards(shop_id,consultation_id,customer_id,card_key,kind,draft_id,draft_revision,payload,created_at,expires_at)
+       VALUES($1,$2,$3,$4,'order_request',$5,1,'{}',$6,$6::timestamptz+interval '30 minutes') RETURNING id`,
+        [realShop.shopId, realShop.consultationId, realShop.customerId, crypto.randomUUID(), realShop.draftId, now],
+      )
+    ).rows[0];
+    const otherHandoff = (
+      await isolated.db.query<{ id: string }>(
+        "INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason) VALUES($1,$2,$3,'cannot_answer') RETURNING id",
+        [realShop.shopId, realShop.consultationId, realShop.messageId],
+      )
+    ).rows[0];
+    if (!otherCard || !otherHandoff) throw new Error("다른 합성 가게의 기록 없음");
     const before = await snapshotShop(isolated.db, realShop);
     const countDemoLogs = async () =>
       (
@@ -440,6 +511,11 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
 
     const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("시연의 외부 호출 금지"));
     try {
+      expect(
+        (await post("card-action", { guest: 0, action: "order_confirm", cardKey: `demo_${otherCard.id}` })).status,
+      ).toBe(404);
+      expect((await post("owner-answer", { handoffId: otherHandoff.id, answer: "합성 답변" })).status).toBe(404);
+      expect(await snapshotShop(isolated.db, realShop)).toEqual(before);
       const result = await ok(await post("message", { utterance: "합성 상담을 시작해요", guest: 0 }));
       expect(result.result.card).toMatchObject({ version: "2.0" });
       expect(
@@ -603,6 +679,103 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(messages.rowCount).toBe(2);
       expect(new Set(messages.rows.map((row) => row.consultation_id)).size).toBe(2);
     } finally {
+      await post("clear");
+    }
+  });
+
+  it("시연 인계 상세와 공통 답변: 친구는 모의 즉시 전달, 비친구는 다음 수신, 같은 키는 다시 실행하지 않음", async () => {
+    await ok(await post("seed"));
+    const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("외부 발신 금지"));
+    const handoffs = async (guest: number) => {
+      const res = await app.request(
+        `${origin}/api/operator/demo/handoffs?guest=${guest}`,
+        {
+          headers: { cookie, "cf-connecting-ip": "192.0.2.15" },
+        },
+        env,
+      );
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expectSchema("OperatorDemoHandoffs", data);
+      return data as {
+        handoffs: {
+          handoffId: string;
+          status: string;
+          customerChannelFriend: boolean;
+          tasks: { closedAt: string | null }[];
+          alerts: unknown[];
+        }[];
+      };
+    };
+    try {
+      await ok(await post("new-consultation", { guest: 0, isFriend: false }));
+      const created = await ok(await post("message", { guest: 0, utterance: "합성 문의" }));
+      expect(created).toMatchObject({ guestState: { isFriend: false }, outbound: [{ channelAdd: true }] });
+      const list = await handoffs(0);
+      expect(list.handoffs).toHaveLength(1);
+      const h = list.handoffs[0];
+      if (!h) throw new Error("합성 인계가 없음");
+      expect(h).toMatchObject({
+        status: "open",
+        customerChannelFriend: false,
+        tasks: [{ closedAt: null }],
+        alerts: [expect.any(Object)],
+      });
+      const answer = { handoffId: h.handoffId, answer: "합성 답변 원문입니다." };
+      expect((await post("owner-answer", answer, newRequestKey(), "https://other.example")).status).toBe(401);
+      const noKey = await app.request(
+        `${origin}/api/operator/demo/owner-answer`,
+        {
+          method: "POST",
+          headers: {
+            cookie,
+            origin,
+            "content-type": "application/json",
+            "cf-connecting-ip": "192.0.2.15",
+          },
+          body: JSON.stringify(answer),
+        },
+        env,
+      );
+      expect(noKey.status).toBe(422);
+      const key = newRequestKey();
+      const done = await ok(await post("owner-answer", answer, key));
+      expectSchema("OperatorDemoOwnerAnswerState", done);
+      expect(done).toMatchObject({
+        result: { delivery: "deferred", simulated: true, handoff: { status: "answered" } },
+        outbound: [],
+      });
+      expect((await post("owner-answer", answer, key)).headers.get("Idempotency-Replayed")).toBe("true");
+      expect((await post("owner-answer", { ...answer, answer: "다른 합성 답변" }, key)).status).toBe(422);
+      expect(typeof (await handoffs(0)).handoffs[0]?.tasks[0]?.closedAt).toBe("string");
+      expect(await ok(await post("message", { guest: 0, utterance: "다음 문의" }))).toMatchObject({
+        outbound: [expect.objectContaining({ body: answer.answer }), expect.any(Object)],
+      });
+      const notices = await isolated.db.query(
+        "SELECT status FROM notifications WHERE shop_id=$1 AND kind='owner_reply'",
+        [DEMO_SHOP_ID],
+      );
+      expect(notices.rows).toEqual([{ status: "delivered_on_reply" }]);
+      await ok(await post("new-consultation", { guest: 2 }));
+      await ok(await post("message", { guest: 2, utterance: "친구 문의" }));
+      expect(await ok(await post("owner-answer", { latestForGuest: 2, answer: "친구 합성 답변" }))).toMatchObject({
+        result: { delivery: "sent", simulated: true, handoff: { status: "answered" } },
+        outbound: [expect.objectContaining({ body: "친구 합성 답변" })],
+      });
+      expect(
+        (
+          await post(
+            "card-action",
+            { guest: 0, latest: true, action: "orderer_submit" },
+            newRequestKey(),
+            "https://other.example",
+          )
+        ).status,
+      ).toBe(401);
+      expect((await post("card-action", { guest: 4, latest: true, action: "order_cancel" })).status).toBe(422);
+      expect(outside).not.toHaveBeenCalled();
+    } finally {
+      outside.mockRestore();
       await post("clear");
     }
   });
@@ -978,6 +1151,326 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         orderCount.rows,
       );
       expect(vendor.seen).toHaveLength(8);
+      expect(outside).not.toHaveBeenCalled();
+    } finally {
+      outside.mockRestore();
+    }
+  }, 60000);
+
+  it("공통 카드 전용 입력과 한도 건, 실제 모델 입력의 전용 정보 제외를 합성 스트림으로 확인한다", async () => {
+    await isolated.db.query("UPDATE shops SET daily_ai_cost_limit_krw=3000 WHERE id=$1", [DEMO_SHOP_ID]);
+    let qaNow = new Date(now.getTime() + 3600_000);
+    const model = "claude-haiku-5-5";
+    let output: object = {};
+    const vendor = recordingFetch(async () =>
+      sseResponse(
+        anthropicStream(model, JSON.stringify(output), {
+          input: 100,
+          output: 100,
+          cacheWrite: 0,
+          cacheRead: 0,
+        }),
+      ),
+    );
+    const qa = createApp({
+      connect: () => connect(),
+      services: {
+        now: () => qaNow,
+        fieldCrypto,
+        publicAppOrigin: origin,
+        privacyPolicy: {
+          transfers: ["anthropic", "supabase", "cloudflare"].map((recipient) => ({
+            recipient,
+            country: "합성 국가",
+            personalData: "합성 대화",
+            whenAndHow: "합성 전송",
+            purposeAndRetention: "시연",
+            howToRefuse: "중단",
+          })),
+        },
+        aiModel: createAiModel(
+          "staging",
+          {
+            model,
+            provider: "anthropic",
+            effort: null,
+            fx: { rate: "1337.90", date: "2026-11-27" },
+            apiKey: new Secret(["synthetic", "provider", "key"].join("-")),
+          },
+          { fetch: vendor.fetch, now: () => qaNow },
+        ),
+      },
+      logSink: () => {},
+    });
+    const send = (action: string, body: object, key = newRequestKey(), target = qa) => {
+      qaNow = new Date(qaNow.getTime() + 1000);
+      return target.request(
+        `${origin}/api/operator/demo/${action}`,
+        {
+          method: "POST",
+          headers: {
+            cookie,
+            origin,
+            "content-type": "application/json",
+            "Idempotency-Key": key,
+            "cf-connecting-ip": "192.0.2.15",
+          },
+          body: JSON.stringify(body),
+        },
+        env,
+      );
+    };
+    const card = async (guest: number, action: string, fields?: object, extra: object = {}) => {
+      const res = await ok(
+        await send("card-action", { guest, latest: true, action, ...(fields ? { fields } : {}), ...extra }),
+      );
+      expectSchema("OperatorDemoCardActionState", res);
+      return res as unknown as {
+        outbound?: { kind: string; cardKey: string | null; body: string; buttons: string[]; channelAdd: boolean }[];
+        result: { outcome?: string };
+      };
+    };
+    const start = async (guest: number, isFriend: boolean, consentRequired = true) => {
+      await ok(await send("new-consultation", { guest, isFriend }));
+      output = {
+        reply: "주문 요청",
+        draft_patch: {
+          pickup_day: "2026-12-03",
+          pickup_time: "15:00",
+          size: "1호",
+          flavor: "생크림",
+          design: "달빛 레터링",
+          lettering: "축하해",
+          colors: "분홍",
+          excluded_ingredients: "없음",
+        },
+        card: { kind: "order_request" },
+      };
+      expect(
+        await ok(
+          await send("message", {
+            guest,
+            utterance:
+              "12월 3일 오후 3시 픽업 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.",
+            realAi: true,
+          }),
+        ),
+      ).toMatchObject({
+        result: { ai: { status: "answered", reply: expect.stringContaining("35,000원") } },
+      });
+      output = { reply: "주문 요청", card: { kind: "order_request" } };
+      return card(guest, "quote_accept", undefined, { allergyConsentRequired: consentRequired });
+    };
+    const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("실제 네트워크 금지"));
+    try {
+      const consent = await start(1, false);
+      expect(consent.outbound).toEqual([
+        expect.objectContaining({
+          kind: "allergy_info",
+          buttons: ["동의하고 알려 주기", "동의 안 함"],
+          body: expect.stringContaining("30일"),
+        }),
+      ]);
+      const declined = await card(1, "allergy_decline");
+      expect(declined).toMatchObject({
+        result: { outcome: "allergy_declined" },
+        guestState: {
+          draft: { allergyConsent: "declined", allergyConsentVersionPresent: true, allergyAnswerPresent: false },
+        },
+        outbound: expect.arrayContaining([expect.objectContaining({ kind: "orderer_info" })]),
+      });
+      const cardKey = declined.outbound?.find((item) => item.kind === "orderer_info")?.cardKey;
+      if (!cardKey) throw new Error("시연 카드 참조 없음");
+      expect(cardKey).toMatch(/^demo_[0-9a-f-]{36}$/);
+      const raw = await isolated.db.query<{ card_key: string }>(
+        "SELECT card_key FROM confirm_cards WHERE shop_id=$1 AND id=$2",
+        [DEMO_SHOP_ID, cardKey.slice(5)],
+      );
+      const rawKey = raw.rows[0]?.card_key;
+      if (!rawKey) throw new Error("카드 원본 없음");
+      expect(JSON.stringify(declined)).not.toContain(rawKey);
+      expect((await send("card-action", { guest: 1, cardKey: rawKey, action: "orderer_submit" })).status).toBe(422);
+      await ok(await send("new-consultation", { guest: 0 }));
+      expect(
+        await ok(
+          await send("card-action", {
+            guest: 0,
+            cardKey,
+            action: "orderer_submit",
+            fields: { customerName: "합성 주문자", customerPhone: "010-0000-0000" },
+          }),
+        ),
+      ).toMatchObject({
+        result: { outcome: "card_not_yours" },
+        guestState: { draft: null },
+      });
+      expect(await card(1, "orderer_submit", { customerName: "합성 주문자", customerPhone: "1234" })).toMatchObject({
+        result: { outcome: "input_invalid" },
+        guestState: { draft: { ordererName: null, ordererPhone: null } },
+      });
+      const fields = { customerName: "합성 주문자", customerPhone: "010-0000-0000" };
+      const key = newRequestKey();
+      const ordererBody = { guest: 1, latest: true, action: "orderer_submit", fields };
+      const saved = await ok(await send("card-action", ordererBody, key));
+      expectSchema("OperatorDemoCardActionState", saved);
+      expect(saved).toMatchObject({
+        result: { outcome: "orderer_saved" },
+        guestState: { draft: { ordererName: fields.customerName, ordererPhone: "[PHONE:***0000]" } },
+        outbound: expect.arrayContaining([
+          expect.objectContaining({
+            kind: "order_request",
+            body: expect.stringContaining("35,000원"),
+            channelAdd: true,
+            buttons: ["규정에 동의하고 주문 요청", "안 할래요"],
+          }),
+        ]),
+      });
+      expect(JSON.stringify(saved)).not.toContain(fields.customerPhone);
+      expect((await send("card-action", ordererBody, key)).headers.get("Idempotency-Replayed")).toBe("true");
+      expect(
+        (await send("card-action", { ...ordererBody, fields: { ...fields, customerPhone: "010-0000-0001" } }, key))
+          .status,
+      ).toBe(422);
+      // 일반 예외가 실제 카드·초안 쓰기 뒤 터져도 명령 전체와 요청 키가 롤백되어야 한다.
+      const pendingCard = (saved as unknown as { outbound: { kind: string; cardKey: string }[] }).outbound.find(
+        (item) => item.kind === "order_request",
+      );
+      if (!pendingCard) throw new Error("주문 요청 카드 없음");
+      const record = () =>
+        isolated.db.query(
+          `SELECT c.payload,c.used_at,c.outcome,d.customer_name,s.awaiting_payment_limit
+         FROM confirm_cards c JOIN order_drafts d ON d.id=c.draft_id AND d.shop_id=c.shop_id
+         JOIN shops s ON s.id=c.shop_id WHERE c.shop_id=$1 AND c.id=$2`,
+          [DEMO_SHOP_ID, pendingCard.cardKey.slice(5)],
+        );
+      const before = (await record()).rows;
+      let wrote = false;
+      const faulty = createApp({
+        connect: () => connect(),
+        services: {
+          now: () => qaNow,
+          fieldCrypto,
+          confirmCardCommand: async (tx, input) => {
+            await tx.run("UPDATE order_drafts SET customer_name=$3 WHERE shop_id=$1 AND id=$2", [
+              input.draftId,
+              "실패 합성 이름",
+            ]);
+            await tx.run("UPDATE confirm_cards SET used_at=$3,outcome='done' WHERE shop_id=$1 AND id=$2", [
+              input.id,
+              qaNow,
+            ]);
+            wrote = true;
+            throw new Error("합성 쓰기 뒤 오류");
+          },
+        },
+        logSink: () => {},
+      });
+      const confirm = { guest: 1, cardKey: pendingCard.cardKey, action: "order_confirm", limitFixture: true };
+      const confirmKey = newRequestKey();
+      expect((await send("card-action", confirm, confirmKey, faulty)).status).toBe(500);
+      expect(wrote).toBe(true);
+      expect((await record()).rows).toEqual(before);
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT state FROM request_keys WHERE actor_kind='operator' AND actor_id=$1 AND request_key=$2",
+            [operatorId, confirmKey],
+          )
+        ).rowCount,
+      ).toBe(0);
+      const retried = await send("card-action", confirm, confirmKey);
+      expect(retried.headers.get("Idempotency-Replayed")).toBeNull();
+      const limit = await ok(retried);
+      expect(limit).toMatchObject({
+        result: { outcome: "order_limit_reached" },
+        outbound: [expect.objectContaining({ channelAdd: true })],
+      });
+      expect(await ok(await send("owner-answer", { latestForGuest: 1, accept: false }))).toMatchObject({
+        result: { handoff: { reason: "order_limit", limitDecision: "declined" }, delivery: "deferred" },
+      });
+      await ok(await send("message", { guest: 1, utterance: "합성 후속 문의" }));
+      await start(1, true);
+      await card(1, "allergy_decline");
+      const firstOrderCard = await card(1, "orderer_submit", fields);
+      const firstKey = firstOrderCard.outbound?.find((item) => item.kind === "order_request")?.cardKey;
+      expect(firstKey).toBeTruthy();
+      await card(1, "order_confirm", undefined, { limitFixture: true });
+      const acceptedLimit = await ok(await send("owner-answer", { latestForGuest: 1, accept: true }));
+      expect(acceptedLimit).toMatchObject({
+        result: {
+          handoff: { reason: "order_limit", limitDecision: "accepted", limitUsedOrder: null },
+          delivery: "sent",
+        },
+        outbound: expect.arrayContaining([
+          expect.objectContaining({ body: "사장님이 주문을 받기로 했어요" }),
+          expect.objectContaining({ kind: "order_request", cardKey: expect.any(String) }),
+        ]),
+      });
+      expect(JSON.stringify(acceptedLimit)).not.toContain(firstKey);
+      const accepted = await start(2, true);
+      expect(accepted.outbound?.[0]?.kind).toBe("allergy_info");
+      expect(await card(2, "allergy_accept", { allergyAnswer: "QA전용알레르기표식" })).toMatchObject({
+        result: { outcome: "allergy_saved" },
+        guestState: { draft: { allergyConsent: "agreed", allergyAnswerPresent: true } },
+      });
+      const agreeSummary = await card(2, "orderer_submit", fields);
+      expect(agreeSummary.outbound?.find((item) => item.kind === "order_request")?.body).toContain("알레르기 [MASKED]");
+      expect(JSON.stringify(agreeSummary)).not.toContain("QA전용알레르기표식");
+      output = { reply: "질문을 확인했어요." };
+      const audit = await ok(
+        await send("message", { guest: 2, realAi: true, utterance: "가게 앞 주차 되나요?", privacyAudit: true }),
+      );
+      expect(audit).toMatchObject({
+        privacy: { checkedCalls: expect.any(Number), allergyAnswerPresent: true, ordererPresent: true, blocked: false },
+      });
+      expect(JSON.stringify(vendor.seen)).not.toContain("QA전용알레르기표식");
+      expect(JSON.stringify(vendor.seen)).not.toContain(fields.customerPhone);
+      expect(JSON.stringify(vendor.seen)).not.toContain(fields.customerName);
+      const disabled = await start(3, true, false);
+      expect(disabled.outbound?.[0]?.buttons).toEqual(["알레르기 알려 주기"]);
+      expect(
+        await card(3, "allergy_answer", { allergyAnswer: "없음" }, { allergyConsentRequired: false }),
+      ).toMatchObject({
+        result: { outcome: "allergy_saved" },
+        guestState: {
+          draft: { allergyConsent: "not_required", allergyConsentVersionPresent: false, allergyAnswerPresent: true },
+        },
+      });
+      // 비친구 수락 카드는 다음 모의 수신의 기존 스킬 템플릿으로 전달된다.
+      await start(1, false);
+      const multiline = "합성숨김첫줄\n금액 합성숨김둘째줄\n빼야 할 재료 합성숨김셋째줄";
+      await card(1, "allergy_accept", { allergyAnswer: multiline });
+      const maskedSummary = await card(1, "orderer_submit", fields);
+      expect(maskedSummary.outbound?.find((item) => item.kind === "order_request")?.body).toContain(
+        "알레르기 [MASKED]",
+      );
+      expect(JSON.stringify(maskedSummary)).not.toMatch(/합성숨김/);
+      await card(1, "order_confirm", undefined, { limitFixture: true });
+      expect(await ok(await send("owner-answer", { latestForGuest: 1, accept: true }))).toMatchObject({
+        result: { delivery: "deferred" },
+      });
+      const delivered = await ok(await send("message", { guest: 1, utterance: "합성 후속 문의" }));
+      expect(delivered).toMatchObject({
+        outbound: expect.arrayContaining([
+          expect.objectContaining({ kind: "order_request", body: expect.stringContaining("알레르기 [MASKED]") }),
+        ]),
+        result: {
+          card: {
+            template: {
+              outputs: expect.arrayContaining([
+                expect.objectContaining({ textCard: expect.objectContaining({ title: "주문 요청 확인" }) }),
+              ]),
+            },
+          },
+        },
+      });
+      const json = JSON.stringify(delivered);
+      expect(json).not.toMatch(/합성숨김|"extra"|"blockId"|"webLinkUrl"/);
+      const actualKeys = await isolated.db.query<{ card_key: string }>(
+        "SELECT card_key FROM confirm_cards WHERE shop_id=$1",
+        [DEMO_SHOP_ID],
+      );
+      for (const { card_key } of actualKeys.rows) expect(json).not.toContain(card_key);
       expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();

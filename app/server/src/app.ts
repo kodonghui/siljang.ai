@@ -114,6 +114,7 @@ export type Bindings = {
   readonly PUBLIC_PRIVACY_RATE_LIMITER?: RateLimitBinding;
   readonly PUBLIC_BOOKING_RATE_LIMITER?: RateLimitBinding;
   readonly FILE_RATE_LIMITER?: RateLimitBinding;
+  readonly DEMO_QA_RATE_LIMITER?: RateLimitBinding;
   readonly KAKAO_REST_API_KEY?: string;
   readonly KAKAO_CLIENT_SECRET?: string;
   readonly KAKAO_ADMIN_KEY?: string;
