@@ -65,6 +65,8 @@ export interface ShowConfirmCard extends Identity {
   readonly now: Date;
   /** 서버 수신 메시지와 보낼 카드의 연결. AI 출력이나 clientExtra에서는 받지 않습니다. */
   readonly sourceMessageId?: string;
+  /** 한도 초과 이전 카드와 새 카드의 전달 대상을 구분한다. */
+  readonly retryHandoffId?: string;
   /** 서버에서 준비한 변경 제안. 카카오 params/clientExtra와 AI 출력에서 직접 받지 않는다. */
   readonly proposedChanges?: Readonly<Record<string, unknown>>;
 }
@@ -156,6 +158,8 @@ interface CardRow {
   payload: {
     presentation?: ConfirmCardView;
     sourceMessageId?: string;
+    retryHandoffId?: string;
+    retryQuotePrompted?: boolean;
     result?: ConfirmCardCommandResult;
     replacedBy?: { cardKey: string };
     paymentClaimBinding?: PaymentClaimBinding;
@@ -177,6 +181,10 @@ const LABELS: Record<CustomerCommandKind, string> = {
 
 export { NOT_YOURS, RETRY_NEEDED } from "./confirm-card";
 
+const LIMIT_RETRY_AGAIN = {
+  outcome: "order_limit_reached",
+  text: "결제를 기다리는 주문이 있어요. 주문을 다시 요청해 주시면 사장님께 여쭤볼게요",
+} as const;
 const DECLINED = { outcome: "declined", text: "알겠어요. 더 궁금한 것이 있으면 말씀해 주세요" } as const;
 function usedAnswer(card: CardRow): ConfirmCardAnswer {
   const result = card.payload.result;
@@ -575,6 +583,7 @@ async function insertCard(
               ? presentation
               : card,
         ...(input.sourceMessageId === undefined ? {} : { sourceMessageId: pathId(input.sourceMessageId) }),
+        ...(input.retryHandoffId === undefined ? {} : { retryHandoffId: pathId(input.retryHandoffId) }),
         ...(source.paymentClaim?.available === true ? { paymentClaimBinding: source.paymentClaim.binding } : {}),
         ...(source.issueReport?.available === true ? { issueReportBinding: source.issueReport.binding } : {}),
         ...(source.cancel?.available === true ? { cancelBinding: source.cancel.binding } : {}),
@@ -814,6 +823,7 @@ async function processVerifiedCard(
     ...(initial.order_id === null ? {} : { orderId: initial.order_id }),
     ...(initial.draft_id === null ? {} : { draftId: initial.draft_id }),
     ...(initial.payload.sourceMessageId === undefined ? {} : { sourceMessageId: initial.payload.sourceMessageId }),
+    ...(initial.payload.retryHandoffId === undefined ? {} : { retryHandoffId: initial.payload.retryHandoffId }),
     ...(initial.payload.proposedChanges === undefined ? {} : { proposedChanges: initial.payload.proposedChanges }),
   };
   const source = await readSource(tx, target, knownBlockId);
@@ -904,9 +914,12 @@ async function processVerifiedCard(
     throw new Error("invalid card command result");
   let answer: { readonly outcome: string; readonly text: string } = result;
   if (card.kind === "order_request" && result.outcome === "order_limit_reached") {
-    if (card.payload.sourceMessageId === undefined) throw new Error("order limit source missing");
-    await recordOrderLimitHandoff(tx, input.consultationId, card.payload.sourceMessageId, input.now);
-    answer = { ...result, text: formatHandoffText(result.text, await handoffFriend(tx, input.consultationId)) };
+    if (card.payload.sourceMessageId !== undefined) {
+      await recordOrderLimitHandoff(tx, input.consultationId, card.payload.sourceMessageId, input.now);
+      answer = { ...result, text: formatHandoffText(result.text, await handoffFriend(tx, input.consultationId)) };
+      // 한도 수락 뒤 새 카드는 원본 메시지가 없다. 새 한도 건은 손님의 새 수신 메시지로 연다(handoffs_source_uq).
+    } else if (card.payload.retryHandoffId !== undefined) answer = LIMIT_RETRY_AGAIN;
+    else throw new Error("order limit source missing");
   }
   await tx.run(
     "UPDATE confirm_cards SET used_at=$3,outcome='done',payload=jsonb_set(payload,'{result}',$4::jsonb) WHERE shop_id=$1 AND id=$2",
@@ -1006,6 +1019,7 @@ async function replayCardReplacement(
     ...(original.order_id === null ? {} : { orderId: original.order_id }),
     ...(original.draft_id === null ? {} : { draftId: original.draft_id }),
     ...(current.payload.sourceMessageId === undefined ? {} : { sourceMessageId: current.payload.sourceMessageId }),
+    ...(current.payload.retryHandoffId === undefined ? {} : { retryHandoffId: current.payload.retryHandoffId }),
     ...(current.payload.proposedChanges === undefined ? {} : { proposedChanges: current.payload.proposedChanges }),
   };
   const source = await readSource(tx, target, knownBlockId);
@@ -1123,25 +1137,62 @@ function checkIssueDelivery(view: KakaoIssueReportView): void {
   }
 }
 
+/** 한도 건을 연 카드의 주문서로만 새 카드의 내용을 준비한다. */
+export async function prepareLimitRetryCard(
+  db: ShopDb,
+  input: Identity & { readonly handoffId: string; readonly sourceMessageId: string; readonly now: Date },
+): Promise<boolean> {
+  const original = (
+    await db.run<{ draft_id: string }>(
+      `SELECT draft_id FROM confirm_cards WHERE shop_id=$1 AND consultation_id=$2 AND customer_id=$3
+        AND kind='order_request' AND outcome='done' AND used_at IS NOT NULL AND draft_id IS NOT NULL
+        AND payload->>'sourceMessageId'=$4 AND payload->'result'->>'outcome'='order_limit_reached'
+        ORDER BY used_at DESC,id LIMIT 1`,
+      [input.consultationId, input.customerId, input.sourceMessageId],
+    )
+  ).rows[0];
+  if (!original || !(await identityAvailable(db, input))) return false;
+  // 원래 한도 건의 원본 메시지는 새 카드에 넘기지 않는다. 그 메시지로는 한도 건을 다시 열 수 없다.
+  const { sourceMessageId: _limitSource, handoffId, ...identity } = input;
+  const target: ShowConfirmCard = {
+    ...identity,
+    kind: "order_request",
+    draftId: original.draft_id,
+    retryHandoffId: handoffId,
+  };
+  const source = await readSource(db, target);
+  if (source === null || source.orderSummaryTooLong) return false;
+  await insertCard(db, target, source);
+  return true;
+}
+
 export async function readConfirmCardDelivery(
   db: ShopDb,
-  input: Identity & {
-    readonly sourceMessageId: string;
-    readonly now: Date;
-    readonly allergyConsentRequired?: boolean | undefined;
-  },
+  input: Identity &
+    ({ readonly sourceMessageId: string } | { readonly retryHandoffId: string }) & {
+      readonly now: Date;
+      readonly allergyConsentRequired?: boolean | undefined;
+    },
 ): Promise<{
   readonly text: string;
   readonly card?: ConfirmCardView;
   readonly contents?: readonly KakaoChangeRequestContent[];
+  readonly retryQuote?: { readonly cardId: string; readonly prompted: boolean };
 }> {
   const unavailable = { text: "내용을 다시 확인해 주세요" };
   if (!(await identityAvailable(db, input))) return unavailable;
-  const rows = await db.run<CardRow | AllergyCardRow>(
-    `SELECT * FROM confirm_cards WHERE shop_id=$1 AND consultation_id=$2 AND customer_id=$3
-      AND payload->>'sourceMessageId'=$4 AND NOT (payload ? 'replacedBy') LIMIT 2`,
-    [input.consultationId, input.customerId, pathId(input.sourceMessageId)],
-  );
+  const rows =
+    "retryHandoffId" in input
+      ? await db.run<CardRow | AllergyCardRow>(
+          `SELECT * FROM confirm_cards WHERE shop_id=$1 AND consultation_id=$2 AND customer_id=$3
+          AND kind='order_request' AND payload->>'retryHandoffId'=$4 AND NOT (payload ? 'replacedBy') LIMIT 2`,
+          [input.consultationId, input.customerId, pathId(input.retryHandoffId)],
+        )
+      : await db.run<CardRow | AllergyCardRow>(
+          `SELECT * FROM confirm_cards WHERE shop_id=$1 AND consultation_id=$2 AND customer_id=$3
+          AND payload->>'sourceMessageId'=$4 AND NOT (payload ? 'retryHandoffId') AND NOT (payload ? 'replacedBy') LIMIT 2`,
+          [input.consultationId, input.customerId, pathId(input.sourceMessageId)],
+        );
   const initial = rows.rows[0];
   if (rows.rows.length !== 1 || initial === undefined || initial.created_at > input.now) return unavailable;
   if (initial.kind === "allergy_info")
@@ -1150,14 +1201,26 @@ export async function readConfirmCardDelivery(
   const target: ShowConfirmCard = {
     ...input,
     kind: initial.kind,
+    ...(initial.payload.sourceMessageId === undefined ? {} : { sourceMessageId: initial.payload.sourceMessageId }),
+    ...(initial.payload.retryHandoffId === undefined ? {} : { retryHandoffId: initial.payload.retryHandoffId }),
     ...(initial.order_id === null ? {} : { orderId: initial.order_id }),
     ...(initial.draft_id === null ? {} : { draftId: initial.draft_id }),
     ...(initial.payload.proposedChanges === undefined ? {} : { proposedChanges: initial.payload.proposedChanges }),
   };
+  const retryUnavailable = (text: string) => ({
+    text,
+    ...("retryHandoffId" in input
+      ? { retryQuote: { cardId: initial.id, prompted: initial.payload.retryQuotePrompted === true } }
+      : {}),
+  });
   const source = await readSource(db, target);
-  if (source === null) return initial.kind === "order_request" ? { text: ORDER_NOT_READY.text } : unavailable;
+  if (source === null) {
+    if (initial.kind !== "order_request") return unavailable;
+    // 수락 시 준비한 카드는 유효한 견적과 표시할 수 있는 요약이 생길 때까지 같은 안내에 남긴다.
+    return retryUnavailable(ORDER_NOT_READY.text);
+  }
   if (source.cancel?.available === false) return { text: source.cancel.text };
-  if (source.orderSummaryTooLong) return { text: source.description };
+  if (source.orderSummaryTooLong) return retryUnavailable(source.description);
   if (source.consentWithdrawal?.available === false) {
     if (source.consentWithdrawal.reason === "not_ready") throw new CustomerNoticeTemporarilyUnavailable();
     return { text: source.consentWithdrawal.text };
@@ -1239,7 +1302,7 @@ export async function readConfirmCardDelivery(
   if (expired || stale) {
     const state = expired ? "expired" : "stale";
     const result = await replaceCard(db, card, target, source, state);
-    if (result.card === undefined) return { text: result.text };
+    if (result.card === undefined) return retryUnavailable(result.text);
     const next = result.card;
     return {
       text: next.title,

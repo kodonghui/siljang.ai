@@ -31,6 +31,7 @@ import { type ObjectStore, S3Store } from "./storage";
 import { batchS3Store } from "./storage-batch";
 
 export interface Services {
+  readonly customerNoticeSendEnabled: boolean;
   readonly confirmCardCommand: ConfirmCardCommand | undefined;
   now(): Date;
   readonly privacyPolicy: PrivacyPolicySettings | null;
@@ -71,6 +72,7 @@ export interface Services {
 
 /** 시험이 바꾸는 것. */
 export interface ServiceOverrides {
+  readonly customerNoticeSendEnabled?: boolean;
   readonly confirmCardCommand?: ConfirmCardCommand | undefined;
   readonly now?: () => Date;
   readonly privacyPolicy?: PrivacyPolicySettings | null;
@@ -124,6 +126,8 @@ export function createServices(env: Bindings, settings: Settings, overrides: Ser
     aiProviderConfigured: overrides.privacyPolicy !== undefined || settings.ai !== null,
     aiConfigured: overrides.aiModel !== undefined || (settings.ai !== null && settings.ai.apiKey !== null),
     kakaoCallbackQueue: overrides.kakaoCallbackQueue ?? env.KAKAO_CALLBACK_QUEUE,
+    // DEC-20: 실제 선발송은 출시 검토에서 켠다.
+    customerNoticeSendEnabled: overrides.customerNoticeSendEnabled ?? false,
     confirmCardCommand: overrides.confirmCardCommand,
     kakaoSkillKey: (id, version) => deriveKakaoSkillKey(channelSecret(), id, version),
     kakaoProofPhrase: (id, at) => deriveKakaoProofPhrase(channelSecret(), id, at),

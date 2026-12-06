@@ -5,6 +5,7 @@ import {
   CustomerNoticeTemporarilyUnavailable,
   customerNoticeContents,
   DIFFERENCE_NOTICE_SELECT_SQL,
+  LimitRetryCardNeedsQuote,
   READABLE_CUSTOMER_NOTICE_KINDS,
 } from "./customer-notice-content";
 import { scheduledNoticeMeaningSql, scheduledNoticeReadySql } from "./customer-notice-lifecycle";
@@ -40,6 +41,8 @@ export interface DeferredKakaoMessage {
   readonly contents?: readonly KakaoMessageContent[];
   readonly callbackClaim?: DeferredKakaoCallbackClaim;
   readonly closedDayCheck?: { readonly day: string; readonly status: string };
+  /** 재견적 안내 한 번만 전하고 실제 새 카드 안내는 보류한다. */
+  readonly retryQuoteCardId?: string;
 }
 
 /** 실제 콜백 소비자만 만드는 전송 기한 안의 임시 소유 표지. 손님/AI 입력으로 받지 않는다. */
@@ -303,8 +306,8 @@ export async function deferredKakaoBatch(
     [customerId, READABLE_CUSTOMER_NOTICE_KINDS, CUSTOMER_NOTICE_WHITESPACE, readAt],
   );
   // 새 열이 필요한 유효한 차액만 뒤로 두어 정상 안내의 셋째 행까지 읽는다.
-  const notices = await db.run<{ id: string; body: string; kind: string; created_order: string }>(
-    `SELECT n.id, n.body,n.kind, (extract(epoch FROM n.created_at) * 1000000)::bigint::text AS created_order FROM notifications n
+  const notices = await db.run<{ id: string; body: string; kind: string; template_key: string; created_order: string }>(
+    `SELECT n.id, n.body,n.kind,n.template_key, (extract(epoch FROM n.created_at) * 1000000)::bigint::text AS created_order FROM notifications n
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=n.customer_id
       JOIN shops s ON s.id=$1
       LEFT JOIN orders o ON o.shop_id=$1 AND o.id=n.order_id
@@ -331,17 +334,23 @@ export async function deferredKakaoBatch(
   );
   for (const row of notices.rows) {
     let contents: readonly KakaoMessageContent[] | null;
+    let retryQuoteCardId: string | undefined;
     try {
       contents = await customerNoticeContents(
         db,
-        { id: row.id, customerId, kind: row.kind, body: row.body },
+        { id: row.id, customerId, kind: row.kind, body: row.body, templateKey: row.template_key },
         options.now ?? new Date(),
         options.fields,
       );
     } catch (error) {
-      if (!(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
-      // 이 안내는 전달 표시하지 않는다. 다른 주문의 정상 안내는 계속 고른다.
-      continue;
+      if (error instanceof LimitRetryCardNeedsQuote && !error.prompted) {
+        contents = [error.text];
+        retryQuoteCardId = error.cardId;
+      } else {
+        if (!(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
+        // 재견적 안내를 이미 전했거나 자료를 읽을 수 없는 안내는 보류하고 새 대화를 막지 않는다.
+        continue;
+      }
     }
     messages.push({
       id: row.id,
@@ -349,6 +358,7 @@ export async function deferredKakaoBatch(
       source: "notification",
       at: BigInt(row.created_order),
       blocked: contents === null,
+      ...(retryQuoteCardId === undefined ? {} : { retryQuoteCardId }),
       ...(contents === null ? {} : { contents }),
     });
   }
@@ -362,8 +372,17 @@ export async function deferredKakaoBatch(
     if (row.blocked) break;
     const before = merger.contents.length;
     const slots = merger.append(deferredContents(row)) - before;
-    if (slots === 3 && selected.length === 0 && options.allowFullOrderCard && !options.disclosureConsultationId)
-      remaining = 3;
+    // 한도 수락 안내 한 개와 준비된 카드가 함께 들어가면 같은 카카오 응답에 전한다.
+    const includesOrderCard = row.contents?.some(
+      (content) => typeof content !== "string" && content.kind === "order_request",
+    );
+    if (
+      before + slots === 3 &&
+      (selected.length === 0 || includesOrderCard) &&
+      options.allowFullOrderCard &&
+      !options.disclosureConsultationId
+    )
+      remaining = 3 - before;
     if (slots > remaining) break;
     if (row.source === "notification" && options.callbackClaim !== undefined) {
       const claimed = await db.run(
@@ -384,6 +403,7 @@ export async function deferredKakaoBatch(
       ...("card" in row && row.card !== undefined ? { card: row.card } : {}),
       ...(row.contents === undefined ? {} : { contents: row.contents }),
       ...(row.closedDayCheck === undefined ? {} : { closedDayCheck: row.closedDayCheck }),
+      ...(row.retryQuoteCardId === undefined ? {} : { retryQuoteCardId: row.retryQuoteCardId }),
     });
     remaining -= slots;
   }
@@ -458,6 +478,27 @@ export async function markDeferredKakaoMessages(
 ): Promise<void> {
   for (const row of previous) {
     if (row.source === "notification") {
+      if (row.retryQuoteCardId !== undefined) {
+        // 안내를 실제로 전한 뒤에만 재견적 권유를 표시한다. 카드 안내의 발송 상태·시각은 그대로 둔다.
+        const released = await db.run(
+          `UPDATE notifications SET reply_claim_id=NULL,reply_claim_until=NULL
+            WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND status='deferred' AND sent_at IS NULL
+              AND body=$5 AND kind='owner_reply' AND starts_with(template_key,'handoff_limit_card:v1:')
+              AND (($6::uuid IS NULL AND (reply_claim_until IS NULL OR reply_claim_until<=$4))
+                OR (reply_claim_id=$6 AND reply_claim_until=$7 AND reply_claim_until>$4))`,
+          [row.id, customerId, at, row.text, row.callbackClaim?.id ?? null, row.callbackClaim?.until ?? null],
+        );
+        if (released.rowCount !== 1) throw new Error("limit card notice changed before recovery prompt");
+        const prompted = await db.run(
+          `UPDATE confirm_cards c SET payload=jsonb_set(c.payload,'{retryQuotePrompted}','true'::jsonb)
+            FROM notifications n WHERE c.shop_id=$1 AND n.shop_id=$1 AND n.id=$2 AND c.customer_id=$3
+              AND n.customer_id=c.customer_id AND n.consultation_id=c.consultation_id AND c.id=$4
+              AND c.kind='order_request' AND n.template_key='handoff_limit_card:v1:'||(c.payload->>'retryHandoffId')`,
+          [row.id, customerId, row.retryQuoteCardId],
+        );
+        if (prompted.rowCount !== 1) throw new Error("limit card changed before recovery prompt");
+        continue;
+      }
       const marked = await db.run(
         `UPDATE notifications SET status = 'delivered_on_reply', sent_at = $4,reply_claim_id=NULL,reply_claim_until=NULL
           WHERE shop_id = $1 AND id = $2 AND customer_id = $3 AND status = 'deferred' AND sent_at IS NULL
