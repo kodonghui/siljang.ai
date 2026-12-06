@@ -1,5 +1,6 @@
 /** SCR004 표시 전용. 동의·주문자 정보 저장과 주문/자리 확보는 서버 업무 처리기가 담당한다. */
-import { type ConfirmCardAnswer, type ConfirmCardView, NOT_YOURS, RETRY_NEEDED } from "./confirm-card-store";
+import { NOT_YOURS, RETRY_NEEDED } from "./confirm-card";
+import type { ConfirmCardAnswer, ConfirmCardView } from "./confirm-card-store";
 import { kakaoCancelCardMessage } from "./kakao-cancel-card-message";
 import { changeRequestResultText, kakaoChangeRequestMessage } from "./kakao-change-request-message";
 import { kakaoChannelIdentifierError } from "./kakao-channel-input";

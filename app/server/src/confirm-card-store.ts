@@ -3,7 +3,7 @@
 import { type AllergyCardRow, pressAllergyCard, readAllergyCardDelivery } from "./allergy-card-store";
 import { type CancelCardSource, readPreparedCancelCard } from "./cancel-card-presentation";
 import { type ChangeCardSource, type ChangeRequestStatus, readPreparedChangeCard } from "./change-card-presentation";
-import { cardExpiresAt, judgeCardPress } from "./confirm-card";
+import { cardExpiresAt, judgeCardPress, NOT_YOURS, RETRY_NEEDED } from "./confirm-card";
 import {
   type ConsentWithdrawalBinding,
   type ConsentWithdrawalSource,
@@ -174,8 +174,9 @@ const LABELS: Record<CustomerCommandKind, string> = {
   issue_report: "문제 신고",
   consent_withdrawal: "동의 철회",
 };
-export const NOT_YOURS = { outcome: "card_not_yours", text: "이 버튼은 카드를 받은 분만 누를 수 있어요" } as const;
-export const RETRY_NEEDED = { outcome: "retry_needed", text: "다시 눌러 주세요" } as const;
+
+export { NOT_YOURS, RETRY_NEEDED } from "./confirm-card";
+
 const DECLINED = { outcome: "declined", text: "알겠어요. 더 궁금한 것이 있으면 말씀해 주세요" } as const;
 function usedAnswer(card: CardRow): ConfirmCardAnswer {
   const result = card.payload.result;
