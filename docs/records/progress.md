@@ -1,3 +1,9 @@
+### 2026-12-06 15:40 무렵 KST · 로컬 Docker 개발 안내 후속
+
+[PR #349의 병합 뒤 검토](https://github.com/kodonghui/siljang.ai/pull/349#issuecomment-7453118596)에 따라 main `1ee936f56ed5fa8613da7b5d93e625f82f11c6be`에서 시작했습니다. 기준 커밋의 [데이터베이스 검사](https://github.com/kodonghui/siljang.ai/actions/runs/47618870285)는 성공했고 [앱 검사](https://github.com/kodonghui/siljang.ai/actions/runs/47618870199)는 시작 시 확인 중이었습니다.
+
+기동 전에 Docker context와 엔진 지정 환경 변수를 확인하도록 순서를 바꾸고, 볼륨 유지 종료와 완전 초기화를 별도 명령으로 안내했습니다. 삭제 범위 경고와 초기화 후 마이그레이션 재적용 절차를 연결했습니다. 수정 전 문서 검사에서 두 조건이 실패했고 수정 뒤 실패는 0개였습니다. 서울 서버의 [비파괴 설정 확인](hands-on.md#2026-12-06-1540-무렵-kst--서울-서버-docker-안내-확인)은 통과했습니다. 실제 기동·삭제·이행 재실행과 스테이징 확인은 하지 않았습니다. 문서 후속 작업이므로 WBS 상태는 그대로 둡니다.
+
 ### 2026-12-05 · 로컬 Docker 개발 환경
 
 프로젝트 전용 PostgreSQL 17 Compose 환경에서 합성 데이터베이스 마이그레이션 62개와 서버 시험 4,253건·웹 시험 1,906건을 확인했습니다. 운영 Supabase에는 접속하지 않았습니다.
