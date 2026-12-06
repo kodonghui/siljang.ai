@@ -22,6 +22,12 @@ function requestBody(req) {
   }, { highWaterMark: 0 });
 }
 
+// 플랫폼 프록시가 오른쪽에 추가한 IP만 신뢰합니다. 유효하지 않으면 왼쪽 값 대신 소켓 주소를 씁니다.
+export function rateLimitIp(forwardedFor, socketAddress) {
+  const proxyHop = forwardedFor?.split(",").at(-1)?.trim();
+  return proxyHop && isIP(proxyHop) ? proxyHop : socketAddress || "unknown";
+}
+
 export function createNodeServer(settings = process.env) {
   const secret = settings.BMA_HMAC_KEY || (settings.BMA_GENERATE_EPHEMERAL_KEY === "1"
     ? randomBytes(32).toString("base64url") : undefined);
@@ -46,9 +52,8 @@ export function createNodeServer(settings = process.env) {
       const headers = new Headers();
       for (let i = 0; i < req.rawHeaders.length; i += 2)
         headers.append(req.rawHeaders[i], req.rawHeaders[i + 1]);
-      const firstHop = headers.get("X-Forwarded-For")?.split(",")[0].trim();
-      // 빌더의 신뢰하는 프록시가 전달한 첫 IP를 쓰며 외부의 CF 헤더는 받지 않습니다.
-      headers.set("CF-Connecting-IP", firstHop && isIP(firstHop) ? firstHop : req.socket.remoteAddress || "unknown");
+      // 외부의 CF 헤더는 받지 않고 플랫폼 프록시가 추가한 마지막 IP를 전달합니다.
+      headers.set("CF-Connecting-IP", rateLimitIp(headers.get("X-Forwarded-For"), req.socket.remoteAddress));
       // Worker는 POST 여부만 검사합니다. Fetch가 허용하지 않는 HTTP 메서드도 같은 비-POST 경로로 넘깁니다.
       const method = req.method === "POST" ? "POST" : "GET";
       request = new Request(url, {
