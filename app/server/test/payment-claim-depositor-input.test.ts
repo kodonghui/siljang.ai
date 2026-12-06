@@ -191,19 +191,20 @@ describeDb("입금자 전용 블록의 표시와 명령 경계(TASK-107)", () =>
       expect(execute).toHaveBeenCalledOnce();
     },
   );
-  it("알레르기와 입금자에 같은 블록 ID를 설정해도 입금자 카드의 기존 동작을 유지한다", async () => {
-    await isolated.db.query("UPDATE kakao_channels SET allergy_block_id=depositor_block_id WHERE id=$1", [
-      shop.channelId,
-    ]);
-    const card = await show();
-    const execute = vi.fn<ConfirmCardCommand>(async () => ({
-      outcome: "payment_claimed",
-      text: "사장님께 알렸어요. 확인되면 알려 드릴게요",
-    }));
-    const { response } = await call(card.cardKey, "합성 입금자", execute);
-    expect(response.headers.get("Siljang-Outcome")).toBe("payment_claimed");
-    expect(execute.mock.calls[0]?.[1]).toMatchObject({ depositorName: "합성 입금자" });
-  });
+  it.each(["allergy_block_id", "orderer_block_id"] as const)(
+    "%s와 입금자에 같은 블록 ID를 설정해도 입금자 카드의 기존 동작을 유지한다",
+    async (column) => {
+      await isolated.db.query(`UPDATE kakao_channels SET ${column}=depositor_block_id WHERE id=$1`, [shop.channelId]);
+      const card = await show();
+      const execute = vi.fn<ConfirmCardCommand>(async () => ({
+        outcome: "payment_claimed",
+        text: "사장님께 알렸어요. 확인되면 알려 드릴게요",
+      }));
+      const { response } = await call(card.cardKey, "합성 입금자", execute);
+      expect(response.headers.get("Siljang-Outcome")).toBe("payment_claimed");
+      expect(execute.mock.calls[0]?.[1]).toMatchObject({ depositorName: "합성 입금자" });
+    },
+  );
   it("일반 카드 블록에 넣은 입금자 값은 명령의 이름을 바꾸지 않는다", async () => {
     const card = await show();
     const execute = vi.fn<ConfirmCardCommand>(async () => ({
