@@ -1,5 +1,6 @@
 /** TASK-081: 카드 생성·검증·한 번 실행을 같은 가게 트랜잭션에 묶습니다. 업무 명령은 각 담당 모듈이 연결합니다. */
 
+import { type CancelCardSource, readPreparedCancelCard } from "./cancel-card-presentation";
 import { type ChangeCardSource, type ChangeRequestStatus, readPreparedChangeCard } from "./change-card-presentation";
 import { cardExpiresAt, judgeCardPress } from "./confirm-card";
 import {
@@ -9,6 +10,7 @@ import {
 } from "./consent-withdrawal-card-presentation";
 import { CustomerNoticeTemporarilyUnavailable } from "./customer-notice-content";
 import { type IssueCardBinding, type IssueCardSource, readPreparedIssueCard } from "./issue-card-presentation";
+import { type KakaoCancelCard, kakaoCancelCardMessage } from "./kakao-cancel-card-message";
 import type { KakaoChangeRequestCard, KakaoChangeRequestView } from "./kakao-change-request-message";
 import { changeRequestResultText, kakaoChangeRequestMessage } from "./kakao-change-request-message";
 import {
@@ -60,6 +62,8 @@ export interface ShowConfirmCard extends Identity {
 }
 export interface ConfirmCardView {
   readonly kind?: CustomerCommandKind;
+  readonly cancel?: Omit<KakaoCancelCard, "cardKey" | "blockId">;
+  readonly cancelState?: "normal" | "stale" | "expired";
   /** 서버에서 준비한 변경 표시. 업무 명령의 입력으로 사용하지 않는다. */
   readonly changeRequest?: KakaoChangeRequestCard;
   /** 서버가 준비한 신고 표시. 신고 내용 저장·명령의 입력으로 쓰지 않는다. */
@@ -108,6 +112,7 @@ export interface ConfirmCardCommandInput extends Identity {
 /** 실행기는 지금 주문 상태와 잠금 번호를 다시 확인하고 조건에 맞는 쓰기만 합니다. 실패하면 사용 표시까지 함께 취소합니다. 외부 발신은 하지 않습니다. 주문 요청의 order_id 연결 권한·시험은 실제 실행기를 등록하는 TASK-083에서 추가합니다. */
 export type ConfirmCardCommand = (db: ShopDb, input: ConfirmCardCommandInput) => Promise<ConfirmCardCommandResult>;
 interface Source {
+  cancel?: CancelCardSource;
   consentWithdrawal?: ConsentWithdrawalSource;
   issueReport?: IssueCardSource;
   paymentClaimBlocked?: boolean;
@@ -143,6 +148,7 @@ interface CardRow {
     paymentClaimBinding?: PaymentClaimBinding;
     issueReportBinding?: IssueCardBinding;
     consentWithdrawalBinding?: ConsentWithdrawalBinding;
+    cancelBinding?: string;
     proposedChanges?: Readonly<Record<string, unknown>>;
   };
   outcome: "done" | "stale" | "expired" | null;
@@ -163,13 +169,19 @@ function usedAnswer(card: CardRow): ConfirmCardAnswer {
   return {
     outcome: "card_used",
     text: "이미 처리했어요",
-    ...(["payment_claim", "change_request", "issue_report", "consent_withdrawal"].includes(card.kind)
+    ...(["payment_claim", "change_request", "issue_report", "consent_withdrawal", "cancel"].includes(card.kind)
       ? { kind: card.kind }
       : {}),
     ...(result === undefined ? {} : { firstResult: { outcome: result.outcome, text: result.text } }),
   };
 }
 function usedDelivery(card: CardRow) {
+  if (
+    card.kind === "cancel" &&
+    card.payload.result !== undefined &&
+    ["order_cancelled", "declined"].includes(card.payload.result.outcome)
+  )
+    return { text: card.payload.result.text };
   if (
     card.kind === "consent_withdrawal" &&
     card.payload.result !== undefined &&
@@ -295,6 +307,7 @@ async function readSource(
         ...(input.kind === "change_request"
           ? { changeRequest: await readPreparedChangeCard(db, { ...input, orderId: row.id }) }
           : {}),
+        ...(input.kind === "cancel" ? { cancel: await readPreparedCancelCard(db, { ...input, orderId: row.id }) } : {}),
       }
     : null;
 }
@@ -393,6 +406,11 @@ function issueCardChanged(card: CardRow, source: Source): boolean {
     current = source.issueReport.binding;
   return previous?.detailsId !== current.detailsId || previous.sourceHash !== current.sourceHash;
 }
+function cancelCardChanged(card: CardRow, source: Source): boolean {
+  return (
+    card.kind === "cancel" && source.cancel?.available === true && card.payload.cancelBinding !== source.cancel.binding
+  );
+}
 function consentWithdrawalCardChanged(card: CardRow, source: Source): boolean {
   return (
     card.kind === "consent_withdrawal" &&
@@ -431,6 +449,8 @@ async function refreshPaymentClaimClock(db: ShopDb, card: CardRow, source: Sourc
 }
 function withCardPresentation(stored: ConfirmCardView, source: Source, expiresAt: Date): ConfirmCardView {
   const card = { ...stored, blockId: source.blockId };
+  if (source.cancel?.available === true)
+    return { ...card, cancel: { ...source.cancel.presentation, expiresAt: expiresAt.toISOString() } };
   if (source.orderRequest !== undefined && source.orderRequestTimeZone !== undefined)
     return {
       ...card,
@@ -485,6 +505,13 @@ async function insertCard(
     blockId: source.blockId,
   };
   const presentation = withCardPresentation(card, source, cardExpiresAt(input.now));
+  if (presentation.cancel !== undefined)
+    kakaoCancelCardMessage({
+      ...presentation.cancel,
+      state,
+      cardKey: presentation.cardKey,
+      blockId: presentation.blockId,
+    });
   if (presentation.consentWithdrawal !== undefined)
     kakaoConsentWithdrawalMessage({
       ...presentation.consentWithdrawal,
@@ -519,10 +546,16 @@ async function insertCard(
       source.draftId,
       source.draftRevision,
       JSON.stringify({
-        presentation: input.kind === "order_request" ? { ...card, description: "주문 요청 확인" } : card,
+        presentation:
+          input.kind === "order_request"
+            ? { ...card, description: "주문 요청 확인" }
+            : input.kind === "cancel"
+              ? presentation
+              : card,
         ...(input.sourceMessageId === undefined ? {} : { sourceMessageId: pathId(input.sourceMessageId) }),
         ...(source.paymentClaim?.available === true ? { paymentClaimBinding: source.paymentClaim.binding } : {}),
         ...(source.issueReport?.available === true ? { issueReportBinding: source.issueReport.binding } : {}),
+        ...(source.cancel?.available === true ? { cancelBinding: source.cancel.binding } : {}),
         ...(source.consentWithdrawal?.available === true
           ? { consentWithdrawalBinding: source.consentWithdrawal.binding }
           : {}),
@@ -543,6 +576,7 @@ export async function prepareConfirmCardInTransaction(
   if (!(await identityAvailable(db, input))) throw new Error("card recipient unavailable");
   const source = await readSource(db, input, undefined, options.deferUnreadablePaymentClaim);
   if (source === null) throw new Error("card source unavailable");
+  if (source.cancel?.available === false) return { unavailable: true, text: source.cancel.text };
   if (source.consentWithdrawal?.available === false) return { unavailable: true, text: source.consentWithdrawal.text };
   if (source.issueReport?.available === false) return { unavailable: true, text: source.issueReport.text };
   if (source.paymentClaimBlocked) {
@@ -603,6 +637,8 @@ const ORDER_NOT_READY = {
 } as const;
 function unavailablePressAnswer(card: CardRow, source: Source | null): ConfirmCardAnswer | undefined {
   if (source === null) return card.kind === "order_request" ? ORDER_NOT_READY : RETRY_NEEDED;
+  if (source.cancel?.available === false)
+    return { kind: "cancel", outcome: "not_allowed_now", text: source.cancel.text };
   if (source.consentWithdrawal?.available === false)
     return source.consentWithdrawal.reason === "no_consented_photos"
       ? { kind: "consent_withdrawal", outcome: "not_allowed_now", text: source.consentWithdrawal.text }
@@ -654,7 +690,7 @@ async function processVerifiedCard(
       : undefined;
   const invalidDepositor = depositor !== undefined && depositorName === undefined;
   if (input.choice === "decline" && (initial.used_at === null || initial.payload.replacedBy !== undefined))
-    return ["payment_claim", "change_request", "issue_report", "consent_withdrawal"].includes(initial.kind)
+    return ["payment_claim", "change_request", "issue_report", "consent_withdrawal", "cancel"].includes(initial.kind)
       ? { ...DECLINED, kind: initial.kind }
       : DECLINED;
   if (initial.used_at !== null)
@@ -700,6 +736,7 @@ async function processVerifiedCard(
     verdict === "expired" ||
     orderCardChanged(card, source) ||
     paymentClaimChanged(card, source) ||
+    cancelCardChanged(card, source) ||
     consentWithdrawalCardChanged(card, source) ||
     issueCardChanged(card, source)
   ) {
@@ -738,7 +775,7 @@ async function processVerifiedCard(
   return {
     outcome: result.outcome,
     text: result.text,
-    ...(["payment_claim", "change_request", "issue_report", "consent_withdrawal"].includes(card.kind)
+    ...(["payment_claim", "change_request", "issue_report", "consent_withdrawal", "cancel"].includes(card.kind)
       ? { kind: card.kind }
       : {}),
   };
@@ -842,6 +879,7 @@ async function replayCardReplacement(
     current.draft_revision !== source.draftRevision ||
     orderCardChanged(current, source) ||
     paymentClaimChanged(current, source) ||
+    cancelCardChanged(current, source) ||
     issueCardChanged(current, source) ||
     consentWithdrawalCardChanged(current, source);
   const replacementState = expired ? "expired" : stale ? "stale" : parent.outcome === "expired" ? "expired" : "stale";
@@ -852,6 +890,8 @@ async function replayCardReplacement(
         ? undefined
         : withCardPresentation(current.payload.presentation, source, current.expires_at);
   if (card === undefined) return RETRY_NEEDED;
+  if (card.cancel !== undefined)
+    kakaoCancelCardMessage({ ...card.cancel, state: replacementState, cardKey: card.cardKey, blockId: card.blockId });
   if (card.consentWithdrawal !== undefined)
     kakaoConsentWithdrawalMessage({
       ...card.consentWithdrawal,
@@ -964,6 +1004,7 @@ export async function readConfirmCardDelivery(
   };
   const source = await readSource(db, target);
   if (source === null) return initial.kind === "order_request" ? { text: ORDER_NOT_READY.text } : unavailable;
+  if (source.cancel?.available === false) return { text: source.cancel.text };
   if (source.consentWithdrawal?.available === false) {
     if (source.consentWithdrawal.reason === "not_ready") throw new CustomerNoticeTemporarilyUnavailable();
     return { text: source.consentWithdrawal.text };
@@ -995,6 +1036,7 @@ export async function readConfirmCardDelivery(
     card.draft_revision !== source.draftRevision ||
     orderCardChanged(card, source) ||
     paymentClaimChanged(card, source) ||
+    cancelCardChanged(card, source) ||
     consentWithdrawalCardChanged(card, source) ||
     issueCardChanged(card, source);
   if (source.consentWithdrawal?.available === true)
@@ -1005,6 +1047,20 @@ export async function readConfirmCardDelivery(
       blockId: source.blockId,
       expiresAt: (expired || stale ? cardExpiresAt(input.now) : card.expires_at).toISOString(),
     });
+  if (source.cancel?.available === true) {
+    try {
+      kakaoCancelCardMessage({
+        ...source.cancel.presentation,
+        state: expired ? "expired" : stale ? "stale" : "normal",
+        cardKey: card.card_key,
+        blockId: source.blockId,
+        expiresAt: (expired || stale ? cardExpiresAt(input.now) : card.expires_at).toISOString(),
+      });
+    } catch (error) {
+      if (error instanceof RangeError) throw new CustomerNoticeTemporarilyUnavailable();
+      throw error;
+    }
+  }
   if (source.issueReport?.available === true)
     checkIssueDelivery({
       ...source.issueReport.presentation,
@@ -1039,6 +1095,7 @@ export async function readConfirmCardDelivery(
           {
             ...presentation,
             kind: initial.kind,
+            ...(initial.kind === "cancel" ? { cancelState: expired ? "expired" : stale ? "stale" : "normal" } : {}),
             ...(!expired && !stale && source.orderRequestTimeZone !== undefined
               ? { description: orderCardDeadline(source.description, source.orderRequestTimeZone, card.expires_at) }
               : {}),
