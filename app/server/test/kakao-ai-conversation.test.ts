@@ -622,6 +622,14 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     "먹어도 안전해요.",
     "섭취해도 괜찮아요.",
     "안심하고 드셔도 됩니다.",
+    "안전해요.",
+    "알러기 걱정 없어요.",
+    "먹어도 전혀 문제 없어요.",
+    "걱정 없이 드실 수 있어요.",
+    "It is safe to eat.",
+    "There are no allergy concerns.",
+    "You can eat it without worry.",
+    "It's okay to consume this cake.",
   ])("알레르기 부정을 이유로 섭취 안전 주장을 통과시키지 않는다: %s", async (reply) => {
     await send(newUuid(), "알레르기 없어요. 케이크 주문 상담 부탁드려요.");
     const job = required(jobs[0]);
@@ -641,6 +649,47 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         ])
       ).rows,
     ).toEqual([{ fallback_reason: "forbidden_phrase" }, { fallback_reason: "forbidden_phrase" }]);
+  });
+
+  it.each([
+    ["아이가 견과류 먹으면 입술이 퉁퉁 부어요. 내일 케이크 가능할까요?", "edibility"],
+    ["My kid gets hives from nuts. 내일 케이크 가능할까요?", "edibility"],
+    // 아직 정규식으로 식별하지 못한 문장도 모델의 인계 제안을 달력 조회가 덮지 않아야 한다.
+    ["호두를 먹은 뒤 눈 주변이 빨개져요. 내일 케이크 가능할까요?", "cannot_answer"],
+    ["호두를 먹은 뒤 눈 주변이 빨개져요. 내일 주문 가능할까요?", "cannot_answer"],
+    ["호두를 먹은 뒤 눈 주변이 빨개져요. 당일 주문 가능할까요?", "cannot_answer"],
+  ])("복합 건강 문의에서 날짜 조회가 안전 인계를 취소하지 않는다: %s", async (source, reason) => {
+    await send(newUuid(), source);
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }));
+    expect(body).toContain("사장님 확인");
+    expect(body).not.toContain("그날은 마감됐어요");
+    expect(body).not.toContain("그날 주문을 받을 수 있어요");
+    expect(body).not.toContain("주문 마감은 픽업일");
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason }]);
+  });
+
+  it("순수한 알레르기 부정 날짜 질문은 서버가 달력을 확인한다", async () => {
+    await send(newUuid(), "알레르기 없어요. 모레 1호 생크림 케이크 가능할까요?");
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "", handoff: { reason: "cannot_answer" } }));
+    expect(body).toContain("그날 주문을 받을 수 있어요");
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([]);
+  });
+
+  it("날개 모양 케이크 문의는 픽업 날짜를 요구하지 않고 답을 확인할 사장님에게 인계한다", async () => {
+    await send(newUuid(), "날개 모양 케이크 가능할까요?");
+    const job = required(jobs[0]);
+    const body = await sentText(job, consultationModel({ reply: "확인해 볼게요." }));
+    expect(body).toContain("사장님 확인");
+    expect(body).not.toContain("확인할 픽업 날짜를 알려 주세요");
+    expect(
+      (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toEqual([{ reason: "cannot_answer" }]);
   });
 
   it("부정 없이 실제 알레르기 섭취 질문은 모델이 날짜를 제안해도 안전 인계한다", async () => {
