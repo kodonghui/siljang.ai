@@ -3902,3 +3902,7 @@ Codex 리뷰 뒤 합성 Chromium에서 360·600·601·768·1259·1260·1280의 �
 별도 빈 `migrate_check` 데이터베이스에 `bash tools/db-migrate.sh "host=127.0.0.1 port=35600 user=postgres dbname=migrate_check"`를 실행해 62개 적용을 확인했습니다. 서버에 psql이 없어 같은 PostgreSQL 이미지에서 클라이언트와 라이브러리를 임시로 추출해 실행했습니다.
 
 `app/`에서 `TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:35600/app_test REQUIRE_DATABASE_TESTS=1 npm test` 통과: 서버 237파일 4,253건, 웹 81파일 1,906건. `npm ci`, `npm run lint`, `npm run typecheck`, `npm run build` 통과. TCP healthcheck 반영 후 available 43 GiB를 확인하고 `sg docker -c 'docker compose -p siljang-dev up -d --wait'`를 재실행해 healthy를 확인한 뒤 `sg docker -c 'docker compose -p siljang-dev stop'`으로 중지했습니다. 볼륨은 보존했습니다.
+
+## 2026-12-06 15:40 무렵 KST · 서울 서버 Docker 안내 확인
+
+`docker context show`의 출력은 `rootless`였습니다. `DOCKER_HOST`와 `DOCKER_CONTEXT`는 모두 비어 있었습니다. `docker compose -p siljang-docs-check config`의 종료 코드는 0이고 프로젝트 이름은 `siljang-docs-check`, 볼륨 이름은 `siljang-docs-check_postgres-data`, 공개 포트는 `127.0.0.1:35600`으로 확인했습니다. Compose 설정 확인만 했으며 컨테이너 기동·중지·삭제, 기존 `siljang-dev` 볼륨 삭제, 마이그레이션 재실행 및 스테이징 접속은 하지 않았습니다.

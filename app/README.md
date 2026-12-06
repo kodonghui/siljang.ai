@@ -4,6 +4,15 @@
 
 저장소 루트에서 실행합니다. Supabase와 같은 주 버전인 PostgreSQL 17만 사용합니다. 앱 CI는 PostgreSQL 16에서도 실행하므로 로컬 통과가 CI 통과를 보장하지 않습니다. DB 시험은 SQL 직접 접속을 사용하므로 Supabase Auth·Storage 전체 스택은 필요하지 않습니다. DB는 로컬 합성 자료 전용이며 암호 없는 trust 접속이므로 공유 서버의 다른 사용자도 접속할 수 있습니다. 실제 계정이나 운영 자료는 넣지 마세요.
 
+서울 서버에서는 아래 명령으로 Docker context와 환경 변수의 설정 여부를 먼저 확인합니다.
+
+```bash
+docker context show
+printf 'DOCKER_HOST=%s\nDOCKER_CONTEXT=%s\n' "${DOCKER_HOST:+설정됨}" "${DOCKER_CONTEXT:+설정됨}"
+```
+
+첫 출력이 `rootless`이고 두 환경 변수 모두 비어 있어야 아래 명령을 실행할 수 있습니다. 다른 엔진을 가리키지 않도록 설정된 변수를 해제하고 rootless context를 선택한 뒤 다시 확인하세요.
+
 ```bash
 docker compose -p siljang-dev up -d --wait
 # 빈 app_test DB에만 실행합니다. psql 클라이언트가 필요합니다.
@@ -18,9 +27,19 @@ docker compose -p siljang-dev stop
 docker compose -p siljang-dev down
 ```
 
-서울 서버에서는 rootless Docker context를 사용합니다. `docker context show`가 `rootless`인지 확인하고 `DOCKER_HOST`와 `DOCKER_CONTEXT`가 다른 엔진을 지정하지 않도록 합니다. `.env.example`을 `.env`로 복사하고 `SILJANG_PG_PORT`를 35600~35699의 빈 포트로 바꾸면 포트를 변경할 수 있습니다. 다른 워크트리와 함께 사용할 때는 `COMPOSE_PROJECT_NAME`도 각기 다르게 정하고 위 명령의 `-p siljang-dev`를 그 이름으로 바꾸세요. 접속 문자열의 포트도 함께 바꿉니다. 마이그레이션은 빈 DB에서 한 번만 실행하며 초기화하면 다시 실행합니다. 앱 개발에 DB가 필요하면 별도 로컬 데이터베이스를 만들고 `app/server/.dev.vars`의 `DATABASE_URL`에 그 주소를 설정합니다. 시험용 DB는 개발 데이터와 분리합니다. 외부 인증과 객체 저장소는 별도의 모의 설정이 필요합니다.
+시험용 데이터베이스를 완전히 초기화할 때만 Docker context·환경 변수와 `-p`의 프로젝트 이름을 다시 확인한 뒤 아래 명령을 실행합니다. **주의: 이 프로젝트의 데이터베이스 볼륨과 합성 자료가 모두 지워집니다.** 자료를 보존하려면 위의 `down`을 사용하세요.
+
+```bash
+docker compose -p siljang-dev down -v
+```
+
+초기화 뒤에는 위의 `up -d --wait`로 컨테이너를 다시 띄우고 마이그레이션 명령(`bash tools/db-migrate.sh ...`)을 다시 실행합니다.
+
+`.env.example`을 `.env`로 복사하고 `SILJANG_PG_PORT`를 35600~35699의 빈 포트로 바꾸면 포트를 변경할 수 있습니다. 다른 워크트리와 함께 사용할 때는 `COMPOSE_PROJECT_NAME`도 각기 다르게 정하고 위 명령의 `-p siljang-dev`를 그 이름으로 바꾸세요. 접속 문자열의 포트도 함께 바꿉니다. 마이그레이션은 빈 데이터베이스에서 한 번만 실행합니다. 앱 개발에 DB가 필요하면 별도 로컬 데이터베이스를 만들고 `app/server/.dev.vars`의 `DATABASE_URL`에 그 주소를 설정합니다. 시험용 DB는 개발 데이터와 분리합니다. 외부 인증과 객체 저장소는 별도의 모의 설정이 필요합니다.
 
 
+
+로컬 Docker 환경의 삭제 범위와 context 사전 확인은 460번에 기록합니다.
 
 스테이징 운영자 합성 자료와 데이터 만들기 기능은 427번에 기록합니다. 장부 쓰기 후속 수정은 429번에 기록합니다.
 
@@ -3970,3 +3989,7 @@ Claude 리뷰 반영: 부정한 옵션은 초안과 견적에서 제외하고 �
 ### 459. 로컬 Docker 개발 환경
 
 프로젝트 전용 PostgreSQL Compose 설정과 실행·초기화 방법을 추가했습니다.
+
+### 460. 로컬 Docker 개발 안내의 초기화와 사전 확인
+
+기동 전에 rootless context와 엔진 지정 환경 변수를 확인하도록 안내하고, 볼륨을 보존하는 `down`과 완전 초기화하는 `down -v`를 구분했습니다. 초기화 이후에는 다시 기동한 뒤 마이그레이션을 적용합니다. 서울 서버에서는 별도 프로젝트 이름의 Compose 설정만 확인했으며 기존 볼륨은 건드리지 않았습니다.
