@@ -165,7 +165,7 @@ ID는 정규화한 입력의 키 기반 해시에서 만들고, 토큰은 HMAC�
 
 ## 빌더 내부 MCP 서버 배포(공모전 제출)
 
-공모전 제출은 외부 MCP 연결 대신 빌더의 **MCP Server 배포** 기능에서 이 저장소를 빌드하거나 컨테이너 이미지를 등록합니다. 이 경로는 별도 Node 22 HTTP 서버가 동일한 Worker의 `fetch(request, env)`를 호출하므로 도구 계약과 업무 규칙은 같습니다. esbuild로 본 앱의 공용 TypeScript 함수와 MCP SDK까지 묶은 사전 빌드 번들 `bma/prebuilt/node-server.mjs`를 저장소에 둡니다. Docker 빌드는 고정된 Node 22 slim 이미지에 이 번들과 제3자 라이선스 고지만 복사하므로 기본 이미지 확보 뒤 npm 설치나 외부 네트워크가 필요하지 않습니다. Wrangler, 데이터베이스, 파일 저장소 또는 별도 볼륨이 필요하지 않습니다. 컨테이너는 일반 사용자 권한으로 실행됩니다.
+공모전 제출은 외부 MCP 연결 대신 빌더의 **MCP Server 배포** 기능에서 이 저장소를 빌드하거나 컨테이너 이미지를 등록합니다. 이 경로는 별도 Node 22 HTTP 서버가 동일한 Worker의 `fetch(request, env)`를 호출하므로 도구 계약과 업무 규칙은 같습니다. esbuild로 본 앱의 공용 TypeScript 함수와 MCP SDK까지 묶은 사전 빌드 번들 `bma/prebuilt/node-server.mjs`를 저장소에 둡니다. Docker 빌드는 다이제스트로 고정한 Node 22 Alpine 이미지에서 운영체제 보안 업데이트(`apk upgrade --no-cache`)를 적용하고 npm·npx·corepack·Yarn을 제거한 뒤 이 번들과 제3자 라이선스 고지만 복사합니다. 빌드 시 Alpine 패키지 저장소 연결은 필요하지만 npm 설치는 필요하지 않습니다. Wrangler, 데이터베이스, 파일 저장소 또는 별도 볼륨이 필요하지 않습니다. 컨테이너는 일반 사용자 권한으로 실행됩니다.
 
 ### Git 빌드 설정
 
@@ -219,7 +219,35 @@ npm ci --prefix bma
 (cd bma && BMA_TEST_URL=http://127.0.0.1:8000/mcp BMA_TEST_CONTAINER=1 npx --no-install tsx --test test/mcp.test.mjs)
 ```
 
-컨테이너를 먼저 중지한 뒤 저장소 루트에서 `bash bma/test/container.sh siljang-bma:local`을 실행하면 임의의 로컬 포트로 이미지에서 서명 설정 누락(503), 임시 키 선택, Origin 목록, MCP 전체 HTTP 시험(초기화·도구 일곱 개·가예약에서 주문까지 포함), 정상 종료를 자동으로 확인합니다. [컨테이너 CI](../.github/workflows/bma-container.yml)에서도 같은 경로를 검사합니다.
+컨테이너를 먼저 중지한 뒤 저장소 루트에서 `bash bma/test/container.sh siljang-bma:local`을 실행하면 비루트 실행, Node 패키지 관리자 제거, 임의의 로컬 포트로 이미지에서 서명 설정 누락(503), 임시 키 선택, Origin 목록, MCP 전체 HTTP 시험(초기화·도구 일곱 개·가예약에서 주문까지 포함), 정상 종료를 자동으로 확인합니다. [컨테이너 CI](../.github/workflows/bma-container.yml)에서도 같은 경로를 검사합니다. 두 이미지 모두 Trivy의 Critical 취약점 검사에 통과해야 합니다.
+
+#### 실행 이미지 보안 검사 (2026-12-06)
+
+공모전 플랫폼의 bma-v1.1 반려 결과는 Critical 2건·High 53건입니다. 동일한 Dockerfile로 로컬 이미지를 빌드하여 Trivy 0.77.0(취약점 DB 갱신 2026-12-06 18:54 UTC)에서 Debian `zlib1g`의 CVE-2023-45853과 npm 하위 `cross-spawn`의 CVE-2026-137199를 확인했습니다. 로컬과 심사 플랫폼의 DB·검사 시점은 다를 수 있습니다.
+
+| 후보(루트 컨텍스트, linux/amd64) | Trivy Critical / High | Grype Critical / High |
+| --- | ---: | ---: |
+| 기존 Node 22.23.4 / Debian bookworm-slim | 2 / 54 | 3 / 80 |
+| Distroless Node 22 / Debian 12 nonroot | 1 / 6 | 미검사 |
+| Node 22.23.5 / Alpine 3.25, OS 업데이트 및 Node 패키지 관리자 제거 | 0 / 0 | 0 / 9 |
+| **Node 22.23.5 / Alpine 3.24.4, OS 업데이트 및 Node 패키지 관리자 제거(선택)** | **0 / 0** | **0 / 0** |
+
+Distroless 후보에는 `libssl3`의 CVE-2026-31789(Critical)가 남았습니다. Alpine 3.25 후보는 Grype에서 `busybox`, `busybox-binsh`, `ssl_client` 각각에 CVE-2026-38753·CVE-2026-38754·CVE-2026-38755(High, 총 9건)가 남고 Trivy의 지원 종료 목록에 없는 버전이라는 경고가 나왔습니다. 같은 최신 Node 패치 버전을 사용하는 Alpine 3.24 후보는 두 검사에서 Critical·High가 없었습니다. 따라서 Alpine 3.24를 선택합니다. Trivy 및 Grype DB의 결과는 시점 및 탐지 범위에 따라 달라질 수 있으며, 공모전 심사 재확인은 별도입니다.
+
+재검사 명령(두 컨텍스트 각각 실행, Grype는 docker save 파일로 검사):
+
+```sh
+docker build --no-cache -f bma.Dockerfile -t siljang-bma:scan-root .
+docker build -f bma/Dockerfile -t siljang-bma:scan-subdir bma/
+trivy image --image-src docker --scanners vuln --severity CRITICAL,HIGH siljang-bma:scan-root
+trivy image --image-src docker --scanners vuln --severity CRITICAL,HIGH siljang-bma:scan-subdir
+docker save siljang-bma:scan-root -o /tmp/bma-scan-root.tar
+grype docker-archive:/tmp/bma-scan-root.tar
+docker save siljang-bma:scan-subdir -o /tmp/bma-scan-subdir.tar
+grype docker-archive:/tmp/bma-scan-subdir.tar
+```
+
+CI는 공식 [Trivy 0.77.0 릴리스](https://github.com/aquasecurity/trivy/releases/tag/v0.77.0)의 바이너리를 SHA-256으로 검증하고 `--severity CRITICAL --exit-code 1`로 검사합니다. OS 업데이트는 빌드 시점의 패키지 저장소를 사용하므로 기본 이미지 다이제스트가 같더라도 패키지 버전은 바뀔 수 있습니다. 업데이트가 실패하거나 Critical이 발견되면 CI가 실패합니다. [Grype 0.122.1 릴리스](https://github.com/anchore/grype/releases/tag/v0.122.1)는 별도의 교차 검사에 사용했습니다(DB 갱신 2026-12-06 06:20 UTC).
 
 ### 사전 빌드 번들 갱신
 
