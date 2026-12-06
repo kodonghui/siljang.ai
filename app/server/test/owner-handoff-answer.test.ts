@@ -259,21 +259,7 @@ describeDb("사장님 답변 API-042", () => {
       { day_accept_expires_at: new Date(now.getTime() + 86400000) },
     ]);
   });
-  it("#4 결제 기다림 한도 예외를 24시간 저장하고 기존 주문을 유지한다", async () => {
-    await kind("order_limit");
-    const result = await success(await post({ baseRevision: await revision(), limitDecision: "accepted" }));
-    expect(result).toMatchObject({
-      handoff: { status: "answered", limitDecision: "accepted", limitUsedOrder: null, dayDecision: null },
-    });
-    expect((await db.db.query("SELECT limit_accept_expires_at FROM handoffs WHERE id=$1", [id])).rows).toEqual([
-      { limit_accept_expires_at: new Date(now.getTime() + 86400000) },
-    ]);
-    expect((await db.db.query("SELECT id FROM orders WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
-      { id: shop.orderId },
-    ]);
-    expect(await deliverOnReply()).toEqual([{ simpleText: { text: "사장님이 주문을 받기로 했어요" } }]);
-  });
-  it("#4 원래 버튼의 결과를 보존하고 새 주문 요청 확인 카드를 전한다", async () => {
+  async function openLimitCard() {
     await issueTestBookingLink(db.db, shop);
     await linkTestChannel(db.db, shop.channelId);
     await prepareOrderCardSource(db.db, shop, now);
@@ -294,6 +280,26 @@ describeDb("사장님 답변 API-042", () => {
     expect((await press(original.cardKey)).outcome).toBe("order_limit_reached");
     const { rows } = await db.db.query<{ id: string }>("SELECT id FROM handoffs WHERE shop_id=$1", [shop.shopId]);
     id = rows[0]?.id ?? "";
+    return { original, press };
+  }
+  it("#4 결제 기다림 한도 예외를 24시간 저장하고 기존 주문을 유지한다", async () => {
+    await openLimitCard();
+    const result = await success(await post({ baseRevision: await revision(), limitDecision: "accepted" }));
+    expect(result).toMatchObject({
+      handoff: { status: "answered", limitDecision: "accepted", limitUsedOrder: null, dayDecision: null },
+    });
+    expect((await db.db.query("SELECT limit_accept_expires_at FROM handoffs WHERE id=$1", [id])).rows).toEqual([
+      { limit_accept_expires_at: new Date(now.getTime() + 86400000) },
+    ]);
+    expect((await db.db.query("SELECT id FROM orders WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+      { id: shop.orderId },
+    ]);
+    const outputs = await deliverOnReply();
+    expect(outputs[0]).toEqual({ simpleText: { text: "사장님이 주문을 받기로 했어요" } });
+    expect(outputs.some((output) => "textCard" in output)).toBe(true);
+  });
+  it("#4 원래 버튼의 결과를 보존하고 새 주문 요청 확인 카드를 전한다", async () => {
+    const { original, press } = await openLimitCard();
     await success(await post({ baseRevision: await revision(), limitDecision: "accepted" }));
     const outputs = await deliverOnReply();
     expect(outputs[0]).toEqual({ simpleText: { text: "사장님이 주문을 받기로 했어요" } });
@@ -328,6 +334,83 @@ describeDb("사장님 답변 API-042", () => {
       outcome: "card_used",
       firstResult: { outcome: "order_limit_reached" },
     });
+  });
+  it("유효 견적이 없으면 한도 수락을 확정하지 않고 새 견적 뒤 다시 답할 수 있다", async () => {
+    await openLimitCard();
+    const baseRevision = await revision();
+    await db.db.query(
+      "UPDATE quotes SET quoted_at=$2::timestamptz-interval '2 hours',valid_until=$2::timestamptz-interval '1 second' WHERE id=$1",
+      [shop.quoteId, now],
+    );
+    await expectProblem(await post({ baseRevision, limitDecision: "accepted" }), "invalid_state");
+    expect(await revision()).toBe(baseRevision);
+    expect((await notices()).rows).toEqual([]);
+    expect((await db.db.query("SELECT status,limit_decision FROM handoffs WHERE id=$1", [id])).rows).toEqual([
+      { status: "open", limit_decision: null },
+    ]);
+    expect((await db.db.query("SELECT closed_at FROM owner_tasks WHERE handoff_id=$1", [id])).rows).toEqual([
+      { closed_at: null },
+    ]);
+    await prepareOrderCardSource(db.db, shop, now);
+    await success(await post({ baseRevision, limitDecision: "accepted" }));
+    expect((await deliverOnReply()).some((output) => "textCard" in output)).toBe(true);
+  });
+  it("답한 상담에는 끝난 주문만 있으면 다시 열림 상태를 표시한다", async () => {
+    await db.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason='order_cancelled' WHERE id=$1",
+        [shop.paymentRequestId, now],
+      );
+      await tx.query(
+        "UPDATE orders SET status='cancelled',cancelled_at=$2,cancel_kind='no_payment',finished_at=NULL WHERE id=$1",
+        [shop.orderId, now],
+      );
+    });
+    await success(await post({ baseRevision: await revision(), text: "확인한 답" }, { runtime: true }));
+    expect((await db.db.query("SELECT status FROM consultations WHERE id=$1", [shop.consultationId])).rows).toEqual([
+      { status: "open" },
+    ]);
+  });
+  it("다른 상담에서 만들어진 진행 중 주문을 다룬 건을 답하면 주문 상태를 표시한다", async () => {
+    const followup = newUuid(),
+      message = newUuid();
+    await db.db.query("UPDATE consultations SET status='ended',ended_at=$2 WHERE id=$1", [shop.consultationId, now]);
+    await db.db.query("INSERT INTO consultations(id,shop_id,customer_id,status) VALUES($1,$2,$3,'awaiting_owner')", [
+      followup,
+      shop.shopId,
+      shop.customerId,
+    ]);
+    await db.db.query(
+      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'주문 문의')",
+      [message, shop.shopId, followup],
+    );
+    await db.db.query("UPDATE handoffs SET consultation_id=$2,source_message_id=$3,order_id=$4 WHERE id=$1", [
+      id,
+      followup,
+      message,
+      shop.orderId,
+    ]);
+    await success(await post({ baseRevision: await revision(), text: "확인한 답" }, { runtime: true }));
+    expect((await db.db.query("SELECT status FROM consultations WHERE id=$1", [followup])).rows).toEqual([
+      { status: "ordered" },
+    ]);
+  });
+  it("Worker 복구 SQL 뒤 제한 함수를 보존하고 재배포 권한을 다시 적용한다", async () => {
+    await db.db.query(readFileSync(new URL("../../../db/rollback/owner_handoff_answer.sql", import.meta.url), "utf8"));
+    expect(
+      (
+        await db.db.query(
+          "SELECT to_regprocedure('public.close_answered_handoff_tasks(uuid,uuid)') IS NOT NULL AS present",
+        )
+      ).rows,
+    ).toEqual([{ present: true }]);
+    await db.db.query(
+      readFileSync(new URL("../../../tools/staging-login-callback-grants.sql", import.meta.url), "utf8").replaceAll(
+        ':"runtime_role"',
+        `"${role}"`,
+      ),
+    );
+    await success(await post({ baseRevision: await revision(), text: "복구 뒤 답" }, { runtime: true }));
   });
   it("#5 한도를 넘겨 받지 않으면 안내 한 건을 남기고 주문을 만들지 않는다", async () => {
     await kind("order_limit");
