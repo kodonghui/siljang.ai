@@ -448,10 +448,8 @@ export async function runKakaoAiTurn(
                 sourceMessageId: messageId,
                 draftId: decision.draftId,
                 quoteId: decision.quoteId,
+                acceptedQuoteId: decision.acceptedQuoteId,
                 now: now(),
-                ...("next" in decision && decision.next === "order_card"
-                  ? { acceptedQuoteId: decision.acceptedQuoteId }
-                  : {}),
               },
               services.allergyConsentRequired,
             )
@@ -465,6 +463,9 @@ export async function runKakaoAiTurn(
                   consultationId: claim.consultation_id,
                   sourceMessageId: messageId,
                   now: now(),
+                  ...("next" in decision && decision.next === "order_card"
+                    ? { acceptedQuoteId: decision.acceptedQuoteId }
+                    : {}),
                 },
                 reference,
               );
@@ -479,7 +480,10 @@ export async function runKakaoAiTurn(
           sourceMessageId: messageId,
           now: now(),
         });
-      if (prepared === null && (!("next" in decision) || !["order_card", "allergy", "orderer"].includes(decision.next))) {
+      if (
+        prepared === null &&
+        (!("next" in decision) || !["order_card", "allergy", "orderer"].includes(decision.next))
+      ) {
         await markAiCallUnused(tx, callId, claim.consultation_id, "schema_invalid");
         return { kind: "failure", failure: "schema_invalid" } as const;
       }
@@ -492,7 +496,7 @@ export async function runKakaoAiTurn(
         card?.title ??
         ("text" in decision
           ? decision.text
-          : decision.next === "order_card" || decision.next === "allergy"
+          : ["order_card", "allergy", "orderer"].includes(decision.next)
             ? "주문 내용을 확인할 수 없어요. 잠시 뒤 다시 말씀해 주세요."
             : "질문을 확인했어요.");
       const author = "author" in decision ? (decision.author ?? "system") : "system";

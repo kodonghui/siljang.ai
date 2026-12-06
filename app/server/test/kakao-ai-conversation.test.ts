@@ -1366,7 +1366,7 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
         }
         if (declines && !missingOrderer) expect(result).toContain("알레르기 정보 동의 안 함");
         expect(await draft()).toMatchObject({
-          allergy_consent: declines || mode === "not_required" ? mode : "agreed",
+          allergy_consent: declines ? "declined" : mode === "not_required" ? "not_required" : "agreed",
           allergy_consent_version: mode === "not_required" ? null : "allergy-v1",
           allergy_consent_at: mode === "not_required" ? new Date(NOW.getTime() + 6000) : now,
           allergy_answer: declines ? null : answer,

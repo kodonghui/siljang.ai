@@ -740,18 +740,37 @@ function unavailablePressAnswer(card: CardRow, source: Source | null): ConfirmCa
 async function allergyOrderCard(
   tx: ShopDb,
   target: Identity & { readonly draftId: string; readonly now: Date },
-  binding: Pick<AllergyCardRow["payload"], "sourceMessageId" | "quoteId">,
+  binding: Pick<AllergyCardRow["payload"], "sourceMessageId" | "quoteId" | "acceptedQuoteId">,
   declined: boolean,
+  ordererReady: boolean,
   blockId?: string,
   previousKey?: string,
 ) {
-  const order = { ...target, kind: "order_request" as const };
-  const source = await readSource(tx, order, blockId);
+  const previous =
+    previousKey === undefined
+      ? undefined
+      : (
+          await tx.run<CardRow>(
+            `SELECT * FROM confirm_cards WHERE shop_id=$1 AND card_key=$2 AND customer_id=$3
+        AND consultation_id=$4 AND draft_id=$5 AND kind IN ('order_request','orderer_info')`,
+            [previousKey, target.customerId, target.consultationId, target.draftId],
+          )
+        ).rows[0];
+  if (previousKey !== undefined && previous === undefined) return undefined;
+  const forOrderer = previous?.kind === "orderer_info" || (previousKey === undefined && !ordererReady);
+  const order: ShowConfirmCard = {
+    ...target,
+    kind: forOrderer ? "orderer_info" : "order_request",
+    ...(forOrderer && binding.quoteId !== undefined ? { ordererQuoteId: binding.quoteId } : {}),
+    acceptedQuoteId: binding.acceptedQuoteId ?? binding.quoteId,
+    quoteSourceMessageId: binding.sourceMessageId,
+  };
+  const source = await readSource(tx, order, forOrderer ? undefined : blockId);
   if (source?.orderSummaryTooLong) return { text: source.description };
-  if (
-    source?.orderRequest === undefined ||
-    (binding.quoteId !== undefined && source.orderRequest.quoteId !== binding.quoteId)
-  ) {
+  const currentId = forOrderer
+    ? await currentOrdererQuoteId(tx, target.draftId, target.now)
+    : source?.orderRequest?.quoteId;
+  if (source === null || currentId === undefined || (binding.quoteId !== undefined && currentId !== binding.quoteId)) {
     if (previousKey !== undefined || binding.quoteId === undefined) return undefined;
     // 견적 엔진은 에스컬레이션 응답도 참조한다. 카드 표시 번들이 읽힐 때 함께 초기화하지 않는다.
     const { customerQuote, quoteDraftInTransaction } = await import("./quotes");
@@ -781,6 +800,32 @@ async function allergyOrderCard(
     );
     return { text: quoteText };
   }
+  if (previousKey !== undefined) {
+    const quote = await requireShownQuoteIsCurrentAndAccepted(tx, {
+      draftId: target.draftId,
+      shownId: order.acceptedQuoteId,
+      currentId,
+      accepted: order.acceptedQuoteId !== undefined,
+      now: target.now,
+    });
+    if (!quote.accepted) return undefined;
+  } else {
+    const changed = await ordererChangedQuote(tx, order.acceptedQuoteId, currentId, target.draftId, target);
+    if (changed !== null) return { text: changed.text };
+  }
+  if (forOrderer) {
+    if (previousKey === undefined) return { card: await insertCard(tx, order, source) };
+    if (
+      !previous?.payload.presentation ||
+      previous.used_at !== null ||
+      previous.expires_at <= target.now ||
+      previous.draft_revision !== source.draftRevision ||
+      previous.kind !== "orderer_info"
+    )
+      return undefined;
+    return { card: withCardPresentation(previous.payload.presentation, source, previous.expires_at) };
+  }
+  if (source.orderRequest === undefined) return undefined;
   try {
     kakaoOrderTerms(source.orderRequest.policy);
   } catch (error) {
@@ -792,13 +837,7 @@ async function allergyOrderCard(
   const fitted = declined ? fitOrderSource(source, cardExpiresAt(target.now), "normal") : source;
   if (fitted === null) return { text: ORDER_SUMMARY_TOO_LONG };
   if (previousKey === undefined) return { card: await insertCard(tx, order, fitted) };
-  const saved = (
-    await tx.run<CardRow>(
-      `SELECT * FROM confirm_cards WHERE shop_id=$1 AND card_key=$2 AND customer_id=$3
-       AND consultation_id=$4 AND draft_id=$5 AND kind='order_request'`,
-      [previousKey, target.customerId, target.consultationId, target.draftId],
-    )
-  ).rows[0];
+  const saved = previous;
   if (
     saved?.payload.presentation === undefined ||
     saved.used_at !== null ||
@@ -834,8 +873,8 @@ async function processVerifiedCard(
   if (initial.kind === "allergy_info")
     return allergy === undefined
       ? NOT_YOURS
-      : pressAllergyCard(tx, input, initial, allergy, (target, declined, previousKey) =>
-          allergyOrderCard(tx, target, initial.payload, declined, knownBlockId, previousKey),
+      : pressAllergyCard(tx, input, initial, allergy, (target, declined, ordererReady, previousKey) =>
+          allergyOrderCard(tx, target, initial.payload, declined, ordererReady, knownBlockId, previousKey),
         );
   if (allergy?.answerBlock) return NOT_YOURS;
   if (!CUSTOMER_COMMAND_KINDS.includes(initial.kind)) return RETRY_NEEDED;
@@ -1025,6 +1064,7 @@ async function processOrdererCard(
   orderer: { readonly name: unknown; readonly phone: unknown; readonly blockId: string },
 ): Promise<ConfirmCardAnswer> {
   if (initial.draft_id === null) return NOT_YOURS;
+  const quoteMessageId = initial.payload.quoteSourceMessageId ?? initial.payload.sourceMessageId;
   const target: ShowConfirmCard = {
     ...input,
     kind: "orderer_info",
@@ -1032,6 +1072,7 @@ async function processOrdererCard(
     ...(initial.payload.sourceMessageId === undefined ? {} : { sourceMessageId: initial.payload.sourceMessageId }),
     ...(initial.payload.ordererQuoteId === undefined ? {} : { ordererQuoteId: initial.payload.ordererQuoteId }),
     ...(initial.payload.acceptedQuoteId === undefined ? {} : { acceptedQuoteId: initial.payload.acceptedQuoteId }),
+    quoteSourceMessageId: quoteMessageId,
   };
   const source = await readSource(tx, target);
   if (source === null) {
@@ -1054,12 +1095,18 @@ async function processOrdererCard(
     if (card.payload.replacedBy !== undefined) return replayCardReplacement(tx, card, input, undefined, true, orderer);
     const nextKey = card.payload.nextOrderCardKey;
     if (!nextKey) {
-      const nextTarget: ShowConfirmCard = { ...target, kind: "order_request" };
+      const nextTarget: ShowConfirmCard = {
+        ...input,
+        kind: "order_request",
+        draftId: initial.draft_id,
+        acceptedQuoteId: card.payload.acceptedQuoteId ?? card.payload.ordererQuoteId,
+        quoteSourceMessageId: quoteMessageId,
+      };
       let current = await readSource(tx, nextTarget);
-      if (!current && target.sourceMessageId !== undefined) {
+      if (!current && quoteMessageId !== undefined) {
         const refreshed = await quoteDraftInTransaction(tx, {
           draftId: initial.draft_id,
-          sourceMessageId: target.sourceMessageId,
+          sourceMessageId: quoteMessageId,
           now: input.now,
         });
         if (refreshed.kind === "quoted") {
@@ -1086,7 +1133,7 @@ async function processOrdererCard(
       const prepared = await prepareConfirmCardInTransaction(tx, {
         ...nextTarget,
         acceptedQuoteId: card.payload.acceptedQuoteId ?? card.payload.ordererQuoteId,
-        quoteSourceMessageId: target.sourceMessageId,
+        quoteSourceMessageId: quoteMessageId,
       });
       if ("unavailable" in prepared) return RETRY_NEEDED;
       await tx.run(
@@ -1108,14 +1155,14 @@ async function processOrdererCard(
       kind: "order_request",
       draftId: initial.draft_id,
       acceptedQuoteId: card.payload.acceptedQuoteId ?? card.payload.ordererQuoteId,
-      quoteSourceMessageId: target.sourceMessageId,
+      quoteSourceMessageId: quoteMessageId,
     };
     let current = await readSource(tx, nextTarget);
     let currentQuoteId = current?.orderRequest?.quoteId;
-    if (currentQuoteId === undefined && target.sourceMessageId !== undefined) {
+    if (currentQuoteId === undefined && quoteMessageId !== undefined) {
       const refreshed = await quoteDraftInTransaction(tx, {
         draftId: initial.draft_id,
-        sourceMessageId: target.sourceMessageId,
+        sourceMessageId: quoteMessageId,
         now: input.now,
       });
       if (refreshed.kind === "quoted") {
@@ -1143,6 +1190,7 @@ async function processOrdererCard(
     const expired = input.now.getTime() >= next.expires_at.getTime();
     if (expired || next.draft_revision !== current.draftRevision || orderCardChanged(next, current)) {
       const replacement = await replaceCard(tx, next, nextTarget, current, expired ? "expired" : "stale");
+      if (replacement.card === undefined) return replacement;
       await tx.run(
         "UPDATE confirm_cards SET payload=jsonb_set(payload,'{nextOrderCardKey}',to_jsonb($3::text)) WHERE shop_id=$1 AND id=$2",
         [card.id, replacement.card.cardKey],
@@ -1185,13 +1233,13 @@ async function processOrdererCard(
     kind: "order_request",
     draftId: initial.draft_id,
     acceptedQuoteId: card.payload.acceptedQuoteId ?? card.payload.ordererQuoteId,
-    quoteSourceMessageId: target.sourceMessageId,
+    quoteSourceMessageId: quoteMessageId,
   };
   let nextSource = await readSource(tx, nextTarget);
-  if (nextSource === null && target.sourceMessageId !== undefined) {
+  if (nextSource === null && quoteMessageId !== undefined) {
     const quote = await quoteDraftInTransaction(tx, {
       draftId: initial.draft_id,
-      sourceMessageId: target.sourceMessageId,
+      sourceMessageId: quoteMessageId,
       now: input.now,
     });
     if (quote.kind === "quoted") {
@@ -1228,7 +1276,7 @@ async function processOrdererCard(
   const changedQuote = await ordererChangedQuote(
     tx,
     card.payload.acceptedQuoteId ?? card.payload.ordererQuoteId,
-    nextSource.orderRequest?.quoteId,
+    nextSource.orderRequest?.quoteId ?? (await currentOrdererQuoteId(tx, initial.draft_id, input.now)),
     initial.draft_id,
     input,
   );
@@ -1241,7 +1289,14 @@ async function processOrdererCard(
     return changedQuote;
   }
   const next = await prepareConfirmCardInTransaction(tx, nextTarget);
-  if ("unavailable" in next) throw new Error("order card unavailable");
+  if ("unavailable" in next) {
+    const result = { outcome: "orderer_saved", text: next.text };
+    await tx.run(
+      "UPDATE confirm_cards SET used_at=$3,outcome='done',payload=jsonb_set(payload,'{result}',$4::jsonb) WHERE shop_id=$1 AND id=$2 AND used_at IS NULL",
+      [card.id, input.now, JSON.stringify(result)],
+    );
+    return result;
+  }
   await tx.run(
     "UPDATE confirm_cards SET used_at=$3,outcome='done',payload=jsonb_set(payload,'{nextOrderCardKey}',to_jsonb($4::text)) WHERE shop_id=$1 AND id=$2 AND used_at IS NULL",
     [card.id, input.now, next.cardKey],
@@ -1255,7 +1310,7 @@ async function ordererChangedQuote(
   acceptedId: string | undefined,
   currentId: string | undefined,
   draftId: string,
-  input: PressConfirmCard,
+  input: Identity & { readonly now: Date },
 ): Promise<ConfirmCardCommandResult | null> {
   const result = await requireShownQuoteIsCurrentAndAccepted(tx, {
     draftId,
@@ -1283,22 +1338,26 @@ async function ordererChangedQuote(
   return { outcome: "orderer_saved", text };
 }
 
-async function checkOrdererReplacementQuote(tx: ShopDb, card: CardRow, input: PressConfirmCard) {
-  if (card.draft_id === null) return RETRY_NEEDED;
-  let currentId = (
+async function currentOrdererQuoteId(tx: ShopDb, draftId: string, now: Date) {
+  return (
     await tx.run<{ id: string }>(
       `SELECT q.id FROM quotes q JOIN order_drafts d ON d.shop_id=$1 AND d.id=q.draft_id
        JOIN price_lists p ON p.shop_id=$1 AND p.id=q.price_list_id AND p.superseded_at IS NULL
        JOIN operating_rules r ON r.shop_id=$1 AND r.id=q.operating_rules_id AND r.superseded_at IS NULL
        WHERE q.shop_id=$1 AND q.draft_id=$2 AND q.draft_revision=d.revision AND q.quoted_at<=$3 AND q.valid_until>$3
        ORDER BY q.quoted_at DESC,q.id DESC LIMIT 1`,
-      [card.draft_id, input.now],
+      [draftId, now],
     )
   ).rows[0]?.id;
-  if (!currentId && card.payload.sourceMessageId !== undefined) {
+}
+async function checkOrdererReplacementQuote(tx: ShopDb, card: CardRow, input: PressConfirmCard) {
+  if (card.draft_id === null) return RETRY_NEEDED;
+  let currentId = await currentOrdererQuoteId(tx, card.draft_id, input.now);
+  const quoteMessageId = card.payload.quoteSourceMessageId ?? card.payload.sourceMessageId;
+  if (!currentId && quoteMessageId !== undefined) {
     const quote = await quoteDraftInTransaction(tx, {
       draftId: card.draft_id,
-      sourceMessageId: card.payload.sourceMessageId,
+      sourceMessageId: quoteMessageId,
       now: input.now,
     });
     if (quote.kind === "quoted") currentId = quote.quote.id;
@@ -1632,6 +1691,8 @@ export async function readConfirmCardDelivery(
     ...(initial.draft_id === null ? {} : { draftId: initial.draft_id }),
     ...(initial.payload.proposedChanges === undefined ? {} : { proposedChanges: initial.payload.proposedChanges }),
     ...(initial.payload.ordererQuoteId === undefined ? {} : { ordererQuoteId: initial.payload.ordererQuoteId }),
+    acceptedQuoteId: initial.payload.acceptedQuoteId,
+    quoteSourceMessageId: initial.payload.quoteSourceMessageId,
   };
   const retryUnavailable = (text: string) => ({
     text,
