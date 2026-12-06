@@ -390,24 +390,28 @@ describeDb("사장님 답변 API-042", () => {
   it("확인 카드의 필수 요약이 한도를 넘으면 한도 수락을 확정하지 않는다", async () => {
     await openLimitCard();
     const baseRevision = await revision();
-    await db.db.query(
-      "UPDATE order_drafts SET colors=$2,excluded_ingredients=$3,revision=revision+1 WHERE id=$1",
-      [shop.draftId, "가".repeat(100), "나".repeat(200)],
-    );
+    await db.db.query("UPDATE order_drafts SET colors=$2,excluded_ingredients=$3,revision=revision+1 WHERE id=$1", [
+      shop.draftId,
+      "가".repeat(100),
+      "나".repeat(200),
+    ]);
     await prepareOrderCardSource(db.db, shop, now);
     await expectProblem(await post({ baseRevision, limitDecision: "accepted" }), "invalid_state");
     expect((await db.db.query("SELECT status,limit_decision FROM handoffs WHERE id=$1", [id])).rows).toEqual([
       { status: "open", limit_decision: null },
     ]);
-    expect((await db.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1 AND used_at IS NULL", [shop.shopId])).rows).toEqual([]);
+    expect(
+      (await db.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1 AND used_at IS NULL", [shop.shopId])).rows,
+    ).toEqual([]);
   });
   it("수락 뒤 필수 요약이 한도를 넘으면 안내만 전하고 새 카드 전달을 보존한다", async () => {
     await openLimitCard();
     await success(await post({ baseRevision: await revision(), limitDecision: "accepted" }));
-    await db.db.query(
-      "UPDATE order_drafts SET colors=$2,excluded_ingredients=$3,revision=revision+1 WHERE id=$1",
-      [shop.draftId, "가".repeat(100), "나".repeat(200)],
-    );
+    await db.db.query("UPDATE order_drafts SET colors=$2,excluded_ingredients=$3,revision=revision+1 WHERE id=$1", [
+      shop.draftId,
+      "가".repeat(100),
+      "나".repeat(200),
+    ]);
     await prepareOrderCardSource(db.db, shop, now);
     const outputs = await deliverOnReply();
     expect(outputs.some((output) => "simpleText" in output && output.simpleText.text.includes("대화 내용 참고"))).toBe(
@@ -416,10 +420,10 @@ describeDb("사장님 답변 API-042", () => {
     expect(outputs.some((output) => "textCard" in output)).toBe(false);
     expect((await notices()).rows.map((row) => row.status)).toEqual(["delivered_on_reply", "deferred"]);
     expect(await deliverOnReply()).toEqual([]);
-    await db.db.query(
-      "UPDATE order_drafts SET colors=$2,excluded_ingredients=NULL,revision=revision+1 WHERE id=$1",
-      [shop.draftId, "분홍"],
-    );
+    await db.db.query("UPDATE order_drafts SET colors=$2,excluded_ingredients=NULL,revision=revision+1 WHERE id=$1", [
+      shop.draftId,
+      "분홍",
+    ]);
     await prepareOrderCardSource(db.db, shop, now);
     expect((await deliverOnReply()).some((output) => "textCard" in output)).toBe(true);
     expect((await notices()).rows.map((row) => row.status)).toEqual(["delivered_on_reply", "delivered_on_reply"]);

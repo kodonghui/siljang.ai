@@ -1161,7 +1161,7 @@ export async function prepareLimitRetryCard(
     retryHandoffId: handoffId,
   };
   const source = await readSource(db, target);
-  if (source === null) return false;
+  if (source === null || source.orderSummaryTooLong) return false;
   await insertCard(db, target, source);
   return true;
 }
@@ -1207,19 +1207,20 @@ export async function readConfirmCardDelivery(
     ...(initial.draft_id === null ? {} : { draftId: initial.draft_id }),
     ...(initial.payload.proposedChanges === undefined ? {} : { proposedChanges: initial.payload.proposedChanges }),
   };
+  const retryUnavailable = (text: string) => ({
+    text,
+    ...("retryHandoffId" in input
+      ? { retryQuote: { cardId: initial.id, prompted: initial.payload.retryQuotePrompted === true } }
+      : {}),
+  });
   const source = await readSource(db, target);
   if (source === null) {
     if (initial.kind !== "order_request") return unavailable;
-    // 수락 시 준비한 카드는 유효 견적이 다시 생길 때까지 동일한 한도 건의 안내에 남긴다.
-    return {
-      text: ORDER_NOT_READY.text,
-      ...("retryHandoffId" in input
-        ? { retryQuote: { cardId: initial.id, prompted: initial.payload.retryQuotePrompted === true } }
-        : {}),
-    };
+    // 수락 시 준비한 카드는 유효한 견적과 표시할 수 있는 요약이 생길 때까지 같은 안내에 남긴다.
+    return retryUnavailable(ORDER_NOT_READY.text);
   }
   if (source.cancel?.available === false) return { text: source.cancel.text };
-  if (source.orderSummaryTooLong) return { text: source.description };
+  if (source.orderSummaryTooLong) return retryUnavailable(source.description);
   if (source.consentWithdrawal?.available === false) {
     if (source.consentWithdrawal.reason === "not_ready") throw new CustomerNoticeTemporarilyUnavailable();
     return { text: source.consentWithdrawal.text };
@@ -1301,7 +1302,7 @@ export async function readConfirmCardDelivery(
   if (expired || stale) {
     const state = expired ? "expired" : "stale";
     const result = await replaceCard(db, card, target, source, state);
-    if (result.card === undefined) return { text: result.text };
+    if (result.card === undefined) return retryUnavailable(result.text);
     const next = result.card;
     return {
       text: next.title,
