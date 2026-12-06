@@ -9,6 +9,7 @@ import { readSettings, Secret } from "../src/settings";
 import { TEST_DATABASE_URL, testDb } from "./support/db";
 import { newFieldKey, testFieldCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
+import { ledgerGridMock } from "./support/ledger-grid-mock";
 import { createLedgerShop as createShop } from "./support/ledger-shop";
 import { createTestRole, roleConnection } from "./support/purge-role";
 
@@ -643,7 +644,7 @@ describe.skipIf(!TEST_DATABASE_URL)("장부 임대 DB", () => {
     ).rows[0]?.order_no;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (raw: string | URL | Request, init?: RequestInit) => {
+      ledgerGridMock(async (raw: string | URL | Request, init?: RequestInit) => {
         calls++;
         const url = new URL(String(raw));
         if (url.hostname === "oauth2.googleapis.com")
@@ -718,7 +719,7 @@ describe.skipIf(!TEST_DATABASE_URL)("장부 임대 DB", () => {
             },
           ],
         });
-      }),
+      }, tab),
     );
     const db = roleConnection(isolated.connect(), role);
     try {

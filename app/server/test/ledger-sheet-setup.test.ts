@@ -4,6 +4,7 @@ import { GoogleLedgerUnavailableError } from "../src/ledger-google-auth";
 import { LEDGER_HEADERS, LEDGER_STORAGE_HEADERS, signLedgerColumns } from "../src/ledger-sheet-columns";
 import { ledgerSheetSetup } from "../src/ledger-sheet-setup";
 import { Secret } from "../src/settings";
+import { ledgerGridMock } from "./support/ledger-grid-mock";
 
 const shop = "fa0c3210-37b4-4434-8000-000000000001",
   file = "synthetic_sheet_1234567890",
@@ -184,13 +185,13 @@ describe("장부 헤더 쓰기: 새 열 삽입/서명/재시도", () => {
     }
     f.writeStatus = 403;
     f.writeBody = JSON.stringify({ error: { errors: [{ reason: "userRateLimitExceeded" }] } });
-    await expect(ledgerSheetSetup(f.key, { fetch: f.send }).connect(f.access, shop, file, tab)).rejects.toBeInstanceOf(
-      GoogleLedgerUnavailableError,
-    );
+    await expect(
+      ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) }).connect(f.access, shop, file, tab),
+    ).rejects.toBeInstanceOf(GoogleLedgerUnavailableError);
   });
   it("기존 표 너비 뒤에 새 열을 삽입하고 헤더/서명 메타데이터를 함께 쓴 뒤 다시 읽는다", async () => {
     const f = fixture(),
-      result = await ledgerSheetSetup(f.key, { fetch: f.send }).connect(f.access, shop, file, tab);
+      result = await ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) }).connect(f.access, shop, file, tab);
     expect(result).toMatchObject({
       sheetId,
       start: 26,
@@ -206,7 +207,9 @@ describe("장부 헤더 쓰기: 새 열 삽입/서명/재시도", () => {
   it("읽은 뒤 협업자가 추가한 자료도 새 열 삽입으로 밀어 보존한다", async () => {
     const f = fixture();
     f.collaborate = true;
-    expect(await ledgerSheetSetup(f.key, { fetch: f.send }).connect(f.access, shop, file, tab)).not.toBeNull();
+    expect(
+      await ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) }).connect(f.access, shop, file, tab),
+    ).not.toBeNull();
     expect(f.headers[40]).toBe("협업자가 방금 넣은 자료");
   });
   it("유효한 자기 서명과 실제 헤더가 있으면 기존 열을 재사용하고 쓰지 않는다", async () => {
@@ -215,7 +218,9 @@ describe("장부 헤더 쓰기: 새 열 삽입/서명/재시도", () => {
     f.count = 40;
     f.headers = [...Array(26).fill(""), ...LEDGER_STORAGE_HEADERS];
     f.markers = [f.marker(token, 26)];
-    expect(await ledgerSheetSetup(f.key, { fetch: f.send }).connect(f.access, shop, file, tab)).toMatchObject({
+    expect(
+      await ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) }).connect(f.access, shop, file, tab),
+    ).toMatchObject({
       start: 26,
       end: 40,
       ownershipToken: token,
@@ -230,7 +235,9 @@ describe("장부 헤더 쓰기: 새 열 삽입/서명/재시도", () => {
     f.headers = [...Array(26).fill(""), ...LEDGER_STORAGE_HEADERS];
     f.markers = [f.marker(token, 26)];
     f.editable = false;
-    expect(await ledgerSheetSetup(f.key, { fetch: f.send }).connect(f.access, shop, file, tab)).toBeNull();
+    expect(
+      await ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) }).connect(f.access, shop, file, tab),
+    ).toBeNull();
     expect(f.writes).toHaveLength(0);
     expect(f.send.mock.calls.some(([url]) => new URL(String(url)).origin === "https://www.googleapis.com")).toBe(true);
   });
@@ -242,7 +249,9 @@ describe("장부 헤더 쓰기: 새 열 삽입/서명/재시도", () => {
     f.headers = Array(18278).fill("");
     for (let i = 0; i < 14; i++) f.headers[26 + i] = LEDGER_STORAGE_HEADERS[i];
     f.markers = [f.marker(valid, 26), f.marker(changed, 10000)];
-    expect(await ledgerSheetSetup(f.key, { fetch: f.send }).connect(f.access, shop, file, tab)).toMatchObject({
+    expect(
+      await ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) }).connect(f.access, shop, file, tab),
+    ).toMatchObject({
       start: 26,
       end: 40,
       ownershipToken: valid,
@@ -268,7 +277,9 @@ describe("장부 헤더 쓰기: 새 열 삽입/서명/재시도", () => {
       if (kind === "changed_headers") f.headers[26] = "사장님이 바꾼 헤더";
       const before = [...f.headers];
       f.markers = [f.marker(kind === "forged" ? signed.slice(0, -1) + (signed.endsWith("A") ? "B" : "A") : signed, 26)];
-      expect(await ledgerSheetSetup(f.key, { fetch: f.send }).connect(f.access, shop, file, tab)).toMatchObject({
+      expect(
+        await ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) }).connect(f.access, shop, file, tab),
+      ).toMatchObject({
         start: 40,
         end: 54,
       });
@@ -279,7 +290,7 @@ describe("장부 헤더 쓰기: 새 열 삽입/서명/재시도", () => {
   it("적용 뒤 응답이 유실되면 다음 연결은 서명 열을 재사용해 중복 열을 만들지 않는다", async () => {
     const f = fixture();
     f.lost = true;
-    const service = ledgerSheetSetup(f.key, { fetch: f.send });
+    const service = ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) });
     await expect(service.connect(f.access, shop, file, tab)).rejects.toBeInstanceOf(GoogleLedgerUnavailableError);
     f.lost = false;
     expect(await service.connect(f.access, shop, file, tab)).toMatchObject({ start: 26, end: 40 });
@@ -287,7 +298,7 @@ describe("장부 헤더 쓰기: 새 열 삽입/서명/재시도", () => {
   });
   it("헤더 생성 후 확인 조회가 실패하면 새 인가 뒤 기존 서명 열을 재사용한다", async () => {
     const f = fixture();
-    const service = ledgerSheetSetup(f.key, { fetch: f.send });
+    const service = ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) });
     f.corruptReadback = true;
     await expect(service.connect(f.access, shop, file, tab)).rejects.toBeInstanceOf(GoogleLedgerUnavailableError);
     expect(f.writes).toHaveLength(1);
@@ -298,13 +309,15 @@ describe("장부 헤더 쓰기: 새 열 삽입/서명/재시도", () => {
   it.each([400, 401, 403, 404])("헤더 쓰기 HTTP%s는 연결하지 않는다", async (status) => {
     const f = fixture();
     f.writeStatus = status;
-    expect(await ledgerSheetSetup(f.key, { fetch: f.send }).connect(f.access, shop, file, tab)).toBeNull();
+    expect(
+      await ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) }).connect(f.access, shop, file, tab),
+    ).toBeNull();
     expect(f.writes).toHaveLength(1);
   });
   it.each([302, 429, 503])("헤더 쓰기 HTTP%s는 리디렉션/원문 노출 없이 닫는다", async (status) => {
     const f = fixture();
     f.writeStatus = status;
-    const result = ledgerSheetSetup(f.key, { fetch: f.send }).connect(f.access, shop, file, tab);
+    const result = ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) }).connect(f.access, shop, file, tab);
     await expect(result).rejects.toBeInstanceOf(GoogleLedgerUnavailableError);
     await expect(result).rejects.not.toThrow("synthetic private Google error");
     expect(f.writes).toHaveLength(1);
@@ -315,15 +328,15 @@ describe("장부 헤더 쓰기: 새 열 삽입/서명/재시도", () => {
       f.badId = kind === "bad_id";
       f.corruptReadback = kind === "readback";
       await expect(
-        ledgerSheetSetup(f.key, { fetch: f.send }).connect(f.access, shop, file, tab),
+        ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) }).connect(f.access, shop, file, tab),
       ).rejects.toBeInstanceOf(GoogleLedgerUnavailableError);
     }
   });
   it("없는 가게 형식은 외부 호출 전에 거절한다", async () => {
     const f = fixture();
-    await expect(ledgerSheetSetup(f.key, { fetch: f.send }).connect(f.access, "not-a-uuid", file, tab)).rejects.toThrow(
-      TypeError,
-    );
+    await expect(
+      ledgerSheetSetup(f.key, { fetch: ledgerGridMock(f.send, tab) }).connect(f.access, "not-a-uuid", file, tab),
+    ).rejects.toThrow(TypeError);
     expect(f.send).not.toHaveBeenCalled();
   });
 });

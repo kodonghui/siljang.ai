@@ -2870,7 +2870,7 @@ paths:
       operationId: listOperatorAlerts
       summary: 운영자 알림
       description: |-
-        이미 다른 가게에 묶인 채널(SPEC-008), 처리방침 국외 이전 항목 빔(SPEC-010), 한 가게에서 5분에 AI 실패 5번(AI-1). 내용 없이 건수만(E10). 순서: 새 알림(createdAt이 늦은 것)이 앞, 같으면 알림 ID 순(DEC-14).
+        이미 다른 가게에 묶인 채널(SPEC-008), 처리방침 국외 이전 항목 빔(SPEC-010), 한 가게에서 5분에 AI 실패 5번(AI-1). 내용 없이 건수만(E10). 장부 되돌리기가 대기 중이면 수동 조치에 필요한 주문 ID를 함께 표시. 순서: 새 알림(createdAt이 늦은 것)이 앞, 같으면 알림 ID 순(DEC-14).
 
         SPEC: SPEC-008, SPEC-010, SPEC-017
       tags:
@@ -26445,7 +26445,7 @@ components:
       additionalProperties: false
     OperatorAlert:
       type: object
-      description: 운영자 알림(운영 기록 TBL-051). 내용 없이 건수만(E10)
+      description: 운영자 알림. 장부 되돌리기 대기에는 주문 ID만 추가로 표시
       required:
       - alertId
       - kind
@@ -26462,6 +26462,8 @@ components:
           - channel_already_linked
           - privacy_transfer_missing
           - ai_failure_burst
+          - ledger_rollback_waiting
+          - ledger_link_changed_send
           description: 이미 다른 가게에 묶인 채널(SPEC-008)·처리방침 국외 이전 항목 빔(SPEC-010)·5분에 AI 실패 5번(AI-1)
         shop:
           type:
@@ -26479,6 +26481,9 @@ components:
               minLength: 1
               maxLength: 40
           additionalProperties: false
+        orderId:
+          type: string
+          format: uuid
         count:
           type: integer
           minimum: 0
@@ -28250,6 +28255,58 @@ components:
           - string
           - "null"
           format: date-time
+        rollbackWaiting:
+          type: array
+          items:
+            type: object
+            required:
+            - orderId
+            - reason
+            - target
+            properties:
+              orderId:
+                type: string
+                format: uuid
+              reason:
+                type: string
+                enum:
+                - privacy_purge
+                - link_changed
+              target:
+                type:
+                - object
+                - "null"
+                required:
+                - eventId
+                - tabId
+                - paused
+                - check
+                properties:
+                  eventId:
+                    type: string
+                    minLength: 32
+                    maxLength: 32
+                    pattern: ^[0-9a-f]{32}$
+                  tabId:
+                    type: integer
+                    minimum: 0
+                    maximum: 2147483647
+                  paused:
+                    type: boolean
+                    description: 같은 탭에 다시 연결해야 자동 확인을 재개함
+                  check:
+                    type: string
+                    enum:
+                    - waiting
+                    - manual
+                    - unverified
+                    - oversize
+                    - attention
+                additionalProperties: false
+            additionalProperties: false
+          minItems: 1
+          maxItems: 100
+          description: 되돌리기 대기 주문과 현재 연결이 원래 파일·탭일 때의 확인 정보
         unwrittenCount:
           type: integer
           minimum: 0
@@ -35823,6 +35880,9 @@ components:
     - spec: SPEC-064
       job: 장부 쓰기와 다시 적기(1분·5분·30분·2시간·6시간, 그 뒤 하루 한 번), 24시간 실패 알림. 재제작 주문은 행을 두지 않고 원래 주문 행에 '재제작'으로 적음
       seen_in: API-033(못 적은 쓰기 수), API-035(다시 연결하면 다시 적음)
+    - spec: SPEC-064
+      job: '장부 되돌리기: 삭제와 겹친 전송을 재조회하고 대상이 남으면 수동 조치를 알림. 같은 시트가 다시 연결되면 확인을 재개'
+      seen_in: API-015·033·035·036(되돌리기 대기 주문 ID)
     - spec: SPEC-065
       job: '지난 기록 지우기: 하루 한 번 03:00, 05단계 README 6절의 여덟 차례. 끝나고 30일 지난 주문(끝나지 않은 재제작 주문이 있는 원래 주문은 끝나지 않은 주문, SPEC-060)의 개인정보를 지우고 보관 기록으로 나눔(알레르기 답은 지우고 알레르기 정보 동의의 답·동의 글 버전·시각은 남김), 닫히고 30일 지난 상담의 대화·사진·초안(더하는 옵션 포함)과 덧붙은 질문을 지움, 3년 지난 신고 설명·사진과 5년 지난 보관 기록을 지움, 상담과 주문이 모두 지워진 손님의 카카오 사용자 키를 지움, 2년 지난 접속기록을 지움(접속기록을 지키는 트리거가 2년이 지나지 않은 행의 지우기를 막음, REQ-196), 24시간 지난 화면 요청 키를 지움(DEC-04), 30일 지난 AI 도구 호출 기록을 상담이 열려 있어도 지움(AI-1, 05단계 E11). 참고 사진·신고 사진 행을 지우는 트랜잭션에서 그 파일의 저장 위치를 지울 파일(05단계 TBL-054)에 함께 남기고, 저장소에서 지운 뒤에만 그 행을 뺌(실패하거나 작업이 멈추면 다음 날 다시 지우고, 지운 수와 남은 수는 운영 기록에). 30일·3년·5년은 잠정(REQ-185~190)'
       seen_in: API-043(지운 상담은 status deleted), API-044·045(보관 기록이 된 주문은 목록에 없고 하나를 읽으면 404), API-077(지운 값과 지운 상담의 대화 글은 409 original_erased)

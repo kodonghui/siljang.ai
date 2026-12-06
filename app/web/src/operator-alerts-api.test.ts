@@ -16,11 +16,13 @@ const rows = Object.entries(responses).flatMap(([code, response]) =>
 );
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 afterEach(() => vi.unstubAllGlobals());
-it("API-015 원본5응답과 알림3종 이름을 빠짐없이 사용한다", () => {
+it("API-015 원본 5개 응답과 알림 이름을 빠짐없이 사용한다", () => {
   expect(rows).toHaveLength(5);
   expect(OPERATOR_ALERT_LABELS).toEqual({
     channel_already_linked: "다른 가게에 이미 연결된 채널",
     privacy_transfer_missing: "처리방침 국외 이전 항목 누락",
+    ledger_rollback_waiting: "장부 되돌리기 수동 확인",
+    ledger_link_changed_send: "장부 연결 해제 중 전송 확인",
     ai_failure_burst: "AI 실패 반복(5분에 5번)",
   });
 });

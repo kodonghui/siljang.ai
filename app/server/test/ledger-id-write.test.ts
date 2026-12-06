@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { buildLedgerCheckpoint } from "../src/ledger-checkpoint";
 import { auditLedgerSheet, LedgerUncertainError, ledgerRowDigest, writeLedgerSheet } from "../src/ledger-sheet-write";
 import { Secret } from "../src/settings";
+import { ledgerGridMock } from "./support/ledger-grid-mock";
 
 const id = "11111111-1111-4111-8111-111111111111",
   orderId = "22222222-2222-4222-8222-222222222222";
@@ -52,7 +53,10 @@ it("기존 행의 주문 ID와 전체 열을 전후 확인하고 ID를 원자적
     );
     return Response.json({ spreadsheetId: input.file, replies: [{}] });
   });
-  await writeLedgerSheet({ ...input, expectedDigest: await ledgerRowDigest(input.hashKey, initial) }, { fetch: send });
+  await writeLedgerSheet(
+    { ...input, expectedDigest: await ledgerRowDigest(input.hashKey, initial) },
+    { fetch: ledgerGridMock(send) },
+  );
   expect(calls).toHaveLength(5);
   expect(calls[0]).toContain("!AA:AN");
   expect(calls[1]).toContain("!AA2:AN2");
@@ -68,11 +72,34 @@ it("불확실한 쓰기의 이벤트와 주문 ID가 이미 있으면 다시 쓰
         })
       : Response.json({ values: [["헤더"], row] }),
   );
+  const reconcileSend = vi.fn(async () => {});
   await writeLedgerSheet(
-    { ...input, uncertain: true, checkpoint: await buildLedgerCheckpoint(input.hashKey, input, [], row) },
-    { fetch: send },
+    {
+      ...input,
+      uncertain: true,
+      checkpoint: await buildLedgerCheckpoint(input.hashKey, input, [], row),
+      reconcileSend,
+    },
+    { fetch: ledgerGridMock(send) },
   );
+  expect(reconcileSend).toHaveBeenCalledOnce();
   expect(send).toHaveBeenCalledTimes(2);
+});
+it("다른 주문의 삭제로 전송 등록에 실패한 경우 이번 전송을 불확실로 표시하지 않는다", async () => {
+  const send = vi.fn<typeof fetch>(async (url, init) => {
+    if (init?.method === "POST") throw new Error("unexpected external write");
+    return Response.json({ values: decodeURIComponent(String(url)).includes("!A5000:AN") ? [] : [["헤더"]] });
+  });
+  await expect(
+    writeLedgerSheet(
+      { ...input, saveCheckpoint: async () => {} },
+      {
+        fetch: ledgerGridMock(send),
+        writeGuard: async (_rows, _version, write) => write(new Set(), new AbortController().signal),
+      },
+    ),
+  ).rejects.not.toBeInstanceOf(LedgerUncertainError);
+  expect(send.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
 });
 it("전송 후 연결 끊김만 불확실로 분류하고 명백한 요청 거절은 구분한다", async () => {
   const send = (status: "disconnect" | "bad_request") =>
@@ -82,8 +109,10 @@ it("전송 후 연결 끊김만 불확실로 분류하고 명백한 요청 거�
       if (status === "disconnect") throw new Error("connection closed");
       return new Response(null, { status: 400 });
     });
-  await expect(writeLedgerSheet(input, { fetch: send("disconnect") })).rejects.toBeInstanceOf(LedgerUncertainError);
-  await expect(writeLedgerSheet(input, { fetch: send("bad_request") })).rejects.not.toBeInstanceOf(
+  await expect(writeLedgerSheet(input, { fetch: ledgerGridMock(send("disconnect")) })).rejects.toBeInstanceOf(
+    LedgerUncertainError,
+  );
+  await expect(writeLedgerSheet(input, { fetch: ledgerGridMock(send("bad_request")) })).rejects.not.toBeInstanceOf(
     LedgerUncertainError,
   );
 });
@@ -95,7 +124,7 @@ it("사후 확인은 주문번호와 이벤트 ID 열만 읽고 중복을 감지
       values: ids ? [["new"], [id.replaceAll("-", "")]] : [["주문번호"], ["ABC123"], ["ABC123"]],
     });
   });
-  expect(await auditLedgerSheet(input, { fetch: send })).toBe("duplicate");
+  expect(await auditLedgerSheet(input, { fetch: ledgerGridMock(send) })).toBe("duplicate");
   expect(send).toHaveBeenCalledTimes(2);
 });
 it("긴 시트 사후 확인의 이벤트 ID 조회는 최근 1만 행으로 제한한다", async () => {
@@ -106,6 +135,6 @@ it("긴 시트 사후 확인의 이벤트 ID 조회는 최근 1만 행으로 제
     expect(url).toContain("!AM52:AM10051");
     return Response.json({ values: [] });
   });
-  expect(await auditLedgerSheet(input, { fetch: send })).toBe("ok");
+  expect(await auditLedgerSheet(input, { fetch: ledgerGridMock(send) })).toBe("ok");
   expect(send).toHaveBeenCalledTimes(2);
 });

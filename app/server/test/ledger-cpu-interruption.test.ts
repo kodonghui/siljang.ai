@@ -4,6 +4,7 @@ import { writeLedgerSheet } from "../src/ledger-sheet-write";
 import { Secret } from "../src/settings";
 import { TEST_DATABASE_URL } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
+import { ledgerGridMock } from "./support/ledger-grid-mock";
 import { createLedgerShop as createShop } from "./support/ledger-shop";
 
 it.skipIf(!TEST_DATABASE_URL)(
@@ -113,12 +114,12 @@ it.skipIf(!TEST_DATABASE_URL)(
           checkpoint: retry?.checkpoint_hashes ?? null,
         },
         {
-          fetch: async (_raw, init) => {
+          fetch: ledgerGridMock(async (_raw, init) => {
             if (init?.method === "POST") posts++;
             return Response.json({
               values: [["header"], [...values, write.replaceAll("-", ""), shop.orderId.replaceAll("-", "")]],
             });
-          },
+          }),
         },
       );
       expect(posts).toBe(0);

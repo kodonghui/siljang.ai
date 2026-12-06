@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { GoogleLedgerUnavailableError } from "../src/ledger-google-auth";
 import { googleLedgerSheets } from "../src/ledger-google-sheet";
 import { Secret } from "../src/settings";
+import { ledgerValuesReply } from "./support/ledger-grid-mock";
 
 const file = "synthetic_sheet_1234567890",
   tab = "사장님 '장부' ! A1",
   key = "siljang_columns_v1";
+const headerRange = { sheetId: 7, endRowIndex: 1 };
 function token() {
   return new Secret(crypto.randomUUID() + crypto.randomUUID());
 }
@@ -33,10 +35,7 @@ function sequence(values: Response[]) {
 describe("구글 장부 조회: 고정 주소/첫 행/토큰 비노출", () => {
   it("고른 탭의 메타데이터와 첫 행만 읽고 토큰은 Authorization 헤더에만 넣는다", async () => {
     const access = token(),
-      send = sequence([
-        reply(metadata()),
-        reply({ range: "ignored", majorDimension: "ROWS", values: [["주문번호", 7, true]] }),
-      ]);
+      send = sequence([reply(metadata()), ledgerValuesReply(file, headerRange, [["주문번호", 7, true]])]);
     const result = await googleLedgerSheets({ fetch: send }).inspect(access, file, tab);
     expect(result).toEqual({
       sheetId: 7,
@@ -50,20 +49,26 @@ describe("구글 장부 조회: 고정 주소/첫 행/토큰 비노출", () => {
     const calls = send.mock.calls as unknown as [string, RequestInit][];
     for (const [url, init] of calls) {
       expect(new URL(url).origin).toBe("https://sheets.googleapis.com");
-      expect(init.method).toBe("GET");
       expect(init.redirect).toBe("manual");
       expect(init.signal).toBeInstanceOf(AbortSignal);
       expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${access.reveal()}`);
       expect(url).not.toContain(access.reveal());
-      expect(init.body).toBeUndefined();
+      expect(String(init.body ?? "")).not.toContain(access.reveal());
     }
     const first = new URL(calls[0]?.[0] ?? "");
     expect(first.pathname).toBe(`/v4/spreadsheets/${file}`);
+    expect(calls[0]?.[1].method).toBe("GET");
+    expect(calls[0]?.[1].body).toBeUndefined();
     expect(first.searchParams.get("fields")).toContain("developerMetadata");
     expect(first.searchParams.get("fields")).not.toContain("rowData");
     const second = new URL(calls[1]?.[0] ?? "");
-    expect(decodeURIComponent(second.pathname)).toBe(`/v4/spreadsheets/${file}/values/'사장님 ''장부'' ! A1'!1:1`);
-    expect(second.searchParams.get("valueRenderOption")).toBe("UNFORMATTED_VALUE");
+    expect(second.pathname).toBe(`/v4/spreadsheets/${file}/values:batchGetByDataFilter`);
+    expect(calls[1]?.[1].method).toBe("POST");
+    expect(JSON.parse(String(calls[1]?.[1].body))).toEqual({
+      dataFilters: [{ gridRange: headerRange }],
+      majorDimension: "ROWS",
+      valueRenderOption: "UNFORMATTED_VALUE",
+    });
     expect(JSON.stringify(result)).not.toContain(access.reveal());
   });
   it("기존 장부는 같은 토큰으로 Drive의 파일 편집 권한을 확인한다", async () => {
@@ -108,7 +113,7 @@ describe("구글 장부 조회: 고정 주소/첫 행/토큰 비노출", () => {
     },
   );
   it("빈 첫 행도 자료 아래를 덮지 않도록 실제 표 너비를 유지한다", async () => {
-    const send = sequence([reply(metadata()), reply({})]);
+    const send = sequence([reply(metadata()), ledgerValuesReply(file, headerRange)]);
     expect(await googleLedgerSheets({ fetch: send }).inspect(token(), file, tab)).toMatchObject({
       columnCount: 26,
       headers: [],
@@ -131,7 +136,9 @@ describe("구글 장부 조회: 고정 주소/첫 행/토큰 비노출", () => {
       { ...valid, location: { dimensionRange: { ...valid.location.dimensionRange, sheetId: 8 } } },
       { ...valid, location: { dimensionRange: { ...valid.location.dimensionRange, endIndex: 27 } } },
     ];
-    const result = await googleLedgerSheets({ fetch: sequence([reply(data), reply({})]) }).inspect(token(), file, tab);
+    const result = await googleLedgerSheets({
+      fetch: sequence([reply(data), ledgerValuesReply(file, headerRange)]),
+    }).inspect(token(), file, tab);
     expect(result?.markers).toEqual([{ token: "c1.fixture.signed", start: 2, end: 16 }]);
   });
   it.each([400, 401, 403, 404])("메타데이터 HTTP%s는 연결하지 않고 오류 본문을 반환하지 않는다", async (status) => {
@@ -187,7 +194,9 @@ describe("구글 장부 조회: 고정 주소/첫 행/토큰 비노출", () => {
     "잘못된 첫 행 %j는 연결하지 않는다",
     async (data) => {
       await expect(
-        googleLedgerSheets({ fetch: sequence([reply(metadata()), reply(data)]) }).inspect(token(), file, tab),
+        googleLedgerSheets({
+          fetch: sequence([reply(metadata()), ledgerValuesReply(file, headerRange, data.values)]),
+        }).inspect(token(), file, tab),
       ).rejects.toBeInstanceOf(GoogleLedgerUnavailableError);
     },
   );

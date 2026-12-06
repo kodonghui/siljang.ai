@@ -34,7 +34,7 @@ const RAW_ACCESS = [
  */
 const RAW_SHOP_SQL_ALLOWED: Record<string, string> = {
   "public-shop.ts": "공개 예약 주소로 발급된 가게 ID 하나만 찾는 정확한 SQL(TASK-044)",
-  "operator-alert-directory.ts": "실제 운영자 알림 세 종류의 ID/가게 요약/건수/시각만 읽는 정확한 한 SQL(TASK-035)",
+  "operator-alert-directory.ts": "실제 운영자 알림의 ID/가게 요약/건수/시각/주문 식별자만 읽는 정확한 한 SQL(TASK-035)",
   "operator-shop-directory.ts":
     "인증된 운영자의 등록/사업자 변경 목록과 중복 표시 세 읽기만 허용. 정확한 SQL과 반환 열을 별도로 제한함(TASK-034·036)",
   "operator-shop.ts":
@@ -87,7 +87,7 @@ function allowedCrossShop(file: string, sql: string): boolean {
   if (file === "operator-alert-directory.ts")
     return (
       sql.replace(/\s+/g, " ").trim() ===
-      "SELECT e.id,e.kind,e.count,e.created_at,s.id AS shop_id,s.name AS shop_name,s.time_zone, to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS cursor_at FROM ops_events e LEFT JOIN shops s ON s.id=e.shop_id WHERE e.kind IN ('channel_already_linked','privacy_transfer_missing','ai_failure_burst') AND ($1::timestamptz IS NULL OR e.created_at<$1::timestamptz OR (e.created_at=$1::timestamptz AND e.id>$2::uuid)) ORDER BY e.created_at DESC,e.id ASC LIMIT $3"
+      "SELECT e.id,e.kind,e.count,e.created_at,e.order_id,s.id AS shop_id,s.name AS shop_name,s.time_zone, to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS cursor_at FROM ( SELECT id,kind,count,created_at,shop_id,NULL::uuid AS order_id FROM ops_events WHERE kind IN ('channel_already_linked','privacy_transfer_missing','ai_failure_burst') UNION ALL SELECT id,CASE WHEN q.reason='link_changed' THEN 'ledger_link_changed_send' ELSE 'ledger_rollback_waiting' END, 1,created_at,shop_id,order_id FROM ledger_rollbacks q WHERE q.status='pending' ) e LEFT JOIN shops s ON s.id=e.shop_id WHERE ($1::timestamptz IS NULL OR e.created_at<$1::timestamptz OR (e.created_at=$1::timestamptz AND e.id>$2::uuid)) ORDER BY e.created_at DESC,e.id ASC LIMIT $3"
     );
   if (file === "operator-shop-directory.ts") return OPERATOR_DIRECTORY_SQL.includes(sql.replace(/\s+/g, " ").trim());
   if (file === "operator-shop.ts")
@@ -213,7 +213,7 @@ function shopSql(text: string): string[] {
 
 describe("05와 같은 가게 테이블 목록", () => {
   it("shop_id 열을 가진 테이블이 SHOP_TABLES와 같음(05 E1)", () => {
-    expect(tables.length).toBe(63);
+    expect(tables.length).toBe(64);
     const withShopId = tables.filter((t) => /^\s+shop_id\s/m.test(t.body)).map((t) => t.name);
     expect([...SHOP_TABLES].sort()).toEqual(withShopId.sort());
   });

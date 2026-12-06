@@ -282,8 +282,10 @@ describeDb("TASK-035 운영자 알림", () => {
       };
     };
     try {
-      await db.query(`GRANT USAGE ON SCHEMA public TO "${role}"`);
+      await db.query(`GRANT USAGE ON SCHEMA public,siljang_ledger_private TO "${role}"`);
       await db.query(`GRANT SELECT (id,shop_id,kind,count,created_at) ON ops_events TO "${role}"`);
+      await db.query(`GRANT SELECT (id,shop_id,order_id,status,created_at,reason) ON ledger_rollbacks TO "${role}"`);
+      await db.query(`GRANT EXECUTE ON FUNCTION siljang_ledger_private.ledger_rollback_link(uuid,uuid) TO "${role}"`);
       await db.query(`GRANT SELECT (id,name,time_zone) ON shops TO "${role}"`);
       await db.query(`GRANT SELECT (id,display_name,disabled_at,mfa_enrolled_at) ON operators TO "${role}"`);
       await db.query(
@@ -294,6 +296,12 @@ describeDb("TASK-035 운영자 알림", () => {
       const limited = roleDb();
       try {
         await expect(limited.query("SELECT detail FROM ops_events")).rejects.toMatchObject({ code: "42501" });
+        await expect(limited.query("SELECT column_proof FROM ledger_rollbacks")).rejects.toMatchObject({
+          code: "42501",
+        });
+        await expect(limited.query("SELECT send_evidence FROM ledger_rollbacks")).rejects.toMatchObject({
+          code: "42501",
+        });
         await expect(limited.query("UPDATE ops_events SET count=0 WHERE id=$1", [id])).rejects.toMatchObject({
           code: "42501",
         });

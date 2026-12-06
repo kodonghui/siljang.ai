@@ -1,4 +1,4 @@
-import { type DbConnector, pgConnector } from "./db";
+import { type DbConnector, pgConnector, type RequestDb } from "./db";
 import type { DueItem, LeaseContext } from "./job-runner";
 import { type LedgerCheckpoint, ledgerCheckpointKeyVersion } from "./ledger-checkpoint";
 import { guardedLedgerFetch } from "./ledger-guarded-fetch";
@@ -6,7 +6,14 @@ import { openLedgerJobCredential } from "./ledger-job-credential";
 import { googleLedgerRefresh } from "./ledger-refresh";
 import { LedgerColumnsOverflowError } from "./ledger-sheet-columns";
 import { ledgerSheetSetup } from "./ledger-sheet-setup";
-import { auditLedgerSheet, LedgerConflictError, ledgerRowDigest, writeLedgerSheet } from "./ledger-sheet-write";
+import {
+  auditLedgerSheet,
+  LedgerConflictError,
+  type LedgerSendGuard,
+  LedgerUncertainError,
+  ledgerRowDigest,
+  writeLedgerSheet,
+} from "./ledger-sheet-write";
 import { createLedgerWriteHandler, type LedgerWriteSnapshot } from "./ledger-write-handler";
 import type { Services } from "./services";
 import type { Settings } from "./settings";
@@ -20,6 +27,7 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
         link_id: string;
         spreadsheet_id: string;
         sheet_name: string;
+        connected_sheet_id: number | null;
         row_values: unknown;
         uncertain: boolean;
         auditing: boolean;
@@ -29,7 +37,7 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
         checkpoint_hashes: LedgerCheckpoint | null;
         sheet_key_version: string | null;
         confirmed_target_key: string | null;
-      }>("SELECT * FROM siljang_ledger_private.claim_ledger_write($1,$2,$3)", [item.id, ctx.leaseUntil]);
+      }>("SELECT * FROM siljang_ledger_private.claim_ledger_write_with_target($1,$2,$3)", [item.id, ctx.leaseUntil]);
       const row = result.rows[0];
       if (!row) return null;
       if (
@@ -56,21 +64,14 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
         linkId: row.link_id,
         file: row.spreadsheet_id,
         tab: row.sheet_name,
+        connectedSheetId: row.connected_sheet_id,
         values: row.row_values as (string | number)[],
       };
     },
     credential(db, linkId, writeId, lease) {
       return openLedgerJobCredential(db, services.fieldCrypto(), linkId, writeId, lease);
     },
-    async guard(db, row, item, ctx) {
-      const result = await db.run<{ allowed: boolean }>(
-        "SELECT siljang_ledger_private.guard_ledger_write($1,$2,$3,$4,$5,$6) AS allowed",
-        [row.linkId, item.id, ctx.leaseUntil, row.file, row.tab],
-      );
-      return result.rows[0]?.allowed === true;
-    },
-    async write(row, credential, guard) {
-      if (!guard) throw new Error("ledger guard is not available");
+    async write(row, credential, injectedGuard) {
       if (settings.ledgerOAuth === null) throw new Error("ledger OAuth is not configured");
       const key = settings.secrets.REQUEST_HASH_KEY;
       if (key === null) throw new Error("ledger key is not configured");
@@ -85,12 +86,34 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
           ? { status: "audit_retry" }
           : { status: "conflict", affectedOrderIds: row.checkpoint?.affectedOrderIds ?? [] };
       const deadline = AbortSignal.timeout(15000);
+      const query = async <T>(run: (db: RequestDb) => Promise<T>): Promise<T> => {
+        const db = connect(settings.secrets.DATABASE_URL);
+        try {
+          return await run(db);
+        } finally {
+          await db.close();
+        }
+      };
+      const guard = injectedGuard ?? {
+        signal: deadline,
+        revalidate: () =>
+          query(async (db) => {
+            const result = await db.query<{ allowed: boolean }>(
+              "SELECT siljang_ledger_private.ledger_write_is_current($1,$2,$3,$4,$5,$6) AS allowed",
+              [row.shopId, row.linkId, row.eventId, row.leaseUntil, row.file, row.tab],
+            );
+            return result.rows[0]?.allowed === true;
+          }),
+      };
       const bounded = guardedLedgerFetch(guard, deadline);
       const access = await googleLedgerRefresh(settings.ledgerOAuth, credential, { fetch: bounded });
       if (access === null) return { status: row.auditing ? "audit_retry" : "auth_lost" };
       let setup: Awaited<ReturnType<ReturnType<typeof ledgerSheetSetup>["connect"]>>;
       try {
-        setup = await ledgerSheetSetup(key, { fetch: bounded }).connect(access, row.shopId, row.file, row.tab);
+        setup = await ledgerSheetSetup(key, { fetch: bounded }).connect(access, row.shopId, row.file, row.tab, {
+          purpose: "write",
+          expectedSheetId: row.connectedSheetId ?? null,
+        });
       } catch (error) {
         if (error instanceof LedgerColumnsOverflowError) return { status: "overflow" };
         throw error;
@@ -149,46 +172,65 @@ export function ledgerWriteJob(settings: Settings, services: Services, connect: 
         const result = await auditLedgerSheet(input, { fetch: bounded });
         return { status: result === "ok" ? "audit_ok" : result === "missing" ? "audit_missing" : "audit_duplicate" };
       }
+      const sendGuard: LedgerSendGuard = async (rows, checkpointVersion, send) => {
+        if (!row.leaseUntil) throw new Error("ledger lease is not available");
+        const operation = AbortSignal.any([deadline, guard.signal]);
+        operation.throwIfAborted();
+        const attempt = crypto.randomUUID();
+        const allowed = await query((db) =>
+          db.query<{ id: string }>(
+            "SELECT siljang_ledger_private.begin_ledger_send($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11) AS id",
+            [
+              row.shopId,
+              row.linkId,
+              row.eventId,
+              row.leaseUntil,
+              setup.sheetId,
+              keyVersion,
+              checkpointVersion,
+              targetKey,
+              JSON.stringify(rows),
+              attempt,
+              setup.ownershipToken,
+            ],
+          ),
+        );
+        operation.throwIfAborted();
+        await send(new Set(allowed.rows.map(({ id }) => id)), operation);
+        // 응답이 불확실하거나 Worker가 중단되면 주문 삭제에 사용할 전송 기록을 보존한다.
+        try {
+          await query((db) =>
+            db.query("SELECT siljang_ledger_private.finish_ledger_send($1,$2)", [row.shopId, attempt]),
+          );
+        } catch {
+          throw new LedgerUncertainError();
+        }
+      };
       let verifiedDigest: string | null = null;
       try {
         await writeLedgerSheet(
           {
             ...input,
+            reconcileSend: async () => {
+              await query((db) =>
+                db.query("SELECT siljang_ledger_private.reconcile_ledger_send($1,$2,$3,$4,$5,$6)", [
+                  row.shopId,
+                  row.linkId,
+                  row.eventId,
+                  row.leaseUntil,
+                  setup.sheetId,
+                  setup.ownershipToken,
+                ]),
+              );
+            },
             verifiedDigest: (digest) => {
               verifiedDigest = digest;
             },
           },
           {
             fetch: bounded,
-            recoveryGuard: async (rows, checkpointKeyVersion, restore) => {
-              if (!row.leaseUntil) throw new Error("ledger lease is not available");
-              const operation = AbortSignal.any([deadline, guard.signal]);
-              operation.throwIfAborted();
-              const recoveryDb = connect(settings.secrets.DATABASE_URL);
-              try {
-                await recoveryDb.transaction(async (tx) => {
-                  if (!tx.signal) throw new Error("ledger recovery signal is not available");
-                  const signal = AbortSignal.any([operation, tx.signal]);
-                  const allowed = await tx.query<{ id: string }>(
-                    "SELECT siljang_ledger_private.lock_ledger_recovery_orders($1,$2,$3,$4,$5,$6,$7,$8::jsonb) AS id",
-                    [
-                      row.shopId,
-                      row.linkId,
-                      row.eventId,
-                      row.leaseUntil,
-                      keyVersion,
-                      checkpointKeyVersion,
-                      targetKey,
-                      JSON.stringify(rows),
-                    ],
-                  );
-                  signal.throwIfAborted();
-                  await restore(new Set(allowed.rows.map(({ id }) => id)), signal);
-                });
-              } finally {
-                await recoveryDb.close();
-              }
-            },
+            writeGuard: sendGuard,
+            recoveryGuard: sendGuard,
           },
         );
       } catch (error) {
