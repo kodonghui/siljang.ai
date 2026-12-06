@@ -159,6 +159,7 @@ interface CardRow {
     presentation?: ConfirmCardView;
     sourceMessageId?: string;
     retryHandoffId?: string;
+    retryQuotePrompted?: boolean;
     result?: ConfirmCardCommandResult;
     replacedBy?: { cardKey: string };
     paymentClaimBinding?: PaymentClaimBinding;
@@ -1176,6 +1177,7 @@ export async function readConfirmCardDelivery(
   readonly text: string;
   readonly card?: ConfirmCardView;
   readonly contents?: readonly KakaoChangeRequestContent[];
+  readonly retryQuote?: { readonly cardId: string; readonly prompted: boolean };
 }> {
   const unavailable = { text: "내용을 다시 확인해 주세요" };
   if (!(await identityAvailable(db, input))) return unavailable;
@@ -1206,7 +1208,16 @@ export async function readConfirmCardDelivery(
     ...(initial.payload.proposedChanges === undefined ? {} : { proposedChanges: initial.payload.proposedChanges }),
   };
   const source = await readSource(db, target);
-  if (source === null) return initial.kind === "order_request" ? { text: ORDER_NOT_READY.text } : unavailable;
+  if (source === null) {
+    if (initial.kind !== "order_request") return unavailable;
+    // 수락 시 준비한 카드는 유효 견적이 다시 생길 때까지 동일한 한도 건의 안내에 남긴다.
+    return {
+      text: ORDER_NOT_READY.text,
+      ...("retryHandoffId" in input
+        ? { retryQuote: { cardId: initial.id, prompted: initial.payload.retryQuotePrompted === true } }
+        : {}),
+    };
+  }
   if (source.cancel?.available === false) return { text: source.cancel.text };
   if (source.orderSummaryTooLong) return { text: source.description };
   if (source.consentWithdrawal?.available === false) {

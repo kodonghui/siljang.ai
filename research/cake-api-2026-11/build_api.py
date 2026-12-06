@@ -169,6 +169,11 @@ def error_response(o, status, codes):
             "summary": "요청 키 헤더가 없음(DEC-04)",
             "value": problem(o, 422, "validation_failed", fields=[{"field": "header:Idempotency-Key", "code": "required"}],
                              detail="요청 키 헤더가 없음")}
+    if o["id"] == "API-042" and status == 409:
+        examples["invalid_state_quote_required"] = {
+            "summary": "유효 견적이 없어 한도 수락을 확정하지 않음. 새 견적 뒤 같은 건에서 다시 답함",
+            "value": problem(o, 409, "invalid_state",
+                             detail="주문 내용과 견적을 다시 확인해야 해요. 손님이 새 견적을 받은 뒤 같은 건에서 다시 답해 주세요.")}
     lines = "\n".join(f"- `{c}`: {C.ERRORS[c]['meaning']}" for c in codes)
     status_text = STATUS_TEXT[status]
     if o["id"] == "API-035" and status == 503:

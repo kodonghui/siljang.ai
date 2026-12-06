@@ -197,7 +197,9 @@ export async function answerOwnerHandoff(r: AccessRequest): Promise<Response> {
           now,
         }))
       )
-        throw new ApiError("invalid_state");
+        throw new ApiError("invalid_state", {
+          detail: "주문 내용과 견적을 다시 확인해야 해요. 손님이 새 견적을 받은 뒤 같은 건에서 다시 답해 주세요.",
+        });
       await closeHandoff(tx, id, handoff.consultation_id, input, now);
       await storeReplyNotice(
         tx,

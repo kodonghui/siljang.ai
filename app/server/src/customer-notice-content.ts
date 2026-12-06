@@ -52,9 +52,20 @@ interface Payment {
 }
 /** 자료·권한·표시를 준비할 수 없으면 이 안내만 보류하고 뒤의 정상 안내는 계속 전한다. */
 export class CustomerNoticeTemporarilyUnavailable extends Error {
-  override readonly name = "CustomerNoticeTemporarilyUnavailable";
+  override readonly name: string = "CustomerNoticeTemporarilyUnavailable";
   constructor() {
     super("customer notice temporarily unavailable");
+  }
+}
+/** 카드 자체가 아닌 재견적 안내를 전했을 때는 승인 카드의 전달을 확정하지 않는다. */
+export class LimitRetryCardNeedsQuote extends CustomerNoticeTemporarilyUnavailable {
+  override readonly name = "LimitRetryCardNeedsQuote";
+  constructor(
+    readonly text: string,
+    readonly cardId: string,
+    readonly prompted: boolean,
+  ) {
+    super();
   }
 }
 export const DIFFERENCE_NOTICE_SELECT_SQL = `(has_column_privilege(current_user,'public.change_requests','changes','SELECT')
@@ -111,6 +122,8 @@ export async function customerNoticeContents(
         consultationId: handoff.consultation_id,
         now,
       });
+      if (output.retryQuote !== undefined)
+        throw new LimitRetryCardNeedsQuote(output.text, output.retryQuote.cardId, output.retryQuote.prompted);
       return output.card === undefined ? [output.text] : [output.card];
     }
   }

@@ -1,5 +1,9 @@
 /** API-073의 일반 안내 읽기. 스킬 응답 생성은 발송 결과 확인과 구분한다. */
-import { customerNoticeContents, READABLE_CUSTOMER_NOTICE_KINDS } from "./customer-notice-content";
+import {
+  customerNoticeContents,
+  LimitRetryCardNeedsQuote,
+  READABLE_CUSTOMER_NOTICE_KINDS,
+} from "./customer-notice-content";
 import { scheduledNoticeMeaningSql, scheduledNoticeReadySql } from "./customer-notice-lifecycle";
 import { kakaoConsultationMessage } from "./kakao-consultation-message";
 import { kakaoReply } from "./kakao-reply";
@@ -30,14 +34,27 @@ export async function receiveKakaoNotice(r: ShopRequest): Promise<Response> {
     )
   ).rows[0];
   if (!row?.body.trim()) return kakaoReply(r, "notice_gone");
-  const contents = await r.db.transaction((tx) =>
-    customerNoticeContents(
-      tx,
-      { id: key, customerId: row.customer_id, kind: row.kind, body: row.body, templateKey: row.template_key },
-      now,
-      () => r.services.fieldCrypto(),
-    ),
-  );
+  const contents = await r.db.transaction(async (tx) => {
+    try {
+      return await customerNoticeContents(
+        tx,
+        { id: key, customerId: row.customer_id, kind: row.kind, body: row.body, templateKey: row.template_key },
+        now,
+        () => r.services.fieldCrypto(),
+      );
+    } catch (error) {
+      if (!(error instanceof LimitRetryCardNeedsQuote)) throw error;
+      // 먼저 보내는 안내에서 견적 만료가 확인돼도 새 카드까지 발신된 것으로 기록하지 않는다.
+      // 실행기는 이미 이월된 상태에 과거 Event API 결과를 덮어쓰지 않는다.
+      await tx.run(
+        `UPDATE notifications SET status='deferred',next_attempt_at=NULL
+          WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND kind='owner_reply' AND template_key=$4
+            AND status IN ('pending','retrying','confirming') AND sent_at IS NULL`,
+        [key, row.customer_id, row.template_key],
+      );
+      return [error.text];
+    }
+  });
   if (!contents?.length) return kakaoReply(r, "notice_gone");
   return r.json(kakaoConsultationMessage({ state: "normal", contents }), 200, {
     "Siljang-Outcome": "notice_shown",

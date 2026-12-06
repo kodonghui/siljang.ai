@@ -10,10 +10,11 @@ import type { KakaoEvents } from "../src/kakao-event";
 import { kakaoMessageTemplate } from "../src/kakao-message-content";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { ApiError } from "../src/problem";
+import { quoteDraft } from "../src/quotes";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { failingAccessInsert } from "./support/access-log";
-import { expectProblem, expectSchema } from "./support/contract";
+import { contract, expectProblem, expectSchema } from "./support/contract";
 import { describeDb, newUuid, TEST_DATABASE_URL, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
 import { prepareOrderCardSource } from "./support/order-card";
@@ -145,19 +146,24 @@ describeDb("사장님 답변 API-042", () => {
     );
   }
   async function deliverOnReply(at = now, callback = false) {
-    return shopRequestDb(scope(), db.db).transaction(async (tx) => {
-      const { messages } = await deferredKakaoBatch(tx, shop.customerId, {
-        now: at,
-        allowFullOrderCard: true,
-        ...(callback ? { callbackClaim: { id: newUuid(), until: new Date(at.getTime() + 10000) } } : {}),
+    const runtime = pgConnector(new Secret(runtimeUrl));
+    try {
+      return await shopRequestDb(scope(), runtime).transaction(async (tx) => {
+        const { messages } = await deferredKakaoBatch(tx, shop.customerId, {
+          now: at,
+          allowFullOrderCard: true,
+          ...(callback ? { callbackClaim: { id: newUuid(), until: new Date(at.getTime() + 10000) } } : {}),
+        });
+        const template = kakaoMessageTemplate(deferredKakaoTexts(messages));
+        await markDeferredKakaoMessages(tx, shop.customerId, messages, at);
+        return template.outputs;
       });
-      const template = kakaoMessageTemplate(deferredKakaoTexts(messages));
-      await markDeferredKakaoMessages(tx, shop.customerId, messages, at);
-      return template.outputs;
-    });
+    } finally {
+      await runtime.close();
+    }
   }
-  async function readEventNotice(noticeKey: string) {
-    return app().request(
+  async function readEventNotice(noticeKey: string, runtime = false) {
+    return app({ runtime }).request(
       "/api/kakao/skills/event",
       {
         method: "POST",
@@ -263,7 +269,7 @@ describeDb("사장님 답변 API-042", () => {
       { day_accept_expires_at: new Date(now.getTime() + 86400000) },
     ]);
   });
-  async function openLimitCard() {
+  async function openLimitCard(realQuote = false) {
     await issueTestBookingLink(db.db, shop);
     await linkTestChannel(db.db, shop.channelId);
     await prepareOrderCardSource(db.db, shop, now);
@@ -272,6 +278,11 @@ describeDb("사장님 답변 API-042", () => {
     await db.db.query("DELETE FROM owner_tasks WHERE handoff_id=$1", [id]);
     await db.db.query("DELETE FROM handoffs WHERE id=$1", [id]);
     const scoped = shopRequestDb(scope(), db.db);
+    if (realQuote) {
+      expect(await quoteDraft(scoped, { draftId: shop.draftId, sourceMessageId: shop.messageId, now })).toMatchObject({
+        kind: "quoted",
+      });
+    }
     const identity = { customerId: shop.customerId, consultationId: shop.consultationId };
     const original = await showConfirmCard(scoped, {
       ...identity,
@@ -347,7 +358,23 @@ describeDb("사장님 답변 API-042", () => {
       [shop.quoteId, now],
     );
     const problem = await expectProblem(await post({ baseRevision, limitDecision: "accepted" }), "invalid_state");
-    expect(problem.detail).toBe("주문 내용과 견적을 다시 확인해야 해요. 손님이 새 견적을 받은 뒤 같은 건에서 다시 답해 주세요.");
+    expect(problem.detail).toBe(
+      "주문 내용과 견적을 다시 확인해야 해요. 손님이 새 견적을 받은 뒤 같은 건에서 다시 답해 주세요.",
+    );
+    expect(contract.paths["/owner/handoffs/{handoffId}/answer"]?.post).toMatchObject({
+      description: expect.stringContaining("건과 할 일은 열린 채"),
+      responses: {
+        "409": {
+          content: {
+            "application/problem+json": {
+              examples: {
+                invalid_state_quote_required: { value: { code: problem.code, status: 409, detail: problem.detail } },
+              },
+            },
+          },
+        },
+      },
+    });
     expect(await revision()).toBe(baseRevision);
     expect((await notices()).rows).toEqual([]);
     expect((await db.db.query("SELECT status,limit_decision FROM handoffs WHERE id=$1", [id])).rows).toEqual([
@@ -361,10 +388,15 @@ describeDb("사장님 답변 API-042", () => {
     expect((await deliverOnReply()).some((output) => "textCard" in output)).toBe(true);
   });
   it.each([false, true])("수락 뒤 견적 만료로 이월된 카드를 새 견적 뒤에 한 번 전한다 (콜백 %s)", async (callback) => {
-    await openLimitCard();
+    const { original } = await openLimitCard(true);
+    expect(original.orderRequest?.quoteId).toBeDefined();
     await success(await post({ baseRevision: await revision(), limitDecision: "accepted" }, { runtime: true }));
     const later = new Date(now.getTime() + 3600000);
-    await db.db.query("UPDATE quotes SET valid_until=$2 WHERE id=$1", [shop.quoteId, later]);
+    await db.db.query("UPDATE quotes SET valid_until=$2 WHERE shop_id=$1 AND draft_id=$3", [
+      shop.shopId,
+      later,
+      shop.draftId,
+    ]);
     const outputs = await deliverOnReply(later, callback);
     expect(outputs).toEqual([
       { simpleText: { text: "사장님이 주문을 받기로 했어요" } },
@@ -373,14 +405,88 @@ describeDb("사장님 답변 API-042", () => {
     const noticesAfterPrompt = (await notices()).rows;
     expect(noticesAfterPrompt.map((row) => row.status)).toEqual(["delivered_on_reply", "deferred"]);
     expect(await deliverOnReply(later, callback)).toEqual([]);
-    await prepareOrderCardSource(db.db, shop, later);
+    const sourceMessageId = newUuid();
+    await db.db.query(
+      "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'견적 다시 확인할게요')",
+      [sourceMessageId, shop.shopId, shop.consultationId],
+    );
+    const renewed = await quoteDraft(shopRequestDb(scope(), db.db), {
+      draftId: shop.draftId,
+      sourceMessageId,
+      now: later,
+    });
+    if (renewed.kind !== "quoted") throw new Error("새 견적을 계산하지 못했어요");
+    expect(renewed.quote.id).not.toBe(original.orderRequest?.quoteId);
     const recovered = await deliverOnReply(later, callback);
     expect(recovered.some((output) => "textCard" in output)).toBe(true);
     expect((await notices()).rows.map((row) => row.status)).toEqual(["delivered_on_reply", "delivered_on_reply"]);
     expect(await deliverOnReply(later, callback)).toEqual([]);
-    expect((await db.db.query("SELECT status,limit_decision,limit_used_order_id FROM handoffs WHERE id=$1", [id])).rows).toEqual([
-      { status: "answered", limit_decision: "accepted", limit_used_order_id: null },
+    const retry = await db.db.query<{ payload: Record<string, unknown> }>(
+      "SELECT payload FROM confirm_cards WHERE shop_id=$1 AND payload->>'retryHandoffId'=$2 AND used_at IS NULL",
+      [shop.shopId, id],
+    );
+    expect(retry.rows).toHaveLength(1);
+    expect(retry.rows[0]?.payload).toMatchObject({
+      retryHandoffId: id,
+      presentation: { orderRequest: { quoteId: renewed.quote.id } },
+    });
+    expect(retry.rows[0]?.payload).not.toHaveProperty("sourceMessageId");
+    expect(
+      (await db.db.query("SELECT status,limit_decision,limit_used_order_id FROM handoffs WHERE id=$1", [id])).rows,
+    ).toEqual([{ status: "answered", limit_decision: "accepted", limit_used_order_id: null }]);
+  });
+  it("친구 선발송에서 견적이 만료된 카드도 다음 대화로 이월한다", async () => {
+    await openLimitCard();
+    await db.db.query("UPDATE customers SET channel_friend=true WHERE id=$1", [shop.customerId]);
+    await db.db.query("UPDATE kakao_channels SET event_status='ready',event_checked_at=$2 WHERE id=$1", [
+      shop.channelId,
+      now,
     ]);
+    await success(
+      await post({ baseRevision: await revision(), limitDecision: "accepted" }, { runtime: true, send: true }),
+    );
+    const cardNotice = (await notices()).rows[1];
+    expect(cardNotice?.status).toBe("pending");
+    await db.db.query(
+      "UPDATE quotes SET quoted_at=$2::timestamptz-interval '2 hours',valid_until=$2::timestamptz-interval '1 second' WHERE id=$1",
+      [shop.quoteId, now],
+    );
+    const response = await readEventNotice(cardNotice?.id ?? "", true);
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toMatchObject({
+      template: { outputs: [{ simpleText: { text: expect.stringContaining("견적을 다시 확인") } }] },
+    });
+    expect((await notices()).rows[1]?.status).toBe("deferred");
+    await prepareOrderCardSource(db.db, shop, now);
+    expect((await deliverOnReply()).some((output) => "textCard" in output)).toBe(true);
+    expect((await notices()).rows[1]?.status).toBe("delivered_on_reply");
+  });
+  it("재견적 대기 중 콜백 발신에 실패하면 안내를 다시 전할 수 있고, 수락 기한은 늘리지 않는다", async () => {
+    await openLimitCard();
+    await success(await post({ baseRevision: await revision(), limitDecision: "accepted" }));
+    const later = new Date(now.getTime() + 3600000);
+    await db.db.query("UPDATE quotes SET valid_until=$2 WHERE id=$1", [shop.quoteId, later]);
+    const scoped = shopRequestDb(scope(), db.db);
+    const claim = { id: newUuid(), until: new Date(later.getTime() + 10000) };
+    const selected = await scoped.transaction((tx) =>
+      deferredKakaoBatch(tx, shop.customerId, { now: later, callbackClaim: claim }),
+    );
+    expect(deferredKakaoTexts(selected.messages)).toEqual([
+      "사장님이 주문을 받기로 했어요",
+      expect.stringContaining("견적을 다시 확인"),
+    ]);
+    // 발신 실패로 전달 표시 없이 선점 기한이 지난 뒤 같은 안내를 한 번 전할 수 있다.
+    expect((await notices()).rows.map((row) => row.status)).toEqual(["deferred", "deferred"]);
+    const retried = await deliverOnReply(new Date(claim.until.getTime() + 1), true);
+    expect(retried[1]).toEqual({ simpleText: { text: expect.stringContaining("견적을 다시 확인") } });
+    const expiresAt = new Date(now.getTime() + 86400000);
+    await prepareOrderCardSource(db.db, shop, expiresAt);
+    expect(await deliverOnReply(expiresAt, true)).toEqual([
+      { simpleText: { text: "주문 요청 확인 시간이 지났어요. 다시 한번 주문을 요청해 주세요" } },
+    ]);
+    expect(
+      (await db.db.query("SELECT limit_accept_expires_at,limit_used_order_id FROM handoffs WHERE id=$1", [id])).rows,
+    ).toEqual([{ limit_accept_expires_at: expiresAt, limit_used_order_id: null }]);
   });
   it("답한 상담에는 끝난 주문만 있으면 다시 열림 상태를 표시한다", async () => {
     await db.db.transaction(async (tx) => {

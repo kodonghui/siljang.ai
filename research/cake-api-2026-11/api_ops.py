@@ -834,6 +834,7 @@ op(id="API-042", method="post", path="/owner/handoffs/{handoffId}/answer", op="a
    summary="에스컬레이션 건 답변", spec=["SPEC-023", "SPEC-024", "SPEC-066", "SPEC-029"], auth="owner", idem=True,
    desc="사장님 답을 AI가 고치지 않고 그대로 손님에게 전한다(친구면 바로, 아니면 다음 대화 때 먼저, SPEC-066). 기다림 타이머를 멈춘다(SPEC-024). "
         "마감된 날 질문이면 dayDecision: 추가 수락이면 그 상담의 그 날을 24시간 동안 추가 수락한 날로 표시하고, 그 안에 그 날짜로 온 주문 요청 하나가 마감 후 추가 수락으로 자리를 잡아 dayUsedOrder로 남는다(다시 쓰지 않음, SPEC-023). 결제 기다림 주문 한도 건이면 limitDecision: 한도를 넘겨 받기면 그때부터 24시간 동안 그 상담의 기본 디자인 주문 요청 하나가 한도를 넘겨 남아 limitUsedOrder로 남고(다시 쓰지 않음), 손님에게 '사장님이 주문을 받기로 했어요'와 새 주문 요청 확인 카드(처음 카드의 버튼은 G2대로 처음 결과)를 보낸다. 받지 않음이면 '결제를 기다리는 주문을 결제하거나 취소하면 새 주문을 요청할 수 있어요'를 보낸다(SPEC-023, REQ-264). text를 함께 보내면 그 답도 그대로 전한다. 사유가 order_limit이 아닌 건에 limitDecision을 보내면 422 /limitDecision not_allowed. "
+        "한도를 넘겨 받을 때 유효한 견적으로 새 확인 카드를 준비할 수 없으면 409 invalid_state(건과 할 일은 열린 채, 수락·기한·안내는 저장하지 않음). 손님이 새 견적을 받은 뒤 같은 건에서 다시 답할 수 있다. 수락 후 전달 전에 견적이 만료되면 재견적을 한 번 권하고 승인 카드는 보류한다. 그 상담의 새 유효 견적이 준비되면 아직 쓰지 않은 24시간 예외로 새 카드를 전한다. "
         "이미 답한 질문은 409 already_decided. 남긴 지 7일 동안 답이 없어 '답 없어 닫힘'으로 닫힌 건은 409 invalid_state(손님이 다시 물으면 새 건, REQ-216). "
         "사장님이 화면을 연 뒤 손님 말이 덧붙었으면 409 version_conflict.",
    params=[pid("handoffId", "에스컬레이션 건", E.HANDOFF["handoffId"])],
