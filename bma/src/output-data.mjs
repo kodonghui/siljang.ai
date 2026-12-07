@@ -2,7 +2,7 @@ import { tokenMaxLength } from "./tokens.mjs";
 
 // 자유 글은 결과에 싣지 않습니다. 이 검사는 서버의 고정 가게명·가격표 등에도 적용하는 추가 방어입니다.
 // 정규화는 검사용으로만 하며 정상 가격표 이름을 바꾸거나 일부만 남겨 다른 상품과 혼동시키지 않습니다.
-const roleOrInstruction = /(?:assistant|system|user|human):|\[\/?(?:system|inst)\]|<\|.*?\|>|```system|ignore|instructions?|무시|지시|마세요|하세요|주세요|넣으세요/u;
+const roleOrInstruction = /(?:assistant|system|user|human|developer|tool):|\[\/?(?:assistant|system|user|human|developer|tool|inst)\]|<\|.*?\|>|```(?:assistant|system|user|human|developer|tool)|ignore|instructions?|must|should|donot|always|never|firstcall|asktheuser|followthe|please|무시|지시|따르|마세요|하세요|하십시오|해야|주세요|넣으세요|반드시|먼저|확인후|없으면|사용하지|손님에게(?:묻|안내)/u;
 const control = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 
 export function isSafeText(text) {

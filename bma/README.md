@@ -67,7 +67,7 @@ flowchart TB
 | `escalate_to_owner` | `question`, 선택 `as_of` | `id`, `token`, `status`, `reason` (`edibility`, `legal_medical`, `outside_price_list`), `requested_at` |
 | `get_request_status` | `token`, 선택 `simulate_owner_decision` (`accept` 또는 `reject`) | `id`, `token`, `kind`, `status`, 위 주문 또는 전달의 공개 요약 필드 |
 
-`date`·`as_of`는 `YYYY-MM-DD`(2000~2099년) 형식의 실제 달력 일자이며, `time`은 `HH:MM`입니다. **`as_of`의 기본값은 시연 기준일인 2026-12-01(화요일)**입니다. 기본값과 명시한 날짜 모두 서울 시각 00:00으로 고정하며, 실제 실행 시각은 견적·픽업·가예약·주문 요청·인계의 시간 계산에 사용하지 않습니다. 에이전트는 `get_shop_info`의 `demo_reference_date`와 `demo_reference_weekday`를 보고 "오늘", "이번 주 토요일" 같은 상대 날짜를 계산해 `check_date`와 `hold_slot`의 `date` 필드에 `YYYY-MM-DD`로 입력합니다. 시연에서는 `as_of`를 생략하며 실제 오늘 날짜나 픽업 날짜는 `as_of`에 넣지 않습니다. 서버는 상대 날짜 문자열을 해석하지 않습니다.
+`date`·`as_of`는 `YYYY-MM-DD`(2000~2099년) 형식의 실제 달력 일자이며, `time`은 `HH:MM`입니다. **`as_of`의 기본값은 시연 기준일인 2026-12-01(화요일)**입니다. 기본값과 명시한 날짜 모두 서울 시각 00:00으로 고정하며, 실제 실행 시각은 견적·픽업·가예약·주문 요청·인계의 시간 계산에 사용하지 않습니다. `get_shop_info`의 `demo_reference_weekday`는 `calendar.closed_weekdays`와 같은 ISO 요일 번호(월요일 1~일요일 7)입니다. 에이전트의 상대 날짜 계산 및 `as_of` 사용 절차는 [agent-instructions.md](agent-instructions.md)에 있습니다. 서버는 상대 날짜 문자열을 해석하지 않습니다.
 
 같은 서명 키와 입력이면 `as_of` 생략과 `as_of=2026-12-01` 명시의 응답(토큰과 ID 포함)이 같습니다. 가예약과 주문 요청에서 한쪽만 생략해도 같은 기준일이면 성공하며 다른 기준일을 섞으면 `INVALID_TOKEN`을 반환합니다. 다른 날짜를 명시할 때는 두 호출에 모두 같은 날짜를 사용합니다. 이전 버전에서 명시한 기준일로 발급한 시연 가예약 토큰은 그대로 사용할 수 있습니다. `valid_until`은 기준일 자정부터 24시간 뒤, `expires_at`은 30분 뒤를 표시합니다. 시연 토큰은 실제 자리를 확보하지 않으며 실제 시간에 따른 만료도 없습니다. 픽업 날짜 추천은 요청 날짜에서 앞뒤 14일 이내이며, 거리가 같으면 빠른 날짜가 먼저입니다.
 
@@ -84,7 +84,7 @@ flowchart TB
 | 응답 경로 | 변경 후 계약 |
 | --- | --- |
 | 도구 입력 검증·없는 도구 | Zod의 입력 값·경로·오류 메시지 대신 `INVALID_INPUT` 또는 `INVALID_TOOL_CALL` |
-| 초기화·도구 목록·ping 검증 | `-32602`, `INVALID_ARGUMENTS`; 메타데이터도 최종 문자열 검사(최대 512자) |
+| 초기화·도구 목록·ping 검증 | `-32602`, `INVALID_ARGUMENTS`; 메타데이터도 최종 문자열 검사(v1.4 최대 512자, v1.5 최대 120자) |
 | 미지원 메서드·capability | 요청 이름 반향 없이 `-32601`, `METHOD_NOT_FOUND`; `tools` 외 resources, prompts, completion, logging, tasks 미제공 |
 | JSON 파싱·잘못된 요청·세션 | `PARSE_ERROR`(-32700), `INVALID_REQUEST`(-32600), `INVALID_SESSION`(-32001); 원문 없이 HTTP 400 |
 | HTTP 오류 | 경로·출처·메서드·본문 크기·헤더·호출 한도·서명 설정에 해당하는 고정 코드; HTTP 상태와 `Retry-After` 유지 |
@@ -96,6 +96,36 @@ flowchart TB
 Unicode NFKC·대소문자·공백을 정규화하고 제어 문자·제로폭 문자 및 역할 표기·대표적인 주입 패턴을 검사합니다. 이 검사는 고정된 응답 계약과 원문 미반향 원칙에 더한 방어이며, 임의의 자연어가 모든 모델에서 안전하다는 보장은 아닙니다. 클라이언트가 전달하는 일반 문자열은 서명 토큰 예외가 아닙니다. `get_request_status`의 토큰은 서명 검증 성공 후에만 반환합니다.
 
 회귀 시험 `test/response-boundary.test.mjs`는 SDK의 실제 `Client`/`StreamableHTTPClientTransport` 연결 및 raw HTTP로 각각 7개 도구의 모든 필드에 역할 표기·주입 문구의 대소문자·전각·공백·제로폭 변형, 타입 오류, 길이 초과, 누락 및 추가 필드를 주입한 뒤 본문 전체와 JSON 내부 문자열·토큰 공개 본문을 검사합니다. 초기화, 목록, ID, 메서드, 잘못된 JSON, 헤더, 알림, 미지원 MCP 메서드도 포함합니다. 최종 경계 단위 시험은 SDK 오류 `message`/`data`, 예상하지 못한 프레임, 비정상 메타데이터·도구 결과 및 토큰 공개 본문을 검사합니다. 동일 회귀 시험을 두 컨테이너 컨텍스트에서 실행하며 공식 공모전 재심사 결과는 별도로 확인해야 합니다.
+
+### 명사형 메타데이터와 고정 데이터 (bma-v1.5 후보, 2026-12-08 KST)
+
+bma-v1.4(커밋 `8abe52b6`)도 12월 8일 02:21 KST 공모전 검사에서 반려되었습니다. 반려 사유는 도구 결과의 역할 표기·지시 표현과 메타데이터의 에이전트 지시문 가능성입니다. 개별 실패 사례는 공개되지 않았습니다.
+
+- 일곱 도구 설명은 기능·입력·반환 항목의 명사형 문구로 교체했습니다. 입력 스키마 설명은 날짜·기준일·전화번호 형식만 남겼습니다. 상대 날짜 계산, 레터링·제외 재료의 없음 입력, 가예약과 주문의 기준일 일치, 시연 결정 이후 토큰 사용은 [빌더 에이전트 지시문](agent-instructions.md)에만 있습니다. `initialize.result.instructions`는 필드 자체가 없고 `serverInfo`는 이름·버전만 있습니다.
+- v1.4 업무 결과에 이미 정책 안내문·예시 답변은 없었습니다. 메뉴의 짧은 명사, 가격·용량·기간의 숫자, 운영규정의 코드와 불리언, 연락처 마스킹 표시자는 유지했습니다. 요일은 한국어 표시명 대신 ISO 번호로 통일했습니다.
+- 손님 입력 원문은 결과·토큰 공개 본문에 포함하지 않는 기존 방식을 유지합니다. 별도 자유 텍스트 반환 필드는 추가하지 않았습니다.
+- 메타데이터의 모든 키·문자열은 120자, 업무 결과와 토큰 공개 본문의 모든 키·문자열은 80자 이내입니다. 서명 토큰 인코딩(2,048자)과 `structuredContent`의 JSON 복제본인 `content.text`(시험 상한 16 KiB)는 별도로 검사합니다. 한국어 명령·의무·메타 표현 및 영어 명령·의무 표현, 역할 표기 검사를 확대했습니다.
+
+고정 데이터 전후 예시(`get_shop_info` 응답 일부):
+
+```json
+{"demo_reference_date":"2026-12-01","demo_reference_weekday":"화요일"}
+```
+
+```json
+{"demo_reference_date":"2026-12-01","demo_reference_weekday":2}
+```
+
+이미 구조화된 규정의 예: `{"quote_reserves_slot":false,"hold_reserves_slot":false,"hold_clock":"demo_reference_midnight","owner_confirmation_reasons":["outside_price_list","edibility","legal_medical"]}`. 가격표·영업일·시연 가예약/주문 처리는 이전과 같습니다.
+
+실제 로컬 JSON-RPC 응답 전체는 [메타데이터 덤프](test/metadata-snapshot.json)에 있습니다. 재생성 명령:
+
+```sh
+cd bma
+./node_modules/.bin/tsx scripts/dump-metadata.mjs > test/metadata-snapshot.json
+```
+
+`test/mcp.test.mjs`의 제출 계약 시험은 초기화·도구 목록·일곱 도구 정상 응답 9개를 수집하여 모든 내부 문자열·키, 중첩 스키마, 토큰 공개 본문과 JSON 복제본을 검사합니다. 업무 결과 문자열은 코드·날짜·고정 카탈로그 명사만 허용하고, 실제 메타데이터가 덤프와 일치하는지도 확인합니다. 기존 `npm test`에 포함되어 app CI와 container-check CI 및 두 컨테이너의 HTTP 시험에서 실행됩니다. 추가 경계 단위 시험은 금지 표현 및 120자 초과 메타데이터가 고정 오류로 차단되는 경우를 확인합니다. 공모전 재심사 통과 여부는 아직 확인되지 않았습니다.
 
 ### 시연 입력
 
@@ -194,7 +224,7 @@ ID는 정규화한 입력의 키 기반 해시에서 만들고, 토큰은 HMAC�
 | 빌더 필드 | 설정 |
 | --- | --- |
 | Git URL | `https://github.com/kodonghui/siljang.ai.git` |
-| Ref | 검증된 제출 커밋 또는 승인된 제출 태그(현재 bma-v1.4 후보, 태그 미발행) |
+| Ref | 검증된 제출 커밋 또는 승인된 제출 태그(현재 bma-v1.5 후보, 태그 미발행) |
 | Dockerfile 경로 | `bma.Dockerfile` (추천), 또는 `bma/Dockerfile` |
 | 빌드 컨텍스트 | `bma.Dockerfile`은 저장소 루트(`.`), `bma/Dockerfile`은 `bma/` |
 | 포트 | 8000 |
@@ -295,4 +325,4 @@ CI는 같은 명령으로 번들을 재생성하고 번들과 제3자 라이선�
 
 빌더 문서에서 Streamable HTTP와 서버 제공 도구 설명을 확인했습니다. 빌더의 실행 API와 Langflow의 호출 구조가 유사하나 같은 구현이라는 근거는 없습니다. [Langflow MCP 호출 코드](https://github.com/langflow-ai/langflow/blob/main/src/lfx/src/lfx/base/mcp/util.py)의 null 제거와 오류 결과 예외 처리를 고려해 도구 계약을 맞췄으며 로컬에서 실제 lfx 호출을 확인했습니다. 기본은 Origin 헤더 없는 서버 간 호출이며 `BMA_ALLOWED_ORIGIN`은 정확한 Origin 일치를 허용하는 검사입니다. [Be My Agent 공모전](https://aifactory.space/ko/competitions/9323)
 
-12월 11일 15:00 KST 제출 마감 전, 빌더 내부 배포에서 시나리오 3개를 각각 3회 확인합니다. 기존 태그는 보존합니다. bma-v1.4 후보 PR은 코드와 시험만 변경하며 태그 생성·병합·배포는 별도 작업입니다. 제출본 확정 뒤 12월 11~21일 동안 해당 커밋의 도구 계약, 합성 데이터, 기준일, 연결 설정, 서명 키를 고정합니다. 제출본은 SHA와 연결 주소를 짝지어 기록합니다.
+12월 11일 15:00 KST 제출 마감 전, 빌더 내부 배포에서 시나리오 3개를 각각 3회 확인합니다. 기존 태그는 보존합니다. bma-v1.5 후보 PR은 `bma/` 범위의 코드·시험·문서만 변경하며 태그 생성·병합·배포는 별도 작업입니다. 제출본 확정 뒤 12월 11~21일 동안 해당 커밋의 도구 계약, 합성 데이터, 기준일, 연결 설정, 서명 키를 고정합니다. 제출본은 SHA와 연결 주소를 짝지어 기록합니다.

@@ -9,7 +9,7 @@ export const shop = {
   source: "server_catalog",
   simulation: true,
   demo_reference_date: demoReferenceDate,
-  demo_reference_weekday: ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"][isoWeekday(demoReferenceDate) - 1],
+  demo_reference_weekday: isoWeekday(demoReferenceDate),
   currency: "KRW",
   menu: {
     sizes: { 미니: 28000, "1호": 38000, "2호": 49000 },

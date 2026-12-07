@@ -27,6 +27,7 @@ async def scenarios(call, strips_none=False):
 
     shop = await tool("get_shop_info")
     assert shop["demo_reference_date"] == "2026-12-01"
+    assert shop["demo_reference_weekday"] == 2
     quote = await tool("get_quote", **SELECTION, lettering="생일 축하해")
     assert quote["amount"] == 49500
     assert (await tool("check_date", **PICKUP))["available"]

@@ -67,10 +67,10 @@ function safeResultEnvelope(result) {
   if (!object(result)) return false;
   if (Object.hasOwn(result, "content") || Object.hasOwn(result, "structuredContent")) return safeToolResult(result);
   // tools/list 및 initialize는 서버가 작성한 메타데이터입니다. 업무 데이터보다 긴 설명만 허용합니다.
-  if (onlyKeys(result, ["tools"]) && Array.isArray(result.tools)) return isSafeData(result, 512);
+  if (onlyKeys(result, ["tools"]) && Array.isArray(result.tools)) return isSafeData(result, 120);
   if (onlyKeys(result, ["protocolVersion", "capabilities", "serverInfo"]) && typeof result.protocolVersion === "string" &&
       onlyKeys(result.capabilities, ["tools"]) && object(result.capabilities.tools) && Object.keys(result.capabilities.tools).length === 0 &&
-      object(result.serverInfo)) return isSafeData(result, 512);
+      object(result.serverInfo)) return isSafeData(result, 120);
   return Object.keys(result).length === 0; // ping
 }
 

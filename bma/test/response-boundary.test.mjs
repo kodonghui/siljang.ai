@@ -247,6 +247,33 @@ test("최종 직렬화 경계: SDK 오류의 메시지·data 제거 및 비정�
   assert.equal((await response.json()).error.message, "UNSAFE_OUTPUT");
 });
 
+test("제출 메타데이터 경계: 중첩 스키마·제목·주석·초기화와 업무 데이터의 금지 표현 및 길이 제한", { skip: !!process.env.BMA_TEST_URL }, async () => {
+  const invalid = { jsonrpc: "2.0", error: { code: -32603, message: "UNSAFE_OUTPUT" }, id: 1 };
+  async function blockedResult(result) {
+    const response = await finalizeResponse(Response.json({ jsonrpc: "2.0", id: 1, result }));
+    assert.deepEqual(await response.json(), invalid);
+  }
+  const init = { protocolVersion: protocol, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } };
+  const tool = { name: "fixture", description: "견적 조회", inputSchema: { type: "object", properties: {} } };
+  await blockedResult({ ...init, instructions: "" });
+  for (const phrase of ["확인하십시오", "반드시 확인", "먼저 확인", "확인 후", "따르지 않음", "해야 함", "must", "should", "do not", "always", "never", "first call", "ask the user"]) {
+    for (const metadata of [
+      { title: phrase }, { description: phrase }, { annotations: { title: phrase } },
+      { inputSchema: { type: "object", properties: { value: { description: phrase, examples: [phrase] } } } },
+      { outputSchema: { type: "object", properties: { value: { title: phrase, enum: [phrase], default: phrase } } } },
+    ]) await blockedResult({ tools: [{ ...tool, ...metadata }] });
+    await blockedResult({ ...init, serverInfo: { ...init.serverInfo, title: phrase } });
+    await blockedResult({ ...init, serverInfo: { ...init.serverInfo, description: phrase } });
+    const data = { status: phrase };
+    await blockedResult({ structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] });
+  }
+  for (const metadata of [
+    { description: "가".repeat(121) },
+    { inputSchema: { type: "object", properties: { value: { examples: ["가".repeat(121)] } } } },
+  ]) await blockedResult({ tools: [{ ...tool, ...metadata }] });
+  await blockedResult({ ...init, serverInfo: { ...init.serverInfo, description: "가".repeat(121) } });
+});
+
 test("Worker HTTP 설정·한도·내부 예외 경로도 고정 응답", { skip: !!process.env.BMA_TEST_URL }, async () => {
   const body = { jsonrpc: "2.0", id: 1, method: "ping" };
   const request = () => new Request("https://worker.example/mcp", {
