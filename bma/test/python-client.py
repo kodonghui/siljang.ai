@@ -45,7 +45,7 @@ async def scenarios(call, strips_none=False):
     assert closed["status"] == "closed"
     assert [slot["date"] for slot in closed["alternatives"]] == ["2026-12-04", "2026-12-03", "2026-12-02"]
     unavailable = await tool("hold_slot", date="2026-12-05", time="15:00")
-    assert unavailable["code"] == "SLOT_UNAVAILABLE"
+    assert unavailable["error"]["code"] == "SLOT_UNAVAILABLE"
     assert unavailable["alternatives"] == closed["alternatives"]
     assert (await tool("hold_slot", **closed["alternatives"][0]))["status"] == "held"
     print("마감일과 대안, 가예약: 통과")
@@ -64,7 +64,7 @@ async def scenarios(call, strips_none=False):
     else:
         assert null == none
     assert (await tool("get_quote", **SELECTION, lettering="없음"))["amount"] == none["amount"]
-    assert (await tool("get_quote", size="등록되지 않은 크기", flavor="초코"))["code"] == "OUTSIDE_PRICE_LIST"
+    assert (await tool("get_quote", size="등록되지 않은 크기", flavor="초코"))["error"]["code"] == "OUTSIDE_PRICE_LIST"
     print("없음 입력 및 업무 결과: 통과")
 
 

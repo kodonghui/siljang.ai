@@ -6,6 +6,7 @@ import {
 import { createMemoryRateLimiter } from "./rate-limit.mjs";
 import { createTokens } from "./tokens.mjs";
 import { createTools, error, listedTools, specs } from "./tools.mjs";
+import { dataNotice, safeResult } from "./output-data.mjs";
 
 const maxBodyBytes = 16 * 1024;
 const localLimiter = createMemoryRateLimiter();
@@ -90,24 +91,27 @@ export default {
     if (isJSONRPCRequest(parsedBody) && parsedBody.method === "tools/call") {
       const call = CallToolRequestSchema.safeParse(parsedBody);
       if (!call.success || !Object.hasOwn(specs, call.data.params.name))
-        return transportError(200, -32602, "등록된 도구 이름과 인자 객체를 확인해 주세요.", {}, parsedBody.id);
+        return transportError(200, -32602, "INVALID_TOOL_CALL", {}, parsedBody.id);
     }
 
-    const server = new Server({ name: "siljang-bma", version: "1.0.0" }, { capabilities: { tools: {} } });
+    const server = new Server({ name: "siljang-bma", version: "1.0.0" }, {
+      capabilities: { tools: {} },
+      instructions: dataNotice,
+    });
     server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: listedTools }));
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       const { name } = params;
       let output;
       try {
         const input = specs[name].schema.safeParse(params.arguments ?? {});
-        output = input.success ? await toolsFor(secret)[name](input.data) : error("INVALID_INPUT");
+        output = safeResult(input.success ? await toolsFor(secret)[name](input.data) : error("INVALID_INPUT"));
       } catch {
         output = error("INTERNAL_ERROR");
       }
       return {
         content: [{ type: "text", text: JSON.stringify(output) }],
         structuredContent: output,
-        ...(output.code === "INTERNAL_ERROR" && { isError: true }),
+        ...(["INTERNAL_ERROR", "UNSAFE_OUTPUT"].includes(output.error?.code) && { isError: true }),
       };
     });
     const transport = new WebStandardStreamableHTTPServerTransport({

@@ -39,7 +39,7 @@ async function call(method, params, name = method) {
 
 const tool = async (name, args, label = name) => {
   const result = await call("tools/call", { name, arguments: args }, label);
-  assert.notEqual(result.structuredContent?.code, "INTERNAL_ERROR");
+  assert.notEqual(result.structuredContent?.error?.code, "INTERNAL_ERROR");
   assert.ok(result.structuredContent);
   return result.structuredContent;
 };

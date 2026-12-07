@@ -6,7 +6,8 @@ export const datePattern = /^20\d{2}-\d{2}-\d{2}$/;
 export const demoReferenceDate = "2026-12-01";
 export const shop = {
   shop_name: "온도 케이크",
-  description: "시연용 주문 제작 케이크 가게입니다.",
+  source: "server_catalog",
+  simulation: true,
   demo_reference_date: demoReferenceDate,
   demo_reference_weekday: ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"][isoWeekday(demoReferenceDate) - 1],
   currency: "KRW",
@@ -24,18 +25,19 @@ export const shop = {
     manually_closed_dates: ["2026-12-05"],
     demo_full_dates: ["2026-12-06"],
     daily_capacity: 3,
+    booking_window_days: 60,
     pickup_times: ["12:00", "15:00", "18:00"],
     cutoff_days: 1,
     cutoff_time: "18:00",
   },
   quote_valid_hours: 24,
   hold_minutes: 30,
-  rules: [
-    "견적 유효 시간은 시연 기준 24시간이며 자리를 잡지 않아요.",
-    "월요일은 휴무이며 픽업 전날 18시까지 주문받아요.",
-    "시연 가예약은 기준일 자정부터 30분으로 표시하며 실제 픽업 자리는 확보되지 않아요.",
-    "가격표 밖 요청과 섭취 가능 여부, 법률 질문은 사장님 확인이 필요해요.",
-  ],
+  rules: {
+    quote_reserves_slot: false,
+    hold_reserves_slot: false,
+    hold_clock: "demo_reference_midnight",
+    owner_confirmation_reasons: ["outside_price_list", "edibility", "legal_medical"],
+  },
 };
 
 export function validDate(date) {
@@ -64,19 +66,11 @@ export function quoteSelection(selection) {
   return { amount: base + extrasAmount + surcharge };
 }
 
-const pickupMessages = {
-  open: "해당 날짜와 시간에 주문을 요청할 수 있어요.",
-  closed: "그날은 마감됐어요.",
-  day_off: "그날은 휴무예요.",
-  outside_window: "오늘부터 60일 안의 날짜를 골라 주세요.",
-  outside_pickup_hours: "해당 시간은 픽업 시간대에 없어요.",
-};
-
 /** 본 앱 calendar.ts와 booking-capacity.ts의 날짜 판정에 합성 수용량과 픽업 시간대를 적용합니다. */
 export function assessPickup({ date, time }, now) {
   const calendar = shop.calendar;
   const { date: today, time: localTime } = toShopLocal(now, zone);
-  const last = shiftDate(today, 59);
+  const last = shiftDate(today, calendar.booking_window_days - 1);
   const statusOf = (day) => {
     if (day < today || day > last || !datePattern.test(day)) return "outside_window";
     if (calendar.closed_weekdays.includes(isoWeekday(day))) return "day_off";
@@ -101,7 +95,7 @@ export function assessPickup({ date, time }, now) {
       if (alternatives.length === 3) break;
     }
   }
-  return { date, time, available: status === "open", status, alternatives, message: pickupMessages[status] };
+  return { date, time, available: status === "open", status, alternatives };
 }
 
 // message-masking.ts의 단일 번호 검출 범위에 맞춥니다.

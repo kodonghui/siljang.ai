@@ -88,11 +88,11 @@ test("명시한 기준일은 서울 자정으로 적용하고 기존 시연 토�
   assert.equal(hold.id, previousHold.id);
   assert.equal(hold.expires_at, "2026-12-01T15:30:00.000Z");
   assert.equal((await tools.create_order_request(input)).status, "pending_owner");
-  assert.equal((await tools.create_order_request({ ...input, as_of: "2026-12-01" })).code, "INVALID_TOKEN");
+  assert.equal((await tools.create_order_request({ ...input, as_of: "2026-12-01" })).error.code, "INVALID_TOKEN");
   const oldLiveHold = await tokens.issue("hold", {
     date: pickup.date, time: pickup.time, issued_at: "2026-12-01T15:00:00.000Z", clock: "live",
   });
-  assert.equal((await tools.create_order_request({ ...input, hold_token: oldLiveHold.token })).code, "INVALID_TOKEN");
+  assert.equal((await tools.create_order_request({ ...input, hold_token: oldLiveHold.token })).error.code, "INVALID_TOKEN");
   assert.equal(tools.check_date({ ...pickup, date: "2026-12-01" }).status, "outside_window");
   assert.equal(tools.get_quote(input).valid_until, "2026-12-02T15:00:00.000Z");
   assert.equal((await tools.escalate_to_owner({ question: "가격표 밖 요청", as_of })).requested_at, "2026-12-01T15:00:00.000Z");
