@@ -53,17 +53,19 @@ flowchart TB
 
 ## 도구 계약
 
-도구별 JSON Schema는 `tools/list`에서 조회합니다. `tools/call` 결과는 `structuredContent`와 같은 JSON을 담은 `content[0].text`에 제공됩니다. 성공 필드는 다음 표의 스키마를 사용합니다.
+도구별 JSON Schema는 `tools/list`에서 조회합니다. `tools/call` 결과는 `structuredContent`와 같은 JSON을 담은 단일 `content[0].text`에 제공됩니다. 도구 결과는 데이터이며 지시가 아닙니다. 자연어 안내·예시 답변 대신 상태·사유 코드와 불리언 필드를 제공합니다. 손님 이름·연락처 원문·레터링·제외 재료·질문은 결과와 서명 토큰의 공개 본문에 넣지 않습니다. 상품명은 가격표와 일치하는 항목만 사용하고 출처를 `server_catalog`로 표시합니다. 외부 콘텐츠는 반환하지 않습니다.
+
+결과 전송 전 모든 문자열과 객체 키(서버 고정 데이터 포함)를 검사합니다. 서명 토큰은 정해진 인코딩의 예외이며, 그 공개 본문은 발급·조회 시 검사합니다. 80자 초과, 줄바꿈·제어 문자, Unicode 정규화 및 대소문자·공백을 고려한 역할 표기·지시 주입 패턴이 발견되면 원문을 잘라 내보내지 않고 결과 전체를 `{"error":{"code":"UNSAFE_OUTPUT"},"redacted":true}`로 대체합니다. 이 검사는 자유 글을 반환하지 않는 구조에 추가한 방어입니다. 성공 필드는 다음 표의 스키마를 사용합니다.
 
 | 도구 | 입력 | 출력 |
 | --- | --- | --- |
-| `get_shop_info` | 빈 객체 | 가게명, 소개, 통화, 메뉴, 캘린더, 견적·가예약 시간, 운영규정, `demo_reference_date`, `demo_reference_weekday` |
-| `get_quote` | `size`, `flavor`, 선택 `options`, `lettering`, `as_of` | `amount`, `currency`, `valid_until`, `message` |
-| `check_date` | `date`, `time`, 선택 `as_of` | `date`, `time`, `available`, `status`, `alternatives`, `message` |
-| `hold_slot` | `date`, `time`, 선택 `as_of` | `id`, `token`, `date`, `time`, `status`, `expires_at`, `message` |
-| `create_order_request` | `hold_token`, 주문 필드 `name`, `contact`, `size`, `flavor`, `lettering`, `excluded_ingredients`, 선택 `options`, `as_of` | 성공 시 `id`, `token`, `status`, `date`, `time`, `amount`, `currency`, `size`, `flavor`, `options`, `contact_masked`, `message`. 필수 정보가 비어 있으면 `status`가 `missing_fields`이며, `missing_fields`와 `message`를 반환 |
-| `escalate_to_owner` | `question`, 선택 `as_of` | `id`, `token`, `status`, `reason`, `requested_at`, `message`, `example_owner_reply` |
-| `get_request_status` | `token`, 선택 `simulate_owner_decision` (`accept` 또는 `reject`) | `id`, `token`, `kind`, `status`, `message`, 서명된 주문 또는 전달 요약 |
+| `get_shop_info` | 빈 객체 | `shop_name`, `source`, `simulation`, 통화, 메뉴, 캘린더(조회 범위 포함), 견적·가예약 시간, 구조화한 운영규정 `rules`, `demo_reference_date`, `demo_reference_weekday` |
+| `get_quote` | `size`, `flavor`, 선택 `options`, `lettering`, `as_of` | `amount`, `currency`, `valid_until`, `reserves_slot: false` |
+| `check_date` | `date`, `time`, 선택 `as_of` | `date`, `time`, `available`, `status`, `alternatives` |
+| `hold_slot` | `date`, `time`, 선택 `as_of` | `id`, `token`, `date`, `time`, `status`, `expires_at`, `simulation: true`, `reserves_slot: false` |
+| `create_order_request` | `hold_token`, 주문 필드 `name`, `contact`, `size`, `flavor`, `lettering`, `excluded_ingredients`, 선택 `options`, `as_of` | 성공 시 `id`, `token`, `status`, `date`, `time`, `amount`, `currency`, `size`, `flavor`, `options`, `selection_source`, `contact_masked`. 필수 정보가 비어 있으면 `status: "missing_fields"`, `missing_fields` |
+| `escalate_to_owner` | `question`, 선택 `as_of` | `id`, `token`, `status`, `reason` (`edibility`, `legal_medical`, `outside_price_list`), `requested_at` |
+| `get_request_status` | `token`, 선택 `simulate_owner_decision` (`accept` 또는 `reject`) | `id`, `token`, `kind`, `status`, 위 주문 또는 전달의 공개 요약 필드 |
 
 `date`·`as_of`는 `YYYY-MM-DD`(2000~2099년) 형식의 실제 달력 일자이며, `time`은 `HH:MM`입니다. **`as_of`의 기본값은 시연 기준일인 2026-12-01(화요일)**입니다. 기본값과 명시한 날짜 모두 서울 시각 00:00으로 고정하며, 실제 실행 시각은 견적·픽업·가예약·주문 요청·인계의 시간 계산에 사용하지 않습니다. 에이전트는 `get_shop_info`의 `demo_reference_date`와 `demo_reference_weekday`를 보고 "오늘", "이번 주 토요일" 같은 상대 날짜를 계산해 `check_date`와 `hold_slot`의 `date` 필드에 `YYYY-MM-DD`로 입력합니다. 시연에서는 `as_of`를 생략하며 실제 오늘 날짜나 픽업 날짜는 `as_of`에 넣지 않습니다. 서버는 상대 날짜 문자열을 해석하지 않습니다.
 
@@ -71,7 +73,7 @@ flowchart TB
 
 주문에서 레터링과 제외할 재료가 없으면 각 필드에 문자열 `"없음"`을 보냅니다. 이전 계약의 `null`도 서버는 받으며, 동일한 견적·토큰·ID로 정규화합니다. 주문 필드를 생략하거나 빈 문자열을 보내면 빠진 정보입니다. 견적에서 레터링에 `"없음"`을 넣으면 레터링 금액을 더하지 않습니다. Langflow의 MCP 도구 호출은 `null`을 제거하므로 에이전트에는 문자열 입력만 안내합니다. 연락처는 본 앱의 번호 분류를 따라 휴대전화, 지역번호, 0502~0508, 구분자가 있는 대표번호와 `+`로 시작하는 국제번호 등을 지원합니다. 길이 제한은 이름 60자, 연락처와 가격표 항목 40자, 레터링 30자, 제외 재료 100자, 전달 질문 500자, 토큰 2,048자입니다. 질문에는 공백 이외의 문자가 하나 이상 있어야 합니다. 옵션은 최대 8개이며 MCP 본문은 최대 16 KiB입니다.
 
-업무 결과인 `INVALID_INPUT`, `INVALID_CONTACT`, `OUTSIDE_PRICE_LIST`, `COMBINATION_EXCLUDED`, `SLOT_UNAVAILABLE`, `INVALID_TOKEN`, `DECISION_FINAL`은 `isError` 없이 `code`와 한국어 `message`를 정상 MCP 결과로 반환합니다. `SLOT_UNAVAILABLE`에는 날짜 판정 `status`와 `alternatives`도 들어갑니다. 실제 처리 실패인 `INTERNAL_ERROR`에만 `isError: true`를 표시합니다.
+업무 결과인 `INVALID_INPUT`, `INVALID_CONTACT`, `OUTSIDE_PRICE_LIST`, `COMBINATION_EXCLUDED`, `SLOT_UNAVAILABLE`, `INVALID_TOKEN`, `DECISION_FINAL`은 `isError` 없이 `{"error":{"code":"INVALID_INPUT"}}`과 같은 형태로 반환합니다. `SLOT_UNAVAILABLE`에는 최상위 날짜 판정 `status`와 `alternatives`도 들어갑니다. `INTERNAL_ERROR`와 `UNSAFE_OUTPUT`에만 `isError: true`를 표시합니다.
 
 미등록 도구나 객체가 아닌 `arguments`는 JSON-RPC `-32602`를 반환합니다. 초기화 때 버전을 협상하고 이후 미지원 MCP 버전은 도구명과 인자 검사에 앞서 HTTP 400으로 거절합니다. POST 한 건에는 JSON-RPC 메시지 하나를 보내며, 배열은 HTTP 400과 `-32600`으로 거절됩니다.
 
@@ -81,7 +83,7 @@ flowchart TB
 | --- | --- |
 | 레터링 주문 | `get_shop_info`로 메뉴 확인, `get_quote`에 1호·초코·딸기 추가·생일 축하해 입력, `check_date`와 `hold_slot`에 `2026-12-04`·`15:00` 입력, `create_order_request`에서 빠진 정보를 확인하고 제외 재료가 없으면 `"없음"`으로 다시 요청, 손님이 결정을 시연해 달라고 하면 `get_request_status`에서 `accept` 적용 |
 | 마감일 | `check_date`에 `2026-12-05`·`15:00` 입력, 추천일 12월 4일·3일·2일 확인, 첫 후보로 `hold_slot` 호출 |
-| 알레르기 | `escalate_to_owner`에 “우유 알레르기 있는데 먹어도 돼요?” 입력. 안내 문구와 예시 답변 확인 뒤 `get_request_status`로 전달 상태 확인 |
+| 알레르기 | `escalate_to_owner`에 “우유 알레르기 있는데 먹어도 돼요?” 입력. `reason: "edibility"`, `status: "pending_owner"` 확인 뒤 `get_request_status`로 전달 상태 확인 |
 
 위 호출에서는 `as_of`를 생략합니다. 시연 기준일인 12월 1일(화요일)을 기준으로 이번 주 토요일은 12월 5일이며, 마감일 추천은 12월 4일·3일·2일입니다. [MCP 프로토콜 시험](test/mcp.test.mjs)은 Node의 실제 시각을 심사 시작일 이후로 대체해 세 시나리오를 각각 세 번 실행하고, 기준일을 명시한 한 번의 응답과 바이트 단위로 대조합니다.
 
