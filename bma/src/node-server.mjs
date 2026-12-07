@@ -1,10 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { createMemoryRateLimiter } from "./rate-limit.mjs";
+import { rpcError } from "./response-boundary.mjs";
 import worker from "./worker.mjs";
 
 // Worker가 본문을 거절해도 소켓을 먼저 닫지 않아 413 등의 응답을 보낼 수 있게 합니다.
@@ -65,16 +64,17 @@ export function createNodeServer(settings = process.env) {
       const response = await worker.fetch(request, {
         ...env, BMA_ALLOWED_ORIGIN: allowedOrigins.has(origin) ? origin : undefined,
       });
+      // Worker의 최종 경계가 만든 유한한 JSON/빈 응답을 그대로 전송합니다.
+      // 바이트 읽기에 실패하면 헤더 전송 전에 고정 500 응답으로 전환할 수 있습니다.
+      const bytes = req.method === "HEAD" ? undefined : Buffer.from(await response.arrayBuffer());
       res.writeHead(response.status, Object.fromEntries(response.headers));
-      if (response.body && req.method !== "HEAD")
-        await pipeline(Readable.fromWeb(response.body), res);
-      else
-        res.end();
+      res.end(bytes);
     } catch {
       if (res.headersSent || res.destroyed) res.destroy();
       else {
-        res.writeHead(500, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32603, message: "요청을 처리하지 못했어요." }, id: null }));
+        const response = rpcError("INTERNAL_ERROR");
+        res.writeHead(response.status, Object.fromEntries(response.headers));
+        res.end(Buffer.from(await response.arrayBuffer()));
       }
     } finally {
       // Worker가 헤더만 보고 거절한 경우에도 본문을 메모리에 모으지 않고 버립니다.

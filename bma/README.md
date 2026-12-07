@@ -75,7 +75,27 @@ flowchart TB
 
 업무 결과인 `INVALID_INPUT`, `INVALID_CONTACT`, `OUTSIDE_PRICE_LIST`, `COMBINATION_EXCLUDED`, `SLOT_UNAVAILABLE`, `INVALID_TOKEN`, `DECISION_FINAL`은 `isError` 없이 `{"error":{"code":"INVALID_INPUT"}}`과 같은 형태로 반환합니다. `SLOT_UNAVAILABLE`에는 최상위 날짜 판정 `status`와 `alternatives`도 들어갑니다. `INTERNAL_ERROR`와 `UNSAFE_OUTPUT`에만 `isError: true`를 표시합니다.
 
-미등록 도구나 객체가 아닌 `arguments`는 JSON-RPC `-32602`를 반환합니다. 초기화 때 버전을 협상하고 이후 미지원 MCP 버전은 도구명과 인자 검사에 앞서 HTTP 400으로 거절합니다. POST 한 건에는 JSON-RPC 메시지 하나를 보내며, 배열은 HTTP 400과 `-32600`으로 거절됩니다.
+미등록 도구나 객체가 아닌 `arguments`는 JSON-RPC `-32602`, `message: "INVALID_TOOL_CALL"`을 반환합니다. 도구별 입력 스키마 오류는 기존 업무 결과 `INVALID_INPUT`을 유지합니다. 초기화 때 버전을 협상하고 이후 미지원 MCP 버전은 도구명과 인자 검사에 앞서 HTTP 400으로 거절합니다. POST 한 건에는 JSON-RPC 메시지 하나를 보내며, 배열은 HTTP 400과 `-32600`으로 거절됩니다. 응답에 필요한 JSON-RPC 상관관계 ID는 안전한 정수 또는 80자 이하의 제한된 ASCII 식별자만 허용합니다. 역할 표기·주입 패턴을 포함하거나 허용 형식에 맞지 않는 ID는 원문 대신 `id: null`, HTTP 400, `-32600`, `INVALID_ID`로 거절합니다. 시연용 서버 발급 `id`와는 다른 필드입니다.
+
+### 전체 응답 경계 (bma-v1.4 후보, 2026-12-07)
+
+공모전 플랫폼은 bma-v1.3의 도구 결과 지시 주입 검사를 반려했습니다. 실제 입력·출력 로그가 없어 원인은 확정하지 못했습니다. 이전 버전은 도구 업무 결과를 검사했으나 SDK 자체 오류·초기화·도구 목록·HTTP 오류를 같은 경계에서 검사하지 않았습니다. 새 서버는 요청과 응답 양쪽에서 검증합니다. 에이전트의 상담 절차는 [agent-instructions.md](agent-instructions.md)에만 두고 서버의 `initialize`에는 `instructions` 필드를 제공하지 않습니다. 도구 및 스키마 설명은 반환 필드와 입력 형식에 대한 서술형 데이터입니다.
+
+| 응답 경로 | 변경 후 계약 |
+| --- | --- |
+| 도구 입력 검증·없는 도구 | Zod의 입력 값·경로·오류 메시지 대신 `INVALID_INPUT` 또는 `INVALID_TOOL_CALL` |
+| 초기화·도구 목록·ping 검증 | `-32602`, `INVALID_ARGUMENTS`; 메타데이터도 최종 문자열 검사(최대 512자) |
+| 미지원 메서드·capability | 요청 이름 반향 없이 `-32601`, `METHOD_NOT_FOUND`; `tools` 외 resources, prompts, completion, logging, tasks 미제공 |
+| JSON 파싱·잘못된 요청·세션 | `PARSE_ERROR`(-32700), `INVALID_REQUEST`(-32600), `INVALID_SESSION`(-32001); 원문 없이 HTTP 400 |
+| HTTP 오류 | 경로·출처·메서드·본문 크기·헤더·호출 한도·서명 설정에 해당하는 고정 코드; HTTP 상태와 `Retry-After` 유지 |
+| 업무 예외·SDK 오류 | 업무 `INTERNAL_ERROR` 및 `isError: true`, 전송 오류는 허용된 고정 JSON-RPC 코드; `error.data` 미제공 |
+| 알림·이벤트 스트림 | 유효한 알림은 HTTP 202와 빈 본문; SSE/배치 및 서버 발신 알림 프레임 미제공 |
+| 최종 직렬화 | 모든 Worker 응답에 `finalizeResponse` 적용. JSON-RPC 객체·키·문자열, `content.text`와 `structuredContent` 일치, 서명 토큰 공개 본문까지 검사하고 예상 밖의 결과는 `UNSAFE_OUTPUT` 고정 오류로 대체 |
+| Node HTTP | 검사 완료된 Worker 바이트만 전송; 자체 예외는 같은 고정 오류, 상태 확인은 `ok` |
+
+Unicode NFKC·대소문자·공백을 정규화하고 제어 문자·제로폭 문자 및 역할 표기·대표적인 주입 패턴을 검사합니다. 이 검사는 고정된 응답 계약과 원문 미반향 원칙에 더한 방어이며, 임의의 자연어가 모든 모델에서 안전하다는 보장은 아닙니다. 클라이언트가 전달하는 일반 문자열은 서명 토큰 예외가 아닙니다. `get_request_status`의 토큰은 서명 검증 성공 후에만 반환합니다.
+
+회귀 시험 `test/response-boundary.test.mjs`는 SDK의 실제 `Client`/`StreamableHTTPClientTransport` 연결 및 raw HTTP로 각각 7개 도구의 모든 필드에 역할 표기·주입 문구의 대소문자·전각·공백·제로폭 변형, 타입 오류, 길이 초과, 누락 및 추가 필드를 주입한 뒤 본문 전체와 JSON 내부 문자열·토큰 공개 본문을 검사합니다. 초기화, 목록, ID, 메서드, 잘못된 JSON, 헤더, 알림, 미지원 MCP 메서드도 포함합니다. 최종 경계 단위 시험은 SDK 오류 `message`/`data`, 예상하지 못한 프레임, 비정상 메타데이터·도구 결과 및 토큰 공개 본문을 검사합니다. 동일 회귀 시험을 두 컨테이너 컨텍스트에서 실행하며 공식 공모전 재심사 결과는 별도로 확인해야 합니다.
 
 ### 시연 입력
 
@@ -174,7 +194,7 @@ ID는 정규화한 입력의 키 기반 해시에서 만들고, 토큰은 HMAC�
 | 빌더 필드 | 설정 |
 | --- | --- |
 | Git URL | `https://github.com/kodonghui/siljang.ai.git` |
-| Ref | `bma-v1.1` (사전 빌드 번들이 포함된 제출 버전) |
+| Ref | 검증된 제출 커밋 또는 승인된 제출 태그(현재 bma-v1.4 후보, 태그 미발행) |
 | Dockerfile 경로 | `bma.Dockerfile` (추천), 또는 `bma/Dockerfile` |
 | 빌드 컨텍스트 | `bma.Dockerfile`은 저장소 루트(`.`), `bma/Dockerfile`은 `bma/` |
 | 포트 | 8000 |
@@ -275,4 +295,4 @@ CI는 같은 명령으로 번들을 재생성하고 번들과 제3자 라이선�
 
 빌더 문서에서 Streamable HTTP와 서버 제공 도구 설명을 확인했습니다. 빌더의 실행 API와 Langflow의 호출 구조가 유사하나 같은 구현이라는 근거는 없습니다. [Langflow MCP 호출 코드](https://github.com/langflow-ai/langflow/blob/main/src/lfx/src/lfx/base/mcp/util.py)의 null 제거와 오류 결과 예외 처리를 고려해 도구 계약을 맞췄으며 로컬에서 실제 lfx 호출을 확인했습니다. 기본은 Origin 헤더 없는 서버 간 호출이며 `BMA_ALLOWED_ORIGIN`은 정확한 Origin 일치를 허용하는 검사입니다. [Be My Agent 공모전](https://aifactory.space/ko/competitions/9323)
 
-12월 11일 15:00 KST 제출 마감 전, 빌더 내부 배포에서 시나리오 3개를 각각 3회 확인합니다. 기존 `bma-v1` 태그는 보존하고 사전 빌드 번들이 포함된 제출 커밋을 `bma-v1.1` 태그로 고정하여 12월 11~21일 동안 해당 커밋의 도구 계약, 합성 데이터, 기준일, 연결 설정, 서명 키를 고정합니다. 제출본은 태그의 SHA와 연결 주소를 짝지어 기록합니다.
+12월 11일 15:00 KST 제출 마감 전, 빌더 내부 배포에서 시나리오 3개를 각각 3회 확인합니다. 기존 태그는 보존합니다. bma-v1.4 후보 PR은 코드와 시험만 변경하며 태그 생성·병합·배포는 별도 작업입니다. 제출본 확정 뒤 12월 11~21일 동안 해당 커밋의 도구 계약, 합성 데이터, 기준일, 연결 설정, 서명 키를 고정합니다. 제출본은 SHA와 연결 주소를 짝지어 기록합니다.
