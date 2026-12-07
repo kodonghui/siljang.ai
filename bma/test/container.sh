@@ -66,6 +66,6 @@ stop
 # 공개 합성 시험 값으로 기존 MCP 시연과 HTTP 계약 전체를 실제 이미지에서 대조합니다.
 start 8000 -e 'BMA_HMAC_KEY=BMA public deterministic test fixture only'
 test "$(ping_status)" = "200"
-BMA_TEST_URL="$endpoint/mcp" BMA_TEST_CONTAINER=1 ./node_modules/.bin/tsx --test test/mcp.test.mjs
+BMA_TEST_URL="$endpoint/mcp" BMA_TEST_CONTAINER=1 ./node_modules/.bin/tsx --test test/mcp.test.mjs test/response-boundary.test.mjs
 stop
 echo '컨테이너 상태 확인·서명 설정·Origin 허용 목록·MCP 시험·종료 통과'

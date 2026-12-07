@@ -2,12 +2,12 @@ import * as z from "zod";
 import { containsHealthInformation, inferredHandoff } from "../../app/server/src/kakao-consultation-guard.ts";
 import { assessPickup, datePattern, dateTime, demoReferenceDate, maskedPhone, normalizePhone, quoteSelection, shop, validDate } from "./rules.mjs";
 import { tokenMaxLength } from "./tokens.mjs";
-import { dataNotice, isSafeData, unsafeOutput } from "./output-data.mjs";
+import { isSafeData, unsafeOutput } from "./output-data.mjs";
 
 const dateNote = "YYYY-MM-DD(2000~2099년) 형식의 실제 달력 일자";
-const relativeDateNote = `상대 날짜는 시연 기준일(${demoReferenceDate} ${shop.demo_reference_weekday})로 계산해 YYYY-MM-DD로 date에 넣습니다.`;
+const relativeDateNote = `상대 날짜 계산 기준: ${demoReferenceDate} ${shop.demo_reference_weekday}, date 형식: YYYY-MM-DD.`;
 const date = z.string().regex(datePattern).refine(validDate).describe(dateNote);
-const asOf = date.optional().describe(`${dateNote}. 생략 시 ${demoReferenceDate}, 지정 시 입력 날짜를 기준일로 정하며 서울 시각 00:00을 사용합니다. 시연에서는 생략합니다. 실제 오늘 날짜나 픽업 날짜를 넣지 않습니다.`);
+const asOf = date.optional().describe(`${dateNote}. 시연 기준일(기본값: ${demoReferenceDate}), 서울 시각 00:00.`);
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const label = z.string().max(40);
 const options = z.array(label).max(8);
@@ -17,44 +17,44 @@ const pickup = z.strictObject({ date, time, as_of: asOf });
 
 export const specs = {
   get_shop_info: {
-    description: "온도 케이크의 메뉴와 가격표, 픽업 시간대, 운영규정과 시연 기준일·요일을 보여 줍니다.",
+    description: "온도 케이크의 메뉴·가격표·픽업 시간대·운영규정·시연 기준일 JSON 데이터.",
     schema: z.strictObject({}),
   },
   get_quote: {
-    description: "크기·맛·옵션·레터링으로 견적을 계산합니다. 레터링이 없으면 '없음'을 넣으세요.",
+    description: "크기·맛·옵션·레터링 견적. 레터링이 없으면 값 '없음'. 반환값: amount, currency, valid_until.",
     schema: z.strictObject({ size: label, flavor: label, options: options.optional(), lettering: lettering.optional(), as_of: asOf }),
   },
   check_date: {
-    description: `픽업 날짜와 시각을 확인하고 불가능하면 가까운 가능일을 최대 3개 제안합니다. ${relativeDateNote}`,
+    description: `픽업 가능 여부와 가까운 가능일 최대 3개. ${relativeDateNote} 반환값: available, status, alternatives.`,
     schema: pickup,
   },
   hold_slot: {
-    description: `가능한 픽업 날짜와 시각에 시연 가예약 토큰을 발급합니다. 가예약 시간은 기준일 자정부터 30분으로 표시합니다. 토큰은 합성 가게 시연에서만 쓰이며 실제 자리를 확보하지 않아요. ${relativeDateNote}`,
+    description: `시연 가예약 토큰(실제 자리 차감 없음, 기준일 자정부터 30분). ${relativeDateNote} 반환값: id, token, status, expires_at.`,
     schema: pickup,
   },
   create_order_request: {
-    description: "가예약과 필수 정보로 주문 요청을 만듭니다. 가예약과 같은 시연 기준일을 사용합니다. 레터링과 제외 재료가 없으면 각 필드에 '없음'을 넣으세요. 빠진 필드는 missing_fields로 돌려줍니다.",
+    description: "가예약과 같은 기준일의 시연 주문 요청. 레터링·제외 재료가 없으면 값 '없음'. 반환값: id, token, status, amount 또는 missing_fields.",
     schema: z.strictObject({
       hold_token: token, name: z.string().max(60).optional(),
-      contact: label.optional().describe("본 앱 전화번호 범위의 번호 한 개. 국제번호는 +로 시작하세요."),
+      contact: label.optional().describe("전화번호 한 개. 국제번호 형식: +와 국가번호."),
       size: label.optional(), flavor: label.optional(), options: options.optional(),
       lettering: lettering.optional(), excluded_ingredients: z.string().max(100).nullable().optional(),
       as_of: asOf,
     }),
   },
   escalate_to_owner: {
-    description: "건강·법률·가격표 밖 질문을 시연용 사장님 전달 토큰과 사유 코드로 처리합니다. reason은 edibility(섭취 가능 여부), legal_medical(법률·의료 판단), outside_price_list(가격표 밖 요청) 중 하나입니다.",
+    description: "건강·법률·가격표 밖 문의의 시연 전달. 반환값: id, token, status, reason(edibility, legal_medical, outside_price_list).",
     schema: z.strictObject({ question: z.string().min(1).max(500).regex(/\S/), as_of: asOf }),
   },
   get_request_status: {
-    description: "조회 결과는 제출한 토큰에 담긴 상태입니다. 시연 결정은 새 토큰에만 반영되며 요청 ID 전체의 상태는 바뀌지 않습니다.",
+    description: "제출한 토큰의 상태 및 시연 결정. 결정 범위: 새 토큰. 반환값: id, token, kind, status.",
     schema: z.strictObject({ token, simulate_owner_decision: z.enum(["accept", "reject"]).optional() }),
   },
 };
 
 export const listedTools = Object.entries(specs).map(([name, { description, schema }]) => {
   const { $schema, ...inputSchema } = z.toJSONSchema(schema);
-  return { name, description: `${description} ${dataNotice}`, inputSchema };
+  return { name, description, inputSchema };
 });
 
 export function error(code, details = {}) {
