@@ -452,9 +452,9 @@ var require_codegen = __commonJS({
       }
     };
     var Label = class extends Node {
-      constructor(label2) {
+      constructor(label) {
         super();
-        this.label = label2;
+        this.label = label;
         this.names = {};
       }
       render({ _n }) {
@@ -462,14 +462,14 @@ var require_codegen = __commonJS({
       }
     };
     var Break = class extends Node {
-      constructor(label2) {
+      constructor(label) {
         super();
-        this.label = label2;
+        this.label = label;
         this.names = {};
       }
       render({ _n }) {
-        const label2 = this.label ? ` ${this.label}` : "";
-        return `break${label2};` + _n;
+        const label = this.label ? ` ${this.label}` : "";
+        return `break${label};` + _n;
       }
     };
     var Throw = class extends Node {
@@ -881,12 +881,12 @@ var require_codegen = __commonJS({
         return this._endBlockNode(For);
       }
       // `label` statement
-      label(label2) {
-        return this._leafNode(new Label(label2));
+      label(label) {
+        return this._leafNode(new Label(label));
       }
       // `break` statement
-      break(label2) {
-        return this._leafNode(new Break(label2));
+      break(label) {
+        return this._leafNode(new Break(label));
       }
       // `return` statement
       return(value) {
@@ -3159,11 +3159,11 @@ var require_utils = __commonJS({
     var isIPvFuture = RegExp.prototype.test.bind(/^[vV][\dA-Fa-f]+\.[A-Za-z\d\-._~!$&'()*+,;=:]+$/);
     var isZoneCharacter = RegExp.prototype.test.bind(/^[A-Za-z\d\-._~]$/);
     var nonSimpleDomain = RegExp.prototype.test.bind(/[^!"$&'()*+,\-.;=_`a-z{}~]/u);
-    function isZoneIdentifier(zone2) {
-      if (zone2.length === 0) return false;
-      for (let i = 0; i < zone2.length; i++) {
-        if (isZoneCharacter(zone2[i])) continue;
-        if (zone2[i] === "%" && i + 2 < zone2.length && isHexPair(zone2.slice(i + 1, i + 3))) {
+    function isZoneIdentifier(zone) {
+      if (zone.length === 0) return false;
+      for (let i = 0; i < zone.length; i++) {
+        if (isZoneCharacter(zone[i])) continue;
+        if (zone[i] === "%" && i + 2 < zone.length && isHexPair(zone.slice(i + 1, i + 3))) {
           i += 2;
           continue;
         }
@@ -3203,28 +3203,28 @@ var require_utils = __commonJS({
         if (left.length === 1 && left[0] === "") left.length = 0;
         if (right.length === 1 && right[0] === "") right.length = 0;
       }
-      const parts2 = left.concat(right);
+      const parts = left.concat(right);
       let hextetCount = 0;
-      for (let i = 0; i < parts2.length; i++) {
-        const part = parts2[i];
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
         if (part === "") return void 0;
         if (part.indexOf(".") !== -1) {
-          if (i !== parts2.length - 1 || compression !== -1 && right.length === 0 || !isIPv4(part)) return void 0;
+          if (i !== parts.length - 1 || compression !== -1 && right.length === 0 || !isIPv4(part)) return void 0;
           hextetCount += 2;
           continue;
         }
         if (!isHextet(part)) return void 0;
-        parts2[i] = parseInt(part, 16).toString(16);
+        parts[i] = parseInt(part, 16).toString(16);
         hextetCount++;
       }
       if (compression === -1) {
         if (hextetCount !== 8) return void 0;
-        return compressIPv6ZeroRun(parts2);
+        return compressIPv6ZeroRun(parts);
       }
       if (hextetCount >= 8) return void 0;
-      const expanded = parts2.slice(0, left.length);
+      const expanded = parts.slice(0, left.length);
       for (let i = hextetCount; i < 8; i++) expanded.push("0");
-      for (let i = left.length; i < parts2.length; i++) expanded.push(parts2[i]);
+      for (let i = left.length; i < parts.length; i++) expanded.push(parts[i]);
       return compressIPv6ZeroRun(expanded);
     }
     function normalizeIPv6(host) {
@@ -3255,10 +3255,10 @@ var require_utils = __commonJS({
         isIPV6: true
       };
     }
-    function findToken(str, token2) {
+    function findToken(str, token) {
       let ind = 0;
       for (let i = 0; i < str.length; i++) {
-        if (str[i] === token2) ind++;
+        if (str[i] === token) ind++;
       }
       return ind;
     }
@@ -3712,49 +3712,49 @@ var require_schemes = __commonJS({
       wsComponent.fragment = void 0;
       return wsComponent;
     }
-    function urnParse(urnComponent, options2) {
+    function urnParse(urnComponent, options) {
       if (!urnComponent.path) {
         urnComponent.error = "URN can not be parsed";
         return urnComponent;
       }
       const matches = urnComponent.path.match(URN_REG);
       if (matches && matches[0] === urnComponent.path) {
-        const scheme = options2.scheme || urnComponent.scheme || "urn";
+        const scheme = options.scheme || urnComponent.scheme || "urn";
         urnComponent.nid = matches[1].toLowerCase();
         urnComponent.nss = matches[2];
-        const urnScheme = `${scheme}:${options2.nid || urnComponent.nid}`;
+        const urnScheme = `${scheme}:${options.nid || urnComponent.nid}`;
         const schemeHandler = getSchemeHandler(urnScheme);
         urnComponent.path = void 0;
         if (schemeHandler) {
-          urnComponent = schemeHandler.parse(urnComponent, options2);
+          urnComponent = schemeHandler.parse(urnComponent, options);
         }
       } else {
         urnComponent.error = urnComponent.error || "URN can not be parsed.";
       }
       return urnComponent;
     }
-    function urnSerialize(urnComponent, options2) {
+    function urnSerialize(urnComponent, options) {
       if (urnComponent.nid === void 0) {
         throw new Error("URN without nid cannot be serialized");
       }
-      const scheme = options2.scheme || urnComponent.scheme || "urn";
+      const scheme = options.scheme || urnComponent.scheme || "urn";
       const nid = urnComponent.nid.toLowerCase();
-      const urnScheme = `${scheme}:${options2.nid || nid}`;
+      const urnScheme = `${scheme}:${options.nid || nid}`;
       const schemeHandler = getSchemeHandler(urnScheme);
       if (schemeHandler) {
-        urnComponent = schemeHandler.serialize(urnComponent, options2);
+        urnComponent = schemeHandler.serialize(urnComponent, options);
       }
       const uriComponent = urnComponent;
       const nss = urnComponent.nss;
-      uriComponent.path = `${nid || options2.nid}:${nss}`;
-      options2.skipEscape = true;
+      uriComponent.path = `${nid || options.nid}:${nss}`;
+      options.skipEscape = true;
       return uriComponent;
     }
-    function urnuuidParse(urnComponent, options2) {
+    function urnuuidParse(urnComponent, options) {
       const uuidComponent = urnComponent;
       uuidComponent.uuid = uuidComponent.nss;
       uuidComponent.nss = void 0;
-      if (!options2.tolerant && (!uuidComponent.uuid || !isUUID(uuidComponent.uuid))) {
+      if (!options.tolerant && (!uuidComponent.uuid || !isUUID(uuidComponent.uuid))) {
         uuidComponent.error = uuidComponent.error || "UUID is not valid.";
       }
       return uuidComponent;
@@ -3865,18 +3865,18 @@ var require_fast_uri = __commonJS({
       }
       return stringScheme;
     }
-    function normalize(uri, options2) {
+    function normalize(uri, options) {
       if (typeof uri === "string") {
         uri = /** @type {T} */
-        normalizeString(uri, options2);
+        normalizeString(uri, options);
       } else if (typeof uri === "object") {
         uri = /** @type {T} */
-        parse3(serialize(uri, options2), options2);
+        parse3(serialize(uri, options), options);
       }
       return uri;
     }
-    function resolve(baseURI, relativeURI, options2) {
-      const schemelessOptions = options2 ? Object.assign({ scheme: "null" }, options2) : { scheme: "null" };
+    function resolve(baseURI, relativeURI, options) {
+      const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
         malformedAuthorityOrPort: baseMalformed,
@@ -3897,13 +3897,13 @@ var require_fast_uri = __commonJS({
         throw new Error(baseParsed.error || relativeParsed.error || "URI is malformed.");
       }
       const resolved = resolveComponent(baseParsed, relativeParsed, schemelessOptions, true);
-      const resolvedSchemeHandler = getSchemeHandler(options2 && options2.scheme || resolved.scheme);
+      const resolvedSchemeHandler = getSchemeHandler(options && options.scheme || resolved.scheme);
       const resolvedHost = resolved.host;
       const resolvedHostIsIP = resolvedHost !== void 0 && resolvedHost !== "" && (isIPv4(resolvedHost) || normalizeIPv6(resolvedHost).isIPV6);
-      if (hasForbiddenDomainHost(resolved, options2 || {}, resolvedSchemeHandler, resolvedHostIsIP)) {
+      if (hasForbiddenDomainHost(resolved, options || {}, resolvedSchemeHandler, resolvedHostIsIP)) {
         throw new Error(MALFORMED_HOST_ERROR);
       }
-      canonicalizeHost(resolved, options2 || {}, resolvedSchemeHandler, resolvedHostIsIP);
+      canonicalizeHost(resolved, options || {}, resolvedSchemeHandler, resolvedHostIsIP);
       const encodedASCIIHost = resolvedHost && resolvedHost.indexOf("%") !== -1 && !new RegExp("\\P{ASCII}", "u").test(resolvedHost);
       if (resolved.error && !encodedASCIIHost) {
         throw new Error(resolved.error);
@@ -3911,14 +3911,14 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative, options2, skipNormalization) {
+    function resolveComponent(base, relative, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
-        base = parse3(serialize(base, options2), options2);
-        relative = parse3(serialize(relative, options2), options2);
+        base = parse3(serialize(base, options), options);
+        relative = parse3(serialize(relative, options), options);
       }
-      options2 = options2 || {};
-      if (!options2.tolerant && relative.scheme) {
+      options = options || {};
+      if (!options.tolerant && relative.scheme) {
         target.scheme = relative.scheme;
         target.userinfo = relative.userinfo;
         target.host = relative.host;
@@ -3965,9 +3965,9 @@ var require_fast_uri = __commonJS({
       target.fragment = relative.fragment;
       return target;
     }
-    function equal(uriA, uriB, options2) {
-      const normalizedA = normalizeComparableURI(uriA, options2);
-      const normalizedB = normalizeComparableURI(uriB, options2);
+    function equal(uriA, uriB, options) {
+      const normalizedA = normalizeComparableURI(uriA, options);
+      const normalizedB = normalizeComparableURI(uriB, options);
       return normalizedA !== void 0 && normalizedB !== void 0 && normalizedA === normalizedB;
     }
     function serialize(cmpts, opts) {
@@ -3987,30 +3987,30 @@ var require_fast_uri = __commonJS({
         secure: cmpts.secure,
         error: ""
       };
-      const options2 = Object.assign({}, opts);
+      const options = Object.assign({}, opts);
       const uriTokens = [];
       if (component.scheme) {
         component.scheme = validateScheme(component.scheme);
       }
-      const schemeHandler = getSchemeHandler(options2.scheme || component.scheme);
-      if (schemeHandler && schemeHandler.serialize) schemeHandler.serialize(component, options2);
+      const schemeHandler = getSchemeHandler(options.scheme || component.scheme);
+      if (schemeHandler && schemeHandler.serialize) schemeHandler.serialize(component, options);
       const hasAuthority = component.userinfo !== void 0 || component.host !== void 0 || component.port !== void 0;
-      const schemelessReference = (component.scheme === void 0 || options2.reference === "suffix") && !hasAuthority;
-      const pathNoScheme = !options2.skipEscape && schemelessReference;
+      const schemelessReference = (component.scheme === void 0 || options.reference === "suffix") && !hasAuthority;
+      const pathNoScheme = !options.skipEscape && schemelessReference;
       if (component.path !== void 0) {
-        if (!options2.skipEscape) {
+        if (!options.skipEscape) {
           component.path = serializePathEncoding(component.path, pathNoScheme);
         } else {
           component.path = normalizePercentEncoding(component.path);
         }
       }
-      if (options2.reference !== "suffix" && component.scheme) {
+      if (options.reference !== "suffix" && component.scheme) {
         component.scheme = validateScheme(component.scheme);
         uriTokens.push(component.scheme, ":");
       }
       const authority = recomposeAuthority(component);
       if (authority !== void 0) {
-        if (options2.reference !== "suffix") {
+        if (options.reference !== "suffix") {
           uriTokens.push("//");
         }
         uriTokens.push(authority);
@@ -4020,7 +4020,7 @@ var require_fast_uri = __commonJS({
       }
       if (component.path !== void 0) {
         let s = component.path;
-        if (!options2.absolutePath && (!schemeHandler || !schemeHandler.absolutePath)) {
+        if (!options.absolutePath && (!schemeHandler || !schemeHandler.absolutePath)) {
           s = schemelessReference && s[0] !== "/" ? removeDotSegmentsRelative(s) : removeDotSegments(s);
         }
         if (schemelessReference) {
@@ -4069,12 +4069,12 @@ var require_fast_uri = __commonJS({
       const host = matches[4];
       return hasMalformedPercentEncoding(matches[3]) || host !== void 0 && !isIPLiteral(host) && hasMalformedPercentEncoding(host) || hasMalformedPercentEncoding(matches[6]) || hasMalformedPercentEncoding(matches[7]) || hasMalformedPercentEncoding(matches[8]);
     }
-    function canonicalizeHost(parsed, options2, schemeHandler, isIP2) {
-      if (hasForbiddenDomainHost(parsed, options2, schemeHandler, isIP2)) {
+    function canonicalizeHost(parsed, options, schemeHandler, isIP2) {
+      if (hasForbiddenDomainHost(parsed, options, schemeHandler, isIP2)) {
         parsed.error = parsed.error || MALFORMED_HOST_ERROR;
         return true;
       }
-      if (!options2.unicodeSupport && (!schemeHandler || !schemeHandler.unicodeSupport) && parsed.host && !isIPLiteral(parsed.host) && (options2.domainHost || schemeHandler && schemeHandler.domainHost) && isIP2 === false && nonSimpleDomain(parsed.host)) {
+      if (!options.unicodeSupport && (!schemeHandler || !schemeHandler.unicodeSupport) && parsed.host && !isIPLiteral(parsed.host) && (options.domainHost || schemeHandler && schemeHandler.domainHost) && isIP2 === false && nonSimpleDomain(parsed.host)) {
         let url;
         try {
           url = new URL("http://" + parsed.host);
@@ -4090,16 +4090,16 @@ var require_fast_uri = __commonJS({
       }
       return false;
     }
-    function hasForbiddenDomainHost(parsed, options2, schemeHandler, isIP2) {
+    function hasForbiddenDomainHost(parsed, options, schemeHandler, isIP2) {
       return Boolean(
-        parsed.host && isIP2 === false && !isIPLiteral(parsed.host) && (options2.domainHost || schemeHandler && schemeHandler.domainHost) && FORBIDDEN_DOMAIN_HOST_CHARACTER.test(parsed.host)
+        parsed.host && isIP2 === false && !isIPLiteral(parsed.host) && (options.domainHost || schemeHandler && schemeHandler.domainHost) && FORBIDDEN_DOMAIN_HOST_CHARACTER.test(parsed.host)
       );
     }
     function isHostOnlyURL(url) {
       return url.username === "" && url.password === "" && url.port === "" && url.pathname === "/" && url.search === "" && url.hash === "" && url.hostname !== "";
     }
     function parseWithStatus(uri, opts) {
-      const options2 = Object.assign({}, opts);
+      const options = Object.assign({}, opts);
       const parsed = {
         scheme: void 0,
         userinfo: void 0,
@@ -4116,9 +4116,9 @@ var require_fast_uri = __commonJS({
       let malformedIPLiteral = false;
       let malformedScheme = false;
       let isIP2 = false;
-      if (options2.reference === "suffix") {
-        if (options2.scheme) {
-          uri = options2.scheme + ":" + uri;
+      if (options.reference === "suffix") {
+        if (options.scheme) {
+          uri = options.scheme + ":" + uri;
         } else {
           uri = "//" + uri;
         }
@@ -4197,19 +4197,19 @@ var require_fast_uri = __commonJS({
         } else {
           parsed.reference = "uri";
         }
-        if (options2.reference && options2.reference !== "suffix" && options2.reference !== parsed.reference) {
-          parsed.error = parsed.error || "URI is not a " + options2.reference + " reference.";
+        if (options.reference && options.reference !== "suffix" && options.reference !== parsed.reference) {
+          parsed.error = parsed.error || "URI is not a " + options.reference + " reference.";
         }
-        const schemeHandler = getSchemeHandler(options2.scheme || parsed.scheme);
+        const schemeHandler = getSchemeHandler(options.scheme || parsed.scheme);
         if (!malformedIPLiteral) {
-          malformedHost = canonicalizeHost(parsed, options2, schemeHandler, isIP2);
+          malformedHost = canonicalizeHost(parsed, options, schemeHandler, isIP2);
         }
         if (uri.indexOf("%") !== -1 && parsed.host !== void 0 && !malformedIPLiteral) {
           let host = isIP2 ? parsed.host : normalizePercentEncoding(parsed.host, true);
           if (!isIP2) {
             host = normalizePercentEncoding(host.toLowerCase());
           }
-          parsed.host = isIP2 || options2.scheme !== "null" ? reescapeHostDelimiters(host, isIP2) : host;
+          parsed.host = isIP2 || options.scheme !== "null" ? reescapeHostDelimiters(host, isIP2) : host;
         }
         if (!schemeHandler || schemeHandler && !schemeHandler.skipNormalize) {
           if (parsed.path) {
@@ -4223,7 +4223,7 @@ var require_fast_uri = __commonJS({
           }
         }
         if (schemeHandler && schemeHandler.parse) {
-          schemeHandler.parse(parsed, options2);
+          schemeHandler.parse(parsed, options);
           if (schemeHandler === SCHEMES.urn && parsed.nid === void 0) {
             malformedSchemeSpecific = true;
           }
@@ -4678,10 +4678,10 @@ var require_core = __commonJS({
         this.formats[name] = format;
         return this;
       }
-      errorsText(errors2 = this.errors, { separator: separator2 = ", ", dataVar = "data" } = {}) {
+      errorsText(errors2 = this.errors, { separator = ", ", dataVar = "data" } = {}) {
         if (!errors2 || errors2.length === 0)
           return "No errors";
-        return errors2.map((e) => `${dataVar}${e.instancePath} ${e.message}`).reduce((text, msg) => text + separator2 + msg);
+        return errors2.map((e) => `${dataVar}${e.instancePath} ${e.message}`).reduce((text, msg) => text + separator + msg);
       }
       $dataMetaSchema(metaSchema, keywordsJsonPointers) {
         const rules = this.RULES.all;
@@ -4770,10 +4770,10 @@ var require_core = __commonJS({
     Ajv2.ValidationError = validation_error_1.default;
     Ajv2.MissingRefError = ref_error_1.default;
     exports.default = Ajv2;
-    function checkOptions(checkOpts, options2, msg, log = "error") {
+    function checkOptions(checkOpts, options, msg, log = "error") {
       for (const key in checkOpts) {
         const opt = key;
-        if (opt in options2)
+        if (opt in options)
           this.logger[log](`${msg}: option ${key}. ${checkOpts[opt]}`);
       }
     }
@@ -6684,8 +6684,8 @@ var require_discriminator = __commonJS({
           if (!tagRequired)
             throw new Error(`discriminator: "${tagName}" must be required`);
           return oneOfMapping;
-          function hasRequired({ required: required3 }) {
-            return Array.isArray(required3) && required3.includes(tagName);
+          function hasRequired({ required: required2 }) {
+            return Array.isArray(required2) && required2.includes(tagName);
           }
           function addMappings(sch, i) {
             if (sch.const) {
@@ -6949,7 +6949,7 @@ var require_formats = __commonJS({
     }
     exports.fullFormats = {
       // date: http://tools.ietf.org/html/rfc3339#section-5.6
-      date: fmtDef(date4, compareDate),
+      date: fmtDef(date3, compareDate),
       // date-time: http://tools.ietf.org/html/rfc3339#section-5.6
       time: fmtDef(getTime(true), compareTime),
       "date-time": fmtDef(getDateTime(true), compareDateTime),
@@ -7013,10 +7013,10 @@ var require_formats = __commonJS({
     function isLeapYear(year) {
       return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
     }
-    var DATE2 = /^(\d\d\d\d)-(\d\d)-(\d\d)$/;
+    var DATE = /^(\d\d\d\d)-(\d\d)-(\d\d)$/;
     var DAYS = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    function date4(str) {
-      const matches = DATE2.exec(str);
+    function date3(str) {
+      const matches = DATE.exec(str);
       if (!matches)
         return false;
       const year = +matches[1];
@@ -7033,10 +7033,10 @@ var require_formats = __commonJS({
         return -1;
       return 0;
     }
-    var TIME2 = /^(\d\d):(\d\d):(\d\d(?:\.\d+)?)(z|([+-])(\d\d)(?::?(\d\d))?)?$/i;
+    var TIME = /^(\d\d):(\d\d):(\d\d(?:\.\d+)?)(z|([+-])(\d\d)(?::?(\d\d))?)?$/i;
     function getTime(strictTimeZone) {
-      return function time4(str) {
-        const matches = TIME2.exec(str);
+      return function time3(str) {
+        const matches = TIME.exec(str);
         if (!matches)
           return false;
         const hr = +matches[1];
@@ -7067,8 +7067,8 @@ var require_formats = __commonJS({
     function compareIsoTime(t1, t2) {
       if (!(t1 && t2))
         return void 0;
-      const a1 = TIME2.exec(t1);
-      const a2 = TIME2.exec(t2);
+      const a1 = TIME.exec(t1);
+      const a2 = TIME.exec(t2);
       if (!(a1 && a2))
         return void 0;
       t1 = a1[1] + a1[2] + a1[3];
@@ -7081,10 +7081,10 @@ var require_formats = __commonJS({
     }
     var DATE_TIME_SEPARATOR = /t|\s/i;
     function getDateTime(strictTimeZone) {
-      const time4 = getTime(strictTimeZone);
+      const time3 = getTime(strictTimeZone);
       return function date_time(str) {
-        const dateTime2 = str.split(DATE_TIME_SEPARATOR);
-        return dateTime2.length === 2 && date4(dateTime2[0]) && time4(dateTime2[1]);
+        const dateTime = str.split(DATE_TIME_SEPARATOR);
+        return dateTime.length === 2 && date3(dateTime[0]) && time3(dateTime[1]);
       };
     }
     function compareDateTime(dt1, dt2) {
@@ -7445,11 +7445,11 @@ function createTokens(secret) {
       const id = `${kind}_${toHex(new Uint8Array(digest)).slice(0, 32)}`;
       return seal({ v: 1, kind, id, ...data });
     },
-    async read(token2, allowedKinds) {
-      if (token2.length > tokenMaxLength) return null;
-      const parts2 = token2.split(".");
-      if (parts2.length !== 2) return null;
-      const [body, signature] = parts2;
+    async read(token, allowedKinds) {
+      if (token.length > tokenMaxLength) return null;
+      const parts = token.split(".");
+      if (parts.length !== 2) return null;
+      const [body, signature] = parts;
       const bytes = decodePart(body);
       const mac2 = decodePart(signature);
       if (!bytes?.length || mac2?.length !== 32) return null;
@@ -7485,13 +7485,13 @@ function unsafeOutput() {
   return { error: { code: "UNSAFE_OUTPUT" }, redacted: true };
 }
 function safeResult(output) {
-  const { token: token2, ...data } = output;
-  if (!isSafeData(data) || token2 !== void 0 && !isTokenEncoding(token2))
+  const { token, ...data } = output;
+  if (!isSafeData(data) || token !== void 0 && !isTokenEncoding(token))
     return unsafeOutput();
   return output;
 }
-function isTokenEncoding(token2) {
-  return typeof token2 === "string" && token2.length <= tokenMaxLength && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(token2);
+function isTokenEncoding(token) {
+  return typeof token === "string" && token.length <= tokenMaxLength && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(token);
 }
 
 // src/response-boundary.mjs
@@ -7594,8 +7594,8 @@ async function finalizeResponse(response) {
     if (response.status !== 200 || id === null || !onlyKeys(message, ["jsonrpc", "id", "result"]) || !safeResultEnvelope(message.result))
       return rpcError("UNSAFE_OUTPUT", id);
     const bytes = JSON.stringify(message);
-    const token2 = message.result.structuredContent?.token;
-    if (!isSafeText(token2 === void 0 ? bytes : bytes.replaceAll(token2, ""))) return rpcError("UNSAFE_OUTPUT", id);
+    const token = message.result.structuredContent?.token;
+    if (!isSafeText(token === void 0 ? bytes : bytes.replaceAll(token, ""))) return rpcError("UNSAFE_OUTPUT", id);
     return new Response(bytes, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
   } catch {
     return rpcError("UNSAFE_OUTPUT", id);
@@ -7703,8 +7703,8 @@ function getEnumValues(entries) {
   const values = Object.entries(entries).filter(([k, _]) => numericValues.indexOf(+k) === -1).map(([_, v]) => v);
   return values;
 }
-function joinValues(array2, separator2 = "|") {
-  return array2.map((val) => stringifyPrimitive(val)).join(separator2);
+function joinValues(array2, separator = "|") {
+  return array2.map((val) => stringifyPrimitive(val)).join(separator);
 }
 function jsonStringifyReplacer(_, value) {
   if (typeof value === "bigint")
@@ -9637,10 +9637,10 @@ var $ZodCIDRv4 = /* @__PURE__ */ $constructor("$ZodCIDRv4", (inst, def) => {
   $ZodStringFormat.init(inst, def);
 });
 function isValidCIDRv6(value) {
-  const parts2 = value.split("/");
-  if (parts2.length !== 2)
+  const parts = value.split("/");
+  if (parts.length !== 2)
     return false;
-  const [address, prefix] = parts2;
+  const [address, prefix] = parts;
   if (!prefix)
     return false;
   const prefixNum = Number(prefix);
@@ -9722,9 +9722,9 @@ var $ZodE164 = /* @__PURE__ */ $constructor("$ZodE164", (inst, def) => {
   def.pattern ?? (def.pattern = e164);
   $ZodStringFormat.init(inst, def);
 });
-function isValidJWT(token2, algorithm = null) {
+function isValidJWT(token, algorithm = null) {
   try {
-    const tokensParts = token2.split(".");
+    const tokensParts = token.split(".");
     if (tokensParts.length !== 3)
       return false;
     const [header] = tokensParts;
@@ -11101,15 +11101,15 @@ function bucketFor(state, inst) {
 var handoff;
 var open = [];
 var memo = {
-  alloc(_inst, payload, empty2) {
+  alloc(_inst, payload, empty) {
     const bucket = handoff;
     if (!bucket)
-      return empty2;
+      return empty;
     handoff = void 0;
-    const entry = { value: empty2, issues: null };
+    const entry = { value: empty, issues: null };
     bucket.set(payload.value, entry);
     open.push(entry);
-    return empty2;
+    return empty;
   },
   guard(inst) {
     var _a3;
@@ -12106,11 +12106,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     ctx.sharedDefsExtractedFor = ctx.external;
 }
 function compactTypeUnion(schema) {
-  const options2 = schema.anyOf;
-  if (!Array.isArray(options2) || options2.length === 0 || schema.type !== void 0)
+  const options = schema.anyOf;
+  if (!Array.isArray(options) || options.length === 0 || schema.type !== void 0)
     return;
   const types = [];
-  for (const option of options2) {
+  for (const option of options) {
     if (!option || typeof option !== "object")
       return;
     compactTypeUnion(option);
@@ -12148,28 +12148,28 @@ function foldObjects(members2) {
     objects.push(member);
   }
   const properties = {};
-  const required3 = /* @__PURE__ */ new Set();
+  const required2 = /* @__PURE__ */ new Set();
   for (const object4 of objects) {
     for (const key in object4.properties) {
       if (Object.prototype.hasOwnProperty.call(properties, key))
         continue;
-      const parts2 = [];
+      const parts = [];
       for (const other of objects) {
         const part = other.properties?.[key] ?? undeclaredConstraint(other);
         if (part === null || part === void 0)
           continue;
-        if (!parts2.some((seen) => JSON.stringify(seen) === JSON.stringify(part)))
-          parts2.push(part);
+        if (!parts.some((seen) => JSON.stringify(seen) === JSON.stringify(part)))
+          parts.push(part);
       }
-      const merged = parts2.length === 1 ? parts2[0] : foldObjects(parts2) ?? { allOf: parts2 };
+      const merged = parts.length === 1 ? parts[0] : foldObjects(parts) ?? { allOf: parts };
       assignProp(properties, key, merged);
     }
     for (const key of object4.required ?? [])
-      required3.add(key);
+      required2.add(key);
   }
   const folded = { type: "object", properties };
-  if (required3.size)
-    folded.required = [...required3];
+  if (required2.size)
+    folded.required = [...required2];
   if (objects.every((object4) => object4.additionalProperties === false)) {
     folded.additionalProperties = false;
   } else {
@@ -12814,14 +12814,14 @@ var objectProcessor = (schema, ctx, _json, params) => {
 var unionProcessor = (schema, ctx, json, params) => {
   const def = schema._zod.def;
   const isExclusive = def.inclusive === false;
-  const options2 = def.options.map((x, i) => processSchema(x, ctx, {
+  const options = def.options.map((x, i) => processSchema(x, ctx, {
     ...params,
     path: [...params.path, isExclusive ? "oneOf" : "anyOf", i]
   }));
   if (isExclusive) {
-    json.oneOf = options2;
+    json.oneOf = options;
   } else {
-    json.anyOf = options2;
+    json.anyOf = options;
   }
 };
 var intersectionProcessor = (schema, ctx, json, params) => {
@@ -13951,10 +13951,10 @@ var ZodUnion = /* @__PURE__ */ $constructor("ZodUnion", (inst, def) => {
   inst._zod.processJSONSchema = (ctx, json, params) => unionProcessor(inst, ctx, json, params);
   inst.options = def.options;
 });
-function union(options2, params) {
+function union(options, params) {
   return new ZodUnion({
     type: "union",
-    options: options2,
+    options,
     ...util_exports.normalizeParams(params)
   });
 }
@@ -13962,10 +13962,10 @@ var ZodDiscriminatedUnion = /* @__PURE__ */ $constructor("ZodDiscriminatedUnion"
   ZodUnion.init(inst, def);
   $ZodDiscriminatedUnion.init(inst, def);
 });
-function discriminatedUnion(discriminator, options2, params) {
+function discriminatedUnion(discriminator, options, params) {
   return new ZodDiscriminatedUnion({
     type: "union",
-    options: options2,
+    options,
     discriminator,
     ...util_exports.normalizeParams(params)
   });
@@ -16132,11 +16132,11 @@ var Protocol = class {
         }
         await this.notification(notification, notificationOptions);
       },
-      sendRequest: async (r, resultSchema, options2) => {
+      sendRequest: async (r, resultSchema, options) => {
         if (abortController.signal.aborted) {
           throw new McpError(ErrorCode.ConnectionClosed, "Request was cancelled");
         }
-        const requestOptions = { ...options2, relatedRequestId: request.id };
+        const requestOptions = { ...options, relatedRequestId: request.id };
         if (relatedTaskId && !requestOptions.relatedTask) {
           requestOptions.relatedTask = { taskId: relatedTaskId };
         }
@@ -16308,11 +16308,11 @@ var Protocol = class {
    *
    * @experimental Use `client.experimental.tasks.requestStream()` to access this method.
    */
-  async *requestStream(request, resultSchema, options2) {
-    const { task } = options2 ?? {};
+  async *requestStream(request, resultSchema, options) {
+    const { task } = options ?? {};
     if (!task) {
       try {
-        const result = await this.request(request, resultSchema, options2);
+        const result = await this.request(request, resultSchema, options);
         yield { type: "result", result };
       } catch (error3) {
         yield {
@@ -16324,7 +16324,7 @@ var Protocol = class {
     }
     let taskId;
     try {
-      const createResult = await this.request(request, CreateTaskResultSchema, options2);
+      const createResult = await this.request(request, CreateTaskResultSchema, options);
       if (createResult.task) {
         taskId = createResult.task.taskId;
         yield { type: "taskCreated", task: createResult.task };
@@ -16332,11 +16332,11 @@ var Protocol = class {
         throw new McpError(ErrorCode.InternalError, "Task creation did not return a task");
       }
       while (true) {
-        const task2 = await this.getTask({ taskId }, options2);
+        const task2 = await this.getTask({ taskId }, options);
         yield { type: "taskStatus", task: task2 };
         if (isTerminal(task2.status)) {
           if (task2.status === "completed") {
-            const result = await this.getTaskResult({ taskId }, resultSchema, options2);
+            const result = await this.getTaskResult({ taskId }, resultSchema, options);
             yield { type: "result", result };
           } else if (task2.status === "failed") {
             yield {
@@ -16352,13 +16352,13 @@ var Protocol = class {
           return;
         }
         if (task2.status === "input_required") {
-          const result = await this.getTaskResult({ taskId }, resultSchema, options2);
+          const result = await this.getTaskResult({ taskId }, resultSchema, options);
           yield { type: "result", result };
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
         await new Promise((resolve) => setTimeout(resolve, pollInterval));
-        options2?.signal?.throwIfAborted();
+        options?.signal?.throwIfAborted();
       }
     } catch (error3) {
       yield {
@@ -16372,8 +16372,8 @@ var Protocol = class {
    *
    * Do not use this method to emit notifications! Use notification() instead.
    */
-  request(request, resultSchema, options2) {
-    const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options2 ?? {};
+  request(request, resultSchema, options) {
+    const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
     return new Promise((resolve, reject) => {
       const earlyReject = (error3) => {
         reject(error3);
@@ -16393,15 +16393,15 @@ var Protocol = class {
           return;
         }
       }
-      options2?.signal?.throwIfAborted();
+      options?.signal?.throwIfAborted();
       const messageId = this._requestMessageId++;
       const jsonrpcRequest = {
         ...request,
         jsonrpc: "2.0",
         id: messageId
       };
-      if (options2?.onprogress) {
-        this._progressHandlers.set(messageId, options2.onprogress);
+      if (options?.onprogress) {
+        this._progressHandlers.set(messageId, options.onprogress);
         jsonrpcRequest.params = {
           ...request.params,
           _meta: {
@@ -16441,7 +16441,7 @@ var Protocol = class {
         reject(error3);
       };
       this._responseHandlers.set(messageId, (response) => {
-        if (options2?.signal?.aborted) {
+        if (options?.signal?.aborted) {
           return;
         }
         if (response instanceof Error) {
@@ -16458,12 +16458,12 @@ var Protocol = class {
           reject(error3);
         }
       });
-      options2?.signal?.addEventListener("abort", () => {
-        cancel(options2?.signal?.reason);
+      options?.signal?.addEventListener("abort", () => {
+        cancel(options?.signal?.reason);
       });
-      const timeout = options2?.timeout ?? DEFAULT_REQUEST_TIMEOUT_MSEC;
+      const timeout = options?.timeout ?? DEFAULT_REQUEST_TIMEOUT_MSEC;
       const timeoutHandler = () => cancel(McpError.fromError(ErrorCode.RequestTimeout, "Request timed out", { timeout }));
-      this._setupTimeout(messageId, timeout, options2?.maxTotalTimeout, timeoutHandler, options2?.resetTimeoutOnProgress ?? false);
+      this._setupTimeout(messageId, timeout, options?.maxTotalTimeout, timeoutHandler, options?.resetTimeoutOnProgress ?? false);
       const relatedTaskId = relatedTask?.taskId;
       if (relatedTaskId) {
         const responseResolver = (response) => {
@@ -16496,42 +16496,42 @@ var Protocol = class {
    *
    * @experimental Use `client.experimental.tasks.getTask()` to access this method.
    */
-  async getTask(params, options2) {
-    return this.request({ method: "tasks/get", params }, GetTaskResultSchema, options2);
+  async getTask(params, options) {
+    return this.request({ method: "tasks/get", params }, GetTaskResultSchema, options);
   }
   /**
    * Retrieves the result of a completed task.
    *
    * @experimental Use `client.experimental.tasks.getTaskResult()` to access this method.
    */
-  async getTaskResult(params, resultSchema, options2) {
-    return this.request({ method: "tasks/result", params }, resultSchema, options2);
+  async getTaskResult(params, resultSchema, options) {
+    return this.request({ method: "tasks/result", params }, resultSchema, options);
   }
   /**
    * Lists tasks, optionally starting from a pagination cursor.
    *
    * @experimental Use `client.experimental.tasks.listTasks()` to access this method.
    */
-  async listTasks(params, options2) {
-    return this.request({ method: "tasks/list", params }, ListTasksResultSchema, options2);
+  async listTasks(params, options) {
+    return this.request({ method: "tasks/list", params }, ListTasksResultSchema, options);
   }
   /**
    * Cancels a specific task.
    *
    * @experimental Use `client.experimental.tasks.cancelTask()` to access this method.
    */
-  async cancelTask(params, options2) {
-    return this.request({ method: "tasks/cancel", params }, CancelTaskResultSchema, options2);
+  async cancelTask(params, options) {
+    return this.request({ method: "tasks/cancel", params }, CancelTaskResultSchema, options);
   }
   /**
    * Emits a notification, which is a one-way message that does not expect a response.
    */
-  async notification(notification, options2) {
+  async notification(notification, options) {
     if (!this._transport) {
       throw new Error("Not connected");
     }
     this.assertNotificationCapability(notification.method);
-    const relatedTaskId = options2?.relatedTask?.taskId;
+    const relatedTaskId = options?.relatedTask?.taskId;
     if (relatedTaskId) {
       const jsonrpcNotification2 = {
         ...notification,
@@ -16540,7 +16540,7 @@ var Protocol = class {
           ...notification.params,
           _meta: {
             ...notification.params?._meta || {},
-            [RELATED_TASK_META_KEY]: options2.relatedTask
+            [RELATED_TASK_META_KEY]: options.relatedTask
           }
         }
       };
@@ -16552,7 +16552,7 @@ var Protocol = class {
       return;
     }
     const debouncedMethods = this._options?.debouncedNotificationMethods ?? [];
-    const canDebounce = debouncedMethods.includes(notification.method) && !notification.params && !options2?.relatedRequestId && !options2?.relatedTask;
+    const canDebounce = debouncedMethods.includes(notification.method) && !notification.params && !options?.relatedRequestId && !options?.relatedTask;
     if (canDebounce) {
       if (this._pendingDebouncedNotifications.has(notification.method)) {
         return;
@@ -16567,19 +16567,19 @@ var Protocol = class {
           ...notification,
           jsonrpc: "2.0"
         };
-        if (options2?.relatedTask) {
+        if (options?.relatedTask) {
           jsonrpcNotification2 = {
             ...jsonrpcNotification2,
             params: {
               ...jsonrpcNotification2.params,
               _meta: {
                 ...jsonrpcNotification2.params?._meta || {},
-                [RELATED_TASK_META_KEY]: options2.relatedTask
+                [RELATED_TASK_META_KEY]: options.relatedTask
               }
             }
           };
         }
-        this._transport?.send(jsonrpcNotification2, options2).catch((error3) => this._onerror(error3));
+        this._transport?.send(jsonrpcNotification2, options).catch((error3) => this._onerror(error3));
       });
       return;
     }
@@ -16587,19 +16587,19 @@ var Protocol = class {
       ...notification,
       jsonrpc: "2.0"
     };
-    if (options2?.relatedTask) {
+    if (options?.relatedTask) {
       jsonrpcNotification = {
         ...jsonrpcNotification,
         params: {
           ...jsonrpcNotification.params,
           _meta: {
             ...jsonrpcNotification.params?._meta || {},
-            [RELATED_TASK_META_KEY]: options2.relatedTask
+            [RELATED_TASK_META_KEY]: options.relatedTask
           }
         }
       };
     }
-    await this._transport.send(jsonrpcNotification, options2);
+    await this._transport.send(jsonrpcNotification, options);
   }
   /**
    * Registers a handler to invoke when this protocol object receives a request with the given method.
@@ -16899,8 +16899,8 @@ var ExperimentalServerTasks = class {
    *
    * @experimental
    */
-  requestStream(request, resultSchema, options2) {
-    return this._server.requestStream(request, resultSchema, options2);
+  requestStream(request, resultSchema, options) {
+    return this._server.requestStream(request, resultSchema, options);
   }
   /**
    * Sends a sampling request and returns an AsyncGenerator that yields response messages.
@@ -16945,7 +16945,7 @@ var ExperimentalServerTasks = class {
    *
    * @experimental
    */
-  createMessageStream(params, options2) {
+  createMessageStream(params, options) {
     const clientCapabilities = this._server.getClientCapabilities();
     if ((params.tools || params.toolChoice) && !clientCapabilities?.sampling?.tools) {
       throw new Error("Client does not support sampling tools capability.");
@@ -16976,7 +16976,7 @@ var ExperimentalServerTasks = class {
     return this.requestStream({
       method: "sampling/createMessage",
       params
-    }, CreateMessageResultSchema, options2);
+    }, CreateMessageResultSchema, options);
   }
   /**
    * Sends an elicitation request and returns an AsyncGenerator that yields response messages.
@@ -17020,7 +17020,7 @@ var ExperimentalServerTasks = class {
    *
    * @experimental
    */
-  elicitInputStream(params, options2) {
+  elicitInputStream(params, options) {
     const clientCapabilities = this._server.getClientCapabilities();
     const mode = params.mode ?? "form";
     switch (mode) {
@@ -17041,7 +17041,7 @@ var ExperimentalServerTasks = class {
     return this.requestStream({
       method: "elicitation/create",
       params: normalizedParams
-    }, ElicitResultSchema, options2);
+    }, ElicitResultSchema, options);
   }
   /**
    * Gets the current status of a task.
@@ -17052,8 +17052,8 @@ var ExperimentalServerTasks = class {
    *
    * @experimental
    */
-  async getTask(taskId, options2) {
-    return this._server.getTask({ taskId }, options2);
+  async getTask(taskId, options) {
+    return this._server.getTask({ taskId }, options);
   }
   /**
    * Retrieves the result of a completed task.
@@ -17065,8 +17065,8 @@ var ExperimentalServerTasks = class {
    *
    * @experimental
    */
-  async getTaskResult(taskId, resultSchema, options2) {
-    return this._server.getTaskResult({ taskId }, resultSchema, options2);
+  async getTaskResult(taskId, resultSchema, options) {
+    return this._server.getTaskResult({ taskId }, resultSchema, options);
   }
   /**
    * Lists tasks with optional pagination.
@@ -17077,8 +17077,8 @@ var ExperimentalServerTasks = class {
    *
    * @experimental
    */
-  async listTasks(cursor, options2) {
-    return this._server.listTasks(cursor ? { cursor } : void 0, options2);
+  async listTasks(cursor, options) {
+    return this._server.listTasks(cursor ? { cursor } : void 0, options);
   }
   /**
    * Cancels a running task.
@@ -17088,8 +17088,8 @@ var ExperimentalServerTasks = class {
    *
    * @experimental
    */
-  async cancelTask(taskId, options2) {
-    return this._server.cancelTask({ taskId }, options2);
+  async cancelTask(taskId, options) {
+    return this._server.cancelTask({ taskId }, options);
   }
 };
 
@@ -17133,8 +17133,8 @@ var Server = class extends Protocol {
   /**
    * Initializes this server with the given name and version information.
    */
-  constructor(_serverInfo, options2) {
-    super(options2);
+  constructor(_serverInfo, options) {
+    super(options);
     this._serverInfo = _serverInfo;
     this._loggingLevels = /* @__PURE__ */ new Map();
     this.LOG_LEVEL_SEVERITY = new Map(LoggingLevelSchema.options.map((level, index) => [level, index]));
@@ -17142,9 +17142,9 @@ var Server = class extends Protocol {
       const currentLevel = this._loggingLevels.get(sessionId);
       return currentLevel ? this.LOG_LEVEL_SEVERITY.get(level) < this.LOG_LEVEL_SEVERITY.get(currentLevel) : false;
     };
-    this._capabilities = options2?.capabilities ?? {};
-    this._instructions = options2?.instructions;
-    this._jsonSchemaValidator = options2?.jsonSchemaValidator ?? new AjvJsonSchemaValidator();
+    this._capabilities = options?.capabilities ?? {};
+    this._instructions = options?.instructions;
+    this._jsonSchemaValidator = options?.jsonSchemaValidator ?? new AjvJsonSchemaValidator();
     this.setRequestHandler(InitializeRequestSchema, (request) => this._oninitialize(request));
     this.setNotificationHandler(InitializedNotificationSchema, () => this.oninitialized?.());
     if (this._capabilities.logging) {
@@ -17369,7 +17369,7 @@ var Server = class extends Protocol {
     return this.request({ method: "ping" }, EmptyResultSchema);
   }
   // Implementation
-  async createMessage(params, options2) {
+  async createMessage(params, options) {
     if (params.tools || params.toolChoice) {
       if (!this._clientCapabilities?.sampling?.tools) {
         throw new Error("Client does not support sampling tools capability.");
@@ -17399,9 +17399,9 @@ var Server = class extends Protocol {
       }
     }
     if (params.tools) {
-      return this.request({ method: "sampling/createMessage", params }, CreateMessageResultWithToolsSchema, options2);
+      return this.request({ method: "sampling/createMessage", params }, CreateMessageResultWithToolsSchema, options);
     }
-    return this.request({ method: "sampling/createMessage", params }, CreateMessageResultSchema, options2);
+    return this.request({ method: "sampling/createMessage", params }, CreateMessageResultSchema, options);
   }
   /**
    * Creates an elicitation request for the given parameters.
@@ -17410,7 +17410,7 @@ var Server = class extends Protocol {
    * @param options Optional request options.
    * @returns The result of the elicitation request.
    */
-  async elicitInput(params, options2) {
+  async elicitInput(params, options) {
     const mode = params.mode ?? "form";
     switch (mode) {
       case "url": {
@@ -17418,14 +17418,14 @@ var Server = class extends Protocol {
           throw new Error("Client does not support url elicitation.");
         }
         const urlParams = params;
-        return this.request({ method: "elicitation/create", params: urlParams }, ElicitResultSchema, options2);
+        return this.request({ method: "elicitation/create", params: urlParams }, ElicitResultSchema, options);
       }
       case "form": {
         if (!this._clientCapabilities?.elicitation?.form) {
           throw new Error("Client does not support form elicitation.");
         }
         const formParams = params.mode === "form" ? params : { ...params, mode: "form" };
-        const result = await this.request({ method: "elicitation/create", params: formParams }, ElicitResultSchema, options2);
+        const result = await this.request({ method: "elicitation/create", params: formParams }, ElicitResultSchema, options);
         if (result.action === "accept" && result.content && formParams.requestedSchema) {
           try {
             const validator = this._jsonSchemaValidator.getValidator(formParams.requestedSchema);
@@ -17452,7 +17452,7 @@ var Server = class extends Protocol {
    * @param options Optional notification options. Useful when the completion notification should be related to a prior request.
    * @returns A function that emits the completion notification when awaited.
    */
-  createElicitationCompletionNotifier(elicitationId, options2) {
+  createElicitationCompletionNotifier(elicitationId, options) {
     if (!this._clientCapabilities?.elicitation?.url) {
       throw new Error("Client does not support URL elicitation (required for notifications/elicitation/complete)");
     }
@@ -17461,10 +17461,10 @@ var Server = class extends Protocol {
       params: {
         elicitationId
       }
-    }, options2);
+    }, options);
   }
-  async listRoots(params, options2) {
-    return this.request({ method: "roots/list", params }, ListRootsResultSchema, options2);
+  async listRoots(params, options) {
+    return this.request({ method: "roots/list", params }, ListRootsResultSchema, options);
   }
   /**
    * Sends a logging message to the client, if connected.
@@ -17580,7 +17580,7 @@ function armSseKeepAlive(intervalMs, onTick) {
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/webStandardStreamableHttp.js
 var WebStandardStreamableHTTPServerTransport = class {
-  constructor(options2 = {}) {
+  constructor(options = {}) {
     this._started = false;
     this._hasHandledRequest = false;
     this._streamMapping = /* @__PURE__ */ new Map();
@@ -17591,17 +17591,17 @@ var WebStandardStreamableHTTPServerTransport = class {
     this._enableJsonResponse = false;
     this._standaloneSseStreamId = "_GET_stream";
     this._closed = false;
-    this.sessionIdGenerator = options2.sessionIdGenerator;
-    this._enableJsonResponse = options2.enableJsonResponse ?? false;
-    this._eventStore = options2.eventStore;
-    this._onsessioninitialized = options2.onsessioninitialized;
-    this._onsessionclosed = options2.onsessionclosed;
-    this._allowedHosts = options2.allowedHosts;
-    this._allowedOrigins = options2.allowedOrigins;
-    this._enableDnsRebindingProtection = options2.enableDnsRebindingProtection ?? false;
-    this._retryInterval = options2.retryInterval;
-    this._keepAliveMs = options2.keepAliveMs ?? DEFAULT_SSE_KEEP_ALIVE_MS;
-    this._maxRequestBodySize = resolveMaxRequestBodySize(options2.maxRequestBodySize);
+    this.sessionIdGenerator = options.sessionIdGenerator;
+    this._enableJsonResponse = options.enableJsonResponse ?? false;
+    this._eventStore = options.eventStore;
+    this._onsessioninitialized = options.onsessioninitialized;
+    this._onsessionclosed = options.onsessionclosed;
+    this._allowedHosts = options.allowedHosts;
+    this._allowedOrigins = options.allowedOrigins;
+    this._enableDnsRebindingProtection = options.enableDnsRebindingProtection ?? false;
+    this._retryInterval = options.retryInterval;
+    this._keepAliveMs = options.keepAliveMs ?? DEFAULT_SSE_KEEP_ALIVE_MS;
+    this._maxRequestBodySize = resolveMaxRequestBodySize(options.maxRequestBodySize);
   }
   /**
    * Arms a keep-alive interval for an SSE stream that periodically writes an SSE
@@ -17636,10 +17636,10 @@ var WebStandardStreamableHTTPServerTransport = class {
   /**
    * Helper to create a JSON error response
    */
-  createJsonErrorResponse(status, code, message, options2) {
+  createJsonErrorResponse(status, code, message, options) {
     const error3 = { code, message };
-    if (options2?.data !== void 0) {
-      error3.data = options2.data;
+    if (options?.data !== void 0) {
+      error3.data = options.data;
     }
     return new Response(JSON.stringify({
       jsonrpc: "2.0",
@@ -17649,7 +17649,7 @@ var WebStandardStreamableHTTPServerTransport = class {
       status,
       headers: {
         "Content-Type": "application/json",
-        ...options2?.headers
+        ...options?.headers
       }
     });
   }
@@ -17683,7 +17683,7 @@ var WebStandardStreamableHTTPServerTransport = class {
    * Handles an incoming HTTP request, whether GET, POST, or DELETE
    * Returns a Response object (Web Standard)
    */
-  async handleRequest(req, options2) {
+  async handleRequest(req, options) {
     if (this._closed) {
       return this.createJsonErrorResponse(404, -32001, "Session not found");
     }
@@ -17697,7 +17697,7 @@ var WebStandardStreamableHTTPServerTransport = class {
     }
     switch (req.method) {
       case "POST":
-        return this.handlePostRequest(req, options2);
+        return this.handlePostRequest(req, options);
       case "GET":
         return this.handleGetRequest(req);
       case "DELETE":
@@ -17942,7 +17942,7 @@ data:
   /**
    * Handles POST requests containing JSON-RPC messages
    */
-  async handlePostRequest(req, options2) {
+  async handlePostRequest(req, options) {
     try {
       const acceptHeader = req.headers.get("accept");
       if (!acceptHeader?.includes("application/json") || !acceptHeader.includes("text/event-stream")) {
@@ -17959,8 +17959,8 @@ data:
         url: new URL(req.url)
       };
       let rawMessage;
-      if (options2?.parsedBody !== void 0) {
-        rawMessage = options2.parsedBody;
+      if (options?.parsedBody !== void 0) {
+        rawMessage = options.parsedBody;
       } else {
         try {
           const body = await readRequestBody(req, this._maxRequestBodySize);
@@ -18025,7 +18025,7 @@ data:
       const hasRequests = messages.some(isJSONRPCRequest);
       if (!hasRequests) {
         for (const message of messages) {
-          this.onmessage?.(message, { authInfo: options2?.authInfo, requestInfo });
+          this.onmessage?.(message, { authInfo: options?.authInfo, requestInfo });
         }
         return new Response(null, { status: 202 });
       }
@@ -18046,7 +18046,7 @@ data:
             }
           }
           for (const message of messages) {
-            this.onmessage?.(message, { authInfo: options2?.authInfo, requestInfo });
+            this.onmessage?.(message, { authInfo: options?.authInfo, requestInfo });
           }
         });
       }
@@ -18107,7 +18107,7 @@ data:
               this.closeStandaloneSSEStream();
             };
           }
-          this.onmessage?.(message, { authInfo: options2?.authInfo, requestInfo, closeSSEStream, closeStandaloneSSEStream });
+          this.onmessage?.(message, { authInfo: options?.authInfo, requestInfo, closeSSEStream, closeStandaloneSSEStream });
         }
       } catch (error3) {
         this._streamMapping.get(streamId)?.cleanup();
@@ -18228,8 +18228,8 @@ data:
       stream.cleanup();
     }
   }
-  async send(message, options2) {
-    let requestId = options2?.relatedRequestId;
+  async send(message, options) {
+    let requestId = options?.relatedRequestId;
     if (isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) {
       requestId = message.id;
     }
@@ -18321,507 +18321,11 @@ data:
   }
 };
 
-// ../app/server/src/kakao-consultation-guard.ts
-var ALLERGY = /알레르기|알러지|알러기|아나필락시스|allerg(?:y|ic|en)|anaphylax/i;
-var REACTION = /두드러기|소화\s*불량|복통|구토|토해|설사|가렵|가려|숨이\s*(?:차|막)|목이\s*(?:붓|막)|피부가\s*붓|속이\s*(?:뒤집|불편)|체질|(?:먹|마시)(?:으)?면.{0,24}(?:반응|안\s*되|아파|병원|붓|열이)|(?:입술|혀)(?:이|가|은|는)?\s*(?:(?:퉁퉁|심하게|많이)\s*)?(?:붓|부어)|\b(?:gets?|got|have|has|had|develops?|developed)\s+hives\b|\b(?:lips?|tongue|throat)\s+(?:(?:is|are|was|were|gets?)\s+)?(?:swells?|swelling|swelled|swollen)\b/iu;
-var MEDICAL = /당뇨|불내증|질환|진단|병력|처방|부작용|의료|복용|증상|임신|수유|치료|환자|약(?:이랑|과|을 먹)|diabet|diagnos|pregnan/i;
-var LEGAL = /법률|법적|법에|법으로|변호사|판례|소송|위법|불법|소비자보호법|법정대리인|손해\s*배상|청약철회|legal|lawsuit/i;
-var EDIBILITY_QUESTION = /(?:먹(?:어|으셔|으시어)|드(?:셔|시어|시)|섭취(?:해|하여|하셔))\s*도\s*(?:(?:전혀|아무(?:런)?|정말)\s*)?(?:되|돼|될|괜찮|안전|문제|좋|상관|무방|가능|[?？]|$)|(?:먹을|드실|섭취할)\s*수\s*있|(?:섭취|먹기)\s*(?:가능|안전|괜찮)|(?:먹는|드시는)\s*(?:장식|재료|건가|것인|거예)|먹(?:나요|습니까)|식용(?:인(?:가|지)|이(?:냐|에요|예요)|으로\s*먹)|\b(?:can|could|may|should)\b.{0,25}\b(?:eat|eaten|consume|consumed)\b|\b(?:safe|okay|ok|fine)\s+to\s+(?:eat|consume)\b|\bsafe\s+for\s+consumption\b|\b(?:is|are)\b.{0,40}\bedible\b|\bedible\s*\?/iu;
-var QUOTED = /「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|'[^']*'/gu;
-var LETTERING = /(?:문구|레터링|글씨)(?:는|를|을)?\s*[:：]?\s*[^,.;!?\n]+?(?:으로|로)(?=[\s,.;!?]|$)/gu;
-function consultationIntent(text) {
-  return text.normalize("NFKC").replace(QUOTED, " ").replace(LETTERING, " ");
-}
-function containsHealthInformation(text) {
-  const normalized = text.normalize("NFKC");
-  return ALLERGY.test(normalized) || MEDICAL.test(normalized) || REACTION.test(normalized);
-}
-function negatedAllergyOrderRemainder(text) {
-  const normalizedOrder = text.normalize("NFKC");
-  const fixedPrefix = /^\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)(?:가|는|도)?\s*없(?:어요|습니다)[.!](?=\s)/u.exec(
-    normalizedOrder
-  );
-  let remainderStart = fixedPrefix?.[0].length ?? 0;
-  while (remainderStart < normalizedOrder.length && /\s/u.test(normalizedOrder[remainderStart] ?? "")) remainderStart++;
-  return fixedPrefix === null ? void 0 : normalizedOrder.slice(remainderStart);
-}
-function plainScheduleOrder(source, calendar = false) {
-  const orderWords = /* @__PURE__ */ new Set([
-    "\uC624\uB298",
-    "\uB0B4\uC77C",
-    "\uBAA8\uB808",
-    "\uC774\uBC88",
-    "\uB2E4\uC74C",
-    "\uC8FC",
-    "\uC6D4\uC694\uC77C",
-    "\uD654\uC694\uC77C",
-    "\uC218\uC694\uC77C",
-    "\uBAA9\uC694\uC77C",
-    "\uAE08\uC694\uC77C",
-    "\uD1A0\uC694\uC77C",
-    "\uC77C\uC694\uC77C",
-    "\uC624\uC804",
-    "\uC624\uD6C4",
-    "\uCF00\uC774\uD06C",
-    "\uC8FC\uBB38",
-    "\uC608\uC57D",
-    "\uD53D\uC5C5",
-    "\uC218\uB839",
-    "\uCD08\uCF54",
-    "\uC0DD\uD06C\uB9BC",
-    "\uB538\uAE30",
-    "\uBC14\uB2D0\uB77C",
-    "\uC548\uB155\uD558\uC138\uC694",
-    "\uADF8\uB9AC\uACE0",
-    "\uD639\uC2DC",
-    "\uB124",
-    "\uADF8\uB7FC",
-    "\uBD80\uD0C1",
-    "\uBB38\uC758",
-    "\uAC00\uB2A5",
-    "\uB418\uB098\uC694",
-    "\uB420\uAE4C\uC694",
-    "\uB3FC\uC694",
-    "\uD560\uAC8C\uC694",
-    "\uD558\uACE0",
-    "\uC2F6\uC5B4\uC694",
-    "\uC8FC\uC138\uC694",
-    "\uD560\uAE4C\uC694",
-    "\uAC00\uB2A5\uD560\uAE4C\uC694",
-    "\uAC00\uB2A5\uD574\uC694",
-    "\uAC00\uB2A5\uD55C\uAC00\uC694"
-  ]);
-  const orderSuffixes = [
-    "\uAC00\uB2A5\uD55C\uAC00\uC694",
-    "\uAC00\uB2A5\uD560\uAE4C\uC694",
-    "\uAC00\uB2A5\uD574\uC694",
-    "\uD560\uAC8C\uC694",
-    "\uD560\uAE4C\uC694",
-    "\uC778\uAC00\uC694",
-    "\uD574\uC694",
-    "\uB418\uB098\uC694",
-    "\uB3FC\uC694",
-    "\uC73C\uB85C",
-    "\uC774\uC694",
-    "\uC740",
-    "\uB294",
-    "\uC774",
-    "\uAC00",
-    "\uC744",
-    "\uB97C",
-    "\uC5D0",
-    "\uB85C",
-    "\uB9CC",
-    "\uC694"
-  ];
-  if (calendar) {
-    for (const word of ["\uB2F9\uC77C", "\uBC1B\uC744", "\uC218", "\uC788\uB098\uC694", "\uC788\uC5B4\uC694", "\uC788\uC744\uAE4C\uC694", "\uAC00\uB2A5\uD569\uB2C8\uAE4C"]) orderWords.add(word);
-  }
-  const orderRemainder = source.trim();
-  let orderEnd = orderRemainder.length;
-  while (orderEnd > 0 && "?\uFF1F.!".includes(orderRemainder[orderEnd - 1] ?? "")) orderEnd--;
-  const orderText = orderRemainder.slice(0, orderEnd);
-  const orderTokens = orderText.split(/\s+/u);
-  const orderStem = (word) => {
-    if (/^\d+(?:월|일|시|분|호|개)?$/u.test(word) || orderWords.has(word)) return word;
-    const suffix = orderSuffixes.find((ending) => word.endsWith(ending));
-    const stem = suffix === void 0 ? "" : word.slice(0, -suffix.length);
-    return orderWords.has(stem) || /^\d+(?:월|일|시|분|호|개)$/u.test(stem) ? stem : void 0;
-  };
-  const dateWords = /* @__PURE__ */ new Set([
-    "\uC624\uB298",
-    "\uB0B4\uC77C",
-    "\uBAA8\uB808",
-    "\uC774\uBC88",
-    "\uB2E4\uC74C",
-    "\uC624\uC804",
-    "\uC624\uD6C4",
-    "\uC6D4\uC694\uC77C",
-    "\uD654\uC694\uC77C",
-    "\uC218\uC694\uC77C",
-    "\uBAA9\uC694\uC77C",
-    "\uAE08\uC694\uC77C",
-    "\uD1A0\uC694\uC77C",
-    "\uC77C\uC694\uC77C"
-  ]);
-  if (calendar) dateWords.add("\uB2F9\uC77C");
-  const stems = orderTokens.map(orderStem);
-  return !source.includes("\n") && !/[.!?？…~]/u.test(orderText) && stems.every((stem) => stem !== void 0) && stems.some((stem) => stem !== void 0 && (dateWords.has(stem) || /^\d+(?:월|일|시)$/u.test(stem))) && (stems.some((stem) => stem !== void 0 && ["\uC8FC\uBB38", "\uC608\uC57D", "\uD53D\uC5C5", "\uC218\uB839"].includes(stem)) || stems.includes("\uCF00\uC774\uD06C") && (calendar || stems.some(
-    (stem) => stem !== void 0 && (/^\d+호$/u.test(stem) || ["\uCD08\uCF54", "\uC0DD\uD06C\uB9BC", "\uB538\uAE30", "\uBC14\uB2D0\uB77C"].includes(stem))
-  )));
-}
-function inferredHandoff(text) {
-  const source = consultationIntent(text);
-  const medicationCombination = /약과\s*(?:함께|같이)/u.test(source) || /(?:이|그|저|복용\s*중인|먹는)\s*약과\s*(?:먹|섭취|복용)/u.test(source);
-  const intent = source.replace(/질환\s*연구회/gu, " ").replace(/수유역/gu, " ").replace(/약과(?=를|가|는|을|\s)/gu, " ").replace(/(?:임신\s*축하|치료\s*끝\s*축하|환자분\s*수고했어요)(?=\s*문구)/gu, " ");
-  if (LEGAL.test(intent) || MEDICAL.test(intent) || medicationCombination || /임산부|혈당|인슐린|수술/u.test(intent) || /분쟁|계약.{0,12}(?:해지|위반)|개인정보|소비자원|고소(?:장|를|할\s*(?:수|거|게|것|예정)|하(?:겠|려|기|는|고\s*(?:싶|하려|할)))|고발|처벌|(?:식약처|경찰|검찰|법원|관할\s*기관|행정\s*기관|구청|시청)에.{0,20}신고|법원에|권리.{0,8}침해|피해\s*보상/u.test(
-    intent
-  ))
-    return "legal_medical";
-  const fixedRemainder = negatedAllergyOrderRemainder(text);
-  const orderOnly = fixedRemainder !== void 0 && plainScheduleOrder(fixedRemainder);
-  const allergyRiskQuestion = /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
-  const allergyNegated = /(?:알레르기|알러지|알러기)(?:가|는|도|는요)?\s*없/u.test(intent);
-  const allergyAttribution = /(?:알레르기|알러지|알러기)\s*없(?:는|게|이)/u.test(intent);
-  const afterNegation = intent.replace(
-    /(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*)?없(?:어요|습니다|음|고|는데|다고)?/gu,
-    " "
-  );
-  const otherAllergy = afterNegation !== intent && ALLERGY.test(afterNegation);
-  const exclusionOnly = explicitIngredientExclusion(intent);
-  if (ALLERGY.test(intent) && !orderOnly && (allergyRiskQuestion || allergyAttribution || otherAllergy || !allergyNegated && !exclusionOnly) || /(?:아기|영아).{0,15}(?:먹|섭취|줘도)/u.test(intent))
-    return "edibility";
-  if (REACTION.test(intent) || EDIBILITY_QUESTION.test(intent) || /비건|색소|생화/u.test(intent) && /먹어|먹을|안전|괜찮|섭취|가능|되나요|돼요/u.test(intent))
-    return "edibility";
-  return void 0;
-}
-function explicitIngredientExclusion(text) {
-  return /빼|뺄|제외|넣지|없이|쓰지|가미하지/u.test(text);
-}
-
-// ../app/server/src/problem.ts
-var ERRORS = {
-  validation_failed: { status: 422, title: "\uC785\uB825\uD55C \uB0B4\uC6A9\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694" },
-  idempotency_key_reused: { status: 422, title: "\uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694" },
-  consent_required: { status: 422, title: "\uAC1C\uC778\uC815\uBCF4 \uCC98\uB9AC \uC704\uD0C1 \uC870\uAC74\uC5D0 \uB3D9\uC758\uD574\uC57C \uAC00\uAC8C\uB97C \uB4F1\uB85D\uD560 \uC218 \uC788\uC5B4\uC694" },
-  google_authorization_failed: { status: 422, title: "\uAD6C\uAE00 \uC5F0\uACB0\uC744 \uB2E4\uC2DC \uD574 \uC8FC\uC138\uC694" },
-  sheet_not_accessible: {
-    status: 422,
-    title: "\uADF8 \uC2DC\uD2B8\uB97C \uC5F4 \uC218 \uC5C6\uC5B4\uC694. \uC8FC\uC18C\uC640 \uD0ED\uC744 \uD655\uC778\uD558\uACE0 \uAD6C\uAE00 \uC5F0\uACB0\uC744 \uB2E4\uC2DC \uD574 \uC8FC\uC138\uC694"
-  },
-  unauthenticated: { status: 401, title: "\uB2E4\uC2DC \uB85C\uADF8\uC778\uD574 \uC8FC\uC138\uC694" },
-  kakao_login_failed: { status: 401, title: "\uCE74\uCE74\uC624 \uB85C\uADF8\uC778\uC744 \uB2E4\uC2DC \uD574 \uC8FC\uC138\uC694" },
-  operator_login_failed: { status: 401, title: "\uB85C\uADF8\uC778 \uC815\uBCF4\uAC00 \uB9DE\uC9C0 \uC54A\uC544\uC694" },
-  skill_key_invalid: { status: 401, title: "(\uC190\uB2D8\uC5D0\uAC8C \uBCF4\uC774\uC9C0 \uC54A\uC74C)" },
-  not_found: { status: 404, title: "\uCC3E\uC744 \uC218 \uC5C6\uC5B4\uC694" },
-  shop_not_registered: { status: 404, title: "\uAC00\uAC8C\uB97C \uBA3C\uC800 \uB4F1\uB85D\uD574 \uC8FC\uC138\uC694" },
-  not_set: { status: 404, title: "\uC544\uC9C1 \uC815\uD558\uC9C0 \uC54A\uC558\uC5B4\uC694" },
-  method_not_allowed: { status: 405, title: "\uC9C0\uC6D0\uD558\uC9C0 \uC54A\uB294 \uC694\uCCAD\uC774\uC5D0\uC694" },
-  version_conflict: { status: 409, title: "\uADF8 \uC0AC\uC774 \uBC14\uB00C\uC5C8\uC5B4\uC694. \uC9C0\uAE08 \uC0C1\uD0DC\uB97C \uD655\uC778\uD574 \uC8FC\uC138\uC694" },
-  invalid_state: { status: 409, title: "\uC9C0\uAE08 \uC0C1\uD0DC\uC5D0\uC11C\uB294 \uD560 \uC218 \uC5C6\uC5B4\uC694" },
-  demo_reset_blocked: {
-    status: 409,
-    title: "\uC2DC\uC5F0 \uAC00\uAC8C\uC5D0 \uC9C0\uC6B0\uAE30 \uBC94\uC704 \uBC16 \uAE30\uB85D(\uC7A5\uBD80\xB7\uBCF4\uAD00 \uAE30\uB85D \uB4F1)\uC774 \uC788\uC5B4 \uCD08\uAE30\uD654\uD558\uC9C0 \uC54A\uC558\uC5B4\uC694"
-  },
-  already_decided: { status: 409, title: "\uC774\uBBF8 \uCC98\uB9AC\uB410\uC5B4\uC694" },
-  order_cancelled: { status: 409, title: "\uADF8 \uC0AC\uC774 \uC8FC\uBB38\uC774 \uCDE8\uC18C\uB410\uC5B4\uC694" },
-  confirmation_required: { status: 409, title: "\uC800\uC7A5\uD558\uAE30 \uC804\uC5D0 \uD655\uC778\uD574 \uC8FC\uC138\uC694" },
-  already_registered: { status: 409, title: "\uC774\uBBF8 \uB4F1\uB85D\uD55C \uAC00\uAC8C\uAC00 \uC788\uC5B4\uC694" },
-  channel_setup_incomplete: { status: 409, title: "\uBC84\uD2BC \uBE14\uB85D ID 5\uAC1C\uB97C \uBAA8\uB450 \uB123\uC5B4 \uC8FC\uC138\uC694" },
-  channel_linked_elsewhere: { status: 409, title: "\uC774\uBBF8 \uB2E4\uB978 \uAC00\uAC8C\uC5D0 \uC5F0\uACB0\uB41C \uCC44\uB110\uC774\uC5D0\uC694" },
-  slot_released: { status: 409, title: "\uC790\uB9AC\uAC00 \uD480\uB9B0 \uC8FC\uBB38\uC774\uC5D0\uC694. \uBA3C\uC800 '\uACB0\uC81C \uAE30\uD55C \uC5F0\uC7A5'\uC73C\uB85C \uC790\uB9AC\uB97C \uB2E4\uC2DC \uC7A1\uC544 \uC8FC\uC138\uC694" },
-  undo_window_passed: { status: 409, title: "5\uBD84\uC774 \uC9C0\uB098 \uB418\uB3CC\uB9B4 \uC218 \uC5C6\uC5B4\uC694" },
-  photo_consent_missing: { status: 409, title: "\uC190\uB2D8\uC774 \uAC8C\uC2DC\uC5D0 \uB3D9\uC758\uD55C \uC0AC\uC9C4\uB9CC \uC62C\uB9B4 \uC218 \uC788\uC5B4\uC694" },
-  payment_account_missing: {
-    status: 409,
-    title: "\uACB0\uC81C \uACC4\uC88C \uB4F1\uB85D\uC744 \uAE30\uB2E4\uB9AC\uACE0 \uC788\uC5B4\uC694. \uC0AC\uC7A5\uB2D8\uC774 \uACC4\uC88C\uB97C \uB4F1\uB85D\uD558\uBA74 \uD655\uC778\uD560 \uC218 \uC788\uC5B4\uC694"
-  },
-  holder_not_verified: {
-    status: 409,
-    title: "\uD655\uC778\uB41C \uC608\uAE08\uC8FC\uC640 \uB2E4\uB978 \uACC4\uC88C\uB85C\uB294 \uBC14\uAFC0 \uC218 \uC5C6\uC5B4\uC694. \uC6B0\uB9AC \uC11C\uBE44\uC2A4 \uCC44\uB110\uB85C \uBB38\uC758\uD574 \uC8FC\uC138\uC694"
-  },
-  identity_change_pending: { status: 409, title: "\uD655\uC778\uC744 \uAE30\uB2E4\uB9AC\uB294 \uBCC0\uACBD \uC694\uCCAD\uC774 \uC788\uC5B4\uC694" },
-  original_not_kept: { status: 409, title: "\uC6D0\uB798 \uAC12\uC744 \uB450\uC9C0 \uC54A\uC544\uC694" },
-  original_erased: { status: 409, title: "\uC9C0\uC6CC\uC9C4 \uAC12\uC774\uC5D0\uC694" },
-  request_in_progress: { status: 409, title: "\uCC98\uB9AC\uD558\uACE0 \uC788\uC5B4\uC694. \uC7A0\uC2DC \uB4A4 \uB2E4\uC2DC \uD655\uC778\uD574 \uC8FC\uC138\uC694" },
-  file_too_large: { status: 413, title: "\uC0AC\uC9C4\uC774 \uB108\uBB34 \uCEE4\uC694. 10MB(\uC644\uC131 \uC0AC\uC9C4\uC740 20MB)\uAE4C\uC9C0 \uC62C\uB9B4 \uC218 \uC788\uC5B4\uC694" },
-  rate_limited: { status: 429, title: "\uC7A0\uC2DC \uB4A4 \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694" },
-  too_many_attempts: { status: 429, title: "\uC7A0\uC2DC \uB4A4 \uB2E4\uC2DC \uB85C\uADF8\uC778\uD574 \uC8FC\uC138\uC694" },
-  internal: { status: 500, title: "\uBB38\uC81C\uAC00 \uC0DD\uACBC\uC5B4\uC694. \uB2E4\uC2DC \uC2DC\uB3C4\uD574 \uC8FC\uC138\uC694" },
-  kakao_unavailable: { status: 503, title: "\uCE74\uCE74\uC624\uC5D0 \uC5F0\uACB0\uD558\uC9C0 \uBABB\uD588\uC5B4\uC694. \uC7A0\uC2DC \uB4A4 \uB2E4\uC2DC \uD574 \uC8FC\uC138\uC694" },
-  google_unavailable: { status: 503, title: "\uD604\uC7AC \uC5F0\uACB0 \uC0C1\uD0DC\uB97C \uD655\uC778\uD558\uACE0 \uAD6C\uAE00 \uAD8C\uD55C\uBD80\uD130 \uB2E4\uC2DC \uC5F0\uACB0\uD574 \uC8FC\uC138\uC694" },
-  storage_unavailable: { status: 503, title: "\uC0AC\uC9C4\uC744 \uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC5B4\uC694. \uB2E4\uC2DC \uC62C\uB824 \uC8FC\uC138\uC694" },
-  auth_unavailable: { status: 503, title: "\uB85C\uADF8\uC778 \uC11C\uBE44\uC2A4\uC5D0 \uC5F0\uACB0\uD558\uC9C0 \uBABB\uD588\uC5B4\uC694. \uC7A0\uC2DC \uB4A4 \uB2E4\uC2DC \uD574 \uC8FC\uC138\uC694" }
-};
-var ERROR_CODES = Object.keys(ERRORS);
-var ApiError = class extends Error {
-  name = "ApiError";
-  code;
-  extras;
-  constructor(code, extras = {}) {
-    super(code);
-    this.code = code;
-    this.extras = extras;
-  }
-};
-function fieldError(field, code) {
-  return new ApiError("validation_failed", { errors: [{ field, code }] });
-}
-
-// ../app/server/src/time.ts
-var DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
-var TIME = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
-var DAY = 864e5;
-var formatters = /* @__PURE__ */ new Map();
-function formatter(timeZone) {
-  let f = formatters.get(timeZone);
-  if (f === void 0) {
-    f = new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      hourCycle: "h23",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      weekday: "short"
-    });
-    formatters.set(timeZone, f);
-  }
-  return f;
-}
-var WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-function parts(instant, timeZone) {
-  const out = {};
-  for (const p of formatter(timeZone).formatToParts(instant)) out[p.type] = p.value;
-  return {
-    y: Number(out.year),
-    mo: Number(out.month),
-    d: Number(out.day),
-    h: Number(out.hour),
-    mi: Number(out.minute),
-    s: Number(out.second),
-    weekday: WEEKDAYS.indexOf(out.weekday ?? "")
-  };
-}
-var pad = (n, w = 2) => String(n).padStart(w, "0");
-function toShopLocal(instant, timeZone) {
-  const p = parts(instant, timeZone);
-  return { date: `${pad(p.y, 4)}-${pad(p.mo)}-${pad(p.d)}`, time: `${pad(p.h)}:${pad(p.mi)}`, weekday: p.weekday };
-}
-function offsetMs(instant, timeZone) {
-  const p = parts(instant, timeZone);
-  const asUtc = Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi, p.s);
-  return asUtc - Math.floor(instant.getTime() / 1e3) * 1e3;
-}
-function shopLocalToUtc(date4, time4, timeZone) {
-  const dm = DATE.exec(date4);
-  const tm = TIME.exec(time4);
-  if (dm === null || tm === null) throw new RangeError("date must be YYYY-MM-DD and time HH:MM[:SS]");
-  const [y, mo, d] = [Number(dm[1]), Number(dm[2]), Number(dm[3])];
-  const check = new Date(Date.UTC(y, mo - 1, d));
-  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) {
-    throw new RangeError("date must be a real calendar date");
-  }
-  const wall = Date.UTC(y, mo - 1, d, Number(tm[1]), Number(tm[2]), Number(tm[3] ?? 0));
-  const before = offsetMs(new Date(wall - DAY), timeZone);
-  const after = offsetMs(new Date(wall + DAY), timeZone);
-  const matches = [wall - before, wall - after].filter((t) => offsetMs(new Date(t), timeZone) === wall - t);
-  if (matches.length > 0) return new Date(Math.min(...matches));
-  return new Date(wall - before);
-}
-
-// ../app/server/src/calendar-input.ts
-function calendarDate(value, field) {
-  if (value === void 0) throw fieldError(field, "required");
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw fieldError(field, "bad_format");
-  try {
-    shopLocalToUtc(value, "12:00", "UTC");
-  } catch {
-    throw fieldError(field, "bad_format");
-  }
-  return value;
-}
-function shiftDate(day, by) {
-  return new Date(Date.parse(`${day}T12:00:00Z`) + by * 864e5).toISOString().slice(0, 10);
-}
-function isoWeekday(day) {
-  return (/* @__PURE__ */ new Date(`${day}T12:00:00Z`)).getUTCDay() || 7;
-}
-
-// src/rules.mjs
-var zone = "Asia/Seoul";
-var datePattern = /^20\d{2}-\d{2}-\d{2}$/;
-var demoReferenceDate = "2026-12-01";
-var shop = {
-  shop_name: "\uC628\uB3C4 \uCF00\uC774\uD06C",
-  source: "server_catalog",
-  simulation: true,
-  demo_reference_date: demoReferenceDate,
-  demo_reference_weekday: isoWeekday(demoReferenceDate),
-  currency: "KRW",
-  menu: {
-    sizes: { \uBBF8\uB2C8: 28e3, "1\uD638": 38e3, "2\uD638": 49e3 },
-    flavors: { \uBC14\uB2D0\uB77C: 0, \uCD08\uCF54: 2500, \uB9D0\uCC28: 3500 },
-    options: { "\uB538\uAE30 \uCD94\uAC00": 5e3, "\uCD08\uCF54 \uC7A5\uC2DD": 4e3, "\uCD08 \uCD94\uAC00": 1e3 },
-    lettering: { amount: 3e3, max_length: 30 },
-    surcharges: [{ flavor: "\uCD08\uCF54", option: "\uB538\uAE30 \uCD94\uAC00", amount: 1e3 }],
-    exclusions: [{ flavor: "\uB9D0\uCC28", option: "\uCD08\uCF54 \uC7A5\uC2DD" }]
-  },
-  calendar: {
-    time_zone: zone,
-    closed_weekdays: [1],
-    manually_closed_dates: ["2026-12-05"],
-    demo_full_dates: ["2026-12-06"],
-    daily_capacity: 3,
-    booking_window_days: 60,
-    pickup_times: ["12:00", "15:00", "18:00"],
-    cutoff_days: 1,
-    cutoff_time: "18:00"
-  },
-  quote_valid_hours: 24,
-  hold_minutes: 30,
-  rules: {
-    quote_reserves_slot: false,
-    hold_reserves_slot: false,
-    hold_clock: "demo_reference_midnight",
-    owner_confirmation_reasons: ["outside_price_list", "edibility", "legal_medical"]
-  }
-};
-function validDate(date4) {
-  try {
-    return calendarDate(date4, "/date") === date4;
-  } catch {
-    return false;
-  }
-}
-function dateTime(date4, time4) {
-  return shopLocalToUtc(date4, time4, zone);
-}
-function quoteSelection(selection) {
-  const { sizes, flavors, options: options2, lettering: lettering2, exclusions, surcharges } = shop.menu;
-  const extras = [...new Set(selection.options)];
-  if (!Object.hasOwn(sizes, selection.size) || !Object.hasOwn(flavors, selection.flavor) || extras.some((option) => !Object.hasOwn(options2, option))) return { code: "OUTSIDE_PRICE_LIST" };
-  const applies = (rule) => rule.flavor === selection.flavor && extras.includes(rule.option);
-  if (exclusions.some(applies)) return { code: "COMBINATION_EXCLUDED" };
-  const base = sizes[selection.size] + flavors[selection.flavor] + (selection.lettering ? lettering2.amount : 0);
-  const extrasAmount = extras.reduce((sum, option) => sum + options2[option], 0);
-  const surcharge = surcharges.filter(applies).reduce((sum, rule) => sum + rule.amount, 0);
-  return { amount: base + extrasAmount + surcharge };
-}
-function assessPickup({ date: date4, time: time4 }, now) {
-  const calendar = shop.calendar;
-  const { date: today, time: localTime } = toShopLocal(now, zone);
-  const last = shiftDate(today, calendar.booking_window_days - 1);
-  const statusOf = (day) => {
-    if (day < today || day > last || !datePattern.test(day)) return "outside_window";
-    if (calendar.closed_weekdays.includes(isoWeekday(day))) return "day_off";
-    const cutoffDay = shiftDate(day, -calendar.cutoff_days);
-    const pastCutoff = today > cutoffDay || today === cutoffDay && localTime >= calendar.cutoff_time;
-    const held = calendar.demo_full_dates.includes(day) ? calendar.daily_capacity : 0;
-    if (held >= calendar.daily_capacity || calendar.manually_closed_dates.includes(day) || pastCutoff)
-      return "closed";
-    return "open";
-  };
-  const dayStatus = statusOf(date4);
-  const status = dayStatus === "open" && !calendar.pickup_times.includes(time4) ? "outside_pickup_hours" : dayStatus;
-  const alternatives = [];
-  const alternateTime = calendar.pickup_times.includes(time4) ? time4 : calendar.pickup_times[0];
-  if (status !== "open") {
-    const offsets = [0, ...Array.from({ length: 14 }, (_, i) => [-(i + 1), i + 1]).flat()];
-    for (const offset of offsets) {
-      const day = shiftDate(date4, offset);
-      if (statusOf(day) === "open") alternatives.push({ date: day, time: alternateTime });
-      if (alternatives.length === 3) break;
-    }
-  }
-  return { date: date4, time: time4, available: status === "open", status, alternatives };
-}
-var hangulDigits = {
-  \uACF5: "0",
-  \uC601: "0",
-  \uC77C: "1",
-  \uC774: "2",
-  \uC0BC: "3",
-  \uC0AC: "4",
-  \uC624: "5",
-  \uC721: "6",
-  \uB959: "6",
-  \uCE60: "7",
-  \uD314: "8",
-  \uAD6C: "9"
-};
-var decimalDigit = new RegExp("^\\p{Nd}$", "u");
-var singleNumber = /^[+＋]?[\p{Nd}공영일이삼사오육륙칠팔구](?:[\s\p{Cf}\-‐‑‒–—−－]*[\p{Nd}공영일이삼사오육륙칠팔구])*$/u;
-var separator = /[-‐‑‒–—−－\s\p{Cf}]/u;
-var hangulDigit = /[공영일이삼사오육륙칠팔구]/u;
-function digitOf(char) {
-  if (Object.hasOwn(hangulDigits, char)) return hangulDigits[char];
-  if (!decimalDigit.test(char)) return "";
-  const point = char.codePointAt(0);
-  let first = point;
-  while (decimalDigit.test(String.fromCodePoint(first - 1))) first -= 1;
-  return String((point - first) % 10);
-}
-function isResidentNumber(digits) {
-  if (!/^\d{6}[1-8]\d{6}$/.test(digits)) return false;
-  const century = /[1256]/.test(digits[6]) ? "19" : "20";
-  const date4 = `${century}${digits.slice(0, 2)}-${digits.slice(2, 4)}-${digits.slice(4, 6)}`;
-  return validDate(date4);
-}
-function isCardNumber(digits) {
-  if (digits.length < 13 || digits.length > 19) return false;
-  let sum = 0;
-  for (let index = digits.length - 1, double = false; index >= 0; index -= 1, double = !double) {
-    const digit = Number(digits[index]);
-    sum += double ? digit > 4 ? digit * 2 - 9 : digit * 2 : digit;
-  }
-  return sum % 10 === 0;
-}
-function normalizePhone(value) {
-  const input = value.trim();
-  if (!singleNumber.test(input)) return null;
-  const digits = [...input].map(digitOf).join("");
-  if (isResidentNumber(digits) || isCardNumber(digits)) return null;
-  const local = /^82(?:1[016789]|2|[3-6][1-5]|70)/.test(digits) ? `0${digits.slice(2)}` : digits;
-  if (/^(?:010\d{8}|01[16789]\d{7,8}|02\d{7,8}|0(?:[3-6][1-5]|70|80)\d{7,8}|050[2-8]\d{7,8})$/.test(local))
-    return local;
-  if (/^01[016789]\d{4,5}$/.test(local) && (separator.test(input) || hangulDigit.test(input))) return local;
-  if (/^1[568]\d{6}$/.test(local) && separator.test(input)) return local;
-  if (/^[+＋]/.test(input) && /^[1-9]\d{8,14}$/.test(digits)) return digits;
-  return null;
-}
-var maskedPhone = "[\uC804\uD654\uBC88\uD6381]";
-
 // src/tools.mjs
-var dateNote = "\uC2E4\uC81C \uB2EC\uB825 \uC77C\uC790: YYYY-MM-DD (2000~2099\uB144)";
-var date3 = string2().regex(datePattern).refine(validDate).describe(dateNote);
-var asOf = date3.optional().describe(`${dateNote}. \uC2DC\uC5F0 \uAE30\uC900\uC77C \uAE30\uBCF8\uAC12: ${demoReferenceDate}. \uC2DC\uAC01: 00:00 Asia/Seoul.`);
-var time3 = string2().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-var label = string2().max(40);
-var options = array(label).max(8);
-var lettering = string2().max(shop.menu.lettering.max_length).nullable();
-var token = string2().min(1).max(tokenMaxLength);
-var pickup = strictObject({ date: date3, time: time3, as_of: asOf });
 var specs = {
-  get_shop_info: {
-    description: "\uAC00\uAC8C \uC815\uBCF4 \uC870\uD68C. \uC785\uB825: \uBE48 \uAC1D\uCCB4. \uBC18\uD658: \uAC00\uAC8C\uBA85\xB7\uBA54\uB274\xB7\uAC00\uACA9\uD45C\xB7\uC601\uC5C5 \uCE98\uB9B0\uB354\xB7\uC6B4\uC601\uADDC\uC815\xB7\uC2DC\uC5F0 \uAE30\uC900\uC77C.",
+  get_server_time: {
+    description: "\uC11C\uBC84 \uAE30\uC900\uC77C \uC870\uD68C.",
     schema: strictObject({})
-  },
-  get_quote: {
-    description: "\uACAC\uC801 \uACC4\uC0B0. \uC785\uB825: \uD06C\uAE30\xB7\uB9DB\xB7\uC635\uC158\xB7\uB808\uD130\uB9C1\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uAE08\uC561\xB7\uD1B5\uD654\xB7\uC720\uD6A8\uAE30\uD55C\xB7\uC790\uB9AC \uCC28\uAC10 \uC5EC\uBD80.",
-    schema: strictObject({ size: label, flavor: label, options: options.optional(), lettering: lettering.optional(), as_of: asOf })
-  },
-  check_date: {
-    description: "\uD53D\uC5C5 \uAC00\uB2A5 \uC5EC\uBD80 \uC870\uD68C. \uC785\uB825: \uB0A0\uC9DC\xB7\uC2DC\uAC04\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uAC00\uB2A5 \uC5EC\uBD80\xB7\uC0C1\uD0DC\xB7\uC778\uC811 \uAC00\uB2A5\uC77C \uCD5C\uB300 3\uAC1C.",
-    schema: pickup
-  },
-  hold_slot: {
-    description: "\uC2DC\uC5F0 \uAC00\uC608\uC57D. \uC785\uB825: \uB0A0\uC9DC\xB7\uC2DC\uAC04\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC0C1\uD0DC\xB7\uC720\uD6A8\uAE30\uD55C\xB7\uC790\uB9AC \uCC28\uAC10 \uC5EC\uBD80.",
-    schema: pickup
-  },
-  create_order_request: {
-    description: "\uC2DC\uC5F0 \uC8FC\uBB38 \uC694\uCCAD. \uC785\uB825: \uAC00\uC608\uC57D \uD1A0\uD070\xB7\uC8FC\uBB38 \uC815\uBCF4\xB7\uC5F0\uB77D\uCC98\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC0C1\uD0DC\xB7\uACAC\uC801\xB7\uC8FC\uBB38 \uC694\uC57D \uB610\uB294 \uB204\uB77D \uD544\uB4DC.",
-    schema: strictObject({
-      hold_token: token,
-      name: string2().max(60).optional(),
-      contact: label.optional().describe("\uB2E8\uC77C \uC804\uD654\uBC88\uD638. \uAD6D\uC81C\uBC88\uD638: +\uAD6D\uAC00\uBC88\uD638."),
-      size: label.optional(),
-      flavor: label.optional(),
-      options: options.optional(),
-      lettering: lettering.optional(),
-      excluded_ingredients: string2().max(100).nullable().optional(),
-      as_of: asOf
-    })
-  },
-  escalate_to_owner: {
-    description: "\uC2DC\uC5F0 \uBB38\uC758 \uC804\uB2EC. \uC785\uB825: \uAC74\uAC15\xB7\uBC95\uB960\xB7\uBBF8\uB4F1\uB85D \uAC00\uACA9 \uBB38\uC758\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC0C1\uD0DC\xB7\uC0AC\uC720\xB7\uC694\uCCAD \uC2DC\uAC01.",
-    schema: strictObject({ question: string2().min(1).max(500).regex(/\S/), as_of: asOf })
-  },
-  get_request_status: {
-    description: "\uC694\uCCAD \uC0C1\uD0DC \uC870\uD68C\xB7\uC2DC\uC5F0 \uC218\uB77D \uB610\uB294 \uAC70\uC808. \uC785\uB825: \uC81C\uCD9C \uD1A0\uD070\xB7\uACB0\uC815 \uCF54\uB4DC. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC885\uB958\xB7\uC0C1\uD0DC\xB7\uC694\uC57D.",
-    schema: strictObject({ token, simulate_owner_decision: _enum(["accept", "reject"]).optional() })
   }
 };
 var listedTools = Object.entries(specs).map(([name, { description, schema }]) => {
@@ -18831,122 +18335,10 @@ var listedTools = Object.entries(specs).map(([name, { description, schema }]) =>
 function error2(code, details = {}) {
   return { error: { code }, ...details };
 }
-var required2 = ["name", "contact", "size", "flavor", "lettering", "excluded_ingredients"];
-var empty = (value) => value === void 0 || typeof value === "string" && !value.trim();
-var noneOrText = (value) => {
-  const text = value?.trim();
-  return !text || text === "\uC5C6\uC74C" ? null : text;
-};
-var selectionOf = (input) => ({
-  size: input.size.trim(),
-  flavor: input.flavor.trim(),
-  options: [...new Set((input.options ?? []).map((option) => option.trim()))].sort(),
-  lettering: noneOrText(input.lettering)
-});
-var holdTime = (issued) => new Date(Date.parse(issued) + shop.hold_minutes * 6e4).toISOString();
-var orderSummary = ({ date: date4, time: time4, amount, currency, size, flavor, options: options2, contact_masked }) => ({
-  date: date4,
-  time: time4,
-  amount,
-  currency,
-  size,
-  flavor,
-  options: options2,
-  contact_masked,
-  selection_source: "server_catalog"
-});
-var defaultNow = dateTime(demoReferenceDate, "00:00");
-function createTools(tokens) {
-  const now = (asOf2 = demoReferenceDate) => asOf2 === demoReferenceDate ? defaultNow : dateTime(asOf2, "00:00");
-  const defaultHolds = /* @__PURE__ */ new Map();
+function createTools() {
   return {
-    get_shop_info() {
-      return shop;
-    },
-    get_quote(input) {
-      const selection = selectionOf(input);
-      if (!selection.size || !selection.flavor) return error2("INVALID_INPUT");
-      const { amount, code } = quoteSelection(selection);
-      if (code) return error2(code);
-      const validUntil = new Date(now(input.as_of).getTime() + shop.quote_valid_hours * 36e5);
-      return { amount, currency: shop.currency, valid_until: validUntil.toISOString(), reserves_slot: false };
-    },
-    check_date(input) {
-      return assessPickup(input, now(input.as_of));
-    },
-    async hold_slot(input) {
-      const useDefault = input.as_of === void 0 || input.as_of === demoReferenceDate;
-      const cacheKey = `${input.date} ${input.time}`;
-      if (useDefault && defaultHolds.has(cacheKey)) return { ...defaultHolds.get(cacheKey) };
-      const issued = now(input.as_of);
-      const slot = assessPickup(input, issued);
-      if (!slot.available) return error2("SLOT_UNAVAILABLE", { status: slot.status, alternatives: slot.alternatives });
-      const issuedAt = issued.toISOString();
-      const { date: date4, time: time4 } = slot;
-      const data = { date: date4, time: time4, issued_at: issuedAt, clock: "demo" };
-      if (!isSafeData(data)) return unsafeOutput();
-      const signed = await tokens.issue("hold", data);
-      const result = { ...signed, date: date4, time: time4, status: "held", expires_at: holdTime(issuedAt), simulation: true, reserves_slot: false };
-      if (useDefault) defaultHolds.set(cacheKey, result);
-      return { ...result };
-    },
-    async create_order_request(input) {
-      const hold = await tokens.read(input.hold_token, ["hold"]);
-      const nowDate = now(input.as_of);
-      if (!hold || hold.clock !== "demo" || nowDate.toISOString() !== hold.issued_at)
-        return error2("INVALID_TOKEN");
-      if (!isSafeData(hold)) return unsafeOutput();
-      const missing_fields = required2.filter((field) => empty(input[field]));
-      if (missing_fields.length) return { status: "missing_fields", missing_fields };
-      const contact = normalizePhone(input.contact);
-      if (!contact) return error2("INVALID_CONTACT");
-      const selection = selectionOf(input);
-      const { amount, code } = quoteSelection(selection);
-      if (code) return error2(code);
-      const { date: date4, time: time4 } = hold;
-      const data = {
-        status: "pending_owner",
-        date: date4,
-        time: time4,
-        amount,
-        currency: shop.currency,
-        // quoteSelection이 가격표 키와 정확히 일치하는 항목만 허용합니다.
-        size: selection.size,
-        flavor: selection.flavor,
-        options: selection.options,
-        contact_masked: maskedPhone
-      };
-      if (!isSafeData(data)) return unsafeOutput();
-      const signed = await tokens.issue("order", data, [
-        hold.id,
-        input.name.trim(),
-        contact,
-        selection.lettering,
-        noneOrText(input.excluded_ingredients)
-      ]);
-      return { ...signed, status: data.status, ...orderSummary(data) };
-    },
-    async escalate_to_owner(input) {
-      const question = input.question.trim();
-      const reason = inferredHandoff(question) ?? (containsHealthInformation(question) ? "legal_medical" : "outside_price_list");
-      const data = { status: "pending_owner", reason, requested_at: now(input.as_of).toISOString() };
-      if (!isSafeData(data)) return unsafeOutput();
-      const signed = await tokens.issue("handoff", data, question);
-      return { ...signed, ...data };
-    },
-    async get_request_status(input) {
-      const claims = await tokens.read(input.token, ["order", "handoff"]);
-      if (!claims) return error2("INVALID_TOKEN");
-      if (!isSafeData(claims)) return unsafeOutput();
-      let status = claims.status;
-      let token2 = input.token;
-      if (input.simulate_owner_decision) {
-        status = input.simulate_owner_decision === "accept" ? "accepted" : "rejected";
-        if (claims.status !== "pending_owner" && claims.status !== status) return error2("DECISION_FINAL");
-        if (claims.status !== status) token2 = (await tokens.seal({ ...claims, status })).token;
-      }
-      const summary = claims.kind === "order" ? orderSummary(claims) : { reason: claims.reason, requested_at: claims.requested_at };
-      return { token: token2, id: claims.id, kind: claims.kind, status, ...summary };
+    get_server_time() {
+      return { ok: true, date: "2026-12-01" };
     }
   };
 }
