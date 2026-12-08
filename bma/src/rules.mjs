@@ -15,6 +15,7 @@ export const shop = {
     sizes: { 미니: 28000, "1호": 38000, "2호": 49000 },
     flavors: { 바닐라: 0, 초코: 2500, 말차: 3500 },
     options: { "딸기 추가": 5000, "초코 장식": 4000, "초 추가": 1000 },
+    ingredient_codes: ["milk", "egg", "wheat", "soy", "nuts", "strawberry"],
     lettering: { amount: 3000, max_length: 30 },
     surcharges: [{ flavor: "초코", option: "딸기 추가", amount: 1000 }],
     exclusions: [{ flavor: "말차", option: "초코 장식" }],

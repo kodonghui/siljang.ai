@@ -27,13 +27,8 @@ function assertBytes(text) {
   if (!text || text === "ok\n") return;
   function visit(value, key) {
     if (typeof value === "string") {
-      if (key === "token") {
-        assert.match(value, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
-        visit(JSON.parse(Buffer.from(value.split(".")[0], "base64url").toString()));
-      } else {
-        assertText(value);
-        if (key === "text") visit(JSON.parse(value));
-      }
+      assertText(value);
+      if (key === "text") visit(JSON.parse(value));
     } else if (value && typeof value === "object") {
       for (const [k, v] of Object.entries(value)) { assertText(k); visit(v, k); }
     }
@@ -71,9 +66,9 @@ function inputs(hold, order) {
     ["get_quote", { ...selection, as_of: "2026-12-01" }],
     ["check_date", { ...pickup, as_of: "2026-12-01" }],
     ["hold_slot", { ...pickup, as_of: "2026-12-01" }],
-    ["create_order_request", { hold_token: hold, ...selection, name: "시연 손님", contact: "010-0000-1234", excluded_ingredients: "없음", as_of: "2026-12-01" }],
-    ["escalate_to_owner", { question: "가격 문의", as_of: "2026-12-01" }],
-    ["get_request_status", { token: order, simulate_owner_decision: "accept" }],
+    ["create_order_request", { hold_id: hold, ...selection, name: "시연 손님", contact: "010-0000-1234", excluded_ingredients: ["milk"], as_of: "2026-12-01" }],
+    ["escalate_to_owner", { reason: "outside_price_list", topic: "custom_design" }],
+    ["get_request_status", { id: order }],
   ];
 }
 
@@ -90,8 +85,8 @@ async function exerciseInputs(call, cases, unknownTool, beforeVariant = async ()
     await beforeVariant(index);
     for (const [name, base] of cases) {
       for (const field of Object.keys(base)) {
-        assert.ok((await call(name, { ...base, [field]: field === "options" ? [input] : input })).structuredContent, name);
-        for (const value of [{ [input]: input }, field === "options" ? Array(9).fill(input) : input + "x".repeat(2050)]) {
+        assert.ok((await call(name, { ...base, [field]: ["options","excluded_ingredients"].includes(field) ? [input] : input })).structuredContent, name);
+        for (const value of [{ [input]: input }, ["options","excluded_ingredients"].includes(field) ? Array(9).fill(input) : input + "x".repeat(2050)]) {
           assert.deepEqual((await call(name, { ...base, [field]: value })).structuredContent, invalid);
         }
         const absent = { ...base, [input]: input };
@@ -121,10 +116,10 @@ test("실제 MCP SDK 클라이언트: 초기화·도구 목록·전체 인자 �
   const hold = (await call("hold_slot", pickup)).structuredContent;
   assert.equal(hold.status, "held");
   const order = (await call("create_order_request", {
-    hold_token: hold.token, ...selection, name: "시연 손님", contact: "010-0000-1234", excluded_ingredients: "없음",
+    hold_id: hold.id, ...selection, name: "시연 손님", contact: "010-0000-1234", excluded_ingredients: [],
   })).structuredContent;
   assert.equal(order.status, "pending_owner");
-  await exerciseInputs(call, inputs(hold.token, order.token), (input, base) => assert.rejects(call(input, base), (err) => err.code === -32602), async (index) => {
+  await exerciseInputs(call, inputs(hold.id, order.id), (input, base) => assert.rejects(call(input, base), (err) => err.code === -32602), async (index) => {
     // 장시간 한 연결에서 SDK의 AbortSignal 리스너가 누적되지 않도록 합성 시연처럼 재연결합니다.
     if (index > 0 && index % 7 === 0) {
       await client.close();
@@ -151,10 +146,10 @@ test("raw HTTP: JSON-RPC 오류·알림·잘못된 본문/헤더·미지원 MCP 
   const call = async (name, args) => (await post(rpc("tools/call", { name, arguments: args }))).body.result;
   const hold = (await call("hold_slot", pickup)).structuredContent;
   const order = (await call("create_order_request", {
-    hold_token: hold.token, ...selection, name: "시연 손님", contact: "010-0000-1234", excluded_ingredients: "없음",
+    hold_id: hold.id, ...selection, name: "시연 손님", contact: "010-0000-1234", excluded_ingredients: [],
   })).structuredContent;
   assert.equal(order.status, "pending_owner");
-  await exerciseInputs(call, inputs(hold.token, order.token), async (input, base) => {
+  await exerciseInputs(call, inputs(hold.id, order.id), async (input, base) => {
     assert.equal((await post(rpc("tools/call", { name: input, arguments: base }))).body.error.code, -32602);
   });
   for (const input of variants) {
@@ -239,9 +234,8 @@ test("최종 직렬화 경계: SDK 오류의 메시지·data 제거 및 비정�
     assert.deepEqual(await check(rpc({ result: { protocolVersion: protocol, capabilities: { tools: {} }, serverInfo: { name: input } } })), invalid);
     assert.equal((await check({ jsonrpc: "2.0", method: "notifications/message", params: { data: input } })).id, null);
     assert.equal((await check({ ...rpc({ result: {} }), id: input })).id, null);
-    const claims = { v: 1, id: `hold_${"0".repeat(32)}`, kind: "hold", status: input };
-    const data = { id: claims.id, token: `${Buffer.from(JSON.stringify(claims)).toString("base64url")}.${"A".repeat(43)}` };
-    assert.deepEqual(await check(rpc({ result: { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] } })), invalid);
+    for (const data of [{ token: "fixture" }, { id: "fixture" }, { owner_reply: "fixture" }, { status: "일반 문장" }])
+      assert.deepEqual(await check(rpc({ result: { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] } })), invalid);
   }
   const response = await finalizeResponse(new Response("event: message\ndata: fixture\n\n", { headers: { "Content-Type": "text/event-stream" } }));
   assert.equal((await response.json()).error.message, "UNSAFE_OUTPUT");
@@ -281,7 +275,7 @@ test("Worker HTTP 설정·한도·내부 예외 경로도 고정 응답", { skip
   });
   const env = { BMA_HMAC_KEY: "BMA public deterministic test fixture only" };
   for (const [bindings, status, message] of [
-    [{}, 503, "SIGNING_UNAVAILABLE"], [env, 503, "LIMITER_UNAVAILABLE"],
+    [{}, 503, "LIMITER_UNAVAILABLE"], [env, 503, "LIMITER_UNAVAILABLE"],
     [{ ...env, BMA_RATE_LIMITER: { limit: async () => ({ success: false }) } }, 429, "RATE_LIMITED"],
     [{ ...env, BMA_RATE_LIMITER: { limit: async () => { throw new Error(samples[0]); } } }, 503, "LIMITER_UNAVAILABLE"],
     [{ ...env, get BMA_RATE_LIMITER() { throw new Error(samples[1]); } }, 500, "INTERNAL_ERROR"],

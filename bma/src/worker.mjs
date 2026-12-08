@@ -6,8 +6,8 @@ import {
   PingRequestSchema, SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/sdk/types.js";
 import { createMemoryRateLimiter } from "./rate-limit.mjs";
-import { createTokens } from "./tokens.mjs";
-import { createTools, error, listedTools, specs } from "./tools.mjs";
+import { createRequestStore } from "./requests.mjs";
+import { createTools, error, listedTools, signedToolNames, specs } from "./tools.mjs";
 import { safeResult } from "./output-data.mjs";
 import { finalizeResponse, isSafeRpcId, rpcError } from "./response-boundary.mjs";
 
@@ -16,9 +16,10 @@ const localLimiter = createMemoryRateLimiter();
 const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 let cachedSecret;
 let cachedTools;
+const publicTools = createTools(null);
 function toolsFor(secret) {
   if (cachedSecret !== secret) {
-    cachedTools = createTools(createTokens(secret));
+    cachedTools = createTools(createRequestStore());
     cachedSecret = secret;
   }
   return cachedTools;
@@ -58,9 +59,6 @@ async function handleRequest(request, env) {
     return rpcError("ORIGIN_FORBIDDEN");
   if (request.method !== "POST")
     return rpcError("METHOD_NOT_ALLOWED");
-  const secret = env?.BMA_HMAC_KEY;
-  if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32)
-    return rpcError("SIGNING_UNAVAILABLE");
   const useLocalLimiter = env.BMA_LOCAL_RATE_LIMITER === "1" && loopbackHosts.has(url.hostname);
   const limiter = env.BMA_RATE_LIMITER ?? (useLocalLimiter ? localLimiter : null);
   if (!limiter) return rpcError("LIMITER_UNAVAILABLE");
@@ -101,9 +99,12 @@ async function handleRequest(request, env) {
   const schema = requestSchemas.get(parsedBody.method);
   if (!schema) return rpcError("METHOD_NOT_FOUND", parsedBody.id);
   const validated = schema.safeParse(parsedBody);
+  const secret = env?.BMA_HMAC_KEY;
   if (parsedBody.method === "tools/call") {
     if (!validated.success || !Object.hasOwn(specs, validated.data.params.name) || parsedBody.params?.task !== undefined)
       return rpcError("INVALID_TOOL_CALL", parsedBody.id);
+    if (signedToolNames.has(validated.data.params.name) && (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32))
+      return rpcError("SIGNING_UNAVAILABLE", parsedBody.id);
   } else if (!validated.success || parsedBody.params?.task !== undefined) {
     return rpcError("INVALID_ARGUMENTS", parsedBody.id);
   }
@@ -117,7 +118,8 @@ async function handleRequest(request, env) {
     let output;
     try {
       const input = specs[name].schema.safeParse(params.arguments ?? {});
-      output = safeResult(input.success ? await toolsFor(secret)[name](input.data) : error("INVALID_INPUT"));
+      const tools = signedToolNames.has(name) ? toolsFor(secret) : publicTools;
+      output = safeResult(input.success ? await tools[name](input.data) : error("INVALID_INPUT"));
     } catch {
       output = error("INTERNAL_ERROR");
     }

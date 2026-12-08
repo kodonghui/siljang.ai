@@ -32,11 +32,16 @@ test("컨테이너는 외부 호스트의 MCP 요청을 받고 상태 확인 경
   assert.equal((await send("/mcp")).status, 405);
 });
 
-test("서명 키 누락과 짧은 값은 503, 명시적으로 선택한 임시 키는 같은 프로세스에서 유지", async (t) => {
+test("키 누락과 짧은 값의 공개 ping 200, 변경 호출은 503, 임시 설정은 요청 ID 발급", async (t) => {
   for (const env of [{}, { BMA_HMAC_KEY: "short", BMA_GENERATE_EPHEMERAL_KEY: "1" }]) {
     const send = await serve(t, env);
     assert.equal((await send("/healthz")).status, 200);
-    assert.equal((await send("/mcp", post())).status, 503);
+    assert.equal((await send("/mcp", post())).status, 200);
+    const denied = await send("/mcp", post({}, JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "hold_slot", arguments: { date: "2026-12-04", time: "15:00" } },
+    })));
+    assert.equal(denied.status, 503);
+    assert.equal((await denied.json()).error.message, "SIGNING_UNAVAILABLE");
   }
   const send = await serve(t, { BMA_GENERATE_EPHEMERAL_KEY: "1" });
   const call = (name, args) => post({}, JSON.stringify({
@@ -50,9 +55,10 @@ test("서명 키 누락과 짧은 값은 503, 명시적으로 선택한 임시 �
     return result;
   };
   const first = await hold(send);
-  assert.deepEqual(await hold(send), first);
+  assert.match(first.id, /^req_[0-9a-f]{32}$/);
+  assert.notEqual((await hold(send)).id, first.id);
   const other = await serve(t, { BMA_GENERATE_EPHEMERAL_KEY: "1" });
-  assert.notEqual((await hold(other)).token, first.token);
+  assert.notEqual((await hold(other)).id, first.id);
 });
 
 test("Origin 허용 설정과 스트리밍 본문의 16 KiB 상한 및 잘못된 UTF-8", async (t) => {

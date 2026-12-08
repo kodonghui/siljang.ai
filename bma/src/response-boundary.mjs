@@ -1,5 +1,4 @@
 import { isSafeData, isSafeText, safeResult } from "./output-data.mjs";
-import { fromBase64Url } from "../../app/server/src/encoding.ts";
 
 // HTTP 상태·JSON-RPC 코드·메시지는 서버의 고정 목록에서만 선택합니다.
 const errors = Object.freeze({
@@ -55,11 +54,6 @@ function safeToolResult(result) {
   if (!Array.isArray(result.content) || result.content.length !== 1 ||
       !onlyKeys(result.content[0], ["type", "text"]) || result.content[0].type !== "text" ||
       result.content[0].text !== JSON.stringify(data)) return false;
-  if (data.token !== undefined) {
-    // Base64url 예외의 공개 본문도 검사합니다. 토큰 발급/검증 자체는 업무 도구에서 담당합니다.
-    const claims = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64Url(data.token.split(".")[0])));
-    if (!object(claims) || claims.v !== 1 || claims.id !== data.id || !/^(?:hold|order|handoff)_[0-9a-f]{32}$/.test(data.id) || !isSafeData(claims)) return false;
-  }
   return true;
 }
 
@@ -94,9 +88,8 @@ export async function finalizeResponse(response) {
     if (response.status !== 200 || id === null || !onlyKeys(message, ["jsonrpc", "id", "result"]) || !safeResultEnvelope(message.result))
       return rpcError("UNSAFE_OUTPUT", id);
     const bytes = JSON.stringify(message);
-    // content.text의 구조화 JSON 복제본까지 위에서 검사했습니다. 공개 본문 검사가 끝난 토큰의 인코딩만 제외합니다.
-    const token = message.result.structuredContent?.token;
-    if (!isSafeText(token === undefined ? bytes : bytes.replaceAll(token, ""))) return rpcError("UNSAFE_OUTPUT", id);
+    // content.text의 구조화 JSON 복제본과 전체 직렬화 바이트도 예외 없이 검사합니다.
+    if (!isSafeText(bytes)) return rpcError("UNSAFE_OUTPUT", id);
     return new Response(bytes, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
   } catch {
     return rpcError("UNSAFE_OUTPUT", id);
