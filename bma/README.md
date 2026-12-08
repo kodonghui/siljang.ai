@@ -1,5 +1,7 @@
 # 실장님 라이트 · Be My Agent MCP 서버
 
+> **시험용·병합 금지: bma-probe-ro.** 등록 도구: get_shop_info, get_quote, check_date. 아래 설명은 원본 bma-v1.5 참고용이며 실제 계약은 `test/metadata-snapshot.json`입니다.
+
 온도 케이크의 가격표와 영업 캘린더를 바탕으로 문의, 견적, 픽업 가능 여부, 주문 요청과 사장님 결정을 시연합니다. 모든 예시에는 합성 데이터를 사용합니다.
 
 ```mermaid

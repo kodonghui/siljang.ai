@@ -30,5 +30,5 @@ const initialize = await rpc(1, "initialize", {
 assert.equal(Object.hasOwn(initialize.result, "instructions"), false);
 await rpc(null, "notifications/initialized", {});
 const tools = await rpc(2, "tools/list", {});
-assert.equal(tools.result.tools.length, 7);
+assert.deepEqual(tools.result.tools.map(tool => tool.name), ["get_shop_info", "get_quote", "check_date"]);
 console.log(JSON.stringify({ initialize, "tools/list": tools }, null, 2));
