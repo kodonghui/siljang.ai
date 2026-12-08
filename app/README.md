@@ -2,9 +2,9 @@
 
 ## Docker로 개발 환경 띄우기
 
-저장소 루트에서 실행합니다. Supabase와 같은 주 버전인 PostgreSQL 17만 사용합니다. 앱 CI는 PostgreSQL 16에서도 실행하므로 로컬 통과가 CI 통과를 보장하지 않습니다. DB 시험은 SQL 직접 접속을 사용하므로 Supabase Auth·Storage 전체 스택은 필요하지 않습니다. DB는 로컬 합성 자료 전용이며 암호 없는 trust 접속이므로 공유 서버의 다른 사용자도 접속할 수 있습니다. 실제 계정이나 운영 자료는 넣지 마세요.
+저장소 루트에서 실행합니다. Supabase와 같은 주 버전인 PostgreSQL 17만 사용합니다. 앱 CI는 PostgreSQL 16에서도 실행하므로 로컬 통과가 CI 통과를 보장하지 않습니다. DB 시험은 SQL 직접 접속을 사용하므로 Supabase Auth·Storage 전체 스택은 필요하지 않습니다. DB는 합성 시험 자료 전용입니다. 실제 계정이나 운영 자료는 넣지 마세요. 작업공간마다 컨테이너와 시험 DB가 분리되며 DB 호스트 포트는 열지 않습니다.
 
-저장소 루트에서 실행합니다. 작업공간마다 컨테이너와 시험 DB가 분리되며 DB 호스트 포트는 열지 않습니다.
+rootless Docker와 외부 볼륨 `seoul-cache-npm`이 필요합니다. 컨테이너의 root는 rootless Docker에서 호스트 사용자로 매핑되어 생성 파일을 호스트에서 관리할 수 있습니다. `./dev`는 Docker의 rootless 보안 옵션을 확인합니다. 덤프 보관을 구현할 때 PostgreSQL 17 서버의 덤프는 DB 컨테이너의 `pg_dump`를 사용해야 합니다(개발 이미지의 클라이언트는 15).
 
 ```bash
 ./dev setup

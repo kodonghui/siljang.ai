@@ -1,9 +1,11 @@
 services:
+  # rootless Docker에서는 컨테이너 root가 호스트 사용자로 매핑됩니다.
   dev:
     build:
       context: .
       dockerfile: Dockerfile.dev
     image: ${SEOUL_DEV_IMAGE:?run through ./dev}
+    pull_policy: build
     command: ["sleep", "infinity"]
     init: true
     working_dir: ${SEOUL_DEV_WORKTREE:?run through ./dev}
@@ -11,10 +13,6 @@ services:
       - ${SEOUL_DEV_WORKTREE}:${SEOUL_DEV_WORKTREE}
       - ${SEOUL_DEV_GIT_COMMON}:${SEOUL_DEV_GIT_COMMON}
       - seoul-cache-npm:/root/.npm
-      - seoul-cache-pnpm:/root/.local/share/pnpm/store
-      - seoul-cache-uv:/root/.cache/uv
-      - seoul-cache-gradle:/root/.gradle
-      - seoul-cache-cargo:/usr/local/cargo/registry
     labels:
       com.corthex.seoul-dev: "1"
       com.corthex.worktree: ${SEOUL_DEV_WORKTREE}
@@ -41,7 +39,3 @@ volumes:
       com.corthex.ephemeral: "1"
       com.corthex.worktree: ${SEOUL_DEV_WORKTREE}
   seoul-cache-npm: {external: true}
-  seoul-cache-pnpm: {external: true}
-  seoul-cache-uv: {external: true}
-  seoul-cache-gradle: {external: true}
-  seoul-cache-cargo: {external: true}
