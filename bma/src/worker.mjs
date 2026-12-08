@@ -58,9 +58,6 @@ async function handleRequest(request, env) {
     return rpcError("ORIGIN_FORBIDDEN");
   if (request.method !== "POST")
     return rpcError("METHOD_NOT_ALLOWED");
-  const secret = env?.BMA_HMAC_KEY;
-  if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32)
-    return rpcError("SIGNING_UNAVAILABLE");
   const useLocalLimiter = env.BMA_LOCAL_RATE_LIMITER === "1" && loopbackHosts.has(url.hostname);
   const limiter = env.BMA_RATE_LIMITER ?? (useLocalLimiter ? localLimiter : null);
   if (!limiter) return rpcError("LIMITER_UNAVAILABLE");
@@ -98,12 +95,16 @@ async function handleRequest(request, env) {
   if (!isJSONRPCRequest(parsedBody) && !isJSONRPCNotification(parsedBody)) return rpcError("INVALID_REQUEST");
   if (isJSONRPCNotification(parsedBody)) return new Response(null, { status: 202 });
 
+  const secret = env?.BMA_HMAC_KEY;
   const schema = requestSchemas.get(parsedBody.method);
   if (!schema) return rpcError("METHOD_NOT_FOUND", parsedBody.id);
   const validated = schema.safeParse(parsedBody);
   if (parsedBody.method === "tools/call") {
     if (!validated.success || !Object.hasOwn(specs, validated.data.params.name) || parsedBody.params?.task !== undefined)
       return rpcError("INVALID_TOOL_CALL", parsedBody.id);
+    // 이 브랜치의 등록 도구는 모두 서명이 필요합니다. 공개 메타데이터와 ping은 예외입니다.
+    if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32)
+      return rpcError("SIGNING_UNAVAILABLE", parsedBody.id);
   } else if (!validated.success || parsedBody.params?.task !== undefined) {
     return rpcError("INVALID_ARGUMENTS", parsedBody.id);
   }
