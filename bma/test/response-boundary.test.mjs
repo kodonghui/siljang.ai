@@ -280,7 +280,7 @@ test("Worker HTTP 설정·한도·내부 예외 경로도 고정 응답", { skip
   });
   const env = { BMA_HMAC_KEY: "BMA public deterministic test fixture only" };
   for (const [bindings, status, message] of [
-    [{}, 503, "SIGNING_UNAVAILABLE"], [env, 503, "LIMITER_UNAVAILABLE"],
+    [{}, 503, "LIMITER_UNAVAILABLE"], [env, 503, "LIMITER_UNAVAILABLE"],
     [{ ...env, BMA_RATE_LIMITER: { limit: async () => ({ success: false }) } }, 429, "RATE_LIMITED"],
     [{ ...env, BMA_RATE_LIMITER: { limit: async () => { throw new Error(samples[0]); } } }, 503, "LIMITER_UNAVAILABLE"],
     [{ ...env, get BMA_RATE_LIMITER() { throw new Error(samples[1]); } }, 500, "INTERNAL_ERROR"],

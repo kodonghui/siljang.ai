@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import worker from "../src/worker.mjs";
 
 const protocol = "2025-11-25";
-const env = { BMA_HMAC_KEY: "BMA public deterministic test fixture only", BMA_LOCAL_RATE_LIMITER: "1" };
+const env = { BMA_LOCAL_RATE_LIMITER: "1" };
 const headers = {
   "Content-Type": "application/json",
   Accept: "application/json, text/event-stream",

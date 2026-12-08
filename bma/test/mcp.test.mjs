@@ -446,7 +446,7 @@ test("도구 목록에 실제 달력 일자, 공백이 아닌 질문, 제출 토
   assert.equal((await client.call("escalate_to_owner", { question: " \t" })).error.code, "INVALID_INPUT");
 });
 
-test("조회 전용 가격표 enum, 레터링 거절과 기준일 일치", async (t) => {
+test("조회 전용 가격표 검증, 단순 스키마·레터링 거절과 기준일 일치", async (t) => {
   const client = session();
   await client.start();
   const quote = await client.call("get_quote", selection);
@@ -466,9 +466,9 @@ test("조회 전용 가격표 enum, 레터링 거절과 기준일 일치", async
   assert.deepEqual(closed.alternatives.map(slot => slot.date), ["2026-12-04", "2026-12-03", "2026-12-02"]);
   const metadata = JSON.parse(client.frames[1]).result.tools;
   const fields = metadata.find(tool => tool.name === "get_quote").inputSchema.properties;
-  assert.deepEqual(fields.size.enum, Object.keys(shop.menu.sizes));
-  assert.deepEqual(fields.flavor.enum, Object.keys(shop.menu.flavors));
-  assert.deepEqual(fields.options.items.enum, Object.keys(shop.menu.options));
+  assert.deepEqual(fields.size, { type: "string", maxLength: 40 });
+  assert.deepEqual(fields.flavor, { type: "string", maxLength: 40 });
+  assert.deepEqual(fields.options, { type: "array", maxItems: 8, items: { type: "string", maxLength: 40 } });
   assert.equal(Object.hasOwn(fields, "lettering"), false);
   assert.match(fields.as_of.description, /2026-12-01/);
   if (!process.env.BMA_TEST_URL) {

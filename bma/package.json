@@ -8,7 +8,7 @@
     "dev": "wrangler dev --local",
     "build": "wrangler deploy --dry-run --outdir dist",
     "build:node": "esbuild src/node-server.mjs --bundle --platform=node --target=node22 --format=esm --outfile=dist/node-server.mjs --metafile=dist/node-server.meta.json --banner:js='import { createRequire } from \"node:module\"; const require = createRequire(import.meta.url);' && node scripts/bundle-licenses.mjs",
-    "test": "tsx --test test/rules.test.mjs test/mcp.test.mjs test/node-server.test.mjs test/response-boundary.test.mjs",
+    "test": "tsx --test test/rules.test.mjs test/mcp.test.mjs test/node-server.test.mjs test/response-boundary.test.mjs test/no-key.test.mjs",
     "test:parity": "tsx --test test/parity.test.mjs"
   },
   "dependencies": {

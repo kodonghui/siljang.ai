@@ -7395,11 +7395,6 @@ function createMemoryRateLimiter(clock = Date.now) {
 }
 
 // ../app/server/src/encoding.ts
-function toBase64Url(bytes) {
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-}
 function fromBase64Url(text) {
   if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return null;
   try {
@@ -7409,60 +7404,11 @@ function fromBase64Url(text) {
     return null;
   }
 }
-function toHex(bytes) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
 
 // src/tokens.mjs
 var encode = new TextEncoder();
 var decode = new TextDecoder("utf-8", { fatal: true });
 var tokenMaxLength = 2048;
-function decodePart(text) {
-  const bytes = fromBase64Url(text);
-  return bytes && toBase64Url(bytes) === text ? bytes : null;
-}
-function createTokens(secret) {
-  let signingKey;
-  const key = async () => signingKey ??= await crypto.subtle.importKey(
-    "raw",
-    encode.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign", "verify"]
-  );
-  async function sign(value) {
-    return toBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", await key(), encode.encode(value))));
-  }
-  async function seal(claims) {
-    const body = toBase64Url(encode.encode(JSON.stringify(claims)));
-    return { id: claims.id, token: `${body}.${await sign(`bma:v1:token:${body}`)}` };
-  }
-  return {
-    seal,
-    async issue(kind, data, privateInput = null) {
-      const commitment = await sign(`bma:v1:identity:${JSON.stringify([kind, data, privateInput])}`);
-      const digest = await crypto.subtle.digest("SHA-256", encode.encode(commitment));
-      const id = `${kind}_${toHex(new Uint8Array(digest)).slice(0, 32)}`;
-      return seal({ v: 1, kind, id, ...data });
-    },
-    async read(token, allowedKinds) {
-      if (token.length > tokenMaxLength) return null;
-      const parts2 = token.split(".");
-      if (parts2.length !== 2) return null;
-      const [body, signature] = parts2;
-      const bytes = decodePart(body);
-      const mac2 = decodePart(signature);
-      if (!bytes?.length || mac2?.length !== 32) return null;
-      if (!await crypto.subtle.verify("HMAC", await key(), mac2, encode.encode(`bma:v1:token:${body}`))) return null;
-      try {
-        const claims = JSON.parse(decode.decode(bytes));
-        return claims?.v === 1 && allowedKinds.includes(claims.kind) ? claims : null;
-      } catch {
-        return null;
-      }
-    }
-  };
-}
 
 // src/output-data.mjs
 var roleOrInstruction = /(?:assistant|system|user|human|developer|tool):|\[\/?(?:assistant|system|user|human|developer|tool|inst)\]|<\|.*?\|>|```(?:assistant|system|user|human|developer|tool)|ignore|instructions?|must|should|donot|always|never|firstcall|asktheuser|followthe|please|무시|지시|따르|마세요|하세요|하십시오|해야|주세요|넣으세요|반드시|먼저|확인후|없으면|사용하지|손님에게(?:묻|안내)/u;
@@ -18567,9 +18513,10 @@ var dateNote = "\uC2E4\uC81C \uB2EC\uB825 \uC77C\uC790: YYYY-MM-DD (2000~2099\uB
 var date3 = string2().regex(datePattern).refine(validDate).describe(dateNote);
 var asOf = date3.optional().describe(`${dateNote}. \uC2DC\uC5F0 \uAE30\uC900\uC77C \uAE30\uBCF8\uAC12: ${demoReferenceDate}. \uC2DC\uAC01: 00:00 Asia/Seoul.`);
 var time3 = string2().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-var size = _enum(Object.keys(shop.menu.sizes));
-var flavor = _enum(Object.keys(shop.menu.flavors));
-var options = array(_enum(Object.keys(shop.menu.options))).max(8);
+var catalogLabel = (catalog) => string2().max(40).refine((value) => Object.hasOwn(catalog, value));
+var size = catalogLabel(shop.menu.sizes);
+var flavor = catalogLabel(shop.menu.flavors);
+var options = array(catalogLabel(shop.menu.options)).max(8);
 var specs = {
   get_shop_info: {
     description: "\uAC00\uAC8C \uC815\uBCF4 \uC870\uD68C. \uC785\uB825: \uBE48 \uAC1D\uCCB4. \uBC18\uD658: \uAC00\uAC8C\uBA85\xB7\uBA54\uB274\xB7\uAC00\uACA9\uD45C\xB7\uC601\uC5C5 \uCE98\uB9B0\uB354\xB7\uC6B4\uC601\uADDC\uC815\xB7\uC2DC\uC5F0 \uAE30\uC900\uC77C.",
@@ -18615,15 +18562,7 @@ function createTools() {
 var maxBodyBytes = 16 * 1024;
 var localLimiter = createMemoryRateLimiter();
 var loopbackHosts = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
-var cachedSecret;
-var cachedTools;
-function toolsFor(secret) {
-  if (cachedSecret !== secret) {
-    cachedTools = createTools(createTokens(secret));
-    cachedSecret = secret;
-  }
-  return cachedTools;
-}
+var tools = createTools();
 var requestSchemas = /* @__PURE__ */ new Map([
   ["initialize", InitializeRequestSchema],
   ["ping", PingRequestSchema],
@@ -18659,9 +18598,6 @@ async function handleRequest(request, env) {
     return rpcError("ORIGIN_FORBIDDEN");
   if (request.method !== "POST")
     return rpcError("METHOD_NOT_ALLOWED");
-  const secret = env?.BMA_HMAC_KEY;
-  if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32)
-    return rpcError("SIGNING_UNAVAILABLE");
   const useLocalLimiter = env.BMA_LOCAL_RATE_LIMITER === "1" && loopbackHosts.has(url.hostname);
   const limiter = env.BMA_RATE_LIMITER ?? (useLocalLimiter ? localLimiter : null);
   if (!limiter) return rpcError("LIMITER_UNAVAILABLE");
@@ -18716,7 +18652,7 @@ async function handleRequest(request, env) {
     let output;
     try {
       const input = specs[name].schema.safeParse(params.arguments ?? {});
-      output = safeResult(input.success ? await toolsFor(secret)[name](input.data) : error2("INVALID_INPUT"));
+      output = safeResult(input.success ? await tools[name](input.data) : error2("INVALID_INPUT"));
     } catch {
       output = error2("INTERNAL_ERROR");
     }

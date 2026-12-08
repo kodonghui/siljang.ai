@@ -33,30 +33,18 @@
             "properties": {
               "size": {
                 "type": "string",
-                "enum": [
-                  "미니",
-                  "1호",
-                  "2호"
-                ]
+                "maxLength": 40
               },
               "flavor": {
                 "type": "string",
-                "enum": [
-                  "바닐라",
-                  "초코",
-                  "말차"
-                ]
+                "maxLength": 40
               },
               "options": {
                 "maxItems": 8,
                 "type": "array",
                 "items": {
                   "type": "string",
-                  "enum": [
-                    "딸기 추가",
-                    "초코 장식",
-                    "초 추가"
-                  ]
+                  "maxLength": 40
                 }
               },
               "as_of": {

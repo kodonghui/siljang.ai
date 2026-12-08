@@ -5,9 +5,11 @@ const dateNote = "실제 달력 일자: YYYY-MM-DD (2000~2099년)";
 const date = z.string().regex(datePattern).refine(validDate).describe(dateNote);
 const asOf = date.optional().describe(`${dateNote}. 시연 기준일 기본값: ${demoReferenceDate}. 시각: 00:00 Asia/Seoul.`);
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-const size = z.enum(Object.keys(shop.menu.sizes));
-const flavor = z.enum(Object.keys(shop.menu.flavors));
-const options = z.array(z.enum(Object.keys(shop.menu.options))).max(8);
+// v1.5와 같은 문자열/배열 메타데이터, 업무 검증에서는 정확한 가격표 키만 허용.
+const catalogLabel = (catalog) => z.string().max(40).refine(value => Object.hasOwn(catalog, value));
+const size = catalogLabel(shop.menu.sizes);
+const flavor = catalogLabel(shop.menu.flavors);
+const options = z.array(catalogLabel(shop.menu.options)).max(8);
 
 export const specs = {
   get_shop_info: {
