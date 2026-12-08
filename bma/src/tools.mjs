@@ -9,15 +9,16 @@ const asOf = date.optional().describe(`${dateNote}. 시연 기준일 기본값: 
 const time = z.string().length(5).regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const label = z.string().max(40);
 const options = z.array(label).max(8);
-const name = z.string().min(1).max(20).regex(/^[A-Za-z가-힣 ]+$/).refine(value => value.trim().length > 0 && !/[^A-Za-z가-힣 ]/.test(value));
+// 스키마 pattern은 ASCII 이스케이프로 노출하고 검증 문자 범위는 유지합니다.
+const name = z.string().min(1).max(20).regex(/^[A-Za-z\uAC00-\uD7A3 ]+$/).refine(value => value.trim().length > 0 && !/[^A-Za-z\uAC00-\uD7A3 ]/.test(value));
 const contact = z.string().min(7).max(20).regex(/^\+?[0-9][0-9 -]*$/).refine(value => !/[^0-9+ -]/.test(value)).describe("단일 전화번호. 국제번호: +국가번호.");
-const lettering = z.string().max(shop.menu.lettering.max_length).regex(/^[A-Za-z0-9가-힣 !~.,♥]*$/).refine(value => !/[^A-Za-z0-9가-힣 !~.,♥]/.test(value)).nullable();
+const lettering = z.string().max(shop.menu.lettering.max_length).regex(/^[A-Za-z0-9\uAC00-\uD7A3 !~.,\u2665]*$/).refine(value => !/[^A-Za-z0-9\uAC00-\uD7A3 !~.,\u2665]/.test(value)).nullable();
 const ingredientCodes = new Set(shop.menu.ingredient_codes);
-const excludedIngredients = z.array(z.string().max(20)).max(8);
+const excludedIngredients = z.array(z.string().max(20)).max(8).describe(`재료 코드: ${[...ingredientCodes].join("·")}`);
 const requestId = z.string().length(requestIdLength).regex(requestIdPattern);
 const reasonCodes = new Set(shop.rules.owner_confirmation_reasons);
 const topicCodes = new Set(["allergy", "custom_design", "large_order", "other"]);
-const code = (allowed) => z.string().max(24).refine(value => allowed.has(value));
+const code = (allowed, label) => z.string().max(24).refine(value => allowed.has(value)).describe(`${label}: ${[...allowed].join("·")}`);
 const pickup = z.strictObject({ date, time, as_of: asOf });
 
 export const signedToolNames = new Set(["hold_slot", "create_order_request", "escalate_to_owner", "get_request_status"]);
@@ -49,7 +50,7 @@ export const specs = {
   },
   escalate_to_owner: {
     description: "시연 문의 전달. 입력: 사유 코드·주제 코드. 반환: 요청 ID·상태·사유 코드·주제 코드.",
-    schema: z.strictObject({ reason: code(reasonCodes), topic: code(topicCodes).optional() }),
+    schema: z.strictObject({ reason: code(reasonCodes, "사유 코드"), topic: code(topicCodes, "주제 코드").optional() }),
   },
   get_request_status: {
     description: "시연 요청 상태 조회. 입력: 요청 ID. 반환: 요청 ID·종류·상태·결정 코드·응답 코드.",

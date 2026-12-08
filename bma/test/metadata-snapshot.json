@@ -52,7 +52,7 @@
                   {
                     "type": "string",
                     "maxLength": 30,
-                    "pattern": "^[A-Za-z0-9가-힣 !~.,♥]*$"
+                    "pattern": "^[A-Za-z0-9\\uAC00-\\uD7A3 !~.,\\u2665]*$"
                   },
                   {
                     "type": "null"
@@ -158,7 +158,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 20,
-                "pattern": "^[A-Za-z가-힣 ]+$"
+                "pattern": "^[A-Za-z\\uAC00-\\uD7A3 ]+$"
               },
               "contact": {
                 "type": "string",
@@ -188,7 +188,7 @@
                   {
                     "type": "string",
                     "maxLength": 30,
-                    "pattern": "^[A-Za-z0-9가-힣 !~.,♥]*$"
+                    "pattern": "^[A-Za-z0-9\\uAC00-\\uD7A3 !~.,\\u2665]*$"
                   },
                   {
                     "type": "null"
@@ -201,7 +201,8 @@
                 "items": {
                   "type": "string",
                   "maxLength": 20
-                }
+                },
+                "description": "재료 코드: milk·egg·wheat·soy·nuts·strawberry"
               },
               "as_of": {
                 "description": "실제 달력 일자: YYYY-MM-DD (2000~2099년). 시연 기준일 기본값: 2026-12-01. 시각: 00:00 Asia/Seoul.",
@@ -225,11 +226,13 @@
             "properties": {
               "reason": {
                 "type": "string",
-                "maxLength": 24
+                "maxLength": 24,
+                "description": "사유 코드: outside_price_list·edibility·legal_medical"
               },
               "topic": {
                 "type": "string",
-                "maxLength": 24
+                "maxLength": 24,
+                "description": "주제 코드: allergy·custom_design·large_order·other"
               }
             },
             "required": [

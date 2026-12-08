@@ -362,14 +362,36 @@ test("메타데이터는 기존 문자열 스키마·새 코드 필드·명사�
   const order = schema("create_order_request");
   assert.equal(order.name.maxLength, 20);
   assert.equal(order.name.minLength, 1);
-  assert.ok(order.name.pattern);
+  assert.equal(order.name.pattern, String.raw`^[A-Za-z\uAC00-\uD7A3 ]+$`);
   assert.ok(order.contact.pattern);
+  const letteringPattern = String.raw`^[A-Za-z0-9\uAC00-\uD7A3 !~.,\u2665]*$`;
+  for (const field of [order.lettering, schema("get_quote").lettering]) {
+    assert.equal(field.anyOf.find(value => value.type === "string").pattern, letteringPattern);
+  }
+  assert.match("Hong 가힣", new RegExp(order.name.pattern));
+  assert.doesNotMatch("홍길동1", new RegExp(order.name.pattern));
+  assert.match("가힣 Happy 2! ~.,♥", new RegExp(letteringPattern));
+  assert.doesNotMatch("축하:해", new RegExp(letteringPattern));
   assert.equal(order.excluded_ingredients.type, "array");
   assert.equal(order.excluded_ingredients.items.type, "string");
+  assert.equal(order.excluded_ingredients.description, "재료 코드: milk·egg·wheat·soy·nuts·strawberry");
   assert.equal(order.hold_id.maxLength, 36);
-  assert.deepEqual(Object.keys(schema("escalate_to_owner")), ["reason","topic"]);
+  const handoff = schema("escalate_to_owner");
+  assert.deepEqual(Object.keys(handoff), ["reason","topic"]);
+  assert.equal(handoff.reason.description, "사유 코드: outside_price_list·edibility·legal_medical");
+  assert.equal(handoff.topic.description, "주제 코드: allergy·custom_design·large_order·other");
   assert.deepEqual(Object.keys(schema("get_request_status")), ["id"]);
   assert.ok(!JSON.stringify(tools).includes('"enum"'));
+  const assertAsciiKeywords = (value) => {
+    if (typeof value === "string") assert.doesNotMatch(value, /[^\x00-\x7F]/);
+    else if (value && typeof value === "object") {
+      for (const [key, item] of Object.entries(value)) {
+        assert.doesNotMatch(key, /[^\x00-\x7F]/);
+        if (key !== "description") assertAsciiKeywords(item);
+      }
+    }
+  };
+  for (const tool of tools) assertAsciiKeywords(tool.inputSchema);
 });
 
 test("잘못된 도구명과 인자 컨테이너는 JSON-RPC -32602로 응답", async () => {

@@ -18667,15 +18667,15 @@ var asOf = date3.optional().describe(`${dateNote}. \uC2DC\uC5F0 \uAE30\uC900\uC7
 var time3 = string2().length(5).regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 var label = string2().max(40);
 var options = array(label).max(8);
-var name = string2().min(1).max(20).regex(/^[A-Za-z가-힣 ]+$/).refine((value) => value.trim().length > 0 && !/[^A-Za-z가-힣 ]/.test(value));
+var name = string2().min(1).max(20).regex(/^[A-Za-z\uAC00-\uD7A3 ]+$/).refine((value) => value.trim().length > 0 && !/[^A-Za-z\uAC00-\uD7A3 ]/.test(value));
 var contact = string2().min(7).max(20).regex(/^\+?[0-9][0-9 -]*$/).refine((value) => !/[^0-9+ -]/.test(value)).describe("\uB2E8\uC77C \uC804\uD654\uBC88\uD638. \uAD6D\uC81C\uBC88\uD638: +\uAD6D\uAC00\uBC88\uD638.");
-var lettering = string2().max(shop.menu.lettering.max_length).regex(/^[A-Za-z0-9가-힣 !~.,♥]*$/).refine((value) => !/[^A-Za-z0-9가-힣 !~.,♥]/.test(value)).nullable();
+var lettering = string2().max(shop.menu.lettering.max_length).regex(/^[A-Za-z0-9\uAC00-\uD7A3 !~.,\u2665]*$/).refine((value) => !/[^A-Za-z0-9\uAC00-\uD7A3 !~.,\u2665]/.test(value)).nullable();
 var ingredientCodes = new Set(shop.menu.ingredient_codes);
-var excludedIngredients = array(string2().max(20)).max(8);
+var excludedIngredients = array(string2().max(20)).max(8).describe(`\uC7AC\uB8CC \uCF54\uB4DC: ${[...ingredientCodes].join("\xB7")}`);
 var requestId = string2().length(requestIdLength).regex(requestIdPattern);
 var reasonCodes = new Set(shop.rules.owner_confirmation_reasons);
 var topicCodes = /* @__PURE__ */ new Set(["allergy", "custom_design", "large_order", "other"]);
-var code = (allowed) => string2().max(24).refine((value) => allowed.has(value));
+var code = (allowed, label2) => string2().max(24).refine((value) => allowed.has(value)).describe(`${label2}: ${[...allowed].join("\xB7")}`);
 var pickup = strictObject({ date: date3, time: time3, as_of: asOf });
 var signedToolNames = /* @__PURE__ */ new Set(["hold_slot", "create_order_request", "escalate_to_owner", "get_request_status"]);
 var specs = {
@@ -18711,7 +18711,7 @@ var specs = {
   },
   escalate_to_owner: {
     description: "\uC2DC\uC5F0 \uBB38\uC758 \uC804\uB2EC. \uC785\uB825: \uC0AC\uC720 \uCF54\uB4DC\xB7\uC8FC\uC81C \uCF54\uB4DC. \uBC18\uD658: \uC694\uCCAD ID\xB7\uC0C1\uD0DC\xB7\uC0AC\uC720 \uCF54\uB4DC\xB7\uC8FC\uC81C \uCF54\uB4DC.",
-    schema: strictObject({ reason: code(reasonCodes), topic: code(topicCodes).optional() })
+    schema: strictObject({ reason: code(reasonCodes, "\uC0AC\uC720 \uCF54\uB4DC"), topic: code(topicCodes, "\uC8FC\uC81C \uCF54\uB4DC").optional() })
   },
   get_request_status: {
     description: "\uC2DC\uC5F0 \uC694\uCCAD \uC0C1\uD0DC \uC870\uD68C. \uC785\uB825: \uC694\uCCAD ID. \uBC18\uD658: \uC694\uCCAD ID\xB7\uC885\uB958\xB7\uC0C1\uD0DC\xB7\uACB0\uC815 \uCF54\uB4DC\xB7\uC751\uB2F5 \uCF54\uB4DC.",
