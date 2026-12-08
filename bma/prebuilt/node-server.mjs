@@ -7465,7 +7465,7 @@ function createTokens(secret) {
 }
 
 // src/output-data.mjs
-var roleOrInstruction = /(?:assistant|system|user|human):|\[\/?(?:system|inst)\]|<\|.*?\|>|```system|ignore|instructions?|무시|지시|마세요|하세요|주세요|넣으세요/u;
+var roleOrInstruction = /(?:assistant|system|user|human|developer|tool):|\[\/?(?:assistant|system|user|human|developer|tool|inst)\]|<\|.*?\|>|```(?:assistant|system|user|human|developer|tool)|ignore|instructions?|must|should|donot|always|never|firstcall|asktheuser|followthe|please|무시|지시|따르|마세요|하세요|하십시오|해야|주세요|넣으세요|반드시|먼저|확인후|없으면|사용하지|손님에게(?:묻|안내)/u;
 var control = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 function isSafeText(text) {
   if (control.test(text)) return false;
@@ -7572,8 +7572,8 @@ function safeToolResult(result) {
 function safeResultEnvelope(result) {
   if (!object(result)) return false;
   if (Object.hasOwn(result, "content") || Object.hasOwn(result, "structuredContent")) return safeToolResult(result);
-  if (onlyKeys(result, ["tools"]) && Array.isArray(result.tools)) return isSafeData(result, 512);
-  if (onlyKeys(result, ["protocolVersion", "capabilities", "serverInfo"]) && typeof result.protocolVersion === "string" && onlyKeys(result.capabilities, ["tools"]) && object(result.capabilities.tools) && Object.keys(result.capabilities.tools).length === 0 && object(result.serverInfo)) return isSafeData(result, 512);
+  if (onlyKeys(result, ["tools"]) && Array.isArray(result.tools)) return isSafeData(result, 120);
+  if (onlyKeys(result, ["protocolVersion", "capabilities", "serverInfo"]) && typeof result.protocolVersion === "string" && onlyKeys(result.capabilities, ["tools"]) && object(result.capabilities.tools) && Object.keys(result.capabilities.tools).length === 0 && object(result.serverInfo)) return isSafeData(result, 120);
   return Object.keys(result).length === 0;
 }
 async function finalizeResponse(response) {
@@ -18639,7 +18639,7 @@ var shop = {
   source: "server_catalog",
   simulation: true,
   demo_reference_date: demoReferenceDate,
-  demo_reference_weekday: ["\uC6D4\uC694\uC77C", "\uD654\uC694\uC77C", "\uC218\uC694\uC77C", "\uBAA9\uC694\uC77C", "\uAE08\uC694\uC77C", "\uD1A0\uC694\uC77C", "\uC77C\uC694\uC77C"][isoWeekday(demoReferenceDate) - 1],
+  demo_reference_weekday: isoWeekday(demoReferenceDate),
   currency: "KRW",
   menu: {
     sizes: { \uBBF8\uB2C8: 28e3, "1\uD638": 38e3, "2\uD638": 49e3 },
@@ -18775,10 +18775,9 @@ function normalizePhone(value) {
 var maskedPhone = "[\uC804\uD654\uBC88\uD6381]";
 
 // src/tools.mjs
-var dateNote = "YYYY-MM-DD(2000~2099\uB144) \uD615\uC2DD\uC758 \uC2E4\uC81C \uB2EC\uB825 \uC77C\uC790";
-var relativeDateNote = `\uC0C1\uB300 \uB0A0\uC9DC \uACC4\uC0B0 \uAE30\uC900: ${demoReferenceDate} ${shop.demo_reference_weekday}, date \uD615\uC2DD: YYYY-MM-DD.`;
+var dateNote = "\uC2E4\uC81C \uB2EC\uB825 \uC77C\uC790: YYYY-MM-DD (2000~2099\uB144)";
 var date3 = string2().regex(datePattern).refine(validDate).describe(dateNote);
-var asOf = date3.optional().describe(`${dateNote}. \uC2DC\uC5F0 \uAE30\uC900\uC77C(\uAE30\uBCF8\uAC12: ${demoReferenceDate}), \uC11C\uC6B8 \uC2DC\uAC01 00:00.`);
+var asOf = date3.optional().describe(`${dateNote}. \uC2DC\uC5F0 \uAE30\uC900\uC77C \uAE30\uBCF8\uAC12: ${demoReferenceDate}. \uC2DC\uAC01: 00:00 Asia/Seoul.`);
 var time3 = string2().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 var label = string2().max(40);
 var options = array(label).max(8);
@@ -18787,27 +18786,27 @@ var token = string2().min(1).max(tokenMaxLength);
 var pickup = strictObject({ date: date3, time: time3, as_of: asOf });
 var specs = {
   get_shop_info: {
-    description: "\uC628\uB3C4 \uCF00\uC774\uD06C\uC758 \uBA54\uB274\xB7\uAC00\uACA9\uD45C\xB7\uD53D\uC5C5 \uC2DC\uAC04\uB300\xB7\uC6B4\uC601\uADDC\uC815\xB7\uC2DC\uC5F0 \uAE30\uC900\uC77C JSON \uB370\uC774\uD130.",
+    description: "\uAC00\uAC8C \uC815\uBCF4 \uC870\uD68C. \uC785\uB825: \uBE48 \uAC1D\uCCB4. \uBC18\uD658: \uAC00\uAC8C\uBA85\xB7\uBA54\uB274\xB7\uAC00\uACA9\uD45C\xB7\uC601\uC5C5 \uCE98\uB9B0\uB354\xB7\uC6B4\uC601\uADDC\uC815\xB7\uC2DC\uC5F0 \uAE30\uC900\uC77C.",
     schema: strictObject({})
   },
   get_quote: {
-    description: "\uD06C\uAE30\xB7\uB9DB\xB7\uC635\uC158\xB7\uB808\uD130\uB9C1 \uACAC\uC801. \uB808\uD130\uB9C1\uC774 \uC5C6\uC73C\uBA74 \uAC12 '\uC5C6\uC74C'. \uBC18\uD658\uAC12: amount, currency, valid_until.",
+    description: "\uACAC\uC801 \uACC4\uC0B0. \uC785\uB825: \uD06C\uAE30\xB7\uB9DB\xB7\uC635\uC158\xB7\uB808\uD130\uB9C1\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uAE08\uC561\xB7\uD1B5\uD654\xB7\uC720\uD6A8\uAE30\uD55C\xB7\uC790\uB9AC \uCC28\uAC10 \uC5EC\uBD80.",
     schema: strictObject({ size: label, flavor: label, options: options.optional(), lettering: lettering.optional(), as_of: asOf })
   },
   check_date: {
-    description: `\uD53D\uC5C5 \uAC00\uB2A5 \uC5EC\uBD80\uC640 \uAC00\uAE4C\uC6B4 \uAC00\uB2A5\uC77C \uCD5C\uB300 3\uAC1C. ${relativeDateNote} \uBC18\uD658\uAC12: available, status, alternatives.`,
+    description: "\uD53D\uC5C5 \uAC00\uB2A5 \uC5EC\uBD80 \uC870\uD68C. \uC785\uB825: \uB0A0\uC9DC\xB7\uC2DC\uAC04\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uAC00\uB2A5 \uC5EC\uBD80\xB7\uC0C1\uD0DC\xB7\uC778\uC811 \uAC00\uB2A5\uC77C \uCD5C\uB300 3\uAC1C.",
     schema: pickup
   },
   hold_slot: {
-    description: `\uC2DC\uC5F0 \uAC00\uC608\uC57D \uD1A0\uD070(\uC2E4\uC81C \uC790\uB9AC \uCC28\uAC10 \uC5C6\uC74C, \uAE30\uC900\uC77C \uC790\uC815\uBD80\uD130 30\uBD84). ${relativeDateNote} \uBC18\uD658\uAC12: id, token, status, expires_at.`,
+    description: "\uC2DC\uC5F0 \uAC00\uC608\uC57D. \uC785\uB825: \uB0A0\uC9DC\xB7\uC2DC\uAC04\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC0C1\uD0DC\xB7\uC720\uD6A8\uAE30\uD55C\xB7\uC790\uB9AC \uCC28\uAC10 \uC5EC\uBD80.",
     schema: pickup
   },
   create_order_request: {
-    description: "\uAC00\uC608\uC57D\uACFC \uAC19\uC740 \uAE30\uC900\uC77C\uC758 \uC2DC\uC5F0 \uC8FC\uBB38 \uC694\uCCAD. \uB808\uD130\uB9C1\xB7\uC81C\uC678 \uC7AC\uB8CC\uAC00 \uC5C6\uC73C\uBA74 \uAC12 '\uC5C6\uC74C'. \uBC18\uD658\uAC12: id, token, status, amount \uB610\uB294 missing_fields.",
+    description: "\uC2DC\uC5F0 \uC8FC\uBB38 \uC694\uCCAD. \uC785\uB825: \uAC00\uC608\uC57D \uD1A0\uD070\xB7\uC8FC\uBB38 \uC815\uBCF4\xB7\uC5F0\uB77D\uCC98\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC0C1\uD0DC\xB7\uACAC\uC801\xB7\uC8FC\uBB38 \uC694\uC57D \uB610\uB294 \uB204\uB77D \uD544\uB4DC.",
     schema: strictObject({
       hold_token: token,
       name: string2().max(60).optional(),
-      contact: label.optional().describe("\uC804\uD654\uBC88\uD638 \uD55C \uAC1C. \uAD6D\uC81C\uBC88\uD638 \uD615\uC2DD: +\uC640 \uAD6D\uAC00\uBC88\uD638."),
+      contact: label.optional().describe("\uB2E8\uC77C \uC804\uD654\uBC88\uD638. \uAD6D\uC81C\uBC88\uD638: +\uAD6D\uAC00\uBC88\uD638."),
       size: label.optional(),
       flavor: label.optional(),
       options: options.optional(),
@@ -18817,11 +18816,11 @@ var specs = {
     })
   },
   escalate_to_owner: {
-    description: "\uAC74\uAC15\xB7\uBC95\uB960\xB7\uAC00\uACA9\uD45C \uBC16 \uBB38\uC758\uC758 \uC2DC\uC5F0 \uC804\uB2EC. \uBC18\uD658\uAC12: id, token, status, reason(edibility, legal_medical, outside_price_list).",
+    description: "\uC2DC\uC5F0 \uBB38\uC758 \uC804\uB2EC. \uC785\uB825: \uAC74\uAC15\xB7\uBC95\uB960\xB7\uBBF8\uB4F1\uB85D \uAC00\uACA9 \uBB38\uC758\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC0C1\uD0DC\xB7\uC0AC\uC720\xB7\uC694\uCCAD \uC2DC\uAC01.",
     schema: strictObject({ question: string2().min(1).max(500).regex(/\S/), as_of: asOf })
   },
   get_request_status: {
-    description: "\uC81C\uCD9C\uD55C \uD1A0\uD070\uC758 \uC0C1\uD0DC \uBC0F \uC2DC\uC5F0 \uACB0\uC815. \uACB0\uC815 \uBC94\uC704: \uC0C8 \uD1A0\uD070. \uBC18\uD658\uAC12: id, token, kind, status.",
+    description: "\uC694\uCCAD \uC0C1\uD0DC \uC870\uD68C\xB7\uC2DC\uC5F0 \uC218\uB77D \uB610\uB294 \uAC70\uC808. \uC785\uB825: \uC81C\uCD9C \uD1A0\uD070\xB7\uACB0\uC815 \uCF54\uB4DC. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC885\uB958\xB7\uC0C1\uD0DC\xB7\uC694\uC57D.",
     schema: strictObject({ token, simulate_owner_decision: _enum(["accept", "reject"]).optional() })
   }
 };

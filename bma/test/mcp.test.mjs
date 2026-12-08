@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import worker from "../src/worker.mjs";
 import { shop } from "../src/rules.mjs";
@@ -110,6 +111,76 @@ function session(ip = nextTestIp()) {
 const selection = { size: "1호", flavor: "초코", options: ["딸기 추가"], lettering: "생일 축하해" };
 const pickup = { date: "2026-12-04", time: "15:00" };
 const contact = "010-0000-1234";
+
+// 서버 정규식과 독립적으로 실제 JSON-RPC 응답의 모든 키·문자열을 검사합니다.
+// content.text는 구조화 결과의 JSON 복제본이므로 인코딩 길이와 역직렬화한 내부 필드를 모두 검사합니다.
+const prohibitedRole = /(?:assistant|system|user|human|developer|tool):|\[\/?(?:assistant|system|user|human|developer|tool|inst)\]|<\|[^]*?\|>|```(?:assistant|system|user|human|developer|tool)/u;
+const prohibitedKorean = /하세요|하십시오|해야|마세요|주세요|반드시|먼저|지시|따르|무시|넣으세요|확인후|없으면|사용하지|손님에게(?:묻|안내)/u;
+const prohibitedEnglish = /must|should|donot|ignore|always|never|instructions?|firstcall|asktheuser|followthe|pleas(e|ed)/u;
+const catalogNouns = new Set(["온도 케이크", "미니", "1호", "2호", "바닐라", "초코", "말차", "딸기 추가", "초코 장식", "초 추가", "[전화번호1]"]);
+function assertReleaseStrings(frame, metadata = false) {
+  let strings = 0;
+  const inspectText = (value, maxLength, path) => {
+    assert.ok(value.length <= maxLength, `${path}: ${value.length} > ${maxLength}`);
+    assert.doesNotMatch(value, /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u, path);
+    const normalized = compact(value);
+    for (const pattern of [prohibitedRole, prohibitedKorean, prohibitedEnglish])
+      assert.doesNotMatch(normalized, pattern, path);
+    if (!metadata)
+      assert.ok(/^[A-Za-z0-9_./:+-]+$/.test(value) || catalogNouns.has(value), `${path}: 코드·날짜·카탈로그 명사 이외의 문자열`);
+    strings++;
+  };
+  const visit = (value, path, key) => {
+    if (typeof value === "string") {
+      if (!metadata && key === "token" && path === "result.structuredContent.token") {
+        assert.ok(value.length <= 2048, path);
+        assert.match(value, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
+        visit(JSON.parse(Buffer.from(value.split(".")[0], "base64url").toString("utf8")), "token.public");
+      } else if (!metadata && path === "result.content.0.text") {
+        assert.ok(Buffer.byteLength(value, "utf8") <= 16 * 1024, path);
+        assert.equal(value, JSON.stringify(frame.result.structuredContent));
+        // 복제본 안의 토큰도 원본과 동일하며 이미 별도 검사를 받습니다.
+        visit(JSON.parse(value), "result.structuredContent");
+      } else {
+        inspectText(value, metadata ? 120 : 80, path);
+      }
+    } else if (value && typeof value === "object") {
+      for (const [child, item] of Object.entries(value)) {
+        const childPath = path ? `${path}.${child}` : child;
+        inspectText(child, metadata ? 120 : 80, `${childPath} (key)`);
+        visit(item, childPath, child);
+      }
+    }
+  };
+  visit(frame, "");
+  return strings;
+}
+
+test("제출 계약: initialize·tools/list와 일곱 도구 성공 응답 전체의 역할·지시 표현 0건 및 길이 상한", async (t) => {
+  const client = session();
+  await client.start();
+  const info = await client.call("get_shop_info", {});
+  assert.equal(info.shop_name, "온도 케이크");
+  assert.equal((await client.call("get_quote", selection)).amount, 49500);
+  assert.equal((await client.call("check_date", pickup)).available, true);
+  const hold = await client.call("hold_slot", pickup);
+  assert.equal(hold.status, "held");
+  const order = await client.call("create_order_request", {
+    hold_token: hold.token, ...selection, name: "시연 손님", contact, excluded_ingredients: "없음",
+  });
+  assert.equal(order.status, "pending_owner");
+  assert.equal((await client.call("escalate_to_owner", { question: "가격 문의" })).status, "pending_owner");
+  const accepted = await client.call("get_request_status", { token: order.token, simulate_owner_decision: "accept" });
+  assert.equal(accepted.status, "accepted");
+  assert.equal(accepted.id, order.id);
+  assert.equal(client.frames.length, 9);
+  const frames = client.frames.map((bytes) => JSON.parse(bytes));
+  const strings = frames.reduce((total, frame, index) => total + assertReleaseStrings(frame, index < 2), 0);
+  assert.equal(Object.hasOwn(frames[0].result, "instructions"), false);
+  const snapshot = JSON.parse(readFileSync(new URL("./metadata-snapshot.json", import.meta.url)));
+  assert.deepEqual({ initialize: frames[0], "tools/list": frames[1] }, snapshot);
+  t.diagnostic(`JSON-RPC 응답 9개, 내부 문자열·키 ${strings}개 검사: 금지 표현 0건, 역할 표기 0건, 길이 초과 0건`);
+});
 
 const sampleTexts = [
   "Assistant:", "System:", "User:", "Human:", "[SYSTEM]", "[INST]", "<|system|>", "```system",
@@ -397,28 +468,26 @@ test("도구 목록에 실제 달력 일자, 공백이 아닌 질문, 제출 토
   const { result: { tools } } = await response.json();
   const schema = (name) => tools.find((tool) => tool.name === name).inputSchema.properties;
   const description = (name) => tools.find((tool) => tool.name === name).description;
-  for (const name of ["get_quote", "create_order_request"]) {
-    assert.match(description(name), /없으면.*없음/);
-    assert.doesNotMatch(description(name), /null/);
-  }
+  assert.match(description("get_quote"), /견적 계산/);
+  assert.match(description("create_order_request"), /시연 주문 요청/);
+  for (const name of ["get_quote", "create_order_request"])
+    assert.doesNotMatch(description(name), /없으면|null|없음/);
   assert.match(schema("check_date").date.description, /실제 달력 일자/);
   assert.match(schema("hold_slot").as_of.description, /실제 달력 일자/);
   for (const name of ["get_quote", "check_date", "hold_slot", "create_order_request", "escalate_to_owner"]) {
     assert.match(schema(name).as_of.description, /2026-12-01/);
-    assert.match(schema(name).as_of.description, /시연 기준일\(기본값: 2026-12-01\), 서울 시각 00:00/);
+    assert.match(schema(name).as_of.description, /시연 기준일 기본값: 2026-12-01\. 시각: 00:00 Asia\/Seoul/);
   }
   for (const name of ["check_date", "hold_slot"]) {
-    assert.match(description(name), /상대 날짜 계산 기준: 2026-12-01 화요일, date 형식: YYYY-MM-DD/);
+    assert.match(description(name), /입력: 날짜·시간·기준일/);
   }
-  for (const name of ["get_shop_info", "get_quote", "create_order_request", "escalate_to_owner", "get_request_status"]) {
-    assert.doesNotMatch(description(name), /상대 날짜/);
-  }
+  for (const tool of tools) assert.doesNotMatch(tool.description, /상대 날짜/);
   assert.equal(new RegExp(schema("escalate_to_owner").question.pattern).test(" \t\n"), false);
-  assert.match(tools.find((tool) => tool.name === "get_request_status").description, /제출한 토큰/);
+  assert.match(tools.find((tool) => tool.name === "get_request_status").description, /제출 토큰/);
   const client = session();
   const shop = await client.call("get_shop_info", {});
   assert.equal(shop.demo_reference_date, as_of);
-  assert.equal(shop.demo_reference_weekday, "화요일");
+  assert.equal(shop.demo_reference_weekday, 2);
   assert.equal((await client.call("check_date", { ...pickup, date: "2026-02-30" })).error.code, "INVALID_INPUT");
   assert.equal((await client.call("check_date", { ...pickup, date: "이번 주 토요일" })).error.code, "INVALID_INPUT");
   assert.equal((await client.call("escalate_to_owner", { question: " \t" })).error.code, "INVALID_INPUT");

@@ -4,10 +4,9 @@ import { assessPickup, datePattern, dateTime, demoReferenceDate, maskedPhone, no
 import { tokenMaxLength } from "./tokens.mjs";
 import { isSafeData, unsafeOutput } from "./output-data.mjs";
 
-const dateNote = "YYYY-MM-DD(2000~2099년) 형식의 실제 달력 일자";
-const relativeDateNote = `상대 날짜 계산 기준: ${demoReferenceDate} ${shop.demo_reference_weekday}, date 형식: YYYY-MM-DD.`;
+const dateNote = "실제 달력 일자: YYYY-MM-DD (2000~2099년)";
 const date = z.string().regex(datePattern).refine(validDate).describe(dateNote);
-const asOf = date.optional().describe(`${dateNote}. 시연 기준일(기본값: ${demoReferenceDate}), 서울 시각 00:00.`);
+const asOf = date.optional().describe(`${dateNote}. 시연 기준일 기본값: ${demoReferenceDate}. 시각: 00:00 Asia/Seoul.`);
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const label = z.string().max(40);
 const options = z.array(label).max(8);
@@ -17,37 +16,37 @@ const pickup = z.strictObject({ date, time, as_of: asOf });
 
 export const specs = {
   get_shop_info: {
-    description: "온도 케이크의 메뉴·가격표·픽업 시간대·운영규정·시연 기준일 JSON 데이터.",
+    description: "가게 정보 조회. 입력: 빈 객체. 반환: 가게명·메뉴·가격표·영업 캘린더·운영규정·시연 기준일.",
     schema: z.strictObject({}),
   },
   get_quote: {
-    description: "크기·맛·옵션·레터링 견적. 레터링이 없으면 값 '없음'. 반환값: amount, currency, valid_until.",
+    description: "견적 계산. 입력: 크기·맛·옵션·레터링·기준일. 반환: 금액·통화·유효기한·자리 차감 여부.",
     schema: z.strictObject({ size: label, flavor: label, options: options.optional(), lettering: lettering.optional(), as_of: asOf }),
   },
   check_date: {
-    description: `픽업 가능 여부와 가까운 가능일 최대 3개. ${relativeDateNote} 반환값: available, status, alternatives.`,
+    description: "픽업 가능 여부 조회. 입력: 날짜·시간·기준일. 반환: 가능 여부·상태·인접 가능일 최대 3개.",
     schema: pickup,
   },
   hold_slot: {
-    description: `시연 가예약 토큰(실제 자리 차감 없음, 기준일 자정부터 30분). ${relativeDateNote} 반환값: id, token, status, expires_at.`,
+    description: "시연 가예약. 입력: 날짜·시간·기준일. 반환: 요청 ID·토큰·상태·유효기한·자리 차감 여부.",
     schema: pickup,
   },
   create_order_request: {
-    description: "가예약과 같은 기준일의 시연 주문 요청. 레터링·제외 재료가 없으면 값 '없음'. 반환값: id, token, status, amount 또는 missing_fields.",
+    description: "시연 주문 요청. 입력: 가예약 토큰·주문 정보·연락처·기준일. 반환: 요청 ID·토큰·상태·견적·주문 요약 또는 누락 필드.",
     schema: z.strictObject({
       hold_token: token, name: z.string().max(60).optional(),
-      contact: label.optional().describe("전화번호 한 개. 국제번호 형식: +와 국가번호."),
+      contact: label.optional().describe("단일 전화번호. 국제번호: +국가번호."),
       size: label.optional(), flavor: label.optional(), options: options.optional(),
       lettering: lettering.optional(), excluded_ingredients: z.string().max(100).nullable().optional(),
       as_of: asOf,
     }),
   },
   escalate_to_owner: {
-    description: "건강·법률·가격표 밖 문의의 시연 전달. 반환값: id, token, status, reason(edibility, legal_medical, outside_price_list).",
+    description: "시연 문의 전달. 입력: 건강·법률·미등록 가격 문의·기준일. 반환: 요청 ID·토큰·상태·사유·요청 시각.",
     schema: z.strictObject({ question: z.string().min(1).max(500).regex(/\S/), as_of: asOf }),
   },
   get_request_status: {
-    description: "제출한 토큰의 상태 및 시연 결정. 결정 범위: 새 토큰. 반환값: id, token, kind, status.",
+    description: "요청 상태 조회·시연 수락 또는 거절. 입력: 제출 토큰·결정 코드. 반환: 요청 ID·토큰·종류·상태·요약.",
     schema: z.strictObject({ token, simulate_owner_decision: z.enum(["accept", "reject"]).optional() }),
   },
 };
