@@ -50,9 +50,10 @@ ping_status() {
     --data '{"jsonrpc":"2.0","id":1,"method":"ping"}' "$endpoint/mcp"
 }
 
-# 서명 키 없이는 상태 확인만 성공하며 도구 호출은 닫힙니다.
+# 키 없는 이미지에서도 공개 초기화·목록·조회는 성공하며 변경 도구는 닫힙니다.
 start 8000
-test "$(ping_status)" = "503"
+test "$(ping_status)" = "200"
+BMA_TEST_URL="$endpoint/mcp" BMA_TEST_NO_KEY=1 ./node_modules/.bin/tsx --test test/v16-contract.test.mjs
 stop
 
 # 별도 포트·명시적 임시 키·Origin 목록 설정을 실제 이미지로 확인합니다.

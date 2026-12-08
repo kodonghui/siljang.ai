@@ -51,7 +51,8 @@
                 "anyOf": [
                   {
                     "type": "string",
-                    "maxLength": 30
+                    "maxLength": 30,
+                    "pattern": "^[A-Za-z0-9\\uAC00-\\uD7A3 !~.,\\u2665]*$"
                   },
                   {
                     "type": "null"
@@ -61,6 +62,8 @@
               "as_of": {
                 "description": "실제 달력 일자: YYYY-MM-DD (2000~2099년). 시연 기준일 기본값: 2026-12-01. 시각: 00:00 Asia/Seoul.",
                 "type": "string",
+                "minLength": 10,
+                "maxLength": 10,
                 "pattern": "^20\\d{2}-\\d{2}-\\d{2}$"
               }
             },
@@ -79,16 +82,22 @@
             "properties": {
               "date": {
                 "type": "string",
+                "minLength": 10,
+                "maxLength": 10,
                 "pattern": "^20\\d{2}-\\d{2}-\\d{2}$",
                 "description": "실제 달력 일자: YYYY-MM-DD (2000~2099년)"
               },
               "time": {
                 "type": "string",
+                "minLength": 5,
+                "maxLength": 5,
                 "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
               },
               "as_of": {
                 "description": "실제 달력 일자: YYYY-MM-DD (2000~2099년). 시연 기준일 기본값: 2026-12-01. 시각: 00:00 Asia/Seoul.",
                 "type": "string",
+                "minLength": 10,
+                "maxLength": 10,
                 "pattern": "^20\\d{2}-\\d{2}-\\d{2}$"
               }
             },
@@ -101,22 +110,28 @@
         },
         {
           "name": "hold_slot",
-          "description": "시연 가예약. 입력: 날짜·시간·기준일. 반환: 요청 ID·토큰·상태·유효기한·자리 차감 여부.",
+          "description": "시연 가예약. 입력: 날짜·시간·기준일. 반환: 요청 ID·상태·유효기한·자리 차감 여부.",
           "inputSchema": {
             "type": "object",
             "properties": {
               "date": {
                 "type": "string",
+                "minLength": 10,
+                "maxLength": 10,
                 "pattern": "^20\\d{2}-\\d{2}-\\d{2}$",
                 "description": "실제 달력 일자: YYYY-MM-DD (2000~2099년)"
               },
               "time": {
                 "type": "string",
+                "minLength": 5,
+                "maxLength": 5,
                 "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
               },
               "as_of": {
                 "description": "실제 달력 일자: YYYY-MM-DD (2000~2099년). 시연 기준일 기본값: 2026-12-01. 시각: 00:00 Asia/Seoul.",
                 "type": "string",
+                "minLength": 10,
+                "maxLength": 10,
                 "pattern": "^20\\d{2}-\\d{2}-\\d{2}$"
               }
             },
@@ -129,23 +144,28 @@
         },
         {
           "name": "create_order_request",
-          "description": "시연 주문 요청. 입력: 가예약 토큰·주문 정보·연락처·기준일. 반환: 요청 ID·토큰·상태·견적·주문 요약 또는 누락 필드.",
+          "description": "시연 주문 요청. 입력: 가예약 ID·주문 정보·연락처·기준일. 반환: 요청 ID·상태·주문 요약 또는 누락 필드.",
           "inputSchema": {
             "type": "object",
             "properties": {
-              "hold_token": {
+              "hold_id": {
                 "type": "string",
-                "minLength": 1,
-                "maxLength": 2048
+                "minLength": 36,
+                "maxLength": 36,
+                "pattern": "^req_[0-9a-f]{32}$"
               },
               "name": {
                 "type": "string",
-                "maxLength": 60
+                "minLength": 1,
+                "maxLength": 20,
+                "pattern": "^[A-Za-z\\uAC00-\\uD7A3 ]+$"
               },
               "contact": {
-                "description": "단일 전화번호. 국제번호: +국가번호.",
                 "type": "string",
-                "maxLength": 40
+                "minLength": 7,
+                "maxLength": 20,
+                "pattern": "^\\+?[0-9][0-9 -]*$",
+                "description": "단일 전화번호. 국제번호: +국가번호."
               },
               "size": {
                 "type": "string",
@@ -167,7 +187,8 @@
                 "anyOf": [
                   {
                     "type": "string",
-                    "maxLength": 30
+                    "maxLength": 30,
+                    "pattern": "^[A-Za-z0-9\\uAC00-\\uD7A3 !~.,\\u2665]*$"
                   },
                   {
                     "type": "null"
@@ -175,73 +196,66 @@
                 ]
               },
               "excluded_ingredients": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "maxLength": 100
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "maxItems": 8,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 20
+                },
+                "description": "재료 코드: milk·egg·wheat·soy·nuts·strawberry"
               },
               "as_of": {
                 "description": "실제 달력 일자: YYYY-MM-DD (2000~2099년). 시연 기준일 기본값: 2026-12-01. 시각: 00:00 Asia/Seoul.",
                 "type": "string",
+                "minLength": 10,
+                "maxLength": 10,
                 "pattern": "^20\\d{2}-\\d{2}-\\d{2}$"
               }
             },
             "required": [
-              "hold_token"
+              "hold_id"
             ],
             "additionalProperties": false
           }
         },
         {
           "name": "escalate_to_owner",
-          "description": "시연 문의 전달. 입력: 건강·법률·미등록 가격 문의·기준일. 반환: 요청 ID·토큰·상태·사유·요청 시각.",
+          "description": "시연 문의 전달. 입력: 사유 코드·주제 코드. 반환: 요청 ID·상태·사유 코드·주제 코드.",
           "inputSchema": {
             "type": "object",
             "properties": {
-              "question": {
+              "reason": {
                 "type": "string",
-                "minLength": 1,
-                "maxLength": 500,
-                "pattern": "\\S"
+                "maxLength": 24,
+                "description": "사유 코드: outside_price_list·edibility·legal_medical"
               },
-              "as_of": {
-                "description": "실제 달력 일자: YYYY-MM-DD (2000~2099년). 시연 기준일 기본값: 2026-12-01. 시각: 00:00 Asia/Seoul.",
+              "topic": {
                 "type": "string",
-                "pattern": "^20\\d{2}-\\d{2}-\\d{2}$"
+                "maxLength": 24,
+                "description": "주제 코드: allergy·custom_design·large_order·other"
               }
             },
             "required": [
-              "question"
+              "reason"
             ],
             "additionalProperties": false
           }
         },
         {
           "name": "get_request_status",
-          "description": "요청 상태 조회·시연 수락 또는 거절. 입력: 제출 토큰·결정 코드. 반환: 요청 ID·토큰·종류·상태·요약.",
+          "description": "시연 요청 상태 조회. 입력: 요청 ID. 반환: 요청 ID·종류·상태·결정 코드·응답 코드.",
           "inputSchema": {
             "type": "object",
             "properties": {
-              "token": {
+              "id": {
                 "type": "string",
-                "minLength": 1,
-                "maxLength": 2048
-              },
-              "simulate_owner_decision": {
-                "type": "string",
-                "enum": [
-                  "accept",
-                  "reject"
-                ]
+                "minLength": 36,
+                "maxLength": 36,
+                "pattern": "^req_[0-9a-f]{32}$"
               }
             },
             "required": [
-              "token"
+              "id"
             ],
             "additionalProperties": false
           }

@@ -1,18 +1,27 @@
 import * as z from "zod";
-import { containsHealthInformation, inferredHandoff } from "../../app/server/src/kakao-consultation-guard.ts";
-import { assessPickup, datePattern, dateTime, demoReferenceDate, maskedPhone, normalizePhone, quoteSelection, shop, validDate } from "./rules.mjs";
-import { tokenMaxLength } from "./tokens.mjs";
+import { assessPickup, datePattern, dateTime, demoReferenceDate, normalizePhone, quoteSelection, shop, validDate } from "./rules.mjs";
+import { requestIdLength, requestIdPattern } from "./requests.mjs";
 import { isSafeData, unsafeOutput } from "./output-data.mjs";
 
 const dateNote = "실제 달력 일자: YYYY-MM-DD (2000~2099년)";
-const date = z.string().regex(datePattern).refine(validDate).describe(dateNote);
+const date = z.string().length(10).regex(datePattern).refine(validDate).describe(dateNote);
 const asOf = date.optional().describe(`${dateNote}. 시연 기준일 기본값: ${demoReferenceDate}. 시각: 00:00 Asia/Seoul.`);
-const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const time = z.string().length(5).regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const label = z.string().max(40);
 const options = z.array(label).max(8);
-const lettering = z.string().max(shop.menu.lettering.max_length).nullable();
-const token = z.string().min(1).max(tokenMaxLength);
+// 스키마 pattern은 ASCII 이스케이프로 노출하고 검증 문자 범위는 유지합니다.
+const name = z.string().min(1).max(20).regex(/^[A-Za-z\uAC00-\uD7A3 ]+$/).refine(value => value.trim().length > 0 && !/[^A-Za-z\uAC00-\uD7A3 ]/.test(value));
+const contact = z.string().min(7).max(20).regex(/^\+?[0-9][0-9 -]*$/).refine(value => !/[^0-9+ -]/.test(value)).describe("단일 전화번호. 국제번호: +국가번호.");
+const lettering = z.string().max(shop.menu.lettering.max_length).regex(/^[A-Za-z0-9\uAC00-\uD7A3 !~.,\u2665]*$/).refine(value => !/[^A-Za-z0-9\uAC00-\uD7A3 !~.,\u2665]/.test(value)).nullable();
+const ingredientCodes = new Set(shop.menu.ingredient_codes);
+const excludedIngredients = z.array(z.string().max(20)).max(8).describe(`재료 코드: ${[...ingredientCodes].join("·")}`);
+const requestId = z.string().length(requestIdLength).regex(requestIdPattern);
+const reasonCodes = new Set(shop.rules.owner_confirmation_reasons);
+const topicCodes = new Set(["allergy", "custom_design", "large_order", "other"]);
+const code = (allowed, label) => z.string().max(24).refine(value => allowed.has(value)).describe(`${label}: ${[...allowed].join("·")}`);
 const pickup = z.strictObject({ date, time, as_of: asOf });
+
+export const signedToolNames = new Set(["hold_slot", "create_order_request", "escalate_to_owner", "get_request_status"]);
 
 export const specs = {
   get_shop_info: {
@@ -28,26 +37,24 @@ export const specs = {
     schema: pickup,
   },
   hold_slot: {
-    description: "시연 가예약. 입력: 날짜·시간·기준일. 반환: 요청 ID·토큰·상태·유효기한·자리 차감 여부.",
+    description: "시연 가예약. 입력: 날짜·시간·기준일. 반환: 요청 ID·상태·유효기한·자리 차감 여부.",
     schema: pickup,
   },
   create_order_request: {
-    description: "시연 주문 요청. 입력: 가예약 토큰·주문 정보·연락처·기준일. 반환: 요청 ID·토큰·상태·견적·주문 요약 또는 누락 필드.",
+    description: "시연 주문 요청. 입력: 가예약 ID·주문 정보·연락처·기준일. 반환: 요청 ID·상태·주문 요약 또는 누락 필드.",
     schema: z.strictObject({
-      hold_token: token, name: z.string().max(60).optional(),
-      contact: label.optional().describe("단일 전화번호. 국제번호: +국가번호."),
+      hold_id: requestId, name: name.optional(), contact: contact.optional(),
       size: label.optional(), flavor: label.optional(), options: options.optional(),
-      lettering: lettering.optional(), excluded_ingredients: z.string().max(100).nullable().optional(),
-      as_of: asOf,
+      lettering: lettering.optional(), excluded_ingredients: excludedIngredients.optional(), as_of: asOf,
     }),
   },
   escalate_to_owner: {
-    description: "시연 문의 전달. 입력: 건강·법률·미등록 가격 문의·기준일. 반환: 요청 ID·토큰·상태·사유·요청 시각.",
-    schema: z.strictObject({ question: z.string().min(1).max(500).regex(/\S/), as_of: asOf }),
+    description: "시연 문의 전달. 입력: 사유 코드·주제 코드. 반환: 요청 ID·상태·사유 코드·주제 코드.",
+    schema: z.strictObject({ reason: code(reasonCodes, "사유 코드"), topic: code(topicCodes, "주제 코드").optional() }),
   },
   get_request_status: {
-    description: "요청 상태 조회·시연 수락 또는 거절. 입력: 제출 토큰·결정 코드. 반환: 요청 ID·토큰·종류·상태·요약.",
-    schema: z.strictObject({ token, simulate_owner_decision: z.enum(["accept", "reject"]).optional() }),
+    description: "시연 요청 상태 조회. 입력: 요청 ID. 반환: 요청 ID·종류·상태·결정 코드·응답 코드.",
+    schema: z.strictObject({ id: requestId }),
   },
 };
 
@@ -69,22 +76,17 @@ const noneOrText = (value) => {
 const selectionOf = (input) => ({
   size: input.size.trim(),
   flavor: input.flavor.trim(),
-  options: [...new Set((input.options ?? []).map((option) => option.trim()))].sort(),
+  options: [...new Set((input.options ?? []).map(option => option.trim()))].sort(),
   lettering: noneOrText(input.lettering),
 });
-const holdTime = (issued) => new Date(Date.parse(issued) + shop.hold_minutes * 60_000).toISOString();
-
-// 토큰의 모든 클레임을 결과로 펼치지 않고, 도구 계약의 공개 요약 필드만 선택합니다.
-const orderSummary = ({ date, time, amount, currency, size, flavor, options, contact_masked }) => ({
-  date, time, amount, currency, size, flavor, options, contact_masked, selection_source: "server_catalog",
+const letteringSummary = (selection) => ({
+  lettering_length: selection.lettering?.length ?? 0,
+  lettering_included: selection.lettering !== null,
 });
 
 const defaultNow = dateTime(demoReferenceDate, "00:00");
-export function createTools(tokens) {
+export function createTools(requests) {
   const now = (asOf = demoReferenceDate) => asOf === demoReferenceDate ? defaultNow : dateTime(asOf, "00:00");
-  // 기본 기준일의 성공 가예약은 고정된 60일 × 픽업 시간대 안에서만 반복됩니다.
-  // 서명 키별로 재사용하며 다른 기준일이나 손님 입력이 담긴 결과는 보관하지 않습니다.
-  const defaultHolds = new Map();
   return {
     get_shop_info() {
       return shop;
@@ -95,75 +97,56 @@ export function createTools(tokens) {
       const { amount, code } = quoteSelection(selection);
       if (code) return error(code);
       const validUntil = new Date(now(input.as_of).getTime() + shop.quote_valid_hours * 3_600_000);
-      return { amount, currency: shop.currency, valid_until: validUntil.toISOString(), reserves_slot: false };
+      return { amount, currency: shop.currency, valid_until: validUntil.toISOString(), reserves_slot: false, ...letteringSummary(selection) };
     },
     check_date(input) {
       return assessPickup(input, now(input.as_of));
     },
-    async hold_slot(input) {
-      const useDefault = input.as_of === undefined || input.as_of === demoReferenceDate;
-      const cacheKey = `${input.date} ${input.time}`;
-      if (useDefault && defaultHolds.has(cacheKey)) return { ...defaultHolds.get(cacheKey) };
+    hold_slot(input) {
       const issued = now(input.as_of);
       const slot = assessPickup(input, issued);
       if (!slot.available) return error("SLOT_UNAVAILABLE", { status: slot.status, alternatives: slot.alternatives });
-      const issuedAt = issued.toISOString();
       const { date, time } = slot;
-      // 기존 시연 토큰의 서명과 ID를 유지하고 실제 시각으로 발급된 토큰과 구분합니다.
-      const data = { date, time, issued_at: issuedAt, clock: "demo" };
+      const as_of = input.as_of ?? demoReferenceDate;
+      const data = { date, time, status: "held", expires_at: new Date(issued.getTime() + shop.hold_minutes * 60_000).toISOString(), simulation: true, reserves_slot: false };
       if (!isSafeData(data)) return unsafeOutput();
-      const signed = await tokens.issue("hold", data);
-      const result = { ...signed, date, time, status: "held", expires_at: holdTime(issuedAt), simulation: true, reserves_slot: false };
-      if (useDefault) defaultHolds.set(cacheKey, result);
-      return { ...result };
+      const id = requests.issueHold({ date, time, as_of });
+      return id ? { id, ...data } : error("REQUEST_LIMIT");
     },
-    async create_order_request(input) {
-      const hold = await tokens.read(input.hold_token, ["hold"]);
-      const nowDate = now(input.as_of);
-      if (!hold || hold.clock !== "demo" || nowDate.toISOString() !== hold.issued_at)
-        return error("INVALID_TOKEN");
-      if (!isSafeData(hold)) return unsafeOutput();
-      const missing_fields = required.filter((field) => empty(input[field]));
+    create_order_request(input) {
+      const hold = requests.readHold(input.hold_id);
+      if (!hold || hold.as_of !== (input.as_of ?? demoReferenceDate)) return error("INVALID_REQUEST_ID");
+      const missing_fields = required.filter(field => input[field] === undefined || (field !== "lettering" && empty(input[field])));
       if (missing_fields.length) return { status: "missing_fields", missing_fields };
-      const contact = normalizePhone(input.contact);
-      if (!contact) return error("INVALID_CONTACT");
+      if (!normalizePhone(input.contact)) return error("INVALID_CONTACT");
+      if (input.excluded_ingredients.some(item => !ingredientCodes.has(item))) return error("INVALID_INGREDIENT", { reason: "edibility" });
       const selection = selectionOf(input);
       const { amount, code } = quoteSelection(selection);
       if (code) return error(code);
-      const { date, time } = hold;
+      // 가격표 검증을 통과한 선택·달력 형식·파생 숫자만 출력합니다. 이름/번호/레터링은 보관하지 않습니다.
       const data = {
-        status: "pending_owner", date, time, amount, currency: shop.currency,
-        // quoteSelection이 가격표 키와 정확히 일치하는 항목만 허용합니다.
-        size: selection.size, flavor: selection.flavor, options: selection.options,
-        contact_masked: maskedPhone,
+        status: "pending_owner", date: hold.date, time: hold.time, amount, currency: shop.currency,
+        size: Object.keys(shop.menu.sizes).find(value => value === selection.size),
+        flavor: Object.keys(shop.menu.flavors).find(value => value === selection.flavor),
+        options: Object.keys(shop.menu.options).filter(value => selection.options.includes(value)).sort(),
+        selection_source: "server_catalog", ...letteringSummary(selection),
+        excluded_ingredient_count: new Set(input.excluded_ingredients).size,
       };
       if (!isSafeData(data)) return unsafeOutput();
-      const signed = await tokens.issue("order", data, [
-        hold.id, input.name.trim(), contact, selection.lettering, noneOrText(input.excluded_ingredients),
-      ]);
-      return { ...signed, status: data.status, ...orderSummary(data) };
+      const id = requests.issueOrder();
+      return id ? { id, ...data } : error("REQUEST_LIMIT");
     },
-    async escalate_to_owner(input) {
-      const question = input.question.trim();
-      const reason = inferredHandoff(question) ?? (containsHealthInformation(question) ? "legal_medical" : "outside_price_list");
-      const data = { status: "pending_owner", reason, requested_at: now(input.as_of).toISOString() };
+    escalate_to_owner(input) {
+      const reason = [...reasonCodes].find(value => value === input.reason);
+      const topic = [...topicCodes].find(value => value === input.topic);
+      if (!reason || (input.topic !== undefined && !topic)) return error("INVALID_INPUT");
+      const data = { status: "pending_owner", reason, ...(topic !== undefined && { topic }) };
       if (!isSafeData(data)) return unsafeOutput();
-      const signed = await tokens.issue("handoff", data, question);
-      return { ...signed, ...data };
+      const id = requests.issueHandoff(reason);
+      return id ? { id, ...data } : error("REQUEST_LIMIT");
     },
-    async get_request_status(input) {
-      const claims = await tokens.read(input.token, ["order", "handoff"]);
-      if (!claims) return error("INVALID_TOKEN");
-      if (!isSafeData(claims)) return unsafeOutput();
-      let status = claims.status;
-      let token = input.token;
-      if (input.simulate_owner_decision) {
-        status = input.simulate_owner_decision === "accept" ? "accepted" : "rejected";
-        if (claims.status !== "pending_owner" && claims.status !== status) return error("DECISION_FINAL");
-        if (claims.status !== status) token = (await tokens.seal({ ...claims, status })).token;
-      }
-      const summary = claims.kind === "order" ? orderSummary(claims) : { reason: claims.reason, requested_at: claims.requested_at };
-      return { token, id: claims.id, kind: claims.kind, status, ...summary };
+    get_request_status(input) {
+      return requests.status(input.id) ?? error("INVALID_REQUEST_ID");
     },
   };
 }

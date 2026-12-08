@@ -1,4 +1,5 @@
-import { tokenMaxLength } from "./tokens.mjs";
+import { requestIdLength, requestIdPattern } from "./requests.mjs";
+import { shop } from "./rules.mjs";
 
 // 자유 글은 결과에 싣지 않습니다. 이 검사는 서버의 고정 가게명·가격표 등에도 적용하는 추가 방어입니다.
 // 정규화는 검사용으로만 하며 정상 가격표 이름을 바꾸거나 일부만 남겨 다른 상품과 혼동시키지 않습니다.
@@ -25,15 +26,32 @@ export function unsafeOutput() {
   return { error: { code: "UNSAFE_OUTPUT" }, redacted: true };
 }
 
-// 토큰만 80자 제한의 예외입니다. 서명된 공개 본문은 발급·조회 시 별도로 검사하며,
-// 여기에서는 최상위 token 필드의 정해진 인코딩 형식만 허용합니다.
-export function safeResult(output) {
-  const { token, ...data } = output;
-  if (!isSafeData(data) || (token !== undefined && !isTokenEncoding(token)))
-    return unsafeOutput();
-  return output;
+// 업무 응답 값은 고정 카탈로그·코드, 형식이 정해진 달력 및 불투명 ID로 제한합니다.
+// 메타데이터는 별도의 120자 제한 경계에서 검사합니다.
+const businessValues = new Set([
+  shop.shop_name, shop.source, shop.currency, shop.calendar.time_zone, shop.rules.hold_clock,
+  ...Object.keys(shop.menu.sizes), ...Object.keys(shop.menu.flavors), ...Object.keys(shop.menu.options),
+  ...shop.menu.ingredient_codes, ...shop.rules.owner_confirmation_reasons,
+  "open", "closed", "day_off", "outside_window", "outside_pickup_hours", "held", "pending_owner", "missing_fields",
+  "accepted", "declined", "pending", "order", "handoff", "allergy", "custom_design", "large_order", "other",
+  "name", "contact", "size", "flavor", "lettering", "excluded_ingredients",
+  "PENDING_OWNER", "ORDER_ACCEPTED", "QUOTE_REVIEW_ACCEPTED", "ALLERGY_CHECK_REQUIRED", "PROFESSIONAL_REVIEW_REQUIRED",
+  "INVALID_INPUT", "INVALID_CONTACT", "OUTSIDE_PRICE_LIST", "COMBINATION_EXCLUDED", "SLOT_UNAVAILABLE",
+  "INVALID_REQUEST_ID", "INVALID_INGREDIENT", "REQUEST_LIMIT", "INTERNAL_ERROR", "UNSAFE_OUTPUT",
+]);
+const calendarValue = /^(?:\d{4}-\d{2}-\d{2}|\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/;
+function hasBusinessValues(value) {
+  if (typeof value === "string") return businessValues.has(value) || calendarValue.test(value) || requestIdPattern.test(value);
+  if (Array.isArray(value)) return value.every(hasBusinessValues);
+  if (value && typeof value === "object") return Object.values(value).every(hasBusinessValues);
+  return true;
 }
 
-export function isTokenEncoding(token) {
-  return typeof token === "string" && token.length <= tokenMaxLength && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(token);
+// 모든 문자열을 같은 경계에서 검사합니다. 읽을 수 있는 토큰 예외는 없습니다.
+export function safeResult(output) {
+  if (!output || Object.getPrototypeOf(output) !== Object.prototype || !isSafeData(output) || !hasBusinessValues(output) ||
+      ["token", "question", "name", "contact", "lettering", "excluded_ingredients", "owner_reply"].some(key => Object.hasOwn(output, key)) ||
+      (Object.hasOwn(output, "id") && (typeof output.id !== "string" || output.id.length !== requestIdLength || !requestIdPattern.test(output.id))))
+    return unsafeOutput();
+  return output;
 }
