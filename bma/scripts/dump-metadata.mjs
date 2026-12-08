@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import worker from "../src/worker.mjs";
 
 const protocol = "2025-11-25";
-const env = { BMA_HMAC_KEY: "BMA public deterministic test fixture only", BMA_LOCAL_RATE_LIMITER: "1" };
+const env = { BMA_LOCAL_RATE_LIMITER: "1" };
 const headers = {
   "Content-Type": "application/json",
   Accept: "application/json, text/event-stream",
@@ -30,5 +30,5 @@ const initialize = await rpc(1, "initialize", {
 assert.equal(Object.hasOwn(initialize.result, "instructions"), false);
 await rpc(null, "notifications/initialized", {});
 const tools = await rpc(2, "tools/list", {});
-assert.equal(tools.result.tools.length, 7);
+assert.deepEqual(tools.result.tools.map(tool => tool.name), ["get_shop_info", "get_quote", "check_date"]);
 console.log(JSON.stringify({ initialize, "tools/list": tools }, null, 2));

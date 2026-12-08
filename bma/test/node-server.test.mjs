@@ -32,27 +32,27 @@ test("컨테이너는 외부 호스트의 MCP 요청을 받고 상태 확인 경
   assert.equal((await send("/mcp")).status, 405);
 });
 
-test("서명 키 누락과 짧은 값은 503, 명시적으로 선택한 임시 키는 같은 프로세스에서 유지", async (t) => {
+test("서명 키 누락과 짧은 값에서도 ping 200, 명시적으로 선택한 임시 키는 MCP 접근 허용", async (t) => {
   for (const env of [{}, { BMA_HMAC_KEY: "short", BMA_GENERATE_EPHEMERAL_KEY: "1" }]) {
     const send = await serve(t, env);
     assert.equal((await send("/healthz")).status, 200);
-    assert.equal((await send("/mcp", post())).status, 503);
+    assert.equal((await send("/mcp", post())).status, 200);
   }
   const send = await serve(t, { BMA_GENERATE_EPHEMERAL_KEY: "1" });
   const call = (name, args) => post({}, JSON.stringify({
     jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args },
   }));
-  const hold = async (endpoint) => {
-    const response = await endpoint("/mcp", call("hold_slot", { date: "2026-12-04", time: "15:00" }));
+  const read = async (endpoint) => {
+    const response = await endpoint("/mcp", call("get_shop_info", {}));
     assert.equal(response.status, 200);
     const result = (await response.json()).result.structuredContent;
-    assert.equal(result.status, "held");
+    assert.equal(result.shop_name, "온도 케이크");
     return result;
   };
-  const first = await hold(send);
-  assert.deepEqual(await hold(send), first);
+  const first = await read(send);
+  assert.deepEqual(await read(send), first);
   const other = await serve(t, { BMA_GENERATE_EPHEMERAL_KEY: "1" });
-  assert.notEqual((await hold(other)).token, first.token);
+  assert.deepEqual(await read(other), first);
 });
 
 test("Origin 허용 설정과 스트리밍 본문의 16 KiB 상한 및 잘못된 UTF-8", async (t) => {

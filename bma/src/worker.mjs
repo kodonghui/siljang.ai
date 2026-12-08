@@ -6,7 +6,6 @@ import {
   PingRequestSchema, SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/sdk/types.js";
 import { createMemoryRateLimiter } from "./rate-limit.mjs";
-import { createTokens } from "./tokens.mjs";
 import { createTools, error, listedTools, specs } from "./tools.mjs";
 import { safeResult } from "./output-data.mjs";
 import { finalizeResponse, isSafeRpcId, rpcError } from "./response-boundary.mjs";
@@ -14,15 +13,7 @@ import { finalizeResponse, isSafeRpcId, rpcError } from "./response-boundary.mjs
 const maxBodyBytes = 16 * 1024;
 const localLimiter = createMemoryRateLimiter();
 const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
-let cachedSecret;
-let cachedTools;
-function toolsFor(secret) {
-  if (cachedSecret !== secret) {
-    cachedTools = createTools(createTokens(secret));
-    cachedSecret = secret;
-  }
-  return cachedTools;
-}
+const tools = createTools();
 const requestSchemas = new Map([
   ["initialize", InitializeRequestSchema], ["ping", PingRequestSchema],
   ["tools/list", ListToolsRequestSchema], ["tools/call", CallToolRequestSchema],
@@ -58,9 +49,6 @@ async function handleRequest(request, env) {
     return rpcError("ORIGIN_FORBIDDEN");
   if (request.method !== "POST")
     return rpcError("METHOD_NOT_ALLOWED");
-  const secret = env?.BMA_HMAC_KEY;
-  if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32)
-    return rpcError("SIGNING_UNAVAILABLE");
   const useLocalLimiter = env.BMA_LOCAL_RATE_LIMITER === "1" && loopbackHosts.has(url.hostname);
   const limiter = env.BMA_RATE_LIMITER ?? (useLocalLimiter ? localLimiter : null);
   if (!limiter) return rpcError("LIMITER_UNAVAILABLE");
@@ -117,7 +105,7 @@ async function handleRequest(request, env) {
     let output;
     try {
       const input = specs[name].schema.safeParse(params.arguments ?? {});
-      output = safeResult(input.success ? await toolsFor(secret)[name](input.data) : error("INVALID_INPUT"));
+      output = safeResult(input.success ? await tools[name](input.data) : error("INVALID_INPUT"));
     } catch {
       output = error("INTERNAL_ERROR");
     }

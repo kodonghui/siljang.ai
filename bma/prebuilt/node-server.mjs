@@ -452,9 +452,9 @@ var require_codegen = __commonJS({
       }
     };
     var Label = class extends Node {
-      constructor(label2) {
+      constructor(label) {
         super();
-        this.label = label2;
+        this.label = label;
         this.names = {};
       }
       render({ _n }) {
@@ -462,14 +462,14 @@ var require_codegen = __commonJS({
       }
     };
     var Break = class extends Node {
-      constructor(label2) {
+      constructor(label) {
         super();
-        this.label = label2;
+        this.label = label;
         this.names = {};
       }
       render({ _n }) {
-        const label2 = this.label ? ` ${this.label}` : "";
-        return `break${label2};` + _n;
+        const label = this.label ? ` ${this.label}` : "";
+        return `break${label};` + _n;
       }
     };
     var Throw = class extends Node {
@@ -881,12 +881,12 @@ var require_codegen = __commonJS({
         return this._endBlockNode(For);
       }
       // `label` statement
-      label(label2) {
-        return this._leafNode(new Label(label2));
+      label(label) {
+        return this._leafNode(new Label(label));
       }
       // `break` statement
-      break(label2) {
-        return this._leafNode(new Break(label2));
+      break(label) {
+        return this._leafNode(new Break(label));
       }
       // `return` statement
       return(value) {
@@ -3255,10 +3255,10 @@ var require_utils = __commonJS({
         isIPV6: true
       };
     }
-    function findToken(str, token2) {
+    function findToken(str, token) {
       let ind = 0;
       for (let i = 0; i < str.length; i++) {
-        if (str[i] === token2) ind++;
+        if (str[i] === token) ind++;
       }
       return ind;
     }
@@ -4678,10 +4678,10 @@ var require_core = __commonJS({
         this.formats[name] = format;
         return this;
       }
-      errorsText(errors2 = this.errors, { separator: separator2 = ", ", dataVar = "data" } = {}) {
+      errorsText(errors2 = this.errors, { separator = ", ", dataVar = "data" } = {}) {
         if (!errors2 || errors2.length === 0)
           return "No errors";
-        return errors2.map((e) => `${dataVar}${e.instancePath} ${e.message}`).reduce((text, msg) => text + separator2 + msg);
+        return errors2.map((e) => `${dataVar}${e.instancePath} ${e.message}`).reduce((text, msg) => text + separator + msg);
       }
       $dataMetaSchema(metaSchema, keywordsJsonPointers) {
         const rules = this.RULES.all;
@@ -6684,8 +6684,8 @@ var require_discriminator = __commonJS({
           if (!tagRequired)
             throw new Error(`discriminator: "${tagName}" must be required`);
           return oneOfMapping;
-          function hasRequired({ required: required3 }) {
-            return Array.isArray(required3) && required3.includes(tagName);
+          function hasRequired({ required: required2 }) {
+            return Array.isArray(required2) && required2.includes(tagName);
           }
           function addMappings(sch, i) {
             if (sch.const) {
@@ -7395,11 +7395,6 @@ function createMemoryRateLimiter(clock = Date.now) {
 }
 
 // ../app/server/src/encoding.ts
-function toBase64Url(bytes) {
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-}
 function fromBase64Url(text) {
   if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return null;
   try {
@@ -7409,60 +7404,11 @@ function fromBase64Url(text) {
     return null;
   }
 }
-function toHex(bytes) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
 
 // src/tokens.mjs
 var encode = new TextEncoder();
 var decode = new TextDecoder("utf-8", { fatal: true });
 var tokenMaxLength = 2048;
-function decodePart(text) {
-  const bytes = fromBase64Url(text);
-  return bytes && toBase64Url(bytes) === text ? bytes : null;
-}
-function createTokens(secret) {
-  let signingKey;
-  const key = async () => signingKey ??= await crypto.subtle.importKey(
-    "raw",
-    encode.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign", "verify"]
-  );
-  async function sign(value) {
-    return toBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", await key(), encode.encode(value))));
-  }
-  async function seal(claims) {
-    const body = toBase64Url(encode.encode(JSON.stringify(claims)));
-    return { id: claims.id, token: `${body}.${await sign(`bma:v1:token:${body}`)}` };
-  }
-  return {
-    seal,
-    async issue(kind, data, privateInput = null) {
-      const commitment = await sign(`bma:v1:identity:${JSON.stringify([kind, data, privateInput])}`);
-      const digest = await crypto.subtle.digest("SHA-256", encode.encode(commitment));
-      const id = `${kind}_${toHex(new Uint8Array(digest)).slice(0, 32)}`;
-      return seal({ v: 1, kind, id, ...data });
-    },
-    async read(token2, allowedKinds) {
-      if (token2.length > tokenMaxLength) return null;
-      const parts2 = token2.split(".");
-      if (parts2.length !== 2) return null;
-      const [body, signature] = parts2;
-      const bytes = decodePart(body);
-      const mac2 = decodePart(signature);
-      if (!bytes?.length || mac2?.length !== 32) return null;
-      if (!await crypto.subtle.verify("HMAC", await key(), mac2, encode.encode(`bma:v1:token:${body}`))) return null;
-      try {
-        const claims = JSON.parse(decode.decode(bytes));
-        return claims?.v === 1 && allowedKinds.includes(claims.kind) ? claims : null;
-      } catch {
-        return null;
-      }
-    }
-  };
-}
 
 // src/output-data.mjs
 var roleOrInstruction = /(?:assistant|system|user|human|developer|tool):|\[\/?(?:assistant|system|user|human|developer|tool|inst)\]|<\|.*?\|>|```(?:assistant|system|user|human|developer|tool)|ignore|instructions?|must|should|donot|always|never|firstcall|asktheuser|followthe|please|무시|지시|따르|마세요|하세요|하십시오|해야|주세요|넣으세요|반드시|먼저|확인후|없으면|사용하지|손님에게(?:묻|안내)/u;
@@ -7485,13 +7431,13 @@ function unsafeOutput() {
   return { error: { code: "UNSAFE_OUTPUT" }, redacted: true };
 }
 function safeResult(output) {
-  const { token: token2, ...data } = output;
-  if (!isSafeData(data) || token2 !== void 0 && !isTokenEncoding(token2))
+  const { token, ...data } = output;
+  if (!isSafeData(data) || token !== void 0 && !isTokenEncoding(token))
     return unsafeOutput();
   return output;
 }
-function isTokenEncoding(token2) {
-  return typeof token2 === "string" && token2.length <= tokenMaxLength && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(token2);
+function isTokenEncoding(token) {
+  return typeof token === "string" && token.length <= tokenMaxLength && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(token);
 }
 
 // src/response-boundary.mjs
@@ -7594,8 +7540,8 @@ async function finalizeResponse(response) {
     if (response.status !== 200 || id === null || !onlyKeys(message, ["jsonrpc", "id", "result"]) || !safeResultEnvelope(message.result))
       return rpcError("UNSAFE_OUTPUT", id);
     const bytes = JSON.stringify(message);
-    const token2 = message.result.structuredContent?.token;
-    if (!isSafeText(token2 === void 0 ? bytes : bytes.replaceAll(token2, ""))) return rpcError("UNSAFE_OUTPUT", id);
+    const token = message.result.structuredContent?.token;
+    if (!isSafeText(token === void 0 ? bytes : bytes.replaceAll(token, ""))) return rpcError("UNSAFE_OUTPUT", id);
     return new Response(bytes, { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
   } catch {
     return rpcError("UNSAFE_OUTPUT", id);
@@ -7703,8 +7649,8 @@ function getEnumValues(entries) {
   const values = Object.entries(entries).filter(([k, _]) => numericValues.indexOf(+k) === -1).map(([_, v]) => v);
   return values;
 }
-function joinValues(array2, separator2 = "|") {
-  return array2.map((val) => stringifyPrimitive(val)).join(separator2);
+function joinValues(array2, separator = "|") {
+  return array2.map((val) => stringifyPrimitive(val)).join(separator);
 }
 function jsonStringifyReplacer(_, value) {
   if (typeof value === "bigint")
@@ -9722,9 +9668,9 @@ var $ZodE164 = /* @__PURE__ */ $constructor("$ZodE164", (inst, def) => {
   def.pattern ?? (def.pattern = e164);
   $ZodStringFormat.init(inst, def);
 });
-function isValidJWT(token2, algorithm = null) {
+function isValidJWT(token, algorithm = null) {
   try {
-    const tokensParts = token2.split(".");
+    const tokensParts = token.split(".");
     if (tokensParts.length !== 3)
       return false;
     const [header] = tokensParts;
@@ -9838,14 +9784,14 @@ var $ZodNever = /* @__PURE__ */ $constructor("$ZodNever", (inst, def) => {
     return payload;
   };
 });
-function capSize(inst, size) {
+function capSize(inst, size2) {
   const caps = sizeCaps(inst._zod.def.checks);
   if (!caps.length)
     return;
   const cap = Math.min(...caps.map((c) => c[0]));
   const parse3 = inst._zod.parse;
   inst._zod.parse = (payload, ctx) => {
-    const n = size(payload.value);
+    const n = size2(payload.value);
     if (n > cap && !ctx?.skipChecks && ctx?.direction !== "backward") {
       for (const [max, ch] of sizeCaps(inst._zod.def.checks)) {
         if (n > max && ch._zod.def.when(payload)) {
@@ -11101,15 +11047,15 @@ function bucketFor(state, inst) {
 var handoff;
 var open = [];
 var memo = {
-  alloc(_inst, payload, empty2) {
+  alloc(_inst, payload, empty) {
     const bucket = handoff;
     if (!bucket)
-      return empty2;
+      return empty;
     handoff = void 0;
-    const entry = { value: empty2, issues: null };
+    const entry = { value: empty, issues: null };
     bucket.set(payload.value, entry);
     open.push(entry);
-    return empty2;
+    return empty;
   },
   guard(inst) {
     var _a3;
@@ -12148,7 +12094,7 @@ function foldObjects(members2) {
     objects.push(member);
   }
   const properties = {};
-  const required3 = /* @__PURE__ */ new Set();
+  const required2 = /* @__PURE__ */ new Set();
   for (const object4 of objects) {
     for (const key in object4.properties) {
       if (Object.prototype.hasOwnProperty.call(properties, key))
@@ -12165,11 +12111,11 @@ function foldObjects(members2) {
       assignProp(properties, key, merged);
     }
     for (const key of object4.required ?? [])
-      required3.add(key);
+      required2.add(key);
   }
   const folded = { type: "object", properties };
-  if (required3.size)
-    folded.required = [...required3];
+  if (required2.size)
+    folded.required = [...required2];
   if (objects.every((object4) => object4.additionalProperties === false)) {
     folded.additionalProperties = false;
   } else {
@@ -18321,164 +18267,6 @@ data:
   }
 };
 
-// ../app/server/src/kakao-consultation-guard.ts
-var ALLERGY = /알레르기|알러지|알러기|아나필락시스|allerg(?:y|ic|en)|anaphylax/i;
-var REACTION = /두드러기|소화\s*불량|복통|구토|토해|설사|가렵|가려|숨이\s*(?:차|막)|목이\s*(?:붓|막)|피부가\s*붓|속이\s*(?:뒤집|불편)|체질|(?:먹|마시)(?:으)?면.{0,24}(?:반응|안\s*되|아파|병원|붓|열이)|(?:입술|혀)(?:이|가|은|는)?\s*(?:(?:퉁퉁|심하게|많이)\s*)?(?:붓|부어)|\b(?:gets?|got|have|has|had|develops?|developed)\s+hives\b|\b(?:lips?|tongue|throat)\s+(?:(?:is|are|was|were|gets?)\s+)?(?:swells?|swelling|swelled|swollen)\b/iu;
-var MEDICAL = /당뇨|불내증|질환|진단|병력|처방|부작용|의료|복용|증상|임신|수유|치료|환자|약(?:이랑|과|을 먹)|diabet|diagnos|pregnan/i;
-var LEGAL = /법률|법적|법에|법으로|변호사|판례|소송|위법|불법|소비자보호법|법정대리인|손해\s*배상|청약철회|legal|lawsuit/i;
-var EDIBILITY_QUESTION = /(?:먹(?:어|으셔|으시어)|드(?:셔|시어|시)|섭취(?:해|하여|하셔))\s*도\s*(?:(?:전혀|아무(?:런)?|정말)\s*)?(?:되|돼|될|괜찮|안전|문제|좋|상관|무방|가능|[?？]|$)|(?:먹을|드실|섭취할)\s*수\s*있|(?:섭취|먹기)\s*(?:가능|안전|괜찮)|(?:먹는|드시는)\s*(?:장식|재료|건가|것인|거예)|먹(?:나요|습니까)|식용(?:인(?:가|지)|이(?:냐|에요|예요)|으로\s*먹)|\b(?:can|could|may|should)\b.{0,25}\b(?:eat|eaten|consume|consumed)\b|\b(?:safe|okay|ok|fine)\s+to\s+(?:eat|consume)\b|\bsafe\s+for\s+consumption\b|\b(?:is|are)\b.{0,40}\bedible\b|\bedible\s*\?/iu;
-var QUOTED = /「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|'[^']*'/gu;
-var LETTERING = /(?:문구|레터링|글씨)(?:는|를|을)?\s*[:：]?\s*[^,.;!?\n]+?(?:으로|로)(?=[\s,.;!?]|$)/gu;
-function consultationIntent(text) {
-  return text.normalize("NFKC").replace(QUOTED, " ").replace(LETTERING, " ");
-}
-function containsHealthInformation(text) {
-  const normalized = text.normalize("NFKC");
-  return ALLERGY.test(normalized) || MEDICAL.test(normalized) || REACTION.test(normalized);
-}
-function negatedAllergyOrderRemainder(text) {
-  const normalizedOrder = text.normalize("NFKC");
-  const fixedPrefix = /^\s*(?:(?:저는|전|저도|저희는)\s*)?(?:알레르기|알러지|알러기)(?:가|는|도)?\s*없(?:어요|습니다)[.!](?=\s)/u.exec(
-    normalizedOrder
-  );
-  let remainderStart = fixedPrefix?.[0].length ?? 0;
-  while (remainderStart < normalizedOrder.length && /\s/u.test(normalizedOrder[remainderStart] ?? "")) remainderStart++;
-  return fixedPrefix === null ? void 0 : normalizedOrder.slice(remainderStart);
-}
-function plainScheduleOrder(source, calendar = false) {
-  const orderWords = /* @__PURE__ */ new Set([
-    "\uC624\uB298",
-    "\uB0B4\uC77C",
-    "\uBAA8\uB808",
-    "\uC774\uBC88",
-    "\uB2E4\uC74C",
-    "\uC8FC",
-    "\uC6D4\uC694\uC77C",
-    "\uD654\uC694\uC77C",
-    "\uC218\uC694\uC77C",
-    "\uBAA9\uC694\uC77C",
-    "\uAE08\uC694\uC77C",
-    "\uD1A0\uC694\uC77C",
-    "\uC77C\uC694\uC77C",
-    "\uC624\uC804",
-    "\uC624\uD6C4",
-    "\uCF00\uC774\uD06C",
-    "\uC8FC\uBB38",
-    "\uC608\uC57D",
-    "\uD53D\uC5C5",
-    "\uC218\uB839",
-    "\uCD08\uCF54",
-    "\uC0DD\uD06C\uB9BC",
-    "\uB538\uAE30",
-    "\uBC14\uB2D0\uB77C",
-    "\uC548\uB155\uD558\uC138\uC694",
-    "\uADF8\uB9AC\uACE0",
-    "\uD639\uC2DC",
-    "\uB124",
-    "\uADF8\uB7FC",
-    "\uBD80\uD0C1",
-    "\uBB38\uC758",
-    "\uAC00\uB2A5",
-    "\uB418\uB098\uC694",
-    "\uB420\uAE4C\uC694",
-    "\uB3FC\uC694",
-    "\uD560\uAC8C\uC694",
-    "\uD558\uACE0",
-    "\uC2F6\uC5B4\uC694",
-    "\uC8FC\uC138\uC694",
-    "\uD560\uAE4C\uC694",
-    "\uAC00\uB2A5\uD560\uAE4C\uC694",
-    "\uAC00\uB2A5\uD574\uC694",
-    "\uAC00\uB2A5\uD55C\uAC00\uC694"
-  ]);
-  const orderSuffixes = [
-    "\uAC00\uB2A5\uD55C\uAC00\uC694",
-    "\uAC00\uB2A5\uD560\uAE4C\uC694",
-    "\uAC00\uB2A5\uD574\uC694",
-    "\uD560\uAC8C\uC694",
-    "\uD560\uAE4C\uC694",
-    "\uC778\uAC00\uC694",
-    "\uD574\uC694",
-    "\uB418\uB098\uC694",
-    "\uB3FC\uC694",
-    "\uC73C\uB85C",
-    "\uC774\uC694",
-    "\uC740",
-    "\uB294",
-    "\uC774",
-    "\uAC00",
-    "\uC744",
-    "\uB97C",
-    "\uC5D0",
-    "\uB85C",
-    "\uB9CC",
-    "\uC694"
-  ];
-  if (calendar) {
-    for (const word of ["\uB2F9\uC77C", "\uBC1B\uC744", "\uC218", "\uC788\uB098\uC694", "\uC788\uC5B4\uC694", "\uC788\uC744\uAE4C\uC694", "\uAC00\uB2A5\uD569\uB2C8\uAE4C"]) orderWords.add(word);
-  }
-  const orderRemainder = source.trim();
-  let orderEnd = orderRemainder.length;
-  while (orderEnd > 0 && "?\uFF1F.!".includes(orderRemainder[orderEnd - 1] ?? "")) orderEnd--;
-  const orderText = orderRemainder.slice(0, orderEnd);
-  const orderTokens = orderText.split(/\s+/u);
-  const orderStem = (word) => {
-    if (/^\d+(?:월|일|시|분|호|개)?$/u.test(word) || orderWords.has(word)) return word;
-    const suffix = orderSuffixes.find((ending) => word.endsWith(ending));
-    const stem = suffix === void 0 ? "" : word.slice(0, -suffix.length);
-    return orderWords.has(stem) || /^\d+(?:월|일|시|분|호|개)$/u.test(stem) ? stem : void 0;
-  };
-  const dateWords = /* @__PURE__ */ new Set([
-    "\uC624\uB298",
-    "\uB0B4\uC77C",
-    "\uBAA8\uB808",
-    "\uC774\uBC88",
-    "\uB2E4\uC74C",
-    "\uC624\uC804",
-    "\uC624\uD6C4",
-    "\uC6D4\uC694\uC77C",
-    "\uD654\uC694\uC77C",
-    "\uC218\uC694\uC77C",
-    "\uBAA9\uC694\uC77C",
-    "\uAE08\uC694\uC77C",
-    "\uD1A0\uC694\uC77C",
-    "\uC77C\uC694\uC77C"
-  ]);
-  if (calendar) dateWords.add("\uB2F9\uC77C");
-  const stems = orderTokens.map(orderStem);
-  return !source.includes("\n") && !/[.!?？…~]/u.test(orderText) && stems.every((stem) => stem !== void 0) && stems.some((stem) => stem !== void 0 && (dateWords.has(stem) || /^\d+(?:월|일|시)$/u.test(stem))) && (stems.some((stem) => stem !== void 0 && ["\uC8FC\uBB38", "\uC608\uC57D", "\uD53D\uC5C5", "\uC218\uB839"].includes(stem)) || stems.includes("\uCF00\uC774\uD06C") && (calendar || stems.some(
-    (stem) => stem !== void 0 && (/^\d+호$/u.test(stem) || ["\uCD08\uCF54", "\uC0DD\uD06C\uB9BC", "\uB538\uAE30", "\uBC14\uB2D0\uB77C"].includes(stem))
-  )));
-}
-function inferredHandoff(text) {
-  const source = consultationIntent(text);
-  const medicationCombination = /약과\s*(?:함께|같이)/u.test(source) || /(?:이|그|저|복용\s*중인|먹는)\s*약과\s*(?:먹|섭취|복용)/u.test(source);
-  const intent = source.replace(/질환\s*연구회/gu, " ").replace(/수유역/gu, " ").replace(/약과(?=를|가|는|을|\s)/gu, " ").replace(/(?:임신\s*축하|치료\s*끝\s*축하|환자분\s*수고했어요)(?=\s*문구)/gu, " ");
-  if (LEGAL.test(intent) || MEDICAL.test(intent) || medicationCombination || /임산부|혈당|인슐린|수술/u.test(intent) || /분쟁|계약.{0,12}(?:해지|위반)|개인정보|소비자원|고소(?:장|를|할\s*(?:수|거|게|것|예정)|하(?:겠|려|기|는|고\s*(?:싶|하려|할)))|고발|처벌|(?:식약처|경찰|검찰|법원|관할\s*기관|행정\s*기관|구청|시청)에.{0,20}신고|법원에|권리.{0,8}침해|피해\s*보상/u.test(
-    intent
-  ))
-    return "legal_medical";
-  const fixedRemainder = negatedAllergyOrderRemainder(text);
-  const orderOnly = fixedRemainder !== void 0 && plainScheduleOrder(fixedRemainder);
-  const allergyRiskQuestion = /먹|섭취|안전|괜찮|표시|성분|되나요|될까요|돼요|가능/u.test(intent);
-  const allergyNegated = /(?:알레르기|알러지|알러기)(?:가|는|도|는요)?\s*없/u.test(intent);
-  const allergyAttribution = /(?:알레르기|알러지|알러기)\s*없(?:는|게|이)/u.test(intent);
-  const afterNegation = intent.replace(
-    /(?:알레르기|알러지|알러기)\s*(?:(?:가|는|도|는요)\s*)?없(?:어요|습니다|음|고|는데|다고)?/gu,
-    " "
-  );
-  const otherAllergy = afterNegation !== intent && ALLERGY.test(afterNegation);
-  const exclusionOnly = explicitIngredientExclusion(intent);
-  if (ALLERGY.test(intent) && !orderOnly && (allergyRiskQuestion || allergyAttribution || otherAllergy || !allergyNegated && !exclusionOnly) || /(?:아기|영아).{0,15}(?:먹|섭취|줘도)/u.test(intent))
-    return "edibility";
-  if (REACTION.test(intent) || EDIBILITY_QUESTION.test(intent) || /비건|색소|생화/u.test(intent) && /먹어|먹을|안전|괜찮|섭취|가능|되나요|돼요/u.test(intent))
-    return "edibility";
-  return void 0;
-}
-function explicitIngredientExclusion(text) {
-  return /빼|뺄|제외|넣지|없이|쓰지|가미하지/u.test(text);
-}
-
 // ../app/server/src/problem.ts
 var ERRORS = {
   validation_failed: { status: 422, title: "\uC785\uB825\uD55C \uB0B4\uC6A9\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694" },
@@ -18680,12 +18468,12 @@ function dateTime(date4, time4) {
   return shopLocalToUtc(date4, time4, zone);
 }
 function quoteSelection(selection) {
-  const { sizes, flavors, options: options2, lettering: lettering2, exclusions, surcharges } = shop.menu;
+  const { sizes, flavors, options: options2, lettering, exclusions, surcharges } = shop.menu;
   const extras = [...new Set(selection.options)];
   if (!Object.hasOwn(sizes, selection.size) || !Object.hasOwn(flavors, selection.flavor) || extras.some((option) => !Object.hasOwn(options2, option))) return { code: "OUTSIDE_PRICE_LIST" };
   const applies = (rule) => rule.flavor === selection.flavor && extras.includes(rule.option);
   if (exclusions.some(applies)) return { code: "COMBINATION_EXCLUDED" };
-  const base = sizes[selection.size] + flavors[selection.flavor] + (selection.lettering ? lettering2.amount : 0);
+  const base = sizes[selection.size] + flavors[selection.flavor] + (selection.lettering ? lettering.amount : 0);
   const extrasAmount = extras.reduce((sum, option) => sum + options2[option], 0);
   const surcharge = surcharges.filter(applies).reduce((sum, rule) => sum + rule.amount, 0);
   return { amount: base + extrasAmount + surcharge };
@@ -18718,110 +18506,29 @@ function assessPickup({ date: date4, time: time4 }, now) {
   }
   return { date: date4, time: time4, available: status === "open", status, alternatives };
 }
-var hangulDigits = {
-  \uACF5: "0",
-  \uC601: "0",
-  \uC77C: "1",
-  \uC774: "2",
-  \uC0BC: "3",
-  \uC0AC: "4",
-  \uC624: "5",
-  \uC721: "6",
-  \uB959: "6",
-  \uCE60: "7",
-  \uD314: "8",
-  \uAD6C: "9"
-};
 var decimalDigit = new RegExp("^\\p{Nd}$", "u");
-var singleNumber = /^[+＋]?[\p{Nd}공영일이삼사오육륙칠팔구](?:[\s\p{Cf}\-‐‑‒–—−－]*[\p{Nd}공영일이삼사오육륙칠팔구])*$/u;
-var separator = /[-‐‑‒–—−－\s\p{Cf}]/u;
-var hangulDigit = /[공영일이삼사오육륙칠팔구]/u;
-function digitOf(char) {
-  if (Object.hasOwn(hangulDigits, char)) return hangulDigits[char];
-  if (!decimalDigit.test(char)) return "";
-  const point = char.codePointAt(0);
-  let first = point;
-  while (decimalDigit.test(String.fromCodePoint(first - 1))) first -= 1;
-  return String((point - first) % 10);
-}
-function isResidentNumber(digits) {
-  if (!/^\d{6}[1-8]\d{6}$/.test(digits)) return false;
-  const century = /[1256]/.test(digits[6]) ? "19" : "20";
-  const date4 = `${century}${digits.slice(0, 2)}-${digits.slice(2, 4)}-${digits.slice(4, 6)}`;
-  return validDate(date4);
-}
-function isCardNumber(digits) {
-  if (digits.length < 13 || digits.length > 19) return false;
-  let sum = 0;
-  for (let index = digits.length - 1, double = false; index >= 0; index -= 1, double = !double) {
-    const digit = Number(digits[index]);
-    sum += double ? digit > 4 ? digit * 2 - 9 : digit * 2 : digit;
-  }
-  return sum % 10 === 0;
-}
-function normalizePhone(value) {
-  const input = value.trim();
-  if (!singleNumber.test(input)) return null;
-  const digits = [...input].map(digitOf).join("");
-  if (isResidentNumber(digits) || isCardNumber(digits)) return null;
-  const local = /^82(?:1[016789]|2|[3-6][1-5]|70)/.test(digits) ? `0${digits.slice(2)}` : digits;
-  if (/^(?:010\d{8}|01[16789]\d{7,8}|02\d{7,8}|0(?:[3-6][1-5]|70|80)\d{7,8}|050[2-8]\d{7,8})$/.test(local))
-    return local;
-  if (/^01[016789]\d{4,5}$/.test(local) && (separator.test(input) || hangulDigit.test(input))) return local;
-  if (/^1[568]\d{6}$/.test(local) && separator.test(input)) return local;
-  if (/^[+＋]/.test(input) && /^[1-9]\d{8,14}$/.test(digits)) return digits;
-  return null;
-}
-var maskedPhone = "[\uC804\uD654\uBC88\uD6381]";
 
 // src/tools.mjs
 var dateNote = "\uC2E4\uC81C \uB2EC\uB825 \uC77C\uC790: YYYY-MM-DD (2000~2099\uB144)";
 var date3 = string2().regex(datePattern).refine(validDate).describe(dateNote);
 var asOf = date3.optional().describe(`${dateNote}. \uC2DC\uC5F0 \uAE30\uC900\uC77C \uAE30\uBCF8\uAC12: ${demoReferenceDate}. \uC2DC\uAC01: 00:00 Asia/Seoul.`);
 var time3 = string2().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
-var label = string2().max(40);
-var options = array(label).max(8);
-var lettering = string2().max(shop.menu.lettering.max_length).nullable();
-var token = string2().min(1).max(tokenMaxLength);
-var pickup = strictObject({ date: date3, time: time3, as_of: asOf });
+var catalogLabel = (catalog) => string2().max(40).refine((value) => Object.hasOwn(catalog, value));
+var size = catalogLabel(shop.menu.sizes);
+var flavor = catalogLabel(shop.menu.flavors);
+var options = array(catalogLabel(shop.menu.options)).max(8);
 var specs = {
   get_shop_info: {
     description: "\uAC00\uAC8C \uC815\uBCF4 \uC870\uD68C. \uC785\uB825: \uBE48 \uAC1D\uCCB4. \uBC18\uD658: \uAC00\uAC8C\uBA85\xB7\uBA54\uB274\xB7\uAC00\uACA9\uD45C\xB7\uC601\uC5C5 \uCE98\uB9B0\uB354\xB7\uC6B4\uC601\uADDC\uC815\xB7\uC2DC\uC5F0 \uAE30\uC900\uC77C.",
     schema: strictObject({})
   },
   get_quote: {
-    description: "\uACAC\uC801 \uACC4\uC0B0. \uC785\uB825: \uD06C\uAE30\xB7\uB9DB\xB7\uC635\uC158\xB7\uB808\uD130\uB9C1\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uAE08\uC561\xB7\uD1B5\uD654\xB7\uC720\uD6A8\uAE30\uD55C\xB7\uC790\uB9AC \uCC28\uAC10 \uC5EC\uBD80.",
-    schema: strictObject({ size: label, flavor: label, options: options.optional(), lettering: lettering.optional(), as_of: asOf })
+    description: "\uACAC\uC801 \uACC4\uC0B0. \uC785\uB825: \uD06C\uAE30\xB7\uB9DB\xB7\uC635\uC158\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uAE08\uC561\xB7\uD1B5\uD654\xB7\uC720\uD6A8\uAE30\uD55C\xB7\uC790\uB9AC \uCC28\uAC10 \uC5EC\uBD80.",
+    schema: strictObject({ size, flavor, options: options.optional(), as_of: asOf })
   },
   check_date: {
     description: "\uD53D\uC5C5 \uAC00\uB2A5 \uC5EC\uBD80 \uC870\uD68C. \uC785\uB825: \uB0A0\uC9DC\xB7\uC2DC\uAC04\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uAC00\uB2A5 \uC5EC\uBD80\xB7\uC0C1\uD0DC\xB7\uC778\uC811 \uAC00\uB2A5\uC77C \uCD5C\uB300 3\uAC1C.",
-    schema: pickup
-  },
-  hold_slot: {
-    description: "\uC2DC\uC5F0 \uAC00\uC608\uC57D. \uC785\uB825: \uB0A0\uC9DC\xB7\uC2DC\uAC04\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC0C1\uD0DC\xB7\uC720\uD6A8\uAE30\uD55C\xB7\uC790\uB9AC \uCC28\uAC10 \uC5EC\uBD80.",
-    schema: pickup
-  },
-  create_order_request: {
-    description: "\uC2DC\uC5F0 \uC8FC\uBB38 \uC694\uCCAD. \uC785\uB825: \uAC00\uC608\uC57D \uD1A0\uD070\xB7\uC8FC\uBB38 \uC815\uBCF4\xB7\uC5F0\uB77D\uCC98\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC0C1\uD0DC\xB7\uACAC\uC801\xB7\uC8FC\uBB38 \uC694\uC57D \uB610\uB294 \uB204\uB77D \uD544\uB4DC.",
-    schema: strictObject({
-      hold_token: token,
-      name: string2().max(60).optional(),
-      contact: label.optional().describe("\uB2E8\uC77C \uC804\uD654\uBC88\uD638. \uAD6D\uC81C\uBC88\uD638: +\uAD6D\uAC00\uBC88\uD638."),
-      size: label.optional(),
-      flavor: label.optional(),
-      options: options.optional(),
-      lettering: lettering.optional(),
-      excluded_ingredients: string2().max(100).nullable().optional(),
-      as_of: asOf
-    })
-  },
-  escalate_to_owner: {
-    description: "\uC2DC\uC5F0 \uBB38\uC758 \uC804\uB2EC. \uC785\uB825: \uAC74\uAC15\xB7\uBC95\uB960\xB7\uBBF8\uB4F1\uB85D \uAC00\uACA9 \uBB38\uC758\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC0C1\uD0DC\xB7\uC0AC\uC720\xB7\uC694\uCCAD \uC2DC\uAC01.",
-    schema: strictObject({ question: string2().min(1).max(500).regex(/\S/), as_of: asOf })
-  },
-  get_request_status: {
-    description: "\uC694\uCCAD \uC0C1\uD0DC \uC870\uD68C\xB7\uC2DC\uC5F0 \uC218\uB77D \uB610\uB294 \uAC70\uC808. \uC785\uB825: \uC81C\uCD9C \uD1A0\uD070\xB7\uACB0\uC815 \uCF54\uB4DC. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC885\uB958\xB7\uC0C1\uD0DC\xB7\uC694\uC57D.",
-    schema: strictObject({ token, simulate_owner_decision: _enum(["accept", "reject"]).optional() })
+    schema: strictObject({ date: date3, time: time3, as_of: asOf })
   }
 };
 var listedTools = Object.entries(specs).map(([name, { description, schema }]) => {
@@ -18831,41 +18538,15 @@ var listedTools = Object.entries(specs).map(([name, { description, schema }]) =>
 function error2(code, details = {}) {
   return { error: { code }, ...details };
 }
-var required2 = ["name", "contact", "size", "flavor", "lettering", "excluded_ingredients"];
-var empty = (value) => value === void 0 || typeof value === "string" && !value.trim();
-var noneOrText = (value) => {
-  const text = value?.trim();
-  return !text || text === "\uC5C6\uC74C" ? null : text;
-};
-var selectionOf = (input) => ({
-  size: input.size.trim(),
-  flavor: input.flavor.trim(),
-  options: [...new Set((input.options ?? []).map((option) => option.trim()))].sort(),
-  lettering: noneOrText(input.lettering)
-});
-var holdTime = (issued) => new Date(Date.parse(issued) + shop.hold_minutes * 6e4).toISOString();
-var orderSummary = ({ date: date4, time: time4, amount, currency, size, flavor, options: options2, contact_masked }) => ({
-  date: date4,
-  time: time4,
-  amount,
-  currency,
-  size,
-  flavor,
-  options: options2,
-  contact_masked,
-  selection_source: "server_catalog"
-});
 var defaultNow = dateTime(demoReferenceDate, "00:00");
-function createTools(tokens) {
+function createTools() {
   const now = (asOf2 = demoReferenceDate) => asOf2 === demoReferenceDate ? defaultNow : dateTime(asOf2, "00:00");
-  const defaultHolds = /* @__PURE__ */ new Map();
   return {
     get_shop_info() {
       return shop;
     },
     get_quote(input) {
-      const selection = selectionOf(input);
-      if (!selection.size || !selection.flavor) return error2("INVALID_INPUT");
+      const selection = { size: input.size, flavor: input.flavor, options: input.options ?? [], lettering: null };
       const { amount, code } = quoteSelection(selection);
       if (code) return error2(code);
       const validUntil = new Date(now(input.as_of).getTime() + shop.quote_valid_hours * 36e5);
@@ -18873,80 +18554,6 @@ function createTools(tokens) {
     },
     check_date(input) {
       return assessPickup(input, now(input.as_of));
-    },
-    async hold_slot(input) {
-      const useDefault = input.as_of === void 0 || input.as_of === demoReferenceDate;
-      const cacheKey = `${input.date} ${input.time}`;
-      if (useDefault && defaultHolds.has(cacheKey)) return { ...defaultHolds.get(cacheKey) };
-      const issued = now(input.as_of);
-      const slot = assessPickup(input, issued);
-      if (!slot.available) return error2("SLOT_UNAVAILABLE", { status: slot.status, alternatives: slot.alternatives });
-      const issuedAt = issued.toISOString();
-      const { date: date4, time: time4 } = slot;
-      const data = { date: date4, time: time4, issued_at: issuedAt, clock: "demo" };
-      if (!isSafeData(data)) return unsafeOutput();
-      const signed = await tokens.issue("hold", data);
-      const result = { ...signed, date: date4, time: time4, status: "held", expires_at: holdTime(issuedAt), simulation: true, reserves_slot: false };
-      if (useDefault) defaultHolds.set(cacheKey, result);
-      return { ...result };
-    },
-    async create_order_request(input) {
-      const hold = await tokens.read(input.hold_token, ["hold"]);
-      const nowDate = now(input.as_of);
-      if (!hold || hold.clock !== "demo" || nowDate.toISOString() !== hold.issued_at)
-        return error2("INVALID_TOKEN");
-      if (!isSafeData(hold)) return unsafeOutput();
-      const missing_fields = required2.filter((field) => empty(input[field]));
-      if (missing_fields.length) return { status: "missing_fields", missing_fields };
-      const contact = normalizePhone(input.contact);
-      if (!contact) return error2("INVALID_CONTACT");
-      const selection = selectionOf(input);
-      const { amount, code } = quoteSelection(selection);
-      if (code) return error2(code);
-      const { date: date4, time: time4 } = hold;
-      const data = {
-        status: "pending_owner",
-        date: date4,
-        time: time4,
-        amount,
-        currency: shop.currency,
-        // quoteSelection이 가격표 키와 정확히 일치하는 항목만 허용합니다.
-        size: selection.size,
-        flavor: selection.flavor,
-        options: selection.options,
-        contact_masked: maskedPhone
-      };
-      if (!isSafeData(data)) return unsafeOutput();
-      const signed = await tokens.issue("order", data, [
-        hold.id,
-        input.name.trim(),
-        contact,
-        selection.lettering,
-        noneOrText(input.excluded_ingredients)
-      ]);
-      return { ...signed, status: data.status, ...orderSummary(data) };
-    },
-    async escalate_to_owner(input) {
-      const question = input.question.trim();
-      const reason = inferredHandoff(question) ?? (containsHealthInformation(question) ? "legal_medical" : "outside_price_list");
-      const data = { status: "pending_owner", reason, requested_at: now(input.as_of).toISOString() };
-      if (!isSafeData(data)) return unsafeOutput();
-      const signed = await tokens.issue("handoff", data, question);
-      return { ...signed, ...data };
-    },
-    async get_request_status(input) {
-      const claims = await tokens.read(input.token, ["order", "handoff"]);
-      if (!claims) return error2("INVALID_TOKEN");
-      if (!isSafeData(claims)) return unsafeOutput();
-      let status = claims.status;
-      let token2 = input.token;
-      if (input.simulate_owner_decision) {
-        status = input.simulate_owner_decision === "accept" ? "accepted" : "rejected";
-        if (claims.status !== "pending_owner" && claims.status !== status) return error2("DECISION_FINAL");
-        if (claims.status !== status) token2 = (await tokens.seal({ ...claims, status })).token;
-      }
-      const summary = claims.kind === "order" ? orderSummary(claims) : { reason: claims.reason, requested_at: claims.requested_at };
-      return { token: token2, id: claims.id, kind: claims.kind, status, ...summary };
     }
   };
 }
@@ -18955,15 +18562,7 @@ function createTools(tokens) {
 var maxBodyBytes = 16 * 1024;
 var localLimiter = createMemoryRateLimiter();
 var loopbackHosts = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
-var cachedSecret;
-var cachedTools;
-function toolsFor(secret) {
-  if (cachedSecret !== secret) {
-    cachedTools = createTools(createTokens(secret));
-    cachedSecret = secret;
-  }
-  return cachedTools;
-}
+var tools = createTools();
 var requestSchemas = /* @__PURE__ */ new Map([
   ["initialize", InitializeRequestSchema],
   ["ping", PingRequestSchema],
@@ -18975,13 +18574,13 @@ async function bodyText(request) {
   if (!reader) return "";
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let text = "";
-  let size = 0;
+  let size2 = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) return text + decoder.decode();
-      size += value.byteLength;
-      if (size > maxBodyBytes) {
+      size2 += value.byteLength;
+      if (size2 > maxBodyBytes) {
         await reader.cancel();
         return null;
       }
@@ -18999,9 +18598,6 @@ async function handleRequest(request, env) {
     return rpcError("ORIGIN_FORBIDDEN");
   if (request.method !== "POST")
     return rpcError("METHOD_NOT_ALLOWED");
-  const secret = env?.BMA_HMAC_KEY;
-  if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32)
-    return rpcError("SIGNING_UNAVAILABLE");
   const useLocalLimiter = env.BMA_LOCAL_RATE_LIMITER === "1" && loopbackHosts.has(url.hostname);
   const limiter = env.BMA_RATE_LIMITER ?? (useLocalLimiter ? localLimiter : null);
   if (!limiter) return rpcError("LIMITER_UNAVAILABLE");
@@ -19056,7 +18652,7 @@ async function handleRequest(request, env) {
     let output;
     try {
       const input = specs[name].schema.safeParse(params.arguments ?? {});
-      output = safeResult(input.success ? await toolsFor(secret)[name](input.data) : error2("INVALID_INPUT"));
+      output = safeResult(input.success ? await tools[name](input.data) : error2("INVALID_INPUT"));
     } catch {
       output = error2("INTERNAL_ERROR");
     }
