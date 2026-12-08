@@ -62,14 +62,13 @@ function checkedFetch() {
     return response;
   };
 }
+const names = ["hold_slot", "create_order_request", "escalate_to_owner", "get_request_status"];
+const removedNames = ["get_shop_info", "get_quote", "check_date", "get_server_time"];
 const pickup = { date: "2026-12-04", time: "15:00" };
 const selection = { size: "1호", flavor: "초코", options: ["딸기 추가"], lettering: "없음" };
 const initialize = { protocolVersion: protocol, capabilities: {}, clientInfo: { name: "fixture", version: "1" } };
 function inputs(hold, order) {
   return [
-    ["get_shop_info", {}],
-    ["get_quote", { ...selection, as_of: "2026-12-01" }],
-    ["check_date", { ...pickup, as_of: "2026-12-01" }],
     ["hold_slot", { ...pickup, as_of: "2026-12-01" }],
     ["create_order_request", { hold_token: hold, ...selection, name: "시연 손님", contact: "010-0000-1234", excluded_ingredients: "없음", as_of: "2026-12-01" }],
     ["escalate_to_owner", { question: "가격 문의", as_of: "2026-12-01" }],
@@ -113,7 +112,7 @@ test("실제 MCP SDK 클라이언트: 초기화·도구 목록·전체 인자 �
     await client.connect(new StreamableHTTPClientTransport(url, { fetch: checkedFetch() }));
     assert.deepEqual(client.getServerCapabilities(), { tools: {} });
     assert.equal(client.getInstructions(), undefined);
-    assert.equal((await client.listTools()).tools.length, 7);
+    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), names);
   }
   t.after(() => client?.close());
   await connect();
@@ -124,6 +123,7 @@ test("실제 MCP SDK 클라이언트: 초기화·도구 목록·전체 인자 �
     hold_token: hold.token, ...selection, name: "시연 손님", contact: "010-0000-1234", excluded_ingredients: "없음",
   })).structuredContent;
   assert.equal(order.status, "pending_owner");
+  for (const name of removedNames) await assert.rejects(call(name, {}), err => err.code === -32602);
   await exerciseInputs(call, inputs(hold.token, order.token), (input, base) => assert.rejects(call(input, base), (err) => err.code === -32602), async (index) => {
     // 장시간 한 연결에서 SDK의 AbortSignal 리스너가 누적되지 않도록 합성 시연처럼 재연결합니다.
     if (index > 0 && index % 7 === 0) {
@@ -154,6 +154,7 @@ test("raw HTTP: JSON-RPC 오류·알림·잘못된 본문/헤더·미지원 MCP 
     hold_token: hold.token, ...selection, name: "시연 손님", contact: "010-0000-1234", excluded_ingredients: "없음",
   })).structuredContent;
   assert.equal(order.status, "pending_owner");
+  for (const name of removedNames) assert.equal((await post(rpc("tools/call", { name, arguments: {} }))).body.error.code, -32602);
   await exerciseInputs(call, inputs(hold.token, order.token), async (input, base) => {
     assert.equal((await post(rpc("tools/call", { name: input, arguments: base }))).body.error.code, -32602);
   });
@@ -166,12 +167,12 @@ test("raw HTTP: JSON-RPC 오류·알림·잘못된 본문/헤더·미지원 MCP 
       assert.equal(result.body.error.code, -32601, method);
       assert.deepEqual(Object.keys(result.body.error).sort(), ["code", "message"]);
     }
-    for (const params of [{ name: input, arguments: {} }, { name: "get_quote", arguments: input }, { name: "get_quote", arguments: [input] }, { name: { [input]: input }, arguments: {} }]) {
+    for (const params of [{ name: input, arguments: {} }, { name: names[0], arguments: input }, { name: names[0], arguments: [input] }, { name: { [input]: input }, arguments: {} }]) {
       assert.equal((await post(rpc("tools/call", params))).body.error.code, -32602);
     }
-    assert.equal((await post(rpc("tools/call", { name: "get_shop_info", arguments: {}, task: { [input]: input } }))).body.error.code, -32602);
+    assert.equal((await post(rpc("tools/call", { name: names[0], arguments: {}, task: { [input]: input } }))).body.error.code, -32602);
     for (const method of ["initialize", "tools/list", "ping", "tools/call", input]) {
-      const result = await post(rpc(method, method === "initialize" ? initialize : { name: "get_shop_info", arguments: {} }, input));
+      const result = await post(rpc(method, method === "initialize" ? initialize : { name: names[0], arguments: {} }, input));
       assert.equal(result.body.id, null);
       assert.equal(result.body.error.code, -32600);
     }
@@ -281,7 +282,7 @@ test("Worker HTTP 설정·한도·내부 예외 경로도 고정 응답", { skip
   });
   const env = { BMA_HMAC_KEY: "BMA public deterministic test fixture only" };
   for (const [bindings, status, message] of [
-    [{}, 503, "SIGNING_UNAVAILABLE"], [env, 503, "LIMITER_UNAVAILABLE"],
+    [{}, 503, "LIMITER_UNAVAILABLE"], [env, 503, "LIMITER_UNAVAILABLE"],
     [{ ...env, BMA_RATE_LIMITER: { limit: async () => ({ success: false }) } }, 429, "RATE_LIMITED"],
     [{ ...env, BMA_RATE_LIMITER: { limit: async () => { throw new Error(samples[0]); } } }, 503, "LIMITER_UNAVAILABLE"],
     [{ ...env, get BMA_RATE_LIMITER() { throw new Error(samples[1]); } }, 500, "INTERNAL_ERROR"],

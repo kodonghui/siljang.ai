@@ -15,18 +15,6 @@ const token = z.string().min(1).max(tokenMaxLength);
 const pickup = z.strictObject({ date, time, as_of: asOf });
 
 export const specs = {
-  get_shop_info: {
-    description: "가게 정보 조회. 입력: 빈 객체. 반환: 가게명·메뉴·가격표·영업 캘린더·운영규정·시연 기준일.",
-    schema: z.strictObject({}),
-  },
-  get_quote: {
-    description: "견적 계산. 입력: 크기·맛·옵션·레터링·기준일. 반환: 금액·통화·유효기한·자리 차감 여부.",
-    schema: z.strictObject({ size: label, flavor: label, options: options.optional(), lettering: lettering.optional(), as_of: asOf }),
-  },
-  check_date: {
-    description: "픽업 가능 여부 조회. 입력: 날짜·시간·기준일. 반환: 가능 여부·상태·인접 가능일 최대 3개.",
-    schema: pickup,
-  },
   hold_slot: {
     description: "시연 가예약. 입력: 날짜·시간·기준일. 반환: 요청 ID·토큰·상태·유효기한·자리 차감 여부.",
     schema: pickup,
@@ -86,20 +74,6 @@ export function createTools(tokens) {
   // 서명 키별로 재사용하며 다른 기준일이나 손님 입력이 담긴 결과는 보관하지 않습니다.
   const defaultHolds = new Map();
   return {
-    get_shop_info() {
-      return shop;
-    },
-    get_quote(input) {
-      const selection = selectionOf(input);
-      if (!selection.size || !selection.flavor) return error("INVALID_INPUT");
-      const { amount, code } = quoteSelection(selection);
-      if (code) return error(code);
-      const validUntil = new Date(now(input.as_of).getTime() + shop.quote_valid_hours * 3_600_000);
-      return { amount, currency: shop.currency, valid_until: validUntil.toISOString(), reserves_slot: false };
-    },
-    check_date(input) {
-      return assessPickup(input, now(input.as_of));
-    },
     async hold_slot(input) {
       const useDefault = input.as_of === undefined || input.as_of === demoReferenceDate;
       const cacheKey = `${input.date} ${input.time}`;

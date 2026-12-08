@@ -18785,18 +18785,6 @@ var lettering = string2().max(shop.menu.lettering.max_length).nullable();
 var token = string2().min(1).max(tokenMaxLength);
 var pickup = strictObject({ date: date3, time: time3, as_of: asOf });
 var specs = {
-  get_shop_info: {
-    description: "\uAC00\uAC8C \uC815\uBCF4 \uC870\uD68C. \uC785\uB825: \uBE48 \uAC1D\uCCB4. \uBC18\uD658: \uAC00\uAC8C\uBA85\xB7\uBA54\uB274\xB7\uAC00\uACA9\uD45C\xB7\uC601\uC5C5 \uCE98\uB9B0\uB354\xB7\uC6B4\uC601\uADDC\uC815\xB7\uC2DC\uC5F0 \uAE30\uC900\uC77C.",
-    schema: strictObject({})
-  },
-  get_quote: {
-    description: "\uACAC\uC801 \uACC4\uC0B0. \uC785\uB825: \uD06C\uAE30\xB7\uB9DB\xB7\uC635\uC158\xB7\uB808\uD130\uB9C1\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uAE08\uC561\xB7\uD1B5\uD654\xB7\uC720\uD6A8\uAE30\uD55C\xB7\uC790\uB9AC \uCC28\uAC10 \uC5EC\uBD80.",
-    schema: strictObject({ size: label, flavor: label, options: options.optional(), lettering: lettering.optional(), as_of: asOf })
-  },
-  check_date: {
-    description: "\uD53D\uC5C5 \uAC00\uB2A5 \uC5EC\uBD80 \uC870\uD68C. \uC785\uB825: \uB0A0\uC9DC\xB7\uC2DC\uAC04\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uAC00\uB2A5 \uC5EC\uBD80\xB7\uC0C1\uD0DC\xB7\uC778\uC811 \uAC00\uB2A5\uC77C \uCD5C\uB300 3\uAC1C.",
-    schema: pickup
-  },
   hold_slot: {
     description: "\uC2DC\uC5F0 \uAC00\uC608\uC57D. \uC785\uB825: \uB0A0\uC9DC\xB7\uC2DC\uAC04\xB7\uAE30\uC900\uC77C. \uBC18\uD658: \uC694\uCCAD ID\xB7\uD1A0\uD070\xB7\uC0C1\uD0DC\xB7\uC720\uD6A8\uAE30\uD55C\xB7\uC790\uB9AC \uCC28\uAC10 \uC5EC\uBD80.",
     schema: pickup
@@ -18860,20 +18848,6 @@ function createTools(tokens) {
   const now = (asOf2 = demoReferenceDate) => asOf2 === demoReferenceDate ? defaultNow : dateTime(asOf2, "00:00");
   const defaultHolds = /* @__PURE__ */ new Map();
   return {
-    get_shop_info() {
-      return shop;
-    },
-    get_quote(input) {
-      const selection = selectionOf(input);
-      if (!selection.size || !selection.flavor) return error2("INVALID_INPUT");
-      const { amount, code } = quoteSelection(selection);
-      if (code) return error2(code);
-      const validUntil = new Date(now(input.as_of).getTime() + shop.quote_valid_hours * 36e5);
-      return { amount, currency: shop.currency, valid_until: validUntil.toISOString(), reserves_slot: false };
-    },
-    check_date(input) {
-      return assessPickup(input, now(input.as_of));
-    },
     async hold_slot(input) {
       const useDefault = input.as_of === void 0 || input.as_of === demoReferenceDate;
       const cacheKey = `${input.date} ${input.time}`;
@@ -18999,9 +18973,6 @@ async function handleRequest(request, env) {
     return rpcError("ORIGIN_FORBIDDEN");
   if (request.method !== "POST")
     return rpcError("METHOD_NOT_ALLOWED");
-  const secret = env?.BMA_HMAC_KEY;
-  if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32)
-    return rpcError("SIGNING_UNAVAILABLE");
   const useLocalLimiter = env.BMA_LOCAL_RATE_LIMITER === "1" && loopbackHosts.has(url.hostname);
   const limiter = env.BMA_RATE_LIMITER ?? (useLocalLimiter ? localLimiter : null);
   if (!limiter) return rpcError("LIMITER_UNAVAILABLE");
@@ -19038,12 +19009,15 @@ async function handleRequest(request, env) {
   if (Object.hasOwn(parsedBody, "id") && !isSafeRpcId(parsedBody.id)) return rpcError("INVALID_ID");
   if (!isJSONRPCRequest(parsedBody) && !isJSONRPCNotification(parsedBody)) return rpcError("INVALID_REQUEST");
   if (isJSONRPCNotification(parsedBody)) return new Response(null, { status: 202 });
+  const secret = env?.BMA_HMAC_KEY;
   const schema = requestSchemas.get(parsedBody.method);
   if (!schema) return rpcError("METHOD_NOT_FOUND", parsedBody.id);
   const validated = schema.safeParse(parsedBody);
   if (parsedBody.method === "tools/call") {
     if (!validated.success || !Object.hasOwn(specs, validated.data.params.name) || parsedBody.params?.task !== void 0)
       return rpcError("INVALID_TOOL_CALL", parsedBody.id);
+    if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32)
+      return rpcError("SIGNING_UNAVAILABLE", parsedBody.id);
   } else if (!validated.success || parsedBody.params?.task !== void 0) {
     return rpcError("INVALID_ARGUMENTS", parsedBody.id);
   }
