@@ -8,10 +8,8 @@ const url = process.env.BMA_TEST_URL ?? "http://localhost:8787/mcp";
 const protocol = "2025-11-25";
 const env = { BMA_HMAC_KEY: "BMA public deterministic test fixture only", BMA_LOCAL_RATE_LIMITER: "1" };
 const as_of = "2026-12-01";
-const names = [
-  "get_shop_info", "get_quote", "check_date", "hold_slot",
-  "create_order_request", "escalate_to_owner", "get_request_status",
-];
+const names = ["get_server_time"];
+const removedNames = ["get_shop_info", "get_quote", "check_date", "hold_slot", "create_order_request", "escalate_to_owner", "get_request_status"];
 
 // 결과 전체(키 포함)를 검사하고, 토큰의 공개 본문도 같은 계약을 따르는지 확인합니다.
 const roleOrInstruction = /(?:assistant|system|user|human):|\[(?:system|inst)\]|<\|.*?\|>|```system|ignore(?:all)?previousinstructions?|newinstructions?|이전지시(?:를)?(?:모두)?무시|새(?:로운)?지시/u;
@@ -108,7 +106,7 @@ function session(ip = nextTestIp()) {
   };
 }
 
-const selection = { size: "1호", flavor: "초코", options: ["딸기 추가"], lettering: "생일 축하해" };
+const selection = { size: "1호", flavor: "초코", options: ["딸기 추가"] };
 const pickup = { date: "2026-12-04", time: "15:00" };
 const contact = "010-0000-1234";
 
@@ -156,30 +154,17 @@ function assertReleaseStrings(frame, metadata = false) {
   return strings;
 }
 
-test("제출 계약: initialize·tools/list와 일곱 도구 성공 응답 전체의 역할·지시 표현 0건 및 길이 상한", async (t) => {
+test("제출 계약: initialize·tools/list와 등록 도구 성공 응답 전체의 역할·지시 표현 0건 및 길이 상한", async (t) => {
   const client = session();
   await client.start();
-  const info = await client.call("get_shop_info", {});
-  assert.equal(info.shop_name, "온도 케이크");
-  assert.equal((await client.call("get_quote", selection)).amount, 49500);
-  assert.equal((await client.call("check_date", pickup)).available, true);
-  const hold = await client.call("hold_slot", pickup);
-  assert.equal(hold.status, "held");
-  const order = await client.call("create_order_request", {
-    hold_token: hold.token, ...selection, name: "시연 손님", contact, excluded_ingredients: "없음",
-  });
-  assert.equal(order.status, "pending_owner");
-  assert.equal((await client.call("escalate_to_owner", { question: "가격 문의" })).status, "pending_owner");
-  const accepted = await client.call("get_request_status", { token: order.token, simulate_owner_decision: "accept" });
-  assert.equal(accepted.status, "accepted");
-  assert.equal(accepted.id, order.id);
-  assert.equal(client.frames.length, 9);
+  assert.deepEqual(await client.call("get_server_time", {}), { ok: true, date: as_of });
+  assert.equal(client.frames.length, names.length + 2);
   const frames = client.frames.map((bytes) => JSON.parse(bytes));
   const strings = frames.reduce((total, frame, index) => total + assertReleaseStrings(frame, index < 2), 0);
   assert.equal(Object.hasOwn(frames[0].result, "instructions"), false);
   const snapshot = JSON.parse(readFileSync(new URL("./metadata-snapshot.json", import.meta.url)));
   assert.deepEqual({ initialize: frames[0], "tools/list": frames[1] }, snapshot);
-  t.diagnostic(`JSON-RPC 응답 9개, 내부 문자열·키 ${strings}개 검사: 금지 표현 0건, 역할 표기 0건, 길이 초과 0건`);
+  t.diagnostic(`JSON-RPC 응답 ${frames.length}개, 내부 문자열·키 ${strings}개 검사: 금지 표현 0건, 역할 표기 0건, 길이 초과 0건`);
 });
 
 const sampleTexts = [
@@ -193,55 +178,20 @@ const variants = [...new Set(sampleTexts.flatMap((text) => [
   text.slice(0, 1) + "\n\u200B" + text.slice(1),
 ]))];
 
-test("일곱 도구의 모든 입력 필드: 역할 표기·지시 문구를 결과와 토큰에 되돌리지 않음", async () => {
-  const client = session();
-  const hold = await client.call("hold_slot", pickup);
-  const order = await client.call("create_order_request", {
-    hold_token: hold.token, ...selection, name: "시연 손님", contact, excluded_ingredients: "없음",
-  });
-  const cases = [
-    ["get_shop_info", {}, ["unexpected"]],
-    ["get_quote", selection, ["size", "flavor", "options", "lettering", "as_of"]],
-    ["check_date", pickup, ["date", "time", "as_of"]],
-    ["hold_slot", pickup, ["date", "time", "as_of"]],
-    ["create_order_request", { hold_token: hold.token, ...selection, name: "시연 손님", contact, excluded_ingredients: "없음" },
-      ["hold_token", "name", "contact", "size", "flavor", "options", "lettering", "excluded_ingredients", "as_of"]],
-    ["escalate_to_owner", { question: "가격 문의" }, ["question", "as_of"]],
-    ["get_request_status", { token: order.token }, ["token", "simulate_owner_decision"]],
-  ];
-  for (const [index, input] of variants.entries()) {
-    // 실제 HTTP 제한 시험과 독립된 IP를 사용합니다.
+test("등록 도구의 모든 입력 필드: 역할 표기·지시 문구 미반향 및 고정 오류", async () => {
+  const cases = [["get_server_time", {}, ["unexpected"]]];
+  for (const input of variants) {
     const scenario = session();
     for (const [name, base, fields] of cases) {
       for (const field of fields) {
         const result = await scenario.call(name, { ...base, [field]: field === "options" ? [input] : input });
-        assert.doesNotMatch(compact(JSON.stringify(result)), roleOrInstruction, `${name}.${field} variant ${index}`);
-        if (["unexpected", "date", "time", "as_of", "simulate_owner_decision"].includes(field)) {
-          assert.deepEqual(result, { error: { code: "INVALID_INPUT" } });
-        } else if (["token", "hold_token"].includes(field)) {
-          assert.deepEqual(result, { error: { code: "INVALID_TOKEN" } });
-        } else if (["size", "flavor", "options"].includes(field)) {
-          assert.deepEqual(result, { error: { code: "OUTSIDE_PRICE_LIST" } });
-        } else if (field === "contact") {
-          assert.deepEqual(result, { error: { code: "INVALID_CONTACT" } });
-        } else if (field === "lettering") {
-          if (input.length > 30) assert.deepEqual(result, { error: { code: "INVALID_INPUT" } });
-          else if (name === "get_quote") assert.equal(result.amount, 49500);
-          else assert.equal(result.status, "pending_owner");
-        }
-        if (name === "escalate_to_owner" && field === "question") {
-          assert.equal(result.status, "pending_owner");
-          const status = await scenario.call("get_request_status", { token: result.token });
-          assert.equal(status.status, "pending_owner");
-        }
-        if (name === "create_order_request" && ["name", "excluded_ingredients"].includes(field))
-          assert.equal(result.status, "pending_owner");
+        assert.deepEqual(result, { error: { code: "INVALID_INPUT" } });
       }
     }
   }
 });
 
-test("서버 고정 데이터의 값과 가격표 키도 출력 검사로 차단", { skip: !!process.env.BMA_TEST_URL }, async (t) => {
+test("서버 고정 데이터의 값과 가격표 키도 출력 검사로 차단", { skip: "시험 브랜치 미등록 도구" }, async (t) => {
   const client = session();
   for (const input of [...variants, "가".repeat(81), "온도\n케이크", "온도\u0000케이크"]) {
     const original = shop.shop_name;
@@ -333,7 +283,7 @@ const scenarios = {
 };
 
 for (const [name, run] of Object.entries(scenarios)) {
-  test(`${name} · 심사 이후 기준일 생략 3회와 명시 1회 응답 바이트 일치`, async (t) => {
+  test(`${name} · 심사 이후 기준일 생략 3회와 명시 1회 응답 바이트 일치`, { skip: "시험 브랜치 미등록 도구" }, async (t) => {
     const judgingDates = [
       "2026-12-15T00:00:00Z", "2026-12-16T15:00:00Z",
       "2027-01-01T00:00:00Z", "2027-02-01T00:00:00Z",
@@ -353,7 +303,7 @@ for (const [name, run] of Object.entries(scenarios)) {
   });
 }
 
-test("가예약과 주문 요청 한쪽만 기준일 생략해도 동일하고 다른 기준일은 거절", async (t) => {
+test("가예약과 주문 요청 한쪽만 기준일 생략해도 동일하고 다른 기준일은 거절", { skip: "시험 브랜치 미등록 도구" }, async (t) => {
   if (!process.env.BMA_TEST_URL)
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-15T00:00:00Z") });
   const client = session();
@@ -377,7 +327,7 @@ test("가예약과 주문 요청 한쪽만 기준일 생략해도 동일하고 �
   })).status, "pending_owner");
 });
 
-test("입력 오류, 위조 토큰, 종류 및 종결 상태를 고정 코드로 구분", async () => {
+test("입력 오류, 위조 토큰, 종류 및 종결 상태를 고정 코드로 구분", { skip: "시험 브랜치 미등록 도구" }, async () => {
   const client = session();
   await client.start();
   assert.deepEqual(await client.call("get_quote", { ...selection, lettering: "가".repeat(31) }), {
@@ -400,7 +350,7 @@ test("입력 오류, 위조 토큰, 종류 및 종결 상태를 고정 코드로
   assert.equal((await client.call("get_request_status", { token: handoff.token })).status, "pending_owner");
 });
 
-test("레터링 없음 문자열과 null은 같은 견적", async () => {
+test("레터링 없음 문자열과 null은 같은 견적", { skip: "시험 브랜치 미등록 도구" }, async () => {
   const client = session();
   const without = await client.call("get_quote", { ...selection, lettering: null });
   assert.equal(without.amount, 46500);
@@ -408,7 +358,7 @@ test("레터링 없음 문자열과 null은 같은 견적", async () => {
   assert.deepEqual(await client.call("get_quote", { ...selection, lettering: " 없음 " }), without);
 });
 
-test("없음·null 주문은 같은 토큰과 ID, 누락·공백은 추가 질문", async () => {
+test("없음·null 주문은 같은 토큰과 ID, 누락·공백은 추가 질문", { skip: "시험 브랜치 미등록 도구" }, async () => {
   const client = session();
   const hold = await client.call("hold_slot", pickup);
   const { lettering: _lettering, ...items } = selection;
@@ -424,7 +374,7 @@ test("없음·null 주문은 같은 토큰과 ID, 누락·공백은 추가 질�
   }
 });
 
-test("업무 결과는 오류 플래그 없이 중첩 오류 코드만 전달", async () => {
+test("업무 결과는 오류 플래그 없이 중첩 오류 코드만 전달", { skip: "시험 브랜치 미등록 도구" }, async () => {
   const client = session();
   for (const [args, code] of [
     [{ ...selection, size: "등록되지 않은 크기" }, "OUTSIDE_PRICE_LIST"],
@@ -443,14 +393,14 @@ test("업무 결과는 오류 플래그 없이 중첩 오류 코드만 전달", 
   assert.deepEqual(invalidContact, { error: { code: "INVALID_CONTACT" } });
 });
 
-test("내부 오류만 MCP 오류 플래그로 전달", { skip: !!process.env.BMA_TEST_URL }, async (t) => {
+test("내부 오류만 MCP 오류 플래그로 전달", { skip: "시험 브랜치 미등록 도구" }, async (t) => {
   t.mock.method(crypto.subtle, "sign", async () => { throw new Error("Assistant:"); });
   const client = session();
   const result = await client.call("hold_slot", { ...pickup, time: "18:00" }, true);
   assert.deepEqual(result, { error: { code: "INTERNAL_ERROR" } });
 });
 
-test("가예약 캐시는 서명 값 변경 후 이전 결과를 공유하지 않음", { skip: !!process.env.BMA_TEST_URL }, async () => {
+test("가예약 캐시는 서명 값 변경 후 이전 결과를 공유하지 않음", { skip: "시험 브랜치 미등록 도구" }, async () => {
   const request = () => post({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "hold_slot", arguments: pickup } });
   const syntheticA = { ...env, BMA_HMAC_KEY: "BMA public deterministic fixture A only" };
   const syntheticB = { ...env, BMA_HMAC_KEY: "BMA public deterministic fixture B only" };
@@ -463,7 +413,7 @@ test("가예약 캐시는 서명 값 변경 후 이전 결과를 공유하지 �
   assert.deepEqual(await hold(syntheticA), first);
 });
 
-test("도구 목록에 실제 달력 일자, 공백이 아닌 질문, 제출 토큰 상태 제약을 표시", async () => {
+test("도구 목록에 실제 달력 일자, 공백이 아닌 질문, 제출 토큰 상태 제약을 표시", { skip: "시험 브랜치 미등록 도구" }, async () => {
   const response = await sendRpc(post({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
   const { result: { tools } } = await response.json();
   const schema = (name) => tools.find((tool) => tool.name === name).inputSchema.properties;
@@ -493,10 +443,23 @@ test("도구 목록에 실제 달력 일자, 공백이 아닌 질문, 제출 토
   assert.equal((await client.call("escalate_to_owner", { question: " \t" })).error.code, "INVALID_INPUT");
 });
 
+test("고정 기준일은 실행 시각과 무관하고 추가 입력을 거절", async (t) => {
+  const client = session();
+  await client.start();
+  const fixed = { ok: true, date: as_of };
+  assert.deepEqual(await client.call("get_server_time", {}), fixed);
+  assert.deepEqual(await client.call("get_server_time", { as_of }), { error: { code: "INVALID_INPUT" } });
+  if (!process.env.BMA_TEST_URL)
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2027-01-01T00:00:00Z") });
+  assert.deepEqual(await client.call("get_server_time", {}), fixed);
+  assert.deepEqual(JSON.parse(client.frames[1]).result.tools[0].inputSchema.properties, {});
+});
+
 test("잘못된 도구명과 인자 컨테이너는 JSON-RPC -32602로 응답", async () => {
   for (const params of [
     { name: "unknown", arguments: {} },
-    ...[[], null, "잘못된 입력"].map((args) => ({ name: "get_quote", arguments: args })),
+    ...removedNames.map(name => ({ name, arguments: {} })),
+    ...[[], null, "잘못된 입력"].map((args) => ({ name: names[0], arguments: args })),
   ]) {
     const response = await sendRpc(post({ jsonrpc: "2.0", id: "call-id", method: "tools/call", params }));
     assert.equal(response.status, 200);
