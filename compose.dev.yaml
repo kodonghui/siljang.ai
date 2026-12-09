@@ -9,6 +9,8 @@ services:
     command: ["sleep", "infinity"]
     init: true
     working_dir: ${SEOUL_DEV_WORKTREE:?run through ./dev}
+    ports:
+      - "127.0.0.1::5173"
     volumes:
       - ${SEOUL_DEV_WORKTREE}:${SEOUL_DEV_WORKTREE}
       - ${SEOUL_DEV_GIT_COMMON}:${SEOUL_DEV_GIT_COMMON}:ro
