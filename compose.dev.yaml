@@ -11,7 +11,7 @@ services:
     working_dir: ${SEOUL_DEV_WORKTREE:?run through ./dev}
     volumes:
       - ${SEOUL_DEV_WORKTREE}:${SEOUL_DEV_WORKTREE}
-      - ${SEOUL_DEV_GIT_COMMON}:${SEOUL_DEV_GIT_COMMON}
+      - ${SEOUL_DEV_GIT_COMMON}:${SEOUL_DEV_GIT_COMMON}:ro
       - seoul-cache-npm:/root/.npm
     labels:
       com.corthex.seoul-dev: "1"
