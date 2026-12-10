@@ -3,8 +3,9 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import { pressConfirmCard, showConfirmCard } from "../src/confirm-card-store";
 import { createCustomerNoticeHandler } from "../src/customer-notices";
-import { pgConnector } from "../src/db";
+import { type DbConnector, pgConnector, type RequestDb } from "../src/db";
 import { runDueJobs } from "../src/job-runner";
+import { runnableJobs } from "../src/jobs";
 import { deferredKakaoBatch, deferredKakaoTexts, markDeferredKakaoMessages } from "../src/kakao-deferred";
 import type { KakaoEvents } from "../src/kakao-event";
 import { kakaoMessageTemplate } from "../src/kakao-message-content";
@@ -68,8 +69,16 @@ describeDb("사장님 답변 API-042", () => {
   function scope() {
     return createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId });
   }
-  function app(options: { authenticated?: boolean; failLog?: boolean; send?: boolean; runtime?: boolean } = {}) {
-    const connect = () => (options.runtime ? pgConnector(new Secret(runtimeUrl)) : db.connect());
+  function app(
+    options: {
+      authenticated?: boolean;
+      failLog?: boolean;
+      send?: boolean;
+      runtime?: boolean;
+      connect?: DbConnector;
+    } = {},
+  ) {
+    const connect = options.connect ?? (() => (options.runtime ? pgConnector(new Secret(runtimeUrl)) : db.connect()));
     return createApp({
       connect: options.failLog ? failingAccessInsert(connect) : connect,
       scopes: {
@@ -82,7 +91,7 @@ describeDb("사장님 답변 API-042", () => {
       logSink: () => {},
     });
   }
-  function post(
+  async function post(
     body: unknown,
     options: {
       target?: string;
@@ -91,6 +100,7 @@ describeDb("사장님 답변 API-042", () => {
       failLog?: boolean;
       send?: boolean;
       runtime?: boolean;
+      connect?: DbConnector;
     } = {},
   ) {
     return app(options).request(
@@ -639,6 +649,146 @@ describeDb("사장님 답변 API-042", () => {
     expect((await db.db.query("SELECT status FROM consultations WHERE id=$1", [shop.consultationId])).rows).toEqual([
       { status: "awaiting_owner" },
     ]);
+  });
+  function latch() {
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { wait, release };
+  }
+
+  // 쿼리를 바꾸지 않고 실제 PostgreSQL의 잠금을 잡은 직후에만 시험 순서를 제어한다.
+  function afterQuery(connection: RequestDb, matches: (sql: string) => boolean, hook: () => Promise<void>): RequestDb {
+    return {
+      query: (sql, params) => connection.query(sql, params),
+      close: () => connection.close(),
+      abort: () => connection.abort(),
+      transaction: (fn) =>
+        connection.transaction((tx) =>
+          fn({
+            query: async <R>(sql: string, params?: readonly unknown[]) => {
+              const result = await tx.query<R>(sql, params);
+              if (matches(sql)) await hook();
+              return result;
+            },
+          }),
+        ),
+    };
+  }
+
+  async function ageForClosure() {
+    await db.db.query("UPDATE handoffs SET created_at=$2 WHERE id=$1", [id, new Date(now.getTime() - 7 * 86400000)]);
+    return { baseRevision: await revision(), text: "마감 순간 합성 답변" };
+  }
+
+  async function closeDue(connection: RequestDb) {
+    return runDueJobs({
+      db: connection,
+      now,
+      jobs: runnableJobs().filter((job) => job.name === "owner_wait"),
+      log: () => {},
+      clock: () => 0,
+    });
+  }
+
+  it.each([false, true])(
+    "지연 또는 마감 순간 API-042가 손님 잠금을 먼저 잡으면 답이 이긴다 (마감=%s)",
+    async (closure) => {
+      const body = await ageForClosure();
+      if (!closure) {
+        await db.db.query("UPDATE handoffs SET created_at=$2 WHERE id=$1", [id, new Date(now.getTime() - 86400000)]);
+        body.baseRevision = await revision();
+      }
+      const locked = latch(),
+        resume = latch();
+      const answer = post(body, {
+        connect: () =>
+          afterQuery(
+            pgConnector(new Secret(runtimeUrl)),
+            (sql) => sql.includes("FOR UPDATE OF u"),
+            async () => {
+              locked.release();
+              await resume.wait;
+            },
+          ),
+      });
+      const job = pgConnector(new Secret(runtimeUrl));
+      try {
+        await job.query("SET lock_timeout='1s'");
+        await Promise.race([
+          locked.wait,
+          answer.then(() => {
+            throw new Error("답변 API가 잠금을 잡지 않음");
+          }),
+        ]);
+        expect((await closeDue(job)).jobs.owner_wait?.failed).toBe(0);
+      } finally {
+        resume.release();
+        await job.close();
+        await success(await answer);
+      }
+      expect((await db.db.query("SELECT status FROM handoffs WHERE id=$1", [id])).rows).toEqual([
+        { status: "answered" },
+      ]);
+      expect((await notices()).rows).toEqual([expect.objectContaining({ body: body.text })]);
+    },
+  );
+
+  it("마감 순간 실행기가 먼저 닫으면 실제 API-042는 409 답 없어 닫혔어요를 반환한다", async () => {
+    const body = await ageForClosure();
+    const closed = latch(),
+      resume = latch();
+    const job = pgConnector(new Secret(runtimeUrl));
+    const closing = closeDue(
+      afterQuery(
+        job,
+        (sql) => sql.includes("public.close_owner_wait_tasks"),
+        async () => {
+          closed.release();
+          await resume.wait;
+        },
+      ),
+    );
+    try {
+      // 실행기의 트랜잭션이 닫힘을 기록하고 아직 커밋하지 않은 시점에 API 답변을 시작한다.
+      await Promise.race([
+        closed.wait,
+        closing.then(() => {
+          throw new Error("닫힘 실행기가 잠금을 잡지 않음");
+        }),
+      ]);
+      const requestStarted = latch();
+      const answer = post(body, {
+        connect: () =>
+          afterQuery(
+            pgConnector(new Secret(runtimeUrl)),
+            (sql) => sql.includes("SELECT h.source_message_id"),
+            async () => {
+              requestStarted.release();
+            },
+          ),
+      });
+      await Promise.race([
+        requestStarted.wait,
+        answer.then(() => {
+          throw new Error("답변 API가 인계를 조회하지 않음");
+        }),
+      ]);
+      resume.release();
+      expect((await closing).jobs.owner_wait?.failed).toBe(0);
+      expect((await expectProblem(await answer, "invalid_state")).detail).toBe("답 없어 닫혔어요");
+      expect((await notices()).rows).toEqual([
+        expect.objectContaining({ body: expect.stringContaining("다시 물어봐") }),
+      ]);
+      expect((await db.db.query("SELECT status FROM handoffs WHERE id=$1", [id])).rows).toEqual([
+        { status: "closed_no_answer" },
+      ]);
+    } finally {
+      resume.release();
+      await closing;
+      await job.close();
+    }
   });
   it("배포 역할의 최소 권한으로 답변 쓰기와 재전송 접속기록을 저장한다", async () => {
     const body = { baseRevision: await revision(), text: "확인한 답" };
