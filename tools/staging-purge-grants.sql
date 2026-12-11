@@ -3,10 +3,15 @@
 GRANT USAGE ON SCHEMA public TO :"purge_role";
 GRANT EXECUTE ON FUNCTION purge_closed_consultation(uuid,uuid,timestamptz) TO :"purge_role";
 GRANT EXECUTE ON FUNCTION purge_expired_masked_value_erasures(integer) TO :"purge_role";
+-- A22: 공통 판정은 함수 내부에서만 실행하고, 복구 후보 및 단건 쓰기만 허용한다.
+REVOKE ALL ON FUNCTION public.settled_order_at(uuid,uuid) FROM :"purge_role";
+GRANT EXECUTE ON FUNCTION public.find_settled_orders(timestamptz,integer,uuid[]),
+  public.finish_settled_order(uuid,uuid,timestamptz) TO :"purge_role";
 -- 당일 시작/차례 결과는 숫자 기록만 읽고 넣는다. 수정/삭제는 허용하지 않는다.
 GRANT SELECT (id,shop_id,kind,created_at), INSERT (shop_id,kind,count,detail,created_at) ON ops_events TO :"purge_role";
 -- 후보는 ID/관계/시각만 읽는다. 새 역할을 공용 앱 역할의 멤버로 만들지 않는다.
-GRANT SELECT (id,shop_id,draft_id,customer_id,consultation_id,finished_at,personal_data_purged_at,lock_version),
+-- finished_at 복구 후 지연 제약 검사가 읽는 재제작 관계 ID를 포함한다.
+GRANT SELECT (id,shop_id,draft_id,customer_id,consultation_id,finished_at,personal_data_purged_at,lock_version,remake_of_order_id),
   UPDATE (personal_data_purged_at,lock_version,updated_at) ON orders TO :"purge_role";
 GRANT SELECT (id,shop_id,customer_id,status,ended_at,dropped_at) ON consultations TO :"purge_role";
 GRANT SELECT (id,shop_id,consultation_id,status,order_id,day_used_order_id,limit_used_order_id) ON handoffs TO :"purge_role";

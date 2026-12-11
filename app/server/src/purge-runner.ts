@@ -29,7 +29,7 @@ interface Candidate {
   readonly due_at: Date;
 }
 const phases: readonly (readonly PurgeSourceName[])[] = [
-  ["orders"],
+  ["settled", "orders"],
   ["ended", "dropped"],
   ["issue", "contract"],
   ["customers"],
@@ -39,6 +39,13 @@ const phases: readonly (readonly PurgeSourceName[])[] = [
   ["files"],
 ];
 const work: Readonly<Partial<Record<PurgeSourceName, (tx: ShopDb, id: string, now: Date) => Promise<number>>>> = {
+  settled: async (tx, id, now) => {
+    const result = await tx.found<{ finished: boolean }>("SELECT public.finish_settled_order($1,$2,$3) AS finished", [
+      id,
+      now,
+    ]);
+    return result.finished ? 1 : 0;
+  },
   orders: purgeOrder,
   ended: purgeConsultation,
   dropped: purgeConsultation,
@@ -73,6 +80,7 @@ export async function runPurge(db: RequestDb, options: PurgeOptions): Promise<Jo
   const total: JobTally = { found: 0, done: 0, skipped: 0, failed: 0 };
   const seen = new Map<PurgeSourceName, Set<string>>();
   let uploadsDone = false;
+  let settlementFinderFailed = false;
   const failure = (err: unknown, code: string, id?: string) => {
     options.log("error", {
       event: "purge_failed",
@@ -87,8 +95,11 @@ export async function runPurge(db: RequestDb, options: PurgeOptions): Promise<Jo
     for (let phase = 1; phase <= 8; phase += 1) {
       if (shouldStop()) break;
       const tally: JobTally = { found: 0, done: 0, skipped: 0, failed: 0 };
+      const settled: JobTally = { found: 0, done: 0, skipped: 0, failed: 0 };
       for (const name of phases[phase - 1] ?? []) {
         if (shouldStop()) break;
+        if (name === "settled" && settlementFinderFailed) continue;
+        const resultTally = name === "settled" ? settled : tally;
         const source = PURGE_SOURCES[name];
         if (!isPurgeFindSql(source.sql)) throw new TypeError("unexpected purge finder");
         const prior = seen.get(name) ?? new Set<string>();
@@ -97,14 +108,15 @@ export async function runPurge(db: RequestDb, options: PurgeOptions): Promise<Jo
         try {
           candidates = (await db.query<Candidate>(source.sql, [now, limits.batch, [...prior]])).rows;
         } catch (err) {
-          tally.failed += 1;
+          resultTally.failed += 1;
           failure(err, name);
+          if (name === "settled") settlementFinderFailed = true;
           continue;
         }
         if (candidates.length === limits.batch) more = true;
         for (const item of candidates) {
           if (shouldStop()) break;
-          tally.found += 1;
+          resultTally.found += 1;
           prior.add(item.id);
           const scoped = shopRequestDb(createShopScope(item.shop_id, { kind: "job", job: "purge" }), db);
           try {
@@ -119,11 +131,13 @@ export async function runPurge(db: RequestDb, options: PurgeOptions): Promise<Jo
               const handler = work[name];
               if (handler === undefined) throw new TypeError("unknown purge work");
               const count = await scoped.transaction((tx) => handler(tx, item.id, now));
-              tally.done += count;
-              if (count === 0) tally.skipped += 1;
+              resultTally.done += count;
+              // 재제작 주문의 복구로 원래 주문이 새로 후보가 될 수 있다.
+              if (name === "settled" && count > 0) more = true;
+              if (count === 0) resultTally.skipped += 1;
             }
           } catch (err) {
-            tally.failed += 1;
+            resultTally.failed += 1;
             failure(err, name, item.id);
           }
         }
@@ -170,11 +184,11 @@ export async function runPurge(db: RequestDb, options: PurgeOptions): Promise<Jo
           failure(err, "temporary_uploads");
         }
       }
-      total.found += tally.found;
-      total.done += tally.done;
-      total.skipped += tally.skipped;
-      total.failed += tally.failed;
-      if (round === 0 || tally.found > 0 || tally.failed > 0) {
+      total.found += tally.found + settled.found;
+      total.done += tally.done + settled.done;
+      total.skipped += tally.skipped + settled.skipped;
+      total.failed += tally.failed + settled.failed;
+      if (round === 0 || tally.found + settled.found > 0 || tally.failed + settled.failed > 0) {
         try {
           const pending = (await db.query<{ count: number }>(PURGE_PENDING_FILES)).rows[0]?.count;
           if (pending === undefined) throw new Error("pending file count missing");
@@ -182,7 +196,21 @@ export async function runPurge(db: RequestDb, options: PurgeOptions): Promise<Jo
             kind: "purge_run",
             at: now,
             count: tally.done,
-            detail: { phase, round, ...tally, pending_files: pending, budget_reached: shouldStop() ? 1 : 0 },
+            detail: {
+              phase,
+              round,
+              ...tally,
+              ...(phase === 1
+                ? {
+                    settled_found: settled.found,
+                    settled_done: settled.done,
+                    settled_skipped: settled.skipped,
+                    settled_failed: settled.failed,
+                  }
+                : {}),
+              pending_files: pending,
+              budget_reached: shouldStop() ? 1 : 0,
+            },
           });
         } catch (err) {
           total.failed += 1;

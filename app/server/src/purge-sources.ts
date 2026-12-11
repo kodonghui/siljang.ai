@@ -1,5 +1,9 @@
 /** TASK-158: 여러 가게에서 지울 후보의 ID와 시각만 찾는다. 내용 읽기·쓰기는 가게 범위에서 다시 확인한다. */
 export const PURGE_SOURCES = {
+  settled: {
+    phase: 1,
+    sql: "SELECT t.shop_id, t.id, t.due_at AS due_at FROM public.find_settled_orders($1,$2,$3) t ORDER BY t.due_at, t.id LIMIT $2",
+  },
   orders: {
     phase: 1,
     sql: `SELECT t.shop_id, t.id, t.finished_at AS due_at FROM orders t
@@ -97,6 +101,7 @@ export const PURGE_PENDING_FILES = "SELECT count(*)::int AS count FROM file_dele
 /** 정적 검사와 실행기가 함께 적용하는 후보 읽기의 겉 형식. 하위 질의도 ID나 존재 여부만 읽는다. */
 export function isPurgeFindSql(sql: string): boolean {
   const normalized = sql.replace(/\s+/g, " ").trim();
+  if (normalized === PURGE_SOURCES.settled.sql) return true;
   return (
     /^SELECT t\.shop_id, t\.id, t\.([a-z_]+) AS due_at FROM (orders|consultations|kept_records|customers|access_logs|ai_tool_calls|file_deletions) t WHERE .+ ORDER BY t\.\1, t\.id LIMIT \$2$/.test(
       normalized,

@@ -253,6 +253,10 @@ REVOKE INSERT ON masked_value_erasures FROM :"runtime_role";
 REVOKE INSERT (shop_id,id,consultation_id,erased_at) ON masked_value_erasures FROM :"runtime_role";
 REVOKE EXECUTE ON FUNCTION purge_closed_consultation(uuid,uuid,timestamptz) FROM :"runtime_role";
 REVOKE EXECUTE ON FUNCTION purge_expired_masked_value_erasures(integer) FROM :"runtime_role";
+-- A22 보존 시각 복구는 정기 삭제 전용 연결에서만 수행한다.
+REVOKE ALL ON FUNCTION public.settled_order_at(uuid,uuid),
+  public.find_settled_orders(timestamptz,integer,uuid[]),
+  public.finish_settled_order(uuid,uuid,timestamptz) FROM :"runtime_role";
 
 -- TASK-156: 가게 소유 확인 함수만 장부 메타데이터에 접근한다.
 REVOKE SELECT, UPDATE ON ledger_links FROM :"runtime_role";

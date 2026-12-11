@@ -111,6 +111,11 @@ function allowedCrossShop(file: string, sql: string): boolean {
   if (file === "purge-sources.ts") {
     const text = sql.replace(/\s+/g, " ").trim();
     if (text === "SELECT count(*)::int AS count FROM file_deletions") return true;
+    if (
+      text ===
+      "SELECT t.shop_id, t.id, t.due_at AS due_at FROM public.find_settled_orders($1,$2,$3) t ORDER BY t.due_at, t.id LIMIT $2"
+    )
+      return true;
     return (
       /^SELECT t\.shop_id, t\.id, t\.([a-z_]+) AS due_at FROM (orders|consultations|kept_records|customers|access_logs|ai_tool_calls|file_deletions) t WHERE .+ ORDER BY t\.\1, t\.id LIMIT \$2$/.test(
         text,
