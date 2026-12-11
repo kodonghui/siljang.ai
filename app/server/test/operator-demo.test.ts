@@ -1549,6 +1549,45 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         [DEMO_SHOP_ID],
       );
       for (const { card_key } of actualKeys.rows) expect(json).not.toContain(card_key);
+      // 실제 API-087 명령: 비친구 한도 수락의 새 카드가 주문/가예약/결제 안내 대기를 만든다.
+      const orderKey = (delivered as unknown as { outbound?: { kind: string; cardKey: string }[] }).outbound?.find(
+        (item) => item.kind === "order_request",
+      )?.cardKey;
+      expect(orderKey).toBeTruthy();
+      const submitted = await card(1, "order_confirm", undefined, { limitFixture: true });
+      expect(submitted).toMatchObject({
+        result: { outcome: "order_requested" },
+        outbound: [
+          expect.objectContaining({ body: expect.stringContaining("결제가 확인되면 확정돼요"), channelAdd: true }),
+        ],
+      });
+      expect(JSON.stringify(submitted)).not.toMatch(/합성숨김|010-0000-0000/);
+      const stored = await isolated.db.query(
+        `SELECT o.order_no,h.status AS hold_status,h.overbooked,n.status AS notice_status,
+       d.allergy_answer, h2.limit_used_order_id=o.id AS exception_used
+       FROM orders o JOIN order_details d ON d.order_id=o.id JOIN slot_holds h ON h.order_id=o.id
+       JOIN notifications n ON n.order_id=o.id AND n.kind='payment_request'
+       JOIN handoffs h2 ON h2.limit_used_order_id=o.id
+       WHERE o.shop_id=$1 AND o.order_no NOT LIKE 'DEMO%'`,
+        [DEMO_SHOP_ID],
+      );
+      expect(stored.rows).toEqual([
+        expect.objectContaining({
+          hold_status: "held",
+          overbooked: false,
+          notice_status: "deferred",
+          allergy_answer: multiline,
+          exception_used: true,
+        }),
+      ]);
+      expect(
+        await ok(await send("card-action", { guest: 1, cardKey: orderKey, action: "order_confirm" })),
+      ).toMatchObject({ result: { outcome: "card_used" } });
+      expect(await ok(await send("new-consultation", { guest: 1 }))).toMatchObject({
+        orders: expect.arrayContaining([
+          expect.objectContaining({ orderNo: stored.rows[0]?.order_no, status: "awaiting_payment" }),
+        ]),
+      });
       expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();

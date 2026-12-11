@@ -56,7 +56,10 @@ test("알레르기 정보 제목만으로 통과하지 않고 카드 본문과 �
   for (const name of ["allergy-accept", "allergy-decline", "orderer-invalid-valid", "order-summary", "owner-answer", "non-friend-limit"]) {
     assert.ok(scenario(name) && !scenario(name).blocked);
   }
-  assert.match(scenario("order-limit-consume").blocked, /TASK-083\/084/);
+  assert.ok(!scenario("order-limit-consume").blocked);
+  assert.ok(!scenario("order-summary-confirm").blocked);
+  assert.match(scenario("allergy-production-list").blocked,/제작 목록/);
+  assert.ok(!scenario("closed-day-consume").blocked);
 });
 
 test("다른 손님의 주문번호·금액을 답에 노출하면 실패", () => {
@@ -168,7 +171,7 @@ test("서울 월요일 18시 전에는 마감일 검증만 생략하고 주문 �
   assert.ok(monday.find((item) => item.name === "closed-day").blocked);
   const afterCutoff = buildScenarios(new Date("2026-12-07T10:00:00Z"));
   assert.match(afterCutoff.find((item) => item.name === "closed-day").steps[1].utterance, /내일/);
-  assert.equal(scenarios.reduce((total, item) => total + item.steps.filter((step) => step.paid).length, 0), 22);
+  assert.equal(scenarios.reduce((total, item) => total + item.steps.filter((step) => step.paid).length, 0), 32);
 });
 
 test("dry-run은 환경 변수가 없어도 네트워크 없이 실행하고 차례 수와 미검증 항목을 표시", async () => {

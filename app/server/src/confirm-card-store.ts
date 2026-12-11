@@ -1,6 +1,11 @@
 /** TASK-081: 카드 생성·검증·한 번 실행을 같은 가게 트랜잭션에 묶습니다. 업무 명령은 각 담당 모듈이 연결합니다. */
 
-import { type AllergyCardRow, pressAllergyCard, readAllergyCardDelivery } from "./allergy-card-store";
+import {
+  type AllergyCardRow,
+  prepareAllergyCard,
+  pressAllergyCard,
+  readAllergyCardDelivery,
+} from "./allergy-card-store";
 import { type CancelCardSource, readPreparedCancelCard } from "./cancel-card-presentation";
 import { type ChangeCardSource, type ChangeRequestStatus, readPreparedChangeCard } from "./change-card-presentation";
 import { cardExpiresAt, judgeCardPress, NOT_YOURS, RETRY_NEEDED } from "./confirm-card";
@@ -19,7 +24,7 @@ import {
   type KakaoConsentWithdrawalView,
   kakaoConsentWithdrawalMessage,
 } from "./kakao-consent-withdrawal-message";
-import { formatHandoffText, handoffFriend, recordOrderLimitHandoff } from "./kakao-handoff";
+import { formatHandoffText, handoffFriend, recordKakaoHandoff, recordOrderLimitHandoff } from "./kakao-handoff";
 import {
   type KakaoIssueReportCard,
   type KakaoIssueReportView,
@@ -37,6 +42,7 @@ import {
   orderCardDeadline,
   readPreparedOrderSummary,
 } from "./order-card-presentation";
+import { orderRequestResultText, requestOrderInTransaction } from "./order-request";
 import { validateOrdererInput } from "./orderer-input";
 import {
   type PaymentClaimBinding,
@@ -116,6 +122,7 @@ export interface UnavailableConfirmCard {
 export interface ConfirmCardCommandResult {
   readonly outcome: string;
   readonly text: string;
+  readonly suggestedDays?: readonly string[];
 }
 export interface ConfirmCardAnswer extends ConfirmCardCommandResult {
   readonly kind?: CustomerCommandKind;
@@ -171,6 +178,8 @@ interface CardRow {
     presentation?: ConfirmCardView;
     sourceMessageId?: string;
     retryHandoffId?: string;
+    commandSourceMessageId?: string;
+    orderBinding?: string;
     retryQuotePrompted?: boolean;
     result?: ConfirmCardCommandResult;
     replacedBy?: { cardKey: string };
@@ -211,7 +220,15 @@ function usedAnswer(card: CardRow): ConfirmCardAnswer {
     ...(["payment_claim", "change_request", "issue_report", "consent_withdrawal", "cancel"].includes(card.kind)
       ? { kind: card.kind }
       : {}),
-    ...(result === undefined ? {} : { firstResult: { outcome: result.outcome, text: result.text } }),
+    ...(result === undefined
+      ? {}
+      : {
+          firstResult: {
+            outcome: result.outcome,
+            text: result.text,
+            ...(result.suggestedDays === undefined ? {} : { suggestedDays: result.suggestedDays }),
+          },
+        }),
   };
 }
 function usedDelivery(card: CardRow) {
@@ -449,11 +466,17 @@ async function readOrderCardContext(
     },
   };
 }
-function orderCardChanged(card: CardRow, source: Source): boolean {
+function policyClauseBinding(policy: KakaoOrderCardContext["policy"] | undefined) {
+  return JSON.stringify(policy?.clauses.map((c) => [c.key, c.position, c.title, c.condition, c.effect]) ?? []);
+}
+async function orderCardChanged(card: CardRow, source: Source): Promise<boolean> {
   return (
     card.kind === "order_request" &&
     (card.payload.presentation?.orderRequest?.quoteId !== source.orderRequest?.quoteId ||
-      card.payload.presentation?.orderRequest?.policy.version !== source.orderRequest?.policy.version)
+      card.payload.presentation?.orderRequest?.policy.version !== source.orderRequest?.policy.version ||
+      policyClauseBinding(card.payload.presentation?.orderRequest?.policy) !==
+        policyClauseBinding(source.orderRequest?.policy) ||
+      card.payload.orderBinding !== (await source.orderSummary?.fingerprintFor(card.card_key)))
   );
 }
 function paymentClaimChanged(card: CardRow, source: Source): boolean {
@@ -623,6 +646,9 @@ async function insertCard(
               : card,
         ...(input.sourceMessageId === undefined ? {} : { sourceMessageId: pathId(input.sourceMessageId) }),
         ...(input.retryHandoffId === undefined ? {} : { retryHandoffId: pathId(input.retryHandoffId) }),
+        ...(source.orderSummary === undefined
+          ? {}
+          : { orderBinding: await source.orderSummary.fingerprintFor(card.cardKey) }),
         ...(input.ordererQuoteId === undefined ? {} : { ordererQuoteId: pathId(input.ordererQuoteId) }),
         ...(input.acceptedQuoteId === undefined ? {} : { acceptedQuoteId: pathId(input.acceptedQuoteId) }),
         ...(input.quoteSourceMessageId === undefined
@@ -685,6 +711,9 @@ export interface PressConfirmCard extends Identity {
   readonly cardKey: string;
   readonly choice: "confirm" | "decline";
   readonly now: Date;
+  /** 인증된 API-071 수신의 HMAC. 외부 입력의 ID가 아니다. */
+  readonly receiptKey?: string;
+  readonly friend?: { readonly value: boolean; readonly at: Date };
 }
 export function pressConfirmCard(
   db: ShopRequestDb,
@@ -856,10 +885,117 @@ async function allergyOrderCard(
     saved.used_at !== null ||
     saved.expires_at <= target.now ||
     saved.draft_revision !== source.draftRevision ||
-    orderCardChanged(saved, source)
+    (await orderCardChanged(saved, source))
   )
     return undefined;
   return { card: withCardPresentation(saved.payload.presentation, fitted, saved.expires_at) };
+}
+
+async function orderPressSource(tx: ShopDb, input: PressConfirmCard, card: CardRow): Promise<string | undefined> {
+  if (input.receiptKey === undefined) return card.payload.sourceMessageId ?? card.payload.quoteSourceMessageId;
+  const row = (
+    await tx.run<{ id: string }>(
+      `INSERT INTO messages(shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked,created_at)
+      VALUES($1,$2,'inbound','customer','card',$3,'규정에 동의하고 주문 요청',$4)
+      ON CONFLICT(shop_id,kakao_message_id) DO NOTHING RETURNING id`,
+      [input.consultationId, input.receiptKey, input.now],
+    )
+  ).rows[0];
+  if (row) return row.id;
+  return (
+    await tx.found<{ id: string }>(
+      "SELECT id FROM messages WHERE shop_id=$1 AND consultation_id=$2 AND kakao_message_id=$3 AND direction='inbound' AND kind='card'",
+      [input.consultationId, input.receiptKey],
+    )
+  ).id;
+}
+
+async function storeOrderPressResult(
+  tx: ShopDb,
+  card: CardRow,
+  input: PressConfirmCard,
+  answer: ConfirmCardCommandResult,
+  sourceMessageId?: string,
+) {
+  const changed = await tx.run(
+    "UPDATE confirm_cards SET used_at=$3,outcome='done',payload=payload||$4::jsonb WHERE shop_id=$1 AND id=$2 AND used_at IS NULL",
+    [
+      card.id,
+      input.now,
+      JSON.stringify({
+        result: answer,
+        ...(sourceMessageId === undefined ? {} : { commandSourceMessageId: sourceMessageId }),
+      }),
+    ],
+  );
+  if (changed.rowCount !== 1) throw new Error("order card changed after lock");
+}
+
+/** 요약이 더 이상 준비되지 않은 경우 전용 단계 또는 0원 인계로 돌아간다. */
+async function recoverOrderPrerequisites(
+  tx: ShopDb,
+  input: PressConfirmCard,
+  card: CardRow,
+  consentRequired: boolean,
+): Promise<ConfirmCardAnswer | undefined> {
+  if (card.draft_id === null || card.expires_at <= input.now) return undefined;
+  const missing = (
+    await tx.run<{ orderer_ready: boolean; allergy_ready: boolean; quote_id: string; amount: number }>(
+      `SELECT coalesce(nullif(btrim(d.customer_name),'') IS NOT NULL AND d.customer_phone ~ '^[0-9-]{8,14}$',false) AS orderer_ready,
+      coalesce(d.allergy_consent_at IS NOT NULL AND (d.allergy_consent='declined' OR
+        (d.allergy_consent IN ('agreed','not_required') AND nullif(btrim(d.allergy_answer),'') IS NOT NULL)),false) AS allergy_ready,
+      q.id AS quote_id,q.amount
+      FROM order_drafts d JOIN quotes q ON q.shop_id=$1 AND q.draft_id=d.id AND q.draft_revision=d.revision
+      JOIN price_lists p ON p.shop_id=$1 AND p.id=q.price_list_id AND p.superseded_at IS NULL
+      JOIN operating_rules r ON r.shop_id=$1 AND r.id=q.operating_rules_id AND r.superseded_at IS NULL
+      WHERE d.shop_id=$1 AND d.id=$2 AND d.consultation_id=$3 AND d.status='active'
+      AND q.quoted_at<=$4 AND q.valid_until>$4 ORDER BY q.quoted_at DESC,q.id DESC LIMIT 1 FOR UPDATE OF d FOR SHARE OF p,r`,
+      [card.draft_id, input.consultationId, input.now],
+    )
+  ).rows[0];
+  if (!missing || (missing.orderer_ready && missing.allergy_ready && missing.amount !== 0)) return undefined;
+  // 손님·상담·초안 잠금 뒤 카드 잠금을 다시 잡는다.
+  await tx.found("SELECT id FROM confirm_cards WHERE shop_id=$1 AND id=$2 AND used_at IS NULL FOR UPDATE", [card.id]);
+  const messageId = await orderPressSource(tx, input, card);
+  if (!messageId) return RETRY_NEEDED;
+  if (missing.amount === 0) {
+    await recordKakaoHandoff(tx, input.consultationId, messageId, "cannot_answer", input.now);
+    const result = {
+      outcome: "not_allowed_now",
+      text: formatHandoffText("사장님이 확인한 뒤 알려 드릴게요", await handoffFriend(tx, input.consultationId)),
+    };
+    await storeOrderPressResult(tx, card, input, result, messageId);
+    return result;
+  }
+  const shownId = card.payload.presentation?.orderRequest?.quoteId;
+  const accepted = await requireShownQuoteIsCurrentAndAccepted(tx, {
+    draftId: card.draft_id,
+    shownId,
+    currentId: missing.quote_id,
+    accepted: shownId !== undefined,
+    now: input.now,
+  });
+  if (!accepted.accepted) return undefined;
+  const target = {
+    ...input,
+    draftId: card.draft_id,
+    sourceMessageId: messageId,
+    ...(shownId === undefined ? {} : { acceptedQuoteId: shownId }),
+  };
+  const replacement = !missing.allergy_ready
+    ? await prepareAllergyCard(
+        tx,
+        { ...target, quoteId: missing.quote_id, ...(shownId === undefined ? {} : { acceptedQuoteId: shownId }) },
+        consentRequired,
+      )
+    : await prepareConfirmCardInTransaction(tx, {
+        ...target,
+        kind: "orderer_info",
+        ordererQuoteId: missing.quote_id,
+        quoteSourceMessageId: messageId,
+      });
+  if (!replacement || "unavailable" in replacement) return RETRY_NEEDED;
+  return { outcome: "not_allowed_now", text: "내용이 바뀌었어요. 필요한 정보를 다시 확인해 주세요", card: replacement };
 }
 
 async function processVerifiedCard(
@@ -883,6 +1019,11 @@ async function processVerifiedCard(
     )
   ).rows[0];
   if (!initial || initial.created_at > input.now) return NOT_YOURS;
+  if (input.friend !== undefined)
+    await tx.run(
+      "UPDATE customers SET channel_friend=$3,friend_checked_at=$4 WHERE shop_id=$1 AND id=$2 AND (friend_checked_at IS NULL OR friend_checked_at<=$4)",
+      [input.customerId, input.friend.value, input.friend.at],
+    );
   if (initial.kind === "allergy_info")
     return allergy === undefined
       ? NOT_YOURS
@@ -929,6 +1070,10 @@ async function processVerifiedCard(
   };
   let source = await readSource(tx, target, knownBlockId);
   const quoteMessageId = initial.payload.quoteSourceMessageId ?? initial.payload.sourceMessageId;
+  if (execute === undefined && source === null && initial.kind === "order_request" && initial.draft_id !== null) {
+    const recovery = await recoverOrderPrerequisites(tx, input, initial, allergy?.consentRequired ?? true);
+    if (recovery) return recovery;
+  }
   if (
     source === null &&
     initial.kind === "order_request" &&
@@ -990,7 +1135,7 @@ async function processVerifiedCard(
   if (
     verdict === "stale" ||
     verdict === "expired" ||
-    orderCardChanged(card, source) ||
+    (await orderCardChanged(card, source)) ||
     paymentClaimChanged(card, source) ||
     cancelCardChanged(card, source) ||
     consentWithdrawalCardChanged(card, source) ||
@@ -1006,39 +1151,47 @@ async function processVerifiedCard(
       kind: "payment_claim",
       depositorInput: { cardKey: input.cardKey, depositorBlockId: depositor.blockId },
     };
-  let fallbackLimit = false;
-  if (execute === undefined && card.kind === "order_request" && source.orderRequest !== undefined) {
-    const quote = await tx.found<{ order_kind: string }>("SELECT order_kind FROM quotes WHERE shop_id=$1 AND id=$2", [
-      source.orderRequest.quoteId,
-    ]);
-    const shop = await tx.found<{ awaiting_payment_limit: number }>(
-      "SELECT awaiting_payment_limit FROM shops WHERE id=$1 FOR SHARE",
-    );
-    if (quote.order_kind === "standard" && shop.awaiting_payment_limit > 0) {
-      const orders = await tx.found<{ count: number }>(
-        "SELECT count(*)::int AS count FROM orders WHERE shop_id=$1 AND customer_id=$2 AND status='awaiting_payment'",
-        [input.customerId],
-      );
-      const exception = await tx.run(
-        "SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND reason='order_limit' AND limit_decision='accepted' AND limit_accept_expires_at>$3 AND limit_used_order_id IS NULL",
-        [input.consultationId, input.now],
-      );
-      fallbackLimit = orders.count >= shop.awaiting_payment_limit && exception.rowCount === 0;
-    }
+  // 실제 주문 명령은 공용 확인 카드 검증 뒤 한 업무 함수에서 실행한다.
+  if (
+    execute === undefined &&
+    card.kind === "order_request" &&
+    card.draft_id !== null &&
+    card.draft_revision !== null &&
+    source.orderRequest !== undefined
+  ) {
+    const sourceMessageId = await orderPressSource(tx, input, card);
+    const result = await requestOrderInTransaction(tx, {
+      cardId: card.id,
+      customerId: input.customerId,
+      consultationId: input.consultationId,
+      draftId: card.draft_id,
+      draftRevision: card.draft_revision,
+      quoteId: source.orderRequest.quoteId,
+      policyVersion: source.orderRequest.policy.version,
+      now: input.now,
+      ...(sourceMessageId === undefined ? {} : { sourceMessageId }),
+    });
+    const answer = {
+      outcome:
+        result.kind === "day_closed" ? "day_full" : result.kind === "zero_amount" ? "not_allowed_now" : result.kind,
+      text: orderRequestResultText(result),
+      ...("alternatives" in result ? { suggestedDays: result.alternatives } : {}),
+    };
+    if (["retry_needed", "content_changed", "need_allergy", "need_orderer"].includes(result.kind))
+      return { ...RETRY_NEEDED, text: answer.text };
+    await storeOrderPressResult(tx, card, input, answer, sourceMessageId);
+    return answer;
   }
-  if (execute === undefined && !fallbackLimit) return RETRY_NEEDED;
-  const result =
-    execute === undefined
-      ? { outcome: "order_limit_reached", text: "사장님 확인 뒤 답드릴게요" }
-      : await execute(tx, {
-          customerId: input.customerId,
-          consultationId: input.consultationId,
-          id: card.id,
-          kind: card.kind,
-          orderId: card.order_id,
-          draftId: card.draft_id,
-          ...(depositorName === undefined ? {} : { depositorName }),
-        });
+  if (execute === undefined) return RETRY_NEEDED;
+  const result = await execute(tx, {
+    customerId: input.customerId,
+    consultationId: input.consultationId,
+    id: card.id,
+    kind: card.kind,
+    orderId: card.order_id,
+    draftId: card.draft_id,
+    ...(depositorName === undefined ? {} : { depositorName }),
+  });
   if (
     (result.outcome !== SUCCESS_OUTCOMES[card.kind] &&
       !(card.kind === "order_request" && ["day_full", "order_limit_reached"].includes(result.outcome))) ||
@@ -1204,7 +1357,7 @@ async function processOrdererCard(
     if (!current) return RETRY_NEEDED;
     if (next.used_at !== null) return replayCardReplacement(tx, next, input);
     const expired = input.now.getTime() >= next.expires_at.getTime();
-    if (expired || next.draft_revision !== current.draftRevision || orderCardChanged(next, current)) {
+    if (expired || next.draft_revision !== current.draftRevision || (await orderCardChanged(next, current))) {
       const replacement = await replaceCard(tx, next, nextTarget, current, expired ? "expired" : "stale");
       if (replacement.card === undefined) return replacement;
       await tx.run(
@@ -1531,7 +1684,7 @@ async function replayCardReplacement(
   const stale =
     current.order_version !== source.orderVersion ||
     current.draft_revision !== source.draftRevision ||
-    orderCardChanged(current, source) ||
+    (await orderCardChanged(current, source)) ||
     paymentClaimChanged(current, source) ||
     cancelCardChanged(current, source) ||
     issueCardChanged(current, source) ||
@@ -1646,8 +1799,8 @@ export async function prepareLimitRetryCard(
     await db.run<{ draft_id: string }>(
       `SELECT draft_id FROM confirm_cards WHERE shop_id=$1 AND consultation_id=$2 AND customer_id=$3
         AND kind='order_request' AND outcome='done' AND used_at IS NOT NULL AND draft_id IS NOT NULL
-        AND coalesce(payload->>'sourceMessageId',payload->>'quoteSourceMessageId')=$4
-        AND NOT (payload ? 'retryHandoffId') AND payload->'result'->>'outcome'='order_limit_reached'
+        AND coalesce(payload->>'commandSourceMessageId',payload->>'sourceMessageId',payload->>'quoteSourceMessageId')=$4
+        AND payload->'result'->>'outcome'='order_limit_reached'
         ORDER BY used_at DESC,id LIMIT 1`,
       [input.consultationId, input.customerId, input.sourceMessageId],
     )
@@ -1767,7 +1920,7 @@ export async function readConfirmCardDelivery(
   const stale =
     card.order_version !== source.orderVersion ||
     card.draft_revision !== source.draftRevision ||
-    orderCardChanged(card, source) ||
+    (await orderCardChanged(card, source)) ||
     paymentClaimChanged(card, source) ||
     cancelCardChanged(card, source) ||
     consentWithdrawalCardChanged(card, source) ||
@@ -1848,7 +2001,8 @@ export async function readConfirmCardDelivery(
       };
 }
 
-export interface KakaoCardIdentityInput extends Pick<PressConfirmCard, "cardKey" | "choice" | "now"> {
+export interface KakaoCardIdentityInput
+  extends Pick<PressConfirmCard, "cardKey" | "choice" | "now" | "receiptKey" | "friend"> {
   readonly channelId: string;
   readonly userId: string;
   readonly blockId: string;
@@ -1901,6 +2055,8 @@ export async function pressKakaoConfirmCardInTransaction(
       cardKey: input.cardKey,
       choice: input.choice,
       now: input.now,
+      ...(input.receiptKey === undefined ? {} : { receiptKey: input.receiptKey }),
+      ...(input.friend === undefined ? {} : { friend: input.friend }),
       customerId: customer.id,
       consultationId: consultation.id,
     },

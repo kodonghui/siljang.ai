@@ -24,42 +24,50 @@ type OrderSummary = {
 export async function createCustomOrderTask(db: ShopRequestDb, orderId: string, now: Date): Promise<{ id: string }> {
   return db.transaction(async (tx) => {
     await requireOwner(tx);
-    const id = await tx.owned("orders", orderId, { lock: true });
-    const order = await tx.found<OrderSummary>(
-      `SELECT id,order_no,kind,status,amount,pickup_at,requested_at FROM orders
+    return createCustomOrderTaskInTransaction(tx, orderId, now);
+  });
+}
+/** 주문 요청 트랜잭션은 카드를 검증한 새 맞춤 주문만 넘긴다. */
+export async function createCustomOrderTaskInTransaction(
+  tx: ShopDb,
+  orderId: string,
+  now: Date,
+): Promise<{ id: string }> {
+  const id = await tx.owned("orders", orderId, { lock: true });
+  const order = await tx.found<OrderSummary>(
+    `SELECT id,order_no,kind,status,amount,pickup_at,requested_at FROM orders
        WHERE shop_id=$1 AND id=$2 AND kind='custom' AND status='requested'`,
-      [id],
-    );
-    const due = await ownerWaitDue(tx, now);
-    const task = await insertOnce(
-      tx,
-      "owner_tasks",
-      `INSERT INTO owner_tasks (shop_id, event_key, order_id, kind, wait_status, wait_due_at, opened_at, detail)
+    [id],
+  );
+  const due = await ownerWaitDue(tx, now);
+  const task = await insertOnce(
+    tx,
+    "owner_tasks",
+    `INSERT INTO owner_tasks (shop_id, event_key, order_id, kind, wait_status, wait_due_at, opened_at, detail)
        VALUES ($1, $2, $3, 'custom_order', 'waiting', $4, $5, $6::jsonb)
        ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-      [
-        eventKeys.task("custom_order", id),
-        id,
-        due,
-        now,
-        JSON.stringify({
-          orderNo: order.order_no,
-          kind: order.kind,
-          amount: order.amount,
-          pickupAt: order.pickup_at,
-        }),
-      ],
-    );
-    await insertOnce(
-      tx,
-      "owner_alerts",
-      `INSERT INTO owner_alerts (shop_id, event_key, owner_task_id, kind, next_attempt_at, created_at)
+    [
+      eventKeys.task("custom_order", id),
+      id,
+      due,
+      now,
+      JSON.stringify({
+        orderNo: order.order_no,
+        kind: order.kind,
+        amount: order.amount,
+        pickupAt: order.pickup_at,
+      }),
+    ],
+  );
+  await insertOnce(
+    tx,
+    "owner_alerts",
+    `INSERT INTO owner_alerts (shop_id, event_key, owner_task_id, kind, next_attempt_at, created_at)
        VALUES ($1, $2, $3, 'new_task', $4, $4)
        ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-      [eventKeys.alert("new_task", task.id), task.id, now],
-    );
-    return { id: task.id };
-  });
+    [eventKeys.alert("new_task", task.id), task.id, now],
+  );
+  return { id: task.id };
 }
 
 export type OrderLedgerRow = {

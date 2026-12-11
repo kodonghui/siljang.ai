@@ -117,6 +117,13 @@ export function kakaoAllergyCardOutput(
   );
 }
 export function kakaoConfirmAnswerMessage(answer: ConfirmCardAnswer) {
+  const first = answer.outcome === "card_used" ? answer.firstResult : answer;
+  if (first?.outcome === "day_full" && first.suggestedDays !== undefined) {
+    const view = kakaoOrderRequestMessage({ state: "day-full", suggestedDays: first.suggestedDays });
+    // 휴무/기간 밖과 마감의 안내는 구분하되 가까운 날짜 버튼은 공통이다.
+    return { ...view, template: { ...view.template, outputs: kakaoMessageOutputs([first.text]) } };
+  }
+  if (answer.outcome === "card_used" && first?.outcome === "order_requested") return template([first.text]);
   if (answer.card?.kind === "cancel" && answer.card.cancel !== undefined)
     return kakaoCancelCardMessage({
       ...answer.card.cancel,
