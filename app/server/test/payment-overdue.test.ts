@@ -62,6 +62,10 @@ describeDb("TASK-098 결제 기한 지남", () => {
       "INSERT INTO slot_holds(shop_id,day,order_id,payment_request_id,hold_key,status) SELECT shop_id,pickup_day,id,$2,$3,'held' FROM orders WHERE id=$1",
       [shop.orderId, shop.paymentRequestId, eventKeys.hold(shop.orderId, shop.paymentRequestId)],
     );
+    await isolated.db.query(
+      "INSERT INTO ledger_links(shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref) VALUES($1,$2,'합성 장부','{}',$3)",
+      [shop.shopId, newUuid(), newUuid()],
+    );
   });
   const connect = () => pgConnector(new Secret(url));
   async function run(at = now) {
@@ -533,5 +537,44 @@ describeDb("TASK-098 결제 기한 지남", () => {
     expect((await isolated.db.query("SELECT closed_at FROM owner_tasks WHERE id=$1", [task])).rows).toEqual([
       { closed_at: null },
     ]);
+  });
+
+  it.each(["linked", "auth_lost", "unlinked", "none"] as const)(
+    "장부 연결 %s: 살아 있는 연결에만 장부 대기 행을 남긴다",
+    async (status) => {
+      if (status === "none") await isolated.db.query("DELETE FROM ledger_links WHERE shop_id=$1", [shop.shopId]);
+      else
+        await isolated.db.query(
+          "UPDATE ledger_links SET status=$2,unlinked_at=CASE WHEN $2='unlinked' THEN $3::timestamptz ELSE NULL END WHERE shop_id=$1",
+          [shop.shopId, status, now],
+        );
+      await run();
+      await success(await call());
+      const count = status === "linked" || status === "auth_lost" ? 1 : 0;
+      expect(await state()).toMatchObject({ ...cancelled, writes: count, ledger_rows: count });
+    },
+  );
+
+  it("확인 시각이 남았어도 그 확인이 취소되어 연결 결제가 없으면 결제 없어 취소한다", async () => {
+    await run();
+    await isolated.db.query("UPDATE orders SET confirmed_at=$2 WHERE id=$1", [shop.orderId, now]);
+    await isolated.db.query(
+      "INSERT INTO payments(shop_id,order_id,payment_request_id,amount,confirmed_at,voided_at,void_reason) VALUES($1,$2,$3,35000,$4,$4,'합성 확인 취소')",
+      [shop.shopId, shop.orderId, shop.paymentRequestId, now],
+    );
+    await success(await call());
+    expect(await state()).toMatchObject(cancelled);
+  });
+
+  it("픽업 뒤에도 아직 기한 지남이면 연장만 막고 사장님 취소를 받는다", async () => {
+    await run();
+    await pickupAt(new Date(+now - 1000));
+    await expectProblem(await call({ baseRevision: "2", decision: "wait" }), "invalid_state");
+    const key = newRequestKey();
+    await success(await call(undefined, key));
+    await success(await call(undefined, key));
+    await expectProblem(await call(), "already_decided");
+    await run();
+    expect(await state()).toMatchObject(cancelled);
   });
 });
