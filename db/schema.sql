@@ -8630,11 +8630,13 @@ BEGIN
   PERFORM p.id FROM public.photo_consents p
   WHERE p.shop_id=requesting_shop AND p.order_id=requested_order AND p.publishable
     AND p.consented AND p.withdrawn_at IS NULL ORDER BY p.id FOR UPDATE OF p;
-  SELECT coalesce(jsonb_agg(jsonb_build_object('id',p.id,'scope',p.scope,'publishedItemId',(
+  SELECT coalesce(jsonb_agg(jsonb_build_object('id',p.id,'scope',p.scope,
+    'published',item.id IS NOT NULL,'publishedItemId',item.id) ORDER BY p.id),'[]'::jsonb) INTO photo_metadata
+  FROM public.photo_consents p
+  LEFT JOIN LATERAL (
     SELECT i.id FROM public.portfolio_items i WHERE i.shop_id=requesting_shop AND i.photo_consent_id=p.id
       AND i.unpublished_at IS NULL
-  )) ORDER BY p.id),'[]'::jsonb) INTO photo_metadata
-  FROM public.photo_consents p
+  ) item ON true
   WHERE p.shop_id=requesting_shop AND p.order_id=requested_order AND p.publishable
     AND p.consented AND p.withdrawn_at IS NULL AND (
       (p.scope='completion_photo' AND EXISTS (
