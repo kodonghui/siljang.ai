@@ -34,3 +34,10 @@ GRANT INSERT (shop_id,storage_key,source,queued_at), UPDATE (attempts,last_tried
 GRANT SELECT (id,shop_id,accessed_at), UPDATE (id), DELETE ON access_logs TO :"purge_role";
 GRANT SELECT (id,shop_id,called_at), UPDATE (id), DELETE ON ai_tool_calls TO :"purge_role";
 GRANT SELECT (actor_kind,actor_id,request_key,created_at,state,processing_expires_at), UPDATE (request_key), DELETE ON request_keys TO :"purge_role";
+
+-- TASK-158/A22 (0073): 공통 판정은 함수 내부에서만 실행하고, 복구 후보 및 단건 쓰기만 허용한다.
+REVOKE ALL ON FUNCTION public.settled_order_at(uuid,uuid) FROM :"purge_role";
+GRANT EXECUTE ON FUNCTION public.find_settled_orders(timestamptz,integer,uuid[]),
+  public.finish_settled_order(uuid,uuid,timestamptz) TO :"purge_role";
+-- finished_at 복구 후 지연 제약 검사가 읽는 재제작 관계 ID만 추가한다.
+GRANT SELECT (remake_of_order_id) ON orders TO :"purge_role";

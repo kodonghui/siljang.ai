@@ -375,3 +375,8 @@ GRANT EXECUTE ON FUNCTION public.reject_payment_claim(uuid,uuid,uuid,integer,tim
 -- TASK-096: 금액 불일치와 대조 완료만 추가로 연다. 내부 공통 잠금 함수는 열지 않는다.
 GRANT EXECUTE ON FUNCTION public.mark_payment_mismatch(uuid,uuid,uuid,integer,timestamptz,integer) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz,text) TO :"runtime_role";
+
+-- TASK-158/A22 (0073): 보존 시각 복구는 정기 삭제 전용 연결에서만 수행한다.
+REVOKE ALL ON FUNCTION public.settled_order_at(uuid,uuid),
+  public.find_settled_orders(timestamptz,integer,uuid[]),
+  public.finish_settled_order(uuid,uuid,timestamptz) FROM :"runtime_role";
