@@ -29,6 +29,17 @@ async function snap(page, state, width) {
   const result = await page.evaluate(checker);
   const dimensions = await page.evaluate(() => ({
     x: document.documentElement.scrollWidth - innerWidth,
+    edge:
+      innerWidth < 1260
+        ? [...document.querySelectorAll(".owner-orders > *")]
+            .filter((el) => el.getClientRects().length && !el.matches("dialog") && !el.closest("dialog"))
+            .map((el) => ({
+              label: el.tagName,
+              left: el.getBoundingClientRect().left,
+              right: innerWidth - el.getBoundingClientRect().right,
+            }))
+            .filter((el) => el.left < 15.5 || el.right < 15.5)
+        : [],
     controls: [
       ...document.querySelectorAll(
         "button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary",
@@ -43,7 +54,7 @@ async function snap(page, state, width) {
       .filter((el) => el.width < 43.5 || el.height < 43.5),
   }));
   const errors = result.issues.filter((i) => i.level === "error");
-  const pass = result.pass && dimensions.x <= 0 && dimensions.controls.length === 0;
+  const pass = result.pass && dimensions.x <= 0 && dimensions.controls.length === 0 && dimensions.edge.length === 0;
   console.log(JSON.stringify({ state, width, pass, errors, dimensions }));
   if (!pass) failed++;
 }

@@ -4032,6 +4032,8 @@ CI의 철회 카드 권한 반례를 고친 뒤 제한 역할 주문 조회 6개
 
 로컬 Vite와 API 계약의 합성 응답으로 Chromium 360·1280에서 SCR-020 normal·empty·error·loading·permission(로그인 이동)·stale(기준 시각)을 측정했습니다. page-check 오류, 가로 넘침, 보이는 액션 44px 미달 모두 0(12건). 스테이징·실계정·독립 화면 검토 미실행.
 
+PR #374 독립 검토 반영: 1260 미만 본문에 16px 토큰 여백, 넓은 화면의 더 보기와 로그아웃을 내용 너비로 조정했습니다. 새 좌우 여백 검사를 포함한 page-check 12건 통과.
+
 ### 2026-12-11 · TASK-111 합성 화면 시험
 
 로컬 Vite와 API-045 계약 합성 응답의 Chromium 360·1280 normal·error·loading·permission(로그인 이동)·stale(사진 만료) page-check 10건 통과. 가로 넘침·44px 미달 0. 취소 명령의 confirm·submitting·done은 API-048(TASK-131) 범위로 미검증. 실환경 및 독립 검토 미실행.

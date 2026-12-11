@@ -59,3 +59,15 @@
     overflow-wrap: anywhere;
   }
 }
+
+@media (max-width: 1259px) {
+  .owner-orders {
+    padding: var(--space-lg);
+    box-sizing: border-box;
+  }
+}
+@media (min-width: 1260px) {
+  .owner-orders > button {
+    justify-self: start;
+  }
+}
