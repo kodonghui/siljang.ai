@@ -165,7 +165,7 @@ export function OwnerOrdersScreen(props: Props) {
   return (
     <OwnerLayout
       screen="SCR-020"
-      title="주문 목록"
+      title="주문"
       shopName={blocked ? "" : props.shopName}
       busy={busy}
       onNavigate={(href, e) => {

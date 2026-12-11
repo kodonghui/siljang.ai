@@ -4199,7 +4199,7 @@ Node 22의 [상담 플로우 시연 QA](../tools/staging-qa/README.md)로 7개 �
 
 ### 477. 주문 목록 화면 (TASK-110)
 
-SCR-020은 상태·종류·픽업 날짜 필터를 주소에 유지하고 커서로 더 불러옵니다. 공용 목록으로 360 카드와 1280 표를 그립니다. API-044 응답 8개와 필터·페이지 동작 시험 11건, 6개 상태의 page-check 12건을 확인했습니다. 브라우저 검사는 `node web/scripts/owner-orders-page-check.mjs`(app/에서 실행, Playwright Chromium 설치 필요)입니다. 스테이징 및 독립 검토는 남았습니다.
+SCR-020은 상태·종류·픽업 날짜 필터를 주소에 유지하고 커서로 더 불러옵니다. 공용 목록으로 360 카드와 1280 표를 그립니다. API-044 응답 8개와 필터·페이지·날짜 오류·세션 변경 시험 13건, 6개 상태의 page-check 12건을 확인했습니다. 브라우저 검사는 `node web/scripts/owner-orders-page-check.mjs`(app/에서 실행, Playwright Chromium 설치 필요)입니다. 스테이징 및 독립 검토는 남았습니다.
 
 ### 479. 주문 상세 화면 (TASK-111)
 

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
@@ -97,4 +97,50 @@ it("필터를 주소에 남기며 조회 헤더와 no-store를 사용한다", as
         ),
     ).toBe(true),
   );
+});
+
+it("날짜 범위 422 이유를 해당 픽업 필드에 표시하고 초기화한다", async () => {
+  response = json(
+    { status: 422, code: "validation_failed", errors: [{ field: "query:pickupTo", code: "not_after_start" }] },
+    422,
+  );
+  open("/owner/orders?pickupFrom=2026-11-21&pickupTo=2026-11-20");
+  await screen.findByText("입력한 내용을 확인해 주세요");
+  expect(screen.getByLabelText("픽업 날짜 끝").getAttribute("aria-invalid")).toBe("true");
+  response = json(example("empty"));
+  fireEvent.click(screen.getByRole("button", { name: "처음부터 보기" }));
+  await screen.findByText("조건에 맞는 주문이 없어요");
+  expect(screen.getByLabelText("픽업 날짜 끝").getAttribute("value")).toBe("");
+});
+it("다른 가게로 세션이 바뀌면 늦게 온 기존 목록은 보이지 않는다", async () => {
+  let nextProfile = profile;
+  const changed = structuredClone(profile);
+  changed.shop.shopId = "00000000-0000-4000-8000-000000000050";
+  let release: (response: Response) => void = () => {};
+  const oldResponse = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  let count = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: unknown) => {
+      if (String(input) === "/api/owner/me") return json(nextProfile);
+      count++;
+      return count === 1 ? oldResponse : json(example("overdue"));
+    }),
+  );
+  open();
+  await waitFor(() => expect(count).toBe(1));
+  nextProfile = changed;
+  await act(async () => {
+    const event = new Event("pageshow");
+    Object.defineProperty(event, "persisted", { value: true });
+    window.dispatchEvent(event);
+  });
+  await screen.findAllByText("W5N2C8");
+  await act(async () => {
+    release(json(example("orders")));
+  });
+  expect(screen.queryByText("K7Q3M9")).toBeNull();
+  expect(screen.getAllByText("W5N2C8").length).toBeGreaterThan(0);
 });
