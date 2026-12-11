@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
+import { readPreparedConsentWithdrawalCard } from "../src/consent-withdrawal-card-presentation";
 import { type DbConnector, pgConnector } from "../src/db";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { recentKakaoInboundCount } from "../src/kakao-skill-store";
@@ -8,7 +9,7 @@ import type { ImageBinding } from "../src/photo-normalizer";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import type { ObjectStore } from "../src/storage";
-import { expectSchema } from "./support/contract";
+import { expectProblem, expectSchema } from "./support/contract";
 import { describeDb, newUuid, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { lockPhotoCustomer, photoFailureConnector, photoGate } from "./support/photo-faults";
@@ -61,6 +62,9 @@ describeDb("API-072 업무 중복과 트랜잭션(TASK-028)", () => {
         omitOrderNo?: boolean;
         images?: ImageBinding;
         kakaoSkillTimeoutMs?: number;
+        consent?: unknown;
+        badParams?: boolean;
+        badKey?: boolean;
       } = {},
     ) =>
       createApp({
@@ -77,7 +81,7 @@ describeDb("API-072 업무 중복과 트랜잭션(TASK-028)", () => {
         "/api/kakao/skills/review",
         {
           method: "POST",
-          headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+          headers: { "Content-Type": "application/json", "Siljang-Skill-Key": options.badKey ? "invalid" : key },
           body: JSON.stringify({
             bot: { id: shop.botId },
             userRequest: {
@@ -87,10 +91,13 @@ describeDb("API-072 업무 중복과 트랜잭션(TASK-028)", () => {
             },
             action: {
               id: "review",
-              params: {
-                review_text: options.text ?? "합성 후기 글",
-                ...(options.photos ? { review_photos: options.photos } : {}),
-              },
+              params: options.badParams
+                ? []
+                : {
+                    review_text: options.text ?? "합성 후기 글",
+                    ...(options.photos ? { review_photos: options.photos } : {}),
+                    ...(options.consent === undefined ? {} : { photo_consent: options.consent }),
+                  },
               clientExtra: options.omitOrderNo ? {} : { orderNo: options.orderNo ?? order.rows[0]?.order_no },
             },
           }),
@@ -246,6 +253,10 @@ describeDb("API-072 업무 중복과 트랜잭션(TASK-028)", () => {
         const saved = store.objects.get(photo.storage_key);
         expect(saved?.body).not.toEqual(image);
         expect(saved?.body.byteLength).toBe(photo.byte_size);
+        const stored = Buffer.from(saved?.body ?? []);
+        expect(stored.includes("tEXt")).toBe(false);
+        expect(stored.includes("iTXt")).toBe(false);
+        expect(stored.includes("IDAT")).toBe(true);
       }
       expect(
         (await db.query("SELECT consented,publishable FROM photo_consents WHERE shop_id=$1", [h.shop.shopId])).rows,
@@ -268,6 +279,101 @@ describeDb("API-072 업무 중복과 트랜잭션(TASK-028)", () => {
       vi.unstubAllGlobals();
     }
   });
+  it("API-072의 401·422·default는 스킬 결과를 쓰기 전에 Problem으로 반환한다", async () => {
+    const h = await fixture();
+    await expectProblem(await h.send({ badKey: true }), "skill_key_invalid");
+    await expectProblem(await h.send({ badParams: true }), "validation_failed");
+    const response = await h.send({
+      connect: () => {
+        throw new Error("합성 연결 실패");
+      },
+    });
+    await expectProblem(response, "internal");
+    expect((await db.query("SELECT id FROM reviews WHERE shop_id=$1", [h.shop.shopId])).rowCount).toBe(0);
+  });
+  it("G10 정리 실패는 사진이나 후기 없이 다시 보내 달라는 문장으로 답한다", async () => {
+    const h = await fixture();
+    const storage = new MemoryStore();
+    const webp = new Uint8Array(readFileSync(new URL("./fixtures/photos/rotated.webp", import.meta.url)));
+    vi.stubGlobal("fetch", async () => new Response(webp));
+    const transformer = {
+      transform: () => transformer,
+      output: async () => ({ response: () => new Response(null, { status: 503 }) }),
+    };
+    try {
+      const response = await h.send({ photos: photoPlugin(), storage, images: { input: () => transformer } });
+      expect(response.headers.get("Siljang-Outcome")).toBe("photo_download_failed");
+      expect(await response.json()).toEqual({
+        version: "2.0",
+        template: { outputs: [{ simpleText: { text: "사진을 받지 못했어요. 다시 보내 주세요" } }] },
+      });
+      expect(storage.calls).not.toContain("put");
+      expect((await db.query("SELECT id FROM reviews WHERE shop_id=$1", [h.shop.shopId])).rowCount).toBe(0);
+      expect((await db.query("SELECT id FROM review_photos WHERE shop_id=$1", [h.shop.shopId])).rowCount).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it.each([
+    { consent: undefined, count: 1, allowed: false },
+    { consent: " 동의 ", count: 2, allowed: false },
+    { consent: ["동의", "동의"], count: 2, allowed: false },
+    { consent: "동의", count: 2, allowed: true },
+  ])(
+    "SPEC-062 #2·DEC-18·A26 후기별 답은 사진마다 남고 철회 조회에 연결된다 (%#)",
+    async ({ consent, count, allowed }) => {
+      const h = await fixture();
+      const { shop } = h;
+      const completePhoto = newUuid();
+      await db.query(
+        `INSERT INTO completion_photos(id,shop_id,production_id,position,storage_key,content_type,byte_size)
+      SELECT $1,shop_id,id,1,'synthetic/completion.jpg','image/jpeg',1 FROM productions WHERE order_id=$2`,
+        [completePhoto, shop.orderId],
+      );
+      await db.query(
+        `INSERT INTO photo_consents(shop_id,order_id,scope,completion_photo_id,consented,publishable)
+      VALUES($1,$2,'completion_photo',$3,true,true)`,
+        [shop.shopId, shop.orderId, completePhoto],
+      );
+      const image = new Uint8Array(readFileSync(new URL("./fixtures/photos/metadata.png", import.meta.url)));
+      vi.stubGlobal("fetch", async () => new Response(image));
+      try {
+        const response = await h.send({ photos: photoPlugin(count), storage: new MemoryStore(), consent });
+        expect(response.headers.get("Siljang-Outcome")).toBe("review_saved");
+        const rows = (
+          await db.query(
+            `SELECT p.position,pc.consented,pc.publishable FROM review_photos p
+        JOIN photo_consents pc ON pc.shop_id=p.shop_id AND pc.review_photo_id=p.id
+        WHERE p.shop_id=$1 ORDER BY p.position`,
+            [shop.shopId],
+          )
+        ).rows;
+        expect(rows).toEqual(
+          Array.from({ length: count }, (_, i) => ({
+            position: i + 1,
+            consented: allowed,
+            publishable: allowed,
+          })),
+        );
+        const source = await shopRequestDb(
+          createShopScope(shop.shopId, { kind: "job", job: "kakao_callback" }),
+          db,
+        ).transaction((tx) =>
+          readPreparedConsentWithdrawalCard(tx, {
+            orderId: shop.orderId,
+            consultationId: shop.consultationId,
+            customerId: shop.customerId,
+          }),
+        );
+        expect(source).toMatchObject({
+          available: true,
+          presentation: { completionPhotoCount: 1, reviewPhotoCount: allowed ? count : 0, publishedCount: 0 },
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
   it("아직 받지 않은 주문의 사진 주소는 내려받지 않는다", async () => {
     const h = await fixture(false);
     const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status: 503 }));

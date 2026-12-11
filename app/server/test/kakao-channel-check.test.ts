@@ -619,6 +619,16 @@ describeDb("TASK-043 연결 확인 시작과 시험 버튼", () => {
     expect((await counts())?.inbound).toBe((before?.inbound as number) + 1);
     expect(h.eventCalls()).toBe(0);
   });
+  it("API-072 후기 블록을 먼저 확인하면 block_verified만 반환한다", async () => {
+    const h = await fixture();
+    await firstButton(h);
+    const response = await h.skill("review", "시험", "review", { check: "review" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Siljang-Outcome")).toBe("block_verified");
+    expectSchema("SkillTemplateResponse", await response.json());
+    expect((await db.query("SELECT id FROM reviews WHERE shop_id=$1", [h.shop.shopId])).rowCount).toBe(0);
+    expect(h.eventCalls()).toBe(0);
+  });
 });
 
 it("인증 없는 연결 확인 시작은401이고DB를 읽거나 쓰지 않음", async () => {
