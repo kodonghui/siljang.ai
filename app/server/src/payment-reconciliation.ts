@@ -133,7 +133,7 @@ export async function reconcilePaymentInTransaction(
     AND (o.finished_at IS NULL OR o.finished_at>$4::timestamptz-interval '30 days')`,
     [id, owner, now],
   );
-  // 차액은 0082의 공통 잠금 함수와 손님 카드가 고객/상담을 UPDATE로 잠근다.
+  // 차액은 0082의 공통 잠금 함수와 손님 카드가 손님/상담을 UPDATE로 잠근다.
   // KEY SHARE를 먼저 얻었다가 두 트랜잭션이 동시에 승격하지 않도록 처음부터 같은 세기로 잠근다.
   if (recipient.kind === "difference") {
     await db.found("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 AND purged_at IS NULL FOR UPDATE", [

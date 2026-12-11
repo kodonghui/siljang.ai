@@ -228,7 +228,7 @@ END
 $decide$;
 
 
--- 조회는 잠금 없이 시작하되, 0082와 같은 고객/상담/주문/결제/날짜 순으로 다시 검증한다.
+-- 조회는 잠금 없이 시작하되, 0082와 같은 손님/상담/주문/결제/날짜 순으로 다시 검증한다.
 CREATE FUNCTION public.lock_difference_change(p_shop uuid,p_request uuid)
 RETURNS uuid LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $lock$
 DECLARE change_id uuid; order_id_locked uuid;
