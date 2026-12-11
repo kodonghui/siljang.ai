@@ -211,7 +211,16 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     expect(decided.refund).toMatchObject({ calculatedAmount: 40000, refundAccount: null, sentAt: null });
     expect(await counts()).toEqual({ refunds: 1, send: 1, notices: 1, writes: 1 });
     expect((await decision(40000, "2", {}, key)).headers.get("idempotency-replayed")).toBe("true");
-    await expectProblem(await decision(40000, await revision()), "already_decided");
+    expect(await expectProblem(await decision(40000, await revision()), "already_decided")).toMatchObject({
+      refundId: id,
+    });
+    const orderDetail = await call(`orders/${shop.orderId}`);
+    expect(orderDetail.status).toBe(200);
+    expect(await orderDetail.json()).toMatchObject({
+      refunds: [
+        { refundId: id, paymentRequestId: shop.paymentRequestId, changeRequestId: null, cancelledOrderId: null },
+      ],
+    });
     await jobs("refund_send_realert", new Date(+now + 86399999));
     const alerts = async () =>
       (

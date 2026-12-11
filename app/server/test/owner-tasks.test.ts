@@ -82,6 +82,7 @@ describeDb("사장님 할 일 목록 API-040(TASK-072)", () => {
     expect(body.items[0]).toMatchObject({
       taskId: task.id,
       kind: "custom_order",
+      refundTarget: null,
       subject: { type: "order", id: shop.orderId },
       order: { orderId: shop.orderId, orderNo: expect.any(String) },
     });

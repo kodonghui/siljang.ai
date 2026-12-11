@@ -127,16 +127,16 @@ async function confirmSent() {
   fireEvent.click(await screen.findByRole("button", { name: "보냄" }));
   fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "보냄" }));
 }
-it("정상 계산값·근거와 확인 창, 045→049→045 revision", async () => {
+it("정상 계산값·근거와 확인 창, 049 revision", async () => {
   open();
   await screen.findByText("환불 계산값 31,000원");
-  expect(orderReads).toBe(2);
+  expect(orderReads).toBe(0);
   expect(screen.getByText(/바탕 36,000원에서 수수료 5,000원/)).toBeTruthy();
   expect(screen.queryByLabelText("환불 없음")).toBeNull();
   await confirmDecision();
   await waitFor(() => expect(posts.length).toBe(1));
   expect(posts[0]?.body).toEqual({
-    baseRevision: order.revision,
+    baseRevision: preview.revision,
     cause: "customer_cancel",
     decision: "partial",
     amount: 31000,

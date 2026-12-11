@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
@@ -88,4 +88,32 @@ it("사진 주소가 만료되면 URL을 이미지에 넣지 않고 갱신한다
   fireEvent.click(screen.getByRole("button", { name: "다시 불러오기" }));
   const img = await screen.findByRole("img", { name: "참고 사진 1" });
   expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
+});
+
+it("가게 사정 취소는 확인 창에서만 한 번 요청하고 되돌릴 수 없음을 알린다", async () => {
+  const order = example("confirmed");
+  const cancelled =
+    api.paths["/owner/orders/{orderId}/shop-cancel"].post.responses[200].content["application/json"].examples
+      .cancelled_unpaid.value;
+  const fetcher = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/api/owner/me") return json(profile);
+    if (url.includes("/tasks?")) return json({ items: [], nextCursor: null, alertChannelFriend: false });
+    if (init?.method === "POST") return json({ ...cancelled, order: { ...cancelled.order, orderId: order.orderId } });
+    return response.clone();
+  });
+  vi.stubGlobal("fetch", fetcher);
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "가게 사정 취소" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText(/되돌릴 수 없어요/)).toBeTruthy();
+  const confirm = within(dialog).getByRole("button", { name: "취소하기" }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  fireEvent.change(within(dialog).getByLabelText("사유"), { target: { value: "합성 취소 사유" } });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  await waitFor(() => expect(fetcher.mock.calls.filter((c) => c[1]?.method === "POST")).toHaveLength(1));
+  const post = fetcher.mock.calls.find((c) => c[1]?.method === "POST")?.[1];
+  expect(JSON.parse(String(post?.body))).toEqual({ baseRevision: order.revision, reason: "합성 취소 사유" });
+  expect(new Headers(post?.headers).get("Idempotency-Key")).toBeTruthy();
 });
