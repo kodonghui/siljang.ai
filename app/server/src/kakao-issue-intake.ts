@@ -75,15 +75,21 @@ export async function prepareIssueIntake(
   reference?: KakaoOrderReference,
 ): Promise<IssueReply | undefined> {
   const collecting = await readCollectingIssue(db, input.customerId, input.consultationId);
+  const pendingHealth = collecting?.order_id === null && collecting.health_concern;
+  const health = reportsHealthConcern(input.sourceText) || pendingHealth;
+  const saveIssue = (orderId: string | null, description: string | null) =>
+    db.found<{ saved: boolean }>("SELECT collect_customer_issue($1,$2,$3,$4,$5,$6,$7,$8) AS saved", [
+      input.customerId,
+      input.consultationId,
+      orderId,
+      input.messageId,
+      description,
+      health,
+      input.now,
+    ]);
   const askOrder = async () => {
-    if (collecting === undefined)
-      await db.run("SELECT collect_customer_issue($1,$2,$3,NULL,$4,NULL,false,$5)", [
-        input.customerId,
-        input.consultationId,
-        input.messageId,
-        input.now,
-      ]);
-    return { text: ASK_ORDER };
+    if (collecting === undefined || health) await saveIssue(null, null);
+    return { text: health ? `${ISSUE_MEDICAL_NOTICE}\n${ASK_ORDER}` : ASK_ORDER };
   };
   if (reference?.kind === "ambiguous") return askOrder();
   const number = reference?.kind === "explicit" ? reference.orderNo : null;
@@ -98,9 +104,9 @@ export async function prepareIssueIntake(
   const order = orders[0];
   if (order === undefined) return number !== null ? { text: "찾을 수 없는 주문이에요" } : askOrder();
   if (orders.length !== 1) return askOrder();
-  const health = reportsHealthConcern(input.sourceText);
   if (health) await alertIssueHealth(db, input, order.id);
   if (order.status !== "received") {
+    if (collecting?.order_id === null) await saveIssue(order.id, null);
     await recordKakaoHandoff(db, input.consultationId, input.messageId, "pre_receipt_issue", input.now, order.id);
     return {
       text: health ? `${ISSUE_MEDICAL_NOTICE}\n${KAKAO_CONSULTATION_TEXT.handoff}` : KAKAO_CONSULTATION_TEXT.handoff,
@@ -118,15 +124,7 @@ export async function prepareIssueIntake(
     (collecting?.order_id === order.id || describesOrderProblem(description)) &&
     [...description].length >= 1 &&
     [...description].length <= 1000;
-  const saved = await db.found<{ saved: boolean }>("SELECT collect_customer_issue($1,$2,$3,$4,$5,$6,$7,$8) AS saved", [
-    input.customerId,
-    input.consultationId,
-    order.id,
-    input.messageId,
-    haveDescription ? description : null,
-    health,
-    input.now,
-  ]);
+  const saved = await saveIssue(order.id, haveDescription ? description : null);
   if (!saved.saved) return { text: ASK_DETAILS };
   if (!windowQuestion && collecting?.order_id === order.id) {
     const card = await prepareConfirmCardInTransaction(db, {

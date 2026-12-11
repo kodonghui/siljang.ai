@@ -541,6 +541,32 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     },
   );
 
+  it("주문번호를 되물을 때 진료를 안내하고 번호만 답하면 건강 알림을 만든다", async () => {
+    await confirmIssueOrder("received");
+    const orderNo = required(
+      (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0],
+    ).order_no;
+    await send(shop.userKey, `케이크 먹고 배가 아파요. 주문이 ${orderNo} 또는 ZZZZZZZZ예요`, true);
+    const first = await sentText(required(jobs[0]), consultationModel({ reply: "확인할게요" }));
+    expect(first).toContain("주문번호를 알려 주세요");
+    expect(first).toContain("몸이 불편하시면 병원 진료를 먼저 받으세요");
+    const details = () =>
+      isolated.db.query("SELECT order_id,health_concern FROM issue_details WHERE shop_id=$1 AND status='collecting'", [
+        shop.shopId,
+      ]);
+    const alerts = () =>
+      isolated.db.query("SELECT event_key FROM owner_alerts WHERE shop_id=$1 AND kind='health_concern'", [shop.shopId]);
+    expect((await details()).rows).toEqual([{ order_id: null, health_concern: true }]);
+    expect((await alerts()).rowCount).toBe(0);
+    jobs.length = 0;
+    await send(shop.userKey, orderNo, true);
+    await sentText(required(jobs[0]), consultationModel({ reply: "확인할게요" }));
+    expect((await details()).rows).toEqual([{ order_id: shop.orderId, health_concern: true }]);
+    expect((await alerts()).rowCount).toBe(1);
+    expect((await alerts()).rows[0]?.event_key).toContain(shop.orderId);
+  });
+
   it("선물 받은 다른 손님 주문의 사정은 일반 건과 별도 인계하고 주문을 손님에게 숨긴다", async () => {
     const order = (
       await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId])

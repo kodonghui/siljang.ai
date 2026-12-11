@@ -6,6 +6,7 @@ export interface CollectingIssue {
   readonly details_id: string;
   readonly order_id: string | null;
   readonly photo_count: number;
+  readonly health_concern: boolean;
 }
 
 export async function readCollectingIssue(db: ShopDb, customerId: string, consultationId: string) {

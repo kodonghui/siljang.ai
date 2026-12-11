@@ -1,4 +1,5 @@
 import { completionPhotoSigner } from "./completion-photo-card";
+import { readCollectingIssue } from "./customer-issue-store";
 import { errorFields } from "./error-name";
 import { readKakaoInboundDisclosurePolicy } from "./kakao-ai-disclosure";
 import { kakaoCallback, SKILL_WORK_MS } from "./kakao-callback";
@@ -111,7 +112,14 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
             return kakaoReply(r, receipt.kind, { contactPhone: receipt.contactPhone });
           if (receipt.kind === "duplicate") return kakaoReply(r, receipt.kind);
           const orderIntent = myOrderIntent(request.payload.utterance);
-          if (orderIntent !== null) return receiveMyOrder(tx, r, receipt, orderIntent, disclosurePolicy, simulation);
+          if (orderIntent !== null) {
+            const waiting =
+              orderIntent.reference.kind === "explicit"
+                ? await readCollectingIssue(tx, receipt.customerId, receipt.consultationId)
+                : undefined;
+            if (waiting?.order_id !== null || !waiting.health_concern)
+              return receiveMyOrder(tx, r, receipt, orderIntent, disclosurePolicy, simulation);
+          }
           const admission = await prepareKakaoTextReceipt(
             tx,
             receipt,

@@ -15,6 +15,7 @@ import { kakaoConfirmCardReply } from "../src/kakao-confirm-card";
 import { kakaoConsultationMessage } from "../src/kakao-consultation-message";
 import { deferredKakaoBatch, markDeferredKakaoMessages } from "../src/kakao-deferred";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
+import { purgeOrder } from "../src/purge-order";
 import { Secret } from "../src/settings";
 import { createShopScope, type ShopDb, shopRequestDb } from "../src/shop-scope";
 import { expectSchema } from "./support/contract";
@@ -135,6 +136,27 @@ describeDb("신고 카드의 실제 저장 첫 결과와 재전달(TASK-147)", (
     expect((await isolated.db.query("SELECT kind FROM owner_alerts WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
       { kind: "new_task" },
     ]);
+  });
+
+  it("열린 신고가 있는 주문은 인도 30일 뒤 개인정보 정리를 건너뛴다", async () => {
+    const card = await prepare();
+    const answer = await pressConfirmCard(scoped(), {
+      customerId: shop.customerId,
+      consultationId: shop.consultationId,
+      cardKey: card.cardKey,
+      choice: "confirm",
+      now: NOW,
+    });
+    expect(answer.outcome).toBe("issue_reported");
+    const result = await shopRequestDb(
+      createShopScope(shop.shopId, { kind: "job", job: "purge" }),
+      isolated.db,
+    ).transaction((tx) => purgeOrder(tx, shop.orderId, new Date(NOW.getTime() + 31 * 86_400_000)));
+    expect(result).toBe(0);
+    expect(
+      (await isolated.db.query("SELECT finished_at,personal_data_purged_at FROM orders WHERE id=$1", [shop.orderId]))
+        .rows,
+    ).toEqual([{ finished_at: null, personal_data_purged_at: null }]);
   });
 
   it("늦은 접수 안내는 같고 같은 주문의 새 신고를 첫 신고에 잇는다", async () => {

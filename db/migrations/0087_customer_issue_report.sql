@@ -5,6 +5,7 @@ RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $collect_issue$
 DECLARE
   collecting public.issue_details%ROWTYPE;
+  order_status text;
 BEGIN
   PERFORM c.id FROM public.consultations c JOIN public.messages m ON m.shop_id=c.shop_id
     AND m.consultation_id=c.id AND m.id=p_message AND m.direction='inbound' AND m.author='customer'
@@ -12,17 +13,23 @@ BEGIN
     AND c.status NOT IN ('ended','deleted','dropped') FOR UPDATE OF c;
   IF NOT FOUND THEN RETURN false; END IF;
   IF p_order IS NOT NULL THEN
-    PERFORM o.id FROM public.orders o JOIN public.productions p ON p.shop_id=o.shop_id AND p.order_id=o.id
-    WHERE o.shop_id=p_shop AND o.id=p_order AND o.customer_id=p_customer AND o.status='received'
-      AND o.personal_data_purged_at IS NULL AND isfinite(p.handed_over_at) FOR UPDATE OF o;
+    SELECT o.status INTO order_status FROM public.orders o LEFT JOIN public.productions p ON p.shop_id=o.shop_id AND p.order_id=o.id
+    WHERE o.shop_id=p_shop AND o.id=p_order AND o.customer_id=p_customer AND o.personal_data_purged_at IS NULL
+      AND (o.status<>'received' OR isfinite(p.handed_over_at)) FOR UPDATE OF o;
     IF NOT FOUND THEN RETURN false; END IF;
-  ELSIF p_description IS NOT NULL OR p_health THEN
+  ELSIF p_description IS NOT NULL THEN
     RETURN false;
   END IF;
 
   SELECT * INTO collecting FROM public.issue_details i WHERE i.shop_id=p_shop AND i.consultation_id=p_consultation
     AND i.status='collecting' FOR UPDATE;
-  IF FOUND AND (collecting.order_id IS DISTINCT FROM p_order OR collecting.content_purged_at IS NOT NULL) THEN
+  IF order_status <> 'received' THEN
+    UPDATE public.issue_details SET status='abandoned',updated_at=p_at
+      WHERE id=collecting.id AND order_id IS NULL;
+    RETURN false;
+  END IF;
+  IF FOUND AND ((collecting.order_id IS NOT NULL AND collecting.order_id IS DISTINCT FROM p_order)
+    OR collecting.content_purged_at IS NOT NULL) THEN
     UPDATE public.issue_details SET status='abandoned',updated_at=p_at WHERE id=collecting.id;
     collecting.id := NULL;
   END IF;
@@ -30,7 +37,7 @@ BEGIN
     INSERT INTO public.issue_details (shop_id,consultation_id,order_id,description,health_concern,created_at,updated_at)
       VALUES (p_shop,p_consultation,p_order,p_description,p_health,p_at,p_at);
   ELSE
-    UPDATE public.issue_details SET description=coalesce(p_description,description),
+    UPDATE public.issue_details SET order_id=p_order,description=coalesce(p_description,description),
       health_concern=health_concern OR p_health,updated_at=p_at WHERE id=collecting.id;
   END IF;
   RETURN true;
@@ -39,10 +46,10 @@ $collect_issue$;
 REVOKE ALL ON FUNCTION public.collect_customer_issue(uuid,uuid,uuid,uuid,uuid,text,boolean,timestamptz) FROM PUBLIC;
 
 CREATE FUNCTION public.read_collecting_issue(p_shop uuid, p_customer uuid, p_consultation uuid)
-RETURNS TABLE(details_id uuid, order_id uuid, photo_count integer)
+RETURNS TABLE(details_id uuid, order_id uuid, photo_count integer, health_concern boolean)
 LANGUAGE sql STRICT STABLE SECURITY DEFINER SET search_path = pg_catalog AS $read_collecting$
   SELECT i.id,i.order_id,
-    (SELECT count(*)::integer FROM public.issue_photos ip WHERE ip.shop_id=p_shop AND ip.issue_details_id=i.id)
+    (SELECT count(*)::integer FROM public.issue_photos ip WHERE ip.shop_id=p_shop AND ip.issue_details_id=i.id),i.health_concern
   FROM public.issue_details i
   JOIN public.consultations c ON c.shop_id=p_shop AND c.id=i.consultation_id AND c.customer_id=p_customer
     AND c.status NOT IN ('ended','deleted','dropped')
@@ -86,6 +93,8 @@ BEGIN
     WHERE r.shop_id=p_shop AND r.order_id=p_order ORDER BY r.reported_at,r.id LIMIT 1;
   INSERT INTO public.issue_reports (shop_id,order_id,issue_details_id,card_id,follows_report_id,late,reported_at)
     VALUES (p_shop,p_order,p_details,p_card,first_report,is_late,p_at) RETURNING id INTO created_report;
+  -- 열린 신고가 있는 동안 주문은 개인정보 정리의 종료 시각 기준을 충족하지 않는다.
+  UPDATE public.orders SET finished_at=NULL WHERE shop_id=p_shop AND id=p_order AND finished_at IS NOT NULL;
   RETURN QUERY SELECT created_report,is_late;
 END
 $report_issue$;
