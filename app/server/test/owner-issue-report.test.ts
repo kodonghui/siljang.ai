@@ -532,7 +532,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
           confirm: ["not_pickup_day"],
         }),
       },
-      testEnv(),
+      testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
     );
     expect(handover.status, await handover.clone().text()).toBe(200);
     expect(
