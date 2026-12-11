@@ -1,9 +1,9 @@
-/** SPEC-034·036: 일반 결제의 사장님 입금 대조 트랜잭션. */
+/** SPEC-034·035·036: 일반 결제의 사장님 입금 대조 트랜잭션. */
 
-import { createOrderConfirmedNotice } from "./customer-notice-store";
+import { createOrderConfirmedNotice, createPaymentMismatchNotice } from "./customer-notice-store";
 import { eventKeys } from "./event-keys";
 import { expirePaymentInTransaction } from "./payment-overdue";
-import { ensurePaymentOverdueTask } from "./payment-owner-tasks";
+import { createPaymentReconciliationTask, ensurePaymentOverdueTask } from "./payment-owner-tasks";
 import { ApiError, fieldError } from "./problem";
 import { UnimplementedDecisionError } from "./request-key";
 import type { ShopDb } from "./shop-scope";
@@ -16,6 +16,7 @@ interface ReconciliationInput {
   result: Decision;
   mismatchAmount?: number;
   arrivedAmount?: number;
+  resolution?: "shortfall_paid" | "excess_returned";
 }
 export function parseReconciliation(raw: unknown): ReconciliationInput {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw fieldError("/", "bad_format");
@@ -56,6 +57,7 @@ export function parseReconciliation(raw: unknown): ReconciliationInput {
     result: body.result as Decision,
     ...(body.mismatchAmount === undefined ? {} : { mismatchAmount: body.mismatchAmount as number }),
     ...(body.arrivedAmount === undefined ? {} : { arrivedAmount: body.arrivedAmount as number }),
+    ...(body.resolution === undefined ? {} : { resolution: body.resolution }),
   };
 }
 interface Order {
@@ -71,6 +73,7 @@ interface Payment {
   version: number;
   amount: number;
   arrived_amount: number | null;
+  mismatch_amount: number | null;
   claim_rejected_at: Date | null;
   claimed_at: Date | null;
   due_at: Date;
@@ -80,13 +83,15 @@ interface Payment {
 export type ReconciliationOutcome = { orderId: string; paymentId: string | null; outcome: "done" | "unchanged" };
 
 async function dropObsoleteNotices(db: ShopDb, orderId: string) {
-  // 전해지지 않은 결제 안내 및 이미 답한 입금 확인 요청의 지연 안내만 닫는다.
+  // 전해지지 않은 결제 안내 및 이미 답한 입금 확인·금액 불일치의 지연 안내를 닫는다.
   await db.run(
     `UPDATE notifications n SET status='dropped',next_attempt_at=NULL,reply_claim_id=NULL,reply_claim_until=NULL
     WHERE n.shop_id=$1 AND n.order_id=$2 AND n.sent_at IS NULL AND n.status IN ('pending','retrying','deferred')
-    AND (n.kind='payment_request' OR (n.kind='delay_notice' AND EXISTS (
+    AND (n.kind='payment_request' OR (n.kind='payment_mismatch' AND EXISTS (
+      SELECT 1 FROM payment_requests obsolete_p WHERE obsolete_p.shop_id=$1 AND obsolete_p.order_id=$2 AND obsolete_p.status<>'mismatch'
+      AND n.event_key='notice:'||obsolete_p.id::text||':payment_mismatch')) OR (n.kind='delay_notice' AND EXISTS (
       SELECT 1 FROM owner_tasks t JOIN payment_requests p ON p.shop_id=$1 AND p.id=t.payment_request_id
-      WHERE t.shop_id=$1 AND p.order_id=$2 AND (t.order_id=$2 OR t.order_id IS NULL) AND t.kind='payment_claim'
+      WHERE t.shop_id=$1 AND p.order_id=$2 AND (t.order_id=$2 OR t.order_id IS NULL) AND t.kind IN ('payment_claim','payment_mismatch')
       AND t.closed_at IS NOT NULL AND n.event_key='notice:'||t.id::text||':delay_notice')))`,
     [orderId],
   );
@@ -126,18 +131,20 @@ export async function reconcilePaymentInTransaction(
   );
   const all = (
     await db.run<Payment>(
-      `SELECT id,kind,status,version,amount,arrived_amount,claim_rejected_at,claimed_at,due_at,expired_at,close_reason
+      `SELECT id,kind,status,version,amount,arrived_amount,mismatch_amount,claim_rejected_at,claimed_at,due_at,expired_at,close_reason
     FROM payment_requests WHERE shop_id=$1 AND order_id=$2 ORDER BY id FOR UPDATE`,
       [order.id],
     )
   ).rows;
   const payment = all.find((p) => p.id === id);
   if (!payment) throw new ApiError("not_found");
-  if (input.mismatchAmount !== undefined && input.mismatchAmount > payment.amount * 10)
-    throw fieldError("/mismatchAmount", "out_of_range");
+  if (input.mismatchAmount !== undefined) {
+    if (input.mismatchAmount > payment.amount * 10) throw fieldError("/mismatchAmount", "out_of_range");
+    if (input.mismatchAmount === payment.amount) throw fieldError("/mismatchAmount", "not_allowed");
+  }
   if (input.arrivedAmount !== undefined && input.arrivedAmount + (payment.arrived_amount ?? 0) > payment.amount * 10)
     throw fieldError("/arrivedAmount", "out_of_range");
-  if (payment.kind === "difference" || !["received", "not_received"].includes(input.result))
+  if (payment.kind === "difference" || !["received", "not_received", "mismatch", "resolved"].includes(input.result))
     throw new UnimplementedDecisionError();
   const done = (paymentId: string | null, outcome: "done" | "unchanged" = "done") => ({
     orderId: order.id,
@@ -145,19 +152,37 @@ export async function reconcilePaymentInTransaction(
     outcome,
   });
   if (payment.status === "closed" || order.status === "cancelled") throw new ApiError("invalid_state");
-  if (input.result === "received") {
+  if (input.result === "received" || input.result === "mismatch" || input.result === "resolved") {
+    const resolution = input.result === "received" ? "exact" : input.resolution;
     if (payment.status === "paid") {
-      const row = await db.found<{ id: string }>(
-        `SELECT id FROM payments WHERE shop_id=$1 AND order_id=$2 AND payment_request_id=$3 AND voided_at IS NULL`,
+      if (input.result === "mismatch") throw new ApiError("already_decided");
+      const row = await db.found<{ id: string; resolution: string }>(
+        `SELECT id,resolution FROM payments WHERE shop_id=$1 AND order_id=$2 AND payment_request_id=$3 AND voided_at IS NULL`,
         [order.id, id],
       );
+      if (row.resolution !== resolution) throw new ApiError("already_decided");
       return done(row.id, "unchanged");
     }
     if (payment.status === "expired" || order.status === "payment_overdue") throw new ApiError("slot_released");
-    if (payment.status === "mismatch") throw new ApiError("already_decided");
-    if (order.status !== "awaiting_payment" || !["open", "claimed"].includes(payment.status))
+    if (payment.status === "mismatch" && input.result !== "resolved") {
+      if (input.result === "mismatch" && input.mismatchAmount === payment.mismatch_amount)
+        return done(null, "unchanged");
+      throw new ApiError("already_decided");
+    }
+    if (
+      order.status !== "awaiting_payment" ||
+      (input.result === "resolved" ? payment.status !== "mismatch" : !["open", "claimed"].includes(payment.status))
+    )
       throw new ApiError("invalid_state");
     if (String(payment.version) !== input.baseRevision) throw new ApiError("version_conflict");
+    if (
+      input.result === "resolved" &&
+      (payment.arrived_amount === null ||
+        (resolution === "shortfall_paid"
+          ? payment.arrived_amount >= payment.amount
+          : payment.arrived_amount <= payment.amount))
+    )
+      throw fieldError("/resolution", "not_allowed");
     const active = (
       await db.run<{ payment_request_id: string | null; day: string; hold_key: string; status: string }>(
         `SELECT payment_request_id,day::text,hold_key,status FROM slot_holds WHERE shop_id=$1 AND order_id=$2 AND status IN ('held','fixed')`,
@@ -174,9 +199,21 @@ export async function reconcilePaymentInTransaction(
       held.hold_key !== eventKeys.hold(order.id, id)
     )
       throw new Error("locked order and held slot disagree");
+    if (input.result === "mismatch") {
+      const result = await db.found<{ allowed: boolean }>(
+        "SELECT public.mark_payment_mismatch($1,$2,$3,$4,$5,$6) AS allowed FROM shops WHERE id=$1",
+        [order.id, id, payment.version, now, input.mismatchAmount],
+      );
+      if (!result.allowed) throw new Error("locked payment mismatch rejected");
+      await createPaymentReconciliationTask(db, "payment_mismatch", order.id, id, now);
+      await dropObsoleteNotices(db, order.id);
+      if (!(await createPaymentMismatchNotice(db, id, now, { sendEnabled })))
+        throw new Error("mismatch notice unavailable");
+      return done(null);
+    }
     const result = await db.found<{ id: string | null }>(
-      "SELECT public.confirm_first_payment($1,$2,$3,$4,$5) AS id FROM shops WHERE id=$1",
-      [order.id, id, payment.version, now],
+      "SELECT public.confirm_first_payment($1,$2,$3,$4,$5,$6) AS id FROM shops WHERE id=$1",
+      [order.id, id, payment.version, now, resolution],
     );
     if (result.id === null) throw new Error("locked payment confirmation rejected");
     const slot = await fixPaidOrderSlotInTransaction(db, {
@@ -186,6 +223,8 @@ export async function reconcilePaymentInTransaction(
       expectedOrderRevision: order.lock_version + 1,
     });
     if (slot.kind !== "unchanged") throw new Error("confirmed slot was not already fixed");
+    if (resolution === "excess_returned")
+      await createPaymentReconciliationTask(db, "refund_decision", order.id, id, now);
     await dropObsoleteNotices(db, order.id);
     if (!(await createOrderConfirmedNotice(db, order.id, now, { sendEnabled })))
       throw new Error("confirmed notice unavailable");

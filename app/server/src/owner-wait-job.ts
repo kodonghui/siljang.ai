@@ -81,7 +81,7 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureEnabled: b
     ]);
     if (locked.rowCount === 0) return;
   }
-  if (subject.kind === "payment_claim") {
+  if (["payment_claim", "payment_mismatch", "refund_decision"].includes(subject.kind)) {
     const recipient = await db.run(
       `SELECT c.id FROM consultations c JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
        WHERE c.shop_id=$1 AND c.id=$2 AND u.id=$3 FOR KEY SHARE OF c,u SKIP LOCKED`,
@@ -92,7 +92,7 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureEnabled: b
     const current = await db.run(
       `SELECT wait_task.id ${OWNER_WAIT_SUBJECT_SQL}
        AND wait_task.id=$2 AND (${OWNER_WAIT_ACTIVE_SQL})
-       AND ((NOT $4::boolean AND wait_payment.kind='difference') OR (${OWNER_WAIT_END_SQL})>$3)`,
+       AND (wait_task.kind<>'payment_claim' OR (NOT $4::boolean AND wait_payment.kind='difference') OR (${OWNER_WAIT_END_SQL})>$3)`,
       [taskId, now, closureEnabled],
     );
     if (current.rowCount !== 1) return;
