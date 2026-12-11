@@ -582,6 +582,27 @@ describeDb("TASK-099 결제 기한 연장", () => {
     },
   );
 
+  async function pressClaimCard(cardKey: string): Promise<Response> {
+    const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
+    return createApp({ connect, services: { now: () => now }, logSink: () => {} }).request(
+      "/api/kakao/skills/card",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "Siljang-Skill-Key": key },
+        body: JSON.stringify({
+          bot: { id: shop.botId },
+          userRequest: {
+            utterance: "합성 카드 입력",
+            block: { id: "blk-card" },
+            user: { id: shop.userKey, type: "botUserKey" },
+          },
+          action: { id: "synthetic-card", params: {}, clientExtra: { cardKey, choice: "confirm" } },
+        }),
+      },
+      testEnv(),
+    );
+  }
+
   it("옛 결제 안내가 기한 지남일 때 만든 입금 알리기 카드는 연장 뒤 사용하지 못한다", async () => {
     await linkTestChannel(isolated.db, shop.channelId);
     await run();
@@ -597,24 +618,7 @@ describeDb("TASK-099 결제 기한 연장", () => {
     );
     await success(await call());
     const before = await snapshot();
-    const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
-    const response = await createApp({ connect, services: { now: () => now }, logSink: () => {} }).request(
-      "/api/kakao/skills/card",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json", "Siljang-Skill-Key": key },
-        body: JSON.stringify({
-          bot: { id: shop.botId },
-          userRequest: {
-            utterance: "합성 카드 입력",
-            block: { id: "blk-card" },
-            user: { id: shop.userKey, type: "botUserKey" },
-          },
-          action: { id: "synthetic-card", params: {}, clientExtra: { cardKey: card.cardKey, choice: "confirm" } },
-        }),
-      },
-      testEnv(),
-    );
+    const response = await pressClaimCard(card.cardKey);
     expect(response.status).toBe(200);
     expect(response.headers.get("Siljang-Outcome")).toBe("card_stale");
     expect(await snapshot()).toEqual(before);
@@ -625,6 +629,57 @@ describeDb("TASK-099 결제 기한 연장", () => {
         ])
       ).rows,
     ).toEqual([]);
+  });
+
+  it("알려진 빈 곳: 기한 뒤 확인 요청이 상한 전 claimed이면 연장과 취소가 409이고 업무 행은 변하지 않는다", async () => {
+    await linkTestChannel(isolated.db, shop.channelId);
+    await run();
+    const card = await showConfirmCard(
+      shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "task099_claim" }), isolated.db),
+      {
+        kind: "payment_claim",
+        customerId: shop.customerId,
+        consultationId: shop.consultationId,
+        orderId: shop.orderId,
+        now,
+      },
+    );
+    const response = await pressClaimCard(card.cardKey);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Siljang-Outcome")).toBe("payment_claimed");
+    const before = await snapshot();
+    expect(before.order.status).toBe("payment_overdue");
+    expect(before.payments[0]).toMatchObject({ status: "claimed", id: shop.paymentRequestId });
+    expect(before.holds[0]).toMatchObject({ status: "released" });
+    const waits = async () =>
+      (
+        await isolated.db.query("SELECT kind,wait_status,closed_at FROM owner_tasks WHERE order_id=$1 ORDER BY kind", [
+          shop.orderId,
+        ])
+      ).rows;
+    const beforeTasks = await waits();
+    expect(beforeTasks).toEqual([
+      { kind: "payment_claim", wait_status: "waiting", closed_at: null },
+      { kind: "payment_overdue", wait_status: null, closed_at: null },
+    ]);
+    const revision = String(before.order.lock_version);
+    await expectProblem(await call({ baseRevision: revision, decision: "wait" }), "invalid_state");
+    await expectProblem(await call({ baseRevision: revision, decision: "cancel" }), "version_conflict");
+    expect(await snapshot()).toEqual(before);
+    expect(await waits()).toEqual(beforeTasks);
+    // 기존 상한 처리(0065)가 기다림 할 일을 닫고 결제 안내가 다시 expired가 되면 연장할 수 있다.
+    const cap = before.payments[0]?.due_cap_at;
+    if (!cap) throw new Error("missing original deadline");
+    await run(cap);
+    const after = await snapshot();
+    expect(after.payments[0]).toMatchObject({ status: "expired" });
+    expect(await waits()).toContainEqual({ kind: "payment_claim", wait_status: "closed_no_answer", closed_at: cap });
+    await success(
+      await call({ baseRevision: String(after.order.lock_version), decision: "wait" }, newRequestKey(), shop.orderId, {
+        at: cap,
+      }),
+    );
+    expect((await snapshot()).payments).toHaveLength(2);
   });
 
   it("전해진 시각에만 12시간 시계를 시작하고 상한을 넘지 않는다", async () => {
