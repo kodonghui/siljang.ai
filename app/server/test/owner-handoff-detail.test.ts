@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { type DbConnector, pgConnector, type Queryable } from "../src/db";
+import { eventKeys } from "../src/event-keys";
 import { maskValue } from "../src/masked-values";
 import { ApiError } from "../src/problem";
 import { Secret } from "../src/settings";
@@ -127,6 +128,40 @@ describeDb("사장님 인계 상세 API-041", () => {
     const after = (await (await call(handoff)).json()) as { revision: string };
     expect(after.revision).not.toBe(before.revision);
   });
+  it("배포 역할로 기다림과 첫 질문 및 가장 최근 덧붙은 49개를 읽는다", async () => {
+    const dueAt = "2030-01-01T12:00:00Z";
+    await isolated.db.query(
+      "INSERT INTO owner_tasks(shop_id,event_key,handoff_id,kind,wait_status,wait_due_at) VALUES($1,$2,$3,'handoff','waiting',$4)",
+      [shop.shopId, eventKeys.task("handoff", handoff), handoff, dueAt],
+    );
+    // 입력 순서를 시간순과 반대로 넣어서 선택과 표시 순서를 모두 검사한다.
+    await isolated.db.query(
+      `WITH added AS (
+         INSERT INTO messages(shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked,created_at)
+         SELECT $1,$2,'inbound','customer','text',$3::uuid::text || ':' || n,'추가 질문 ' || n,
+                now() + n * interval '1 minute' FROM generate_series(52,1,-1) AS n RETURNING id
+       )
+       INSERT INTO handoff_questions(shop_id,handoff_id,message_id,reason)
+       SELECT $1,$3,id,'cannot_answer' FROM added`,
+      [shop.shopId, shop.consultationId, handoff],
+    );
+    const response = await call(handoff, true, false, true);
+    expect(response.status, await response.clone().text()).toBe(200);
+    const body = await response.json();
+    expectSchema("Handoff", body);
+    expect(body.waitStatus).toBe("waiting");
+    expect(Date.parse(body.waitDueAt)).toBe(Date.parse(dueAt));
+    expect(body.omittedQuestionCount).toBe(3);
+    expect(body.customerLines.map(({ text }: { text: string }) => text)).toEqual([
+      "첫 질문",
+      ...Array.from({ length: 49 }, (_, index) => `추가 질문 ${index + 4}`),
+    ]);
+    await isolated.db.query(
+      "UPDATE owner_tasks SET wait_status='late',late_notice_at=now() WHERE shop_id=$1 AND handoff_id=$2",
+      [shop.shopId, handoff],
+    );
+    expect(await (await call(handoff, true, false, true)).json()).toMatchObject({ waitStatus: "late" });
+  });
   it("질문 조회 직후 새 질문이 커밋돼도 본문과 버전은 같은 시점이다", async () => {
     const before = (await (await call(handoff)).json()) as { revision: string };
     const message = newUuid();
@@ -195,7 +230,9 @@ describeDb("사장님 인계 상세 API-041", () => {
   it("배포 역할의 열 권한으로 자기 가게 인계 상세를 조회한다", async () => {
     const response = await call(handoff, true, false, true);
     expect(response.status, await response.clone().text()).toBe(200);
-    expectSchema("Handoff", await response.json());
+    const body = await response.json();
+    expectSchema("Handoff", body);
+    expect(body).toMatchObject({ waitStatus: null, waitDueAt: null, omittedQuestionCount: 0 });
   });
   it("세션이 없으면 401", async () => {
     await expectProblem(await call(handoff, false), "unauthenticated");
