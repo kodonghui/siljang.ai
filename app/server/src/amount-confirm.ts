@@ -3,7 +3,7 @@ import { lockCalendarDay } from "./calendar";
 import { cardExpiresAt, NOT_YOURS } from "./confirm-card";
 import type { ConfirmCardAnswer } from "./confirm-card-store";
 import { eventKeys, insertOnce } from "./event-keys";
-import type { ShopDb } from "./shop-scope";
+import { isUuid, type ShopDb } from "./shop-scope";
 import { releaseClosedChangeSlotInTransaction } from "./slot-holds";
 
 export interface AmountCardRow {
@@ -255,6 +255,14 @@ export async function closeUnappliedDifferenceInTransaction(
 }
 
 const unavailable = (text: string): ConfirmCardAnswer => ({ outcome: "not_allowed_now", text });
+function amountCurrentStatus(p: LockedPayment, now: Date): string {
+  if (p.order_status === "cancelled") return "주문이 취소됐어요";
+  if (p.kind === "difference" && p.change_status !== "awaiting_difference") return "변경 요청이 닫혔어요";
+  if (p.status === "paid") return "이미 결제가 확인됐어요";
+  if (p.due_cap_at <= now || p.status === "expired") return "결제 기한이 지나 사장님이 확인하고 있어요";
+  if (p.amount_confirmed_at !== null) return "이미 새 금액을 확인했어요";
+  return "지금은 이 결제 안내를 사용할 수 없어요";
+}
 export async function pressAmountCardInTransaction(
   db: ShopDb,
   initial: AmountCardRow,
@@ -271,11 +279,7 @@ export async function pressAmountCardInTransaction(
         [card.order_id, card.id],
       )
     ).rows[0]?.id;
-  if (
-    typeof paymentId !== "string" ||
-    card.customer_id !== input.customerId ||
-    card.consultation_id !== input.consultationId
-  )
+  if (!isUuid(paymentId) || card.customer_id !== input.customerId || card.consultation_id !== input.consultationId)
     return NOT_YOURS;
   const p = await lockPayment(db, card.order_id, paymentId, input.customerId, input.consultationId);
   if (!p) return unavailable("지금은 이 결제 안내를 사용할 수 없어요");
@@ -283,7 +287,10 @@ export async function pressAmountCardInTransaction(
     // 첫 결과는 한 번만 보존한다. 계좌는 지금도 열린 확인된 안내에서만 다시 읽는다.
     return {
       outcome: "card_used",
-      text: "이미 처리했어요",
+      text:
+        card.payload.result.outcome === "amount_declined"
+          ? card.payload.result.text
+          : amountCurrentStatus(p, input.now),
       firstResult: card.payload.result,
       ...(card.payload.result.outcome === "amount_confirmed" &&
       p.amount_card_id === card.id &&
@@ -293,12 +300,7 @@ export async function pressAmountCardInTransaction(
         : {}),
     };
   }
-  if (!awaiting(p, input.now))
-    return unavailable(
-      p.due_cap_at <= input.now
-        ? "결제 기한이 지나 사장님이 확인하고 있어요"
-        : "지금은 이 결제 안내를 사용할 수 없어요",
-    );
+  if (!awaiting(p, input.now)) return unavailable(amountCurrentStatus(p, input.now));
   if (card.expires_at <= input.now || card.order_version !== p.order_version || p.amount_card_id !== card.id)
     return {
       outcome: card.expires_at <= input.now ? "card_expired" : "card_stale",
