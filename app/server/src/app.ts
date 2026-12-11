@@ -47,6 +47,8 @@ import {
 import { getOwnerOrder } from "./owner-order-detail";
 import { listOwnerOrders } from "./owner-order-list";
 import { decideOwnerOverdueOrder } from "./owner-overdue-decision";
+import { reconcileOwnerPaymentRequest } from "./owner-payment-reconciliation";
+import { getOwnerPaymentRequest, listOwnerPaymentRequests } from "./owner-payment-requests";
 import type { OwnerScope } from "./owner-scope";
 import { listOwnerTasks } from "./owner-tasks";
 import { getPaymentDestination, setPaymentDestination } from "./payment-destination";
@@ -184,6 +186,15 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("GET", "/owner/handoffs/:handoffId", "owner", "API-041", getOwnerHandoff),
   accessRoute("POST", "/owner/handoffs/:handoffId/answer", "owner", "API-042", answerOwnerHandoff),
   accessRoute("GET", "/owner/tasks", "owner", "API-040", listOwnerTasks),
+  accessRoute("GET", "/owner/payment-requests", "owner", "API-057", listOwnerPaymentRequests),
+  accessRoute("GET", "/owner/payment-requests/:paymentRequestId", "owner", "API-058", getOwnerPaymentRequest),
+  accessRoute(
+    "POST",
+    "/owner/payment-requests/:paymentRequestId/reconciliation",
+    "owner",
+    "API-059",
+    reconcileOwnerPaymentRequest,
+  ),
   accessRoute("GET", "/owner/orders", "owner", "API-044", listOwnerOrders),
   accessRoute("GET", "/owner/orders/:orderId", "owner", "API-045", getOwnerOrder),
   accessRoute("POST", "/owner/orders/:orderId/custom-decision", "owner", "API-046", decideOwnerCustomOrder),

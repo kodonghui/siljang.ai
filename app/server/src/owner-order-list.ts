@@ -52,7 +52,7 @@ interface Summary {
   cursor_pickup: string;
   cursor_requested: string;
 }
-function validTime(s: unknown): s is string {
+export function validTime(s: unknown): s is string {
   if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(s)) return false;
   const ms = `${s.slice(0, 23)}Z`;
   const date = new Date(ms);

@@ -51,7 +51,7 @@ function timestamps(row: RecordView, zone: string) {
   );
 }
 // SQL 별칭은 따옴표 없이 snake_case로 두고 명시적으로 API의 camelCase로 옮긴다.
-function camel(row: RecordView, zone: string) {
+export function camel(row: RecordView, zone: string) {
   return Object.fromEntries(
     Object.entries(timestamps(row, zone)).map(([key, value]) => [
       key.replace(/_([a-z])/g, (_, ch: string) => ch.toUpperCase()),
@@ -164,10 +164,12 @@ export async function readOwnerOrder(db: ShopDb, id: string, owner: string, r: C
   const paymentRequests = (
     await db.run<RecordView>(
       `SELECT id AS payment_request_id,kind,status,amount,requested_amount,needs_amount_confirm,
-    amount_confirmed_at,amount_declined_at,issued_at,delivered_at,due_at,due_cap_at,claimed_at,claim_rejected_at,depositor_name,
+    amount_confirmed_at,amount_declined_at,issued_at,delivered_at,due_at,due_cap_at,claimed_at,claim_rejected_at,
+    CASE WHEN needs_amount_confirm AND amount_confirmed_at IS NULL THEN NULL ELSE coalesce(depositor_name,
+      (SELECT d.customer_name FROM order_details d WHERE d.shop_id=$1 AND d.order_id=p.order_id AND d.version=$3)) END AS depositor_name,
     mismatch_amount,arrived_amount,arrived_at,paid_at,expired_at,closed_at,close_reason,version::text AS revision
-    FROM payment_requests WHERE shop_id=$1 AND order_id=$2 ORDER BY issued_at DESC,id DESC LIMIT 50`,
-      [id],
+    FROM payment_requests p WHERE p.shop_id=$1 AND p.order_id=$2 ORDER BY issued_at DESC,id DESC LIMIT 50`,
+      [id, o.version],
     )
   ).rows.map((row) => {
     const { requested_amount, ...other } = row;

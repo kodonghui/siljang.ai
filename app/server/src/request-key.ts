@@ -217,6 +217,13 @@ export interface CommandSpec {
 
 const RESULT_CODE = /^[a-z][a-z0-9_]{0,59}$/;
 
+/** 아직 구현되지 않은 결정은 아무 처리도 하지 않으므로 키를 재사용할 수 있다. */
+export class UnimplementedDecisionError extends ApiError {
+  constructor() {
+    super("invalid_state");
+  }
+}
+
 /**
  * 처음 결과로 남기는 오류인지. 422·5xx·확인 요청·401·429는 남기지 않는다(파일 첫머리 주석).
  * 405도 남기지 않는다: 다시 돌려줄 때 Allow 목록이 없어 계약의 모양으로 다시 만들 수 없다(처리기가 던질 일도 없음).
@@ -297,7 +304,7 @@ export async function runCommand(c: Context<HonoEnv>, spec: CommandSpec): Promis
     return c.json(result.body as object, result.status, { "cache-control": "no-store" });
   } catch (err) {
     if (err instanceof LostClaimError) throw new ApiError("request_in_progress");
-    if (err instanceof ApiError && isStoredError(err.code)) {
+    if (err instanceof ApiError && !(err instanceof UnimplementedDecisionError) && isStoredError(err.code)) {
       // 롤백한 명령은 상태와 오류 코드만 남긴다. 시연 초기화·맞춤 주문 마감은 허용 목록의 고정 사유 코드만 보존한다.
       const demoResetBlock = err.code === "demo_reset_blocked" ? demoResetBlockReason(err.extras.detail) : undefined;
       const customOrderNoAnswer =

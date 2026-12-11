@@ -1,0 +1,989 @@
+import { readFileSync } from "node:fs";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { sealAccountNumber } from "../src/account-number";
+import { createApp } from "../src/app";
+import { showConfirmCard } from "../src/confirm-card-store";
+import { createPaymentRequestNotice, recordPaymentNoticeDelivery } from "../src/customer-notice-store";
+import { pgConnector } from "../src/db";
+import { eventKeys } from "../src/event-keys";
+import { runDueJobs } from "../src/job-runner";
+import { runnableJobs } from "../src/jobs";
+import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
+import { readPaymentClaimSource, rejectedClaimText } from "../src/payment-claim-presentation";
+import { ApiError } from "../src/problem";
+import { Secret } from "../src/settings";
+import { createShopScope, shopRequestDb } from "../src/shop-scope";
+import { failingAccessInsert } from "./support/access-log";
+import { expectProblem, expectSchema } from "./support/contract";
+import { describeDb, newRequestKey, newUuid, TEST_DATABASE_URL, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
+import { singleKeyCrypto } from "./support/field-keys";
+import { isolatedTestDb } from "./support/isolated-db";
+import { createShop, issueTestBookingLink, linkTestChannel, type ShopFixture } from "./support/shops";
+
+describeDb("TASK-095·097 입금 대조", () => {
+  const { fc, keys } = singleKeyCrypto();
+  const logs: string[] = [];
+  const role = `reconcile095_${newUuid().replaceAll("-", "")}`;
+  let isolated: Awaited<ReturnType<typeof isolatedTestDb>>, shop: ShopFixture, now: Date, url: string;
+  beforeAll(async () => {
+    isolated = await isolatedTestDb();
+    await isolated.db.query(`CREATE ROLE "${role}" LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`);
+    await isolated.db.query(
+      readFileSync(new URL("../../../tools/staging-login-callback-grants.sql", import.meta.url), "utf8").replaceAll(
+        ':"runtime_role"',
+        `"${role}"`,
+      ),
+    );
+    const connection = new URL(TEST_DATABASE_URL);
+    connection.pathname = `/${(await isolated.db.query<{ name: string }>("SELECT current_database() AS name")).rows[0]?.name}`;
+    connection.username = role;
+    connection.password = "";
+    url = connection.toString();
+  }, 30000);
+  afterAll(async () => {
+    await isolated?.close();
+    const admin = testDb();
+    await admin.query(`DROP ROLE IF EXISTS "${role}"`).finally(() => admin.close());
+  });
+  beforeEach(async () => {
+    logs.length = 0;
+    shop = await createShop(isolated.db, "달빛케이크");
+    await issueTestBookingLink(isolated.db, shop);
+    now = new Date();
+    await isolated.db.query("UPDATE business_calendars SET closed_weekdays='{}' WHERE shop_id=$1", [shop.shopId]);
+    await isolated.db.query(
+      "UPDATE payment_requests SET issued_at=$2,delivered_at=$2,due_at=$3,due_cap_at=$4 WHERE id=$1",
+      [shop.paymentRequestId, new Date(+now - 3600000), new Date(+now + 60000), new Date(+now + 120000)],
+    );
+    await isolated.db.query(
+      "INSERT INTO calendar_days(shop_id,day) SELECT shop_id,pickup_day FROM orders WHERE id=$1",
+      [shop.orderId],
+    );
+    await isolated.db.query(
+      "INSERT INTO slot_holds(shop_id,day,order_id,payment_request_id,hold_key,status) SELECT shop_id,pickup_day,id,$2,$3,'held' FROM orders WHERE id=$1",
+      [shop.orderId, shop.paymentRequestId, eventKeys.hold(shop.orderId, shop.paymentRequestId)],
+    );
+    await isolated.db.query(
+      "INSERT INTO ledger_links(shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref) VALUES($1,$2,'합성 장부','{}',$3)",
+      [shop.shopId, newUuid(), newUuid()],
+    );
+  });
+  const connect = () => pgConnector(new Secret(url));
+  function request(
+    path: string,
+    body?: unknown,
+    key = newRequestKey(),
+    opts: { login?: boolean; failLog?: boolean; at?: Date; unregistered?: boolean } = {},
+  ) {
+    const app = createApp({
+      connect: opts.failLog ? failingAccessInsert(connect) : connect,
+      scopes: {
+        owner: async () => {
+          if (opts.login === false) throw new ApiError("unauthenticated");
+          if (opts.unregistered) throw new ApiError("shop_not_registered");
+          return createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId });
+        },
+      },
+      services: { now: () => opts.at ?? now, fieldCrypto: fc },
+      logSink: (line) => logs.push(line),
+    });
+    return app.request(
+      `https://siljang.example/api/owner/payment-requests${path}`,
+      {
+        method: body === undefined ? "GET" : "POST",
+        headers: { "content-type": "application/json", "idempotency-key": key, "cf-connecting-ip": "203.0.113.24" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+    );
+  }
+  function decide(result = "received", revision = "1", key = newRequestKey(), opts = {}) {
+    return request(`/${shop.paymentRequestId}/reconciliation`, { baseRevision: revision, result }, key, opts);
+  }
+  async function success<T = { outcome: string }>(response: Response, schema = "ReconciliationResult"): Promise<T> {
+    expect(response.status, await response.clone().text()).toBe(200);
+    const body = await response.json();
+    expectSchema(schema, body);
+    return body as T;
+  }
+  async function claimed() {
+    await isolated.db.query(
+      "UPDATE payment_requests SET status='claimed', claimed_at=$2,depositor_name='합성입금자' WHERE id=$1",
+      [shop.paymentRequestId, now],
+    );
+    await isolated.db.query(
+      "INSERT INTO owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,wait_status,wait_due_at,opened_at) VALUES($1,$2,$3,$4,'payment_claim','waiting',$5,$6)",
+      [
+        shop.shopId,
+        eventKeys.task("payment_claim", shop.paymentRequestId),
+        shop.orderId,
+        shop.paymentRequestId,
+        new Date(+now + 60000),
+        now,
+      ],
+    );
+  }
+  async function state() {
+    return (
+      await isolated.db.query(
+        `SELECT o.status,o.lock_version,o.confirmed_payment_id,p.status AS payment_status,p.version,p.claim_rejected_at,p.arrived_amount,h.status AS hold_status,h.day::text AS hold_day,
+      (SELECT count(*)::int FROM payments v WHERE v.order_id=o.id AND v.voided_at IS NULL) AS payments,
+      (SELECT count(*)::int FROM productions v WHERE v.order_id=o.id) AS productions,
+      (SELECT count(*)::int FROM notifications n WHERE n.order_id=o.id AND n.kind='order_confirmed') AS notices,
+      (SELECT count(*)::int FROM ledger_writes w JOIN ledger_rows l ON l.id=w.ledger_row_id WHERE l.order_id=o.id AND w.event_kind='confirmed') AS writes,
+      (SELECT count(*)::int FROM owner_tasks t WHERE t.order_id=o.id AND t.kind='payment_claim' AND t.wait_status='answered') AS answered,
+      (SELECT count(*)::int FROM owner_tasks t WHERE t.order_id=o.id AND t.kind='payment_overdue') AS overdue
+      FROM orders o JOIN payment_requests p ON p.order_id=o.id JOIN slot_holds h ON h.order_id=o.id AND h.payment_request_id=p.id WHERE o.id=$1`,
+        [shop.orderId],
+      )
+    ).rows[0];
+  }
+  async function expire(at: Date) {
+    const db = connect();
+    const errors: unknown[] = [];
+    await runDueJobs({
+      db,
+      jobs: runnableJobs().filter((j) => j.name === "payment_due"),
+      now: at,
+      log: (level, fields) => {
+        if (level === "error") errors.push(fields);
+      },
+    }).finally(() => db.close());
+    expect(errors).toEqual([]);
+  }
+  it("SPEC-034·036: 확인·확정·자리·제작·알림·장부·할 일은 한 번만", async () => {
+    await claimed();
+    const key = newRequestKey();
+    const first = await success(await decide("received", "1", key));
+    expect(first).toMatchObject({
+      outcome: "done",
+      paymentRequest: { status: "paid", arrivedAmount: 35000 },
+      payment: { amount: 35000 },
+      order: { status: "confirmed" },
+    });
+    expect(await success(await decide("received", "1", key))).toMatchObject({ outcome: "done" });
+    expect(await success(await decide())).toMatchObject({ outcome: "unchanged" });
+    expect(await state()).toMatchObject({
+      status: "confirmed",
+      lock_version: 2,
+      payment_status: "paid",
+      version: 2,
+      hold_status: "fixed",
+      payments: 1,
+      productions: 1,
+      notices: 1,
+      writes: 1,
+      answered: 1,
+    });
+    await expectProblem(await decide("not_received", "2"), "already_decided");
+  });
+  it("미입금 후 기한 전에는 자리 유지, 실제로 입금된 뒤에는 확정 가능", async () => {
+    await claimed();
+    expect(await success(await decide("not_received"))).toMatchObject({
+      outcome: "done",
+      paymentRequest: { status: "open" },
+      payment: null,
+    });
+    expect(await state()).toMatchObject({
+      status: "awaiting_payment",
+      payment_status: "open",
+      hold_status: "held",
+      payments: 0,
+      productions: 0,
+      notices: 0,
+      writes: 0,
+      answered: 1,
+    });
+    expect(await success(await decide("not_received"))).toMatchObject({ outcome: "unchanged" });
+    await expectProblem(await decide("received"), "version_conflict");
+    await success(await decide("received", "2"));
+    expect(await state()).toMatchObject({ status: "confirmed", payments: 1, notices: 1, writes: 1 });
+  });
+  it("기한에 미입금: 같은 트랜잭션에서 자리 해제와 기한 지남", async () => {
+    await claimed();
+    await success(await decide("not_received", "1", newRequestKey(), { at: new Date(+now + 60000) }));
+    expect(await state()).toMatchObject({
+      status: "payment_overdue",
+      payment_status: "expired",
+      hold_status: "released",
+      payments: 0,
+      notices: 0,
+      writes: 0,
+      answered: 1,
+      overdue: 1,
+    });
+    await expectProblem(await decide("received", "3"), "slot_released");
+  });
+  it("기한 경계: 확인이 먼저이면 확정, 실행기가 먼저이면 자리 풀림", async () => {
+    const at = new Date(+now + 120000);
+    await success(await decide("received", "1", newRequestKey(), { at }));
+    await expire(at);
+    expect(await state()).toMatchObject({ status: "confirmed", payments: 1, hold_status: "fixed", overdue: 0 });
+  });
+  it("기한 실행기가 먼저이면 입금됨은 slot_released", async () => {
+    await expire(new Date(+now + 120000));
+    await expectProblem(await decide("received", "1"), "slot_released");
+    expect(await state()).toMatchObject({
+      status: "payment_overdue",
+      payments: 0,
+      hold_status: "released",
+      notices: 0,
+      writes: 0,
+    });
+  });
+  it("다른 키 동시 확인은 결제·확정 안내·장부 대기가 한 건", async () => {
+    const values = await Promise.all([decide(), decide()]);
+    const results = await Promise.all(values.map((r) => success(r)));
+    expect(results.map((r) => r.outcome).sort()).toEqual(["done", "unchanged"]);
+    expect(await state()).toMatchObject({ payments: 1, notices: 1, writes: 1, productions: 1 });
+  });
+  it("접속기록 쓰기 실패면 모두 되돌린다", async () => {
+    const before = await state();
+    await expectProblem(await decide("received", "1", newRequestKey(), { failLog: true }), "internal");
+    expect(await state()).toEqual(before);
+  });
+  it("API-057·058: 목록과 상세의 계약, 가게 범위 및 입력 실패", async () => {
+    const list = await success<{ items: Record<string, unknown>[] }>(await request(""), "PaymentRequestList");
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0]).toMatchObject({
+      paymentRequestId: shop.paymentRequestId,
+      depositorName: "시험손님",
+      revision: "1",
+    });
+    expect(await success(await request(`/${shop.paymentRequestId}`), "PaymentRequest")).toEqual(list.items[0]);
+    await expectProblem(await request("?status=bad"), "validation_failed");
+    await expectProblem(await request("/not-a-uuid"), "not_found");
+    await expectProblem(await request("", undefined, undefined, { login: false }), "unauthenticated");
+  });
+  it("범위 밖 결정은 유효한 입력이어도 요청 키를 소비하지 않는다", async () => {
+    const key = newRequestKey();
+    const before = await state();
+    await expectProblem(
+      await request(
+        `/${shop.paymentRequestId}/reconciliation`,
+        { baseRevision: "1", result: "mismatch", mismatchAmount: 1 },
+        key,
+      ),
+      "invalid_state",
+    );
+    expect(await state()).toEqual(before);
+    await success(await decide("received", "1", key));
+  });
+  function decideId(id: string, result: string, revision: string, key = newRequestKey(), at = now) {
+    return request(`/${id}/reconciliation`, { baseRevision: revision, result }, key, { at });
+  }
+  function scoped() {
+    return shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "reconcile_test" }), isolated.db);
+  }
+  async function skill(
+    path: "event" | "card" | "message",
+    at: Date,
+    opts: { cardKey?: string; choice?: string; noticeId?: string } = {},
+  ) {
+    const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
+    return createApp({
+      connect,
+      services: { now: () => at, fieldCrypto: fc },
+      logSink: (line) => logs.push(line),
+    }).request(
+      `/api/kakao/skills/${path}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "Siljang-Skill-Key": key },
+        body: JSON.stringify({
+          bot: { id: shop.botId },
+          userRequest: {
+            utterance: "합성 카드",
+            block: { id: path === "card" ? "blk-card" : "conversation" },
+            user: { id: shop.userKey, type: "botUserKey" },
+            ...(path === "event" ? { params: { noticeKey: opts.noticeId } } : {}),
+          },
+          action: {
+            id: "synthetic",
+            params: {},
+            ...(opts.cardKey ? { clientExtra: { cardKey: opts.cardKey, choice: opts.choice ?? "confirm" } } : {}),
+          },
+        }),
+      },
+      testEnv({ FIELD_KEY_CURRENT: "1", FIELD_KEY_V1: keys.get(1) ?? "" }),
+    );
+  }
+  async function showClaim(at = now) {
+    await linkTestChannel(isolated.db, shop.channelId);
+    return showConfirmCard(scoped(), {
+      kind: "payment_claim",
+      customerId: shop.customerId,
+      consultationId: shop.consultationId,
+      orderId: shop.orderId,
+      now: at,
+    });
+  }
+  async function oldLateClaim(at: Date) {
+    await isolated.db.query(
+      "UPDATE payment_requests SET issued_at=$2,delivered_at=$2,due_at=$3,due_cap_at=$4 WHERE id=$1",
+      [shop.paymentRequestId, new Date(+at - 3600000), at, new Date(+at + 3600000)],
+    );
+    await expire(at);
+    const card = await showClaim(at);
+    const response = await skill("card", at, { cardKey: card.cardKey });
+    expect(response.headers.get("Siljang-Outcome")).toBe("payment_claimed");
+    expect(await state()).toMatchObject({
+      status: "payment_overdue",
+      payment_status: "claimed",
+      hold_status: "released",
+      overdue: 1,
+    });
+    return card;
+  }
+  async function overdueDecision(at: Date, decision: "wait" | "cancel") {
+    return createApp({
+      connect,
+      scopes: { owner: async () => createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }) },
+      services: { now: () => at, fieldCrypto: fc },
+      logSink: (line) => logs.push(line),
+    }).request(
+      `/api/owner/orders/${shop.orderId}/overdue-decision`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": newRequestKey(),
+          "cf-connecting-ip": "203.0.113.24",
+        },
+        body: JSON.stringify({ baseRevision: "2", decision }),
+      },
+      testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+    );
+  }
+  async function reissue(at: Date) {
+    const response = await overdueDecision(at, "wait");
+    expect(response.status, await response.clone().text()).toBe(200);
+    const body = (await response.json()) as {
+      paymentRequest: { paymentRequestId: string; revision: string; status: string };
+    };
+    expect(body.paymentRequest.status).toBe("claimed");
+    return body.paymentRequest;
+  }
+  async function makeAmountNotice() {
+    await linkTestChannel(isolated.db, shop.channelId);
+    const sealed = await sealAccountNumber(fc, "123456789012", "payment_accounts.account_number", shop.shopId);
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE payment_accounts SET account_number_enc=$2,account_last4=$3 WHERE id=$1", [
+        shop.paymentAccountId,
+        sealed.enc,
+        sealed.last4,
+      ]);
+      await tx.query("UPDATE quotes SET amount=25000,order_kind='custom' WHERE id=$1", [shop.quoteId]);
+      await tx.query("UPDATE order_details SET amount=25000 WHERE order_id=$1 AND version=1", [shop.orderId]);
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,quote_id,price_list_id,pickup_at,allergy_consent,allergy_consent_version,allergy_consent_at,customer_name,customer_phone,amount,amount_change_reason)
+      SELECT shop_id,order_id,2,'owner_amount_change',quote_id,price_list_id,pickup_at,allergy_consent,allergy_consent_version,allergy_consent_at,customer_name,customer_phone,35000,'합성 추가 장식' FROM order_details WHERE order_id=$1 AND version=1`,
+        [shop.orderId],
+      );
+      await tx.query("UPDATE orders SET version=2,kind='custom',accepted_at=$2,accepted_version=2 WHERE id=$1", [
+        shop.orderId,
+        new Date(+now - 3600000),
+      ]);
+      await tx.query(
+        "UPDATE payment_requests SET requested_amount=25000,needs_amount_confirm=true,delivered_at=NULL,due_at=due_cap_at WHERE id=$1",
+        [shop.paymentRequestId],
+      );
+      await tx.query(
+        "INSERT INTO rule_clauses(shop_id,operating_rules_id,clause_key,position,title,condition_text,effect_text) VALUES($1,$2,'custom',1,'합성 취소 규정','제작 전','합성 환불 안내') ON CONFLICT(operating_rules_id,position) DO NOTHING",
+        [shop.shopId, shop.operatingRulesId],
+      );
+    });
+    const notice = await scoped().transaction((tx) => createPaymentRequestNotice(tx, shop.paymentRequestId, now));
+    if (!notice) throw new Error("synthetic payment notice missing");
+    return notice.id;
+  }
+  it("API-059 같은 키 경합은 완료된 첫 응답을 재생하고 저장 횟수는 한 번이다", async () => {
+    const key = newRequestKey();
+    const replies = await Promise.all([decide("received", "1", key), decide("received", "1", key)]);
+    for (const r of replies) {
+      if (r.status === 409) await expectProblem(r, "request_in_progress");
+      else expect(await success(r)).toMatchObject({ outcome: "done" });
+    }
+    expect(await success(await decide("received", "1", key))).toMatchObject({ outcome: "done" });
+    expect(await state()).toMatchObject({ payments: 1, notices: 1, writes: 1 });
+  });
+  it("아직 확인하지 않은 새 금액은 입금 시각으로 확인되고 API-073에서 확정 금액·상호·대표자·규정을 전한다", async () => {
+    const oldNotice = await makeAmountNotice();
+    await success(await decide());
+    const paid = (
+      await isolated.db.query("SELECT amount_confirmed_at,delivered_at FROM payment_requests WHERE id=$1", [
+        shop.paymentRequestId,
+      ])
+    ).rows[0];
+    expect(paid).toEqual({ amount_confirmed_at: now, delivered_at: now });
+    const notice = (
+      await isolated.db.query<{ id: string; body: string }>(
+        "SELECT id,body FROM notifications WHERE order_id=$1 AND kind='order_confirmed'",
+        [shop.orderId],
+      )
+    ).rows[0];
+    if (!notice) throw new Error("synthetic confirmation notice missing");
+    const shown = await skill("event", now, { noticeId: notice.id });
+    expect(shown.status).toBe(200);
+    const body = await shown.json();
+    expectSchema("SkillTemplateResponse", body);
+    const rendered = JSON.stringify(body);
+    for (const word of [
+      "35,000원",
+      "달빛케이크",
+      "시험사장",
+      "서울 시험로 1",
+      "010-1234-5678",
+      "합성 취소 규정",
+      "주문 내용",
+    ])
+      expect(rendered).toContain(word);
+    expect(rendered).not.toContain("25,000원");
+    expect(await (await skill("event", now, { noticeId: oldNotice })).headers.get("Siljang-Outcome")).toBe(
+      "notice_gone",
+    );
+    expect(await state()).toMatchObject({ status: "confirmed", payments: 1, notices: 1, writes: 1, productions: 1 });
+  });
+  it("입금자 이름과 들어온 금액은 접속기록이나 손님 안내에 넣지 않고 사장님 응답에만 둔다", async () => {
+    await linkTestChannel(isolated.db, shop.channelId);
+    const notice = await scoped().transaction((tx) => createPaymentRequestNotice(tx, shop.paymentRequestId, now));
+    await claimed();
+    const task = (
+      await isolated.db.query<{ id: string }>("SELECT id FROM owner_tasks WHERE order_id=$1 AND kind='payment_claim'", [
+        shop.orderId,
+      ])
+    ).rows[0];
+    if (!task || !notice) throw new Error("synthetic task or notice missing");
+    const delay = newUuid();
+    await isolated.db.query("UPDATE owner_tasks SET wait_status='late',late_notice_at=$2,realerted_at=$2 WHERE id=$1", [
+      task.id,
+      now,
+    ]);
+    await isolated.db.query(
+      "INSERT INTO notifications(id,shop_id,customer_id,consultation_id,order_id,kind,event_key,template_key,body,status) VALUES($1,$2,$3,$4,$5,'delay_notice',$6,'delay_notice:wait:v1','합성 지연 안내','deferred')",
+      [
+        delay,
+        shop.shopId,
+        shop.customerId,
+        shop.consultationId,
+        shop.orderId,
+        eventKeys.notice(task.id, "delay_notice"),
+      ],
+    );
+    const body = await success(await decide());
+    expect(body).toMatchObject({ paymentRequest: { depositorName: "합성입금자", arrivedAmount: 35000 } });
+    const access = (
+      await isolated.db.query("SELECT api_id,subject_ids,action FROM access_logs WHERE shop_id=$1", [shop.shopId])
+    ).rows;
+    expect(access).toContainEqual({ api_id: "API-059", subject_ids: [shop.customerId], action: "change" });
+    expect(JSON.stringify(access)).not.toContain("합성입금자");
+    expect(JSON.stringify(logs)).not.toContain("합성입금자");
+    expect(JSON.stringify(logs)).not.toContain("35000");
+    expect(
+      (
+        await isolated.db.query("SELECT status FROM notifications WHERE id=ANY($1::uuid[]) ORDER BY id", [
+          [delay, notice?.id],
+        ])
+      ).rows,
+    ).toEqual([{ status: "dropped" }, { status: "dropped" }]);
+    for (const id of [delay, notice.id])
+      expect((await skill("event", now, { noticeId: id })).headers.get("Siljang-Outcome")).toBe("notice_gone");
+    expect(
+      JSON.stringify(
+        (
+          await isolated.db.query("SELECT body FROM notifications WHERE order_id=$1 AND kind='order_confirmed'", [
+            shop.orderId,
+          ])
+        ).rows,
+      ),
+    ).not.toContain("합성입금자");
+  });
+  it("미입금 뒤 같은 손님은 기존 거절 문구를 받는다", async () => {
+    const card = await showClaim();
+    expect((await skill("card", now, { cardKey: card.cardKey })).headers.get("Siljang-Outcome")).toBe(
+      "payment_claimed",
+    );
+    const read = await success<Record<string, unknown>>(await request(`/${shop.paymentRequestId}`), "PaymentRequest");
+    await success(await decide("not_received", String(read.revision)));
+    const source = await scoped().transaction((tx) =>
+      readPaymentClaimSource(tx, {
+        orderId: shop.orderId,
+        customerId: shop.customerId,
+        consultationId: shop.consultationId,
+        now,
+      }),
+    );
+    expect(source).toEqual({ available: false, text: rejectedClaimText("010-1234-5678") });
+    const replay = await skill("card", now, { cardKey: card.cardKey });
+    expect(JSON.stringify(await replay.json())).toContain("사장님이 아직 들어온 입금을 찾지 못했어요");
+  });
+  it("기한 뒤 확인 요청을 미입금으로 지우면 자리 재확보 없이 기존 기한 지남 할 일 하나만 남는다", async () => {
+    await oldLateClaim(now);
+    const read = await success<Record<string, unknown>>(await request(`/${shop.paymentRequestId}`), "PaymentRequest");
+    await expectProblem(await decide("received", String(read.revision)), "slot_released");
+    await success(await decide("not_received", String(read.revision)));
+    expect(await state()).toMatchObject({
+      status: "payment_overdue",
+      payment_status: "expired",
+      hold_status: "released",
+      answered: 1,
+      overdue: 1,
+      payments: 0,
+      notices: 0,
+      writes: 0,
+    });
+    const alerts = (
+      await isolated.db.query(
+        "SELECT count(*)::int AS n FROM owner_alerts a JOIN owner_tasks t ON t.id=a.owner_task_id WHERE t.order_id=$1 AND t.kind='payment_overdue'",
+        [shop.orderId],
+      )
+    ).rows;
+    expect(alerts).toEqual([{ n: 1 }]);
+  });
+  it.each([false, true])(
+    "이관된 확인 요청의 입금됨: 전달 후=%s, 이전 안내는 중복 계상하지 않는다",
+    async (delivered) => {
+      const earlier = new Date(+now - 24 * 3600000);
+      await oldLateClaim(earlier);
+      const renewed = await reissue(new Date(+earlier + 1000));
+      if (delivered) {
+        const notice = (
+          await isolated.db.query<{ id: string }>("SELECT id FROM notifications WHERE event_key=$1", [
+            eventKeys.notice(renewed.paymentRequestId, "payment_request"),
+          ])
+        ).rows[0];
+        if (!notice) throw new Error("synthetic reissue notice missing");
+        const at = new Date(+earlier + 2000);
+        await scoped().transaction(async (tx) => {
+          await tx.run("UPDATE notifications SET status='delivered_on_reply',sent_at=$3 WHERE shop_id=$1 AND id=$2", [
+            notice.id,
+            at,
+          ]);
+          expect(await recordPaymentNoticeDelivery(tx, notice.id, shop.customerId, at)).toBe(true);
+        });
+      }
+      await expectProblem(await decide("received", "3"), "invalid_state");
+      const read = await success<Record<string, unknown>>(
+        await request(`/${renewed.paymentRequestId}`),
+        "PaymentRequest",
+      );
+      expect(await success(await decideId(renewed.paymentRequestId, "received", String(read.revision)))).toMatchObject({
+        outcome: "done",
+      });
+      const paid = (
+        await isolated.db.query("SELECT payment_request_id,amount FROM payments WHERE order_id=$1", [shop.orderId])
+      ).rows;
+      expect(paid).toEqual([{ payment_request_id: renewed.paymentRequestId, amount: 35000 }]);
+      expect(
+        (
+          await isolated.db.query("SELECT status,arrived_amount FROM payment_requests WHERE id=$1", [
+            shop.paymentRequestId,
+          ])
+        ).rows,
+      ).toEqual([{ status: "closed", arrived_amount: null }]);
+    },
+  );
+  it.each([false, true])("이관된 확인 요청의 미입금: 전달 후=%s", async (delivered) => {
+    const earlier = new Date(+now - 24 * 3600000);
+    await oldLateClaim(earlier);
+    const renewed = await reissue(new Date(+earlier + 1000));
+    if (delivered) {
+      const notice = (
+        await isolated.db.query<{ id: string }>("SELECT id FROM notifications WHERE event_key=$1", [
+          eventKeys.notice(renewed.paymentRequestId, "payment_request"),
+        ])
+      ).rows[0];
+      if (!notice) throw new Error("synthetic reissue notice missing");
+      const at = new Date(+earlier + 2000);
+      await scoped().transaction(async (tx) => {
+        await tx.run("UPDATE notifications SET status='delivered_on_reply',sent_at=$3 WHERE shop_id=$1 AND id=$2", [
+          notice.id,
+          at,
+        ]);
+        expect(await recordPaymentNoticeDelivery(tx, notice.id, shop.customerId, at)).toBe(true);
+      });
+    }
+    const read = await success<Record<string, unknown>>(
+      await request(`/${renewed.paymentRequestId}`),
+      "PaymentRequest",
+    );
+    expect(
+      await success(await decideId(renewed.paymentRequestId, "not_received", String(read.revision))),
+    ).toMatchObject({
+      paymentRequest: { status: delivered ? "expired" : "open" },
+      order: { status: delivered ? "payment_overdue" : "awaiting_payment" },
+    });
+    const holds = (
+      await isolated.db.query("SELECT status FROM slot_holds WHERE payment_request_id=$1", [renewed.paymentRequestId])
+    ).rows;
+    expect(holds).toEqual([{ status: delivered ? "released" : "held" }]);
+  });
+  it("제한 함수는 다른 가게·주문·결제·옛 버전·자리 불일치 및 중복 호출을 거절하고 행을 바꾸지 않는다", async () => {
+    const other = await createShop(isolated.db, "별도 합성 가게");
+    const db = connect();
+    try {
+      const invoke = (s: string, o: string, p: string, v: number) =>
+        db.query("SELECT public.confirm_first_payment($1,$2,$3,$4,$5) AS id", [s, o, p, v, now]);
+      const initial = await state();
+      for (const a of [
+        [other.shopId, shop.orderId, shop.paymentRequestId, 1],
+        [shop.shopId, other.orderId, shop.paymentRequestId, 1],
+        [shop.shopId, shop.orderId, other.paymentRequestId, 1],
+        [shop.shopId, shop.orderId, shop.paymentRequestId, 2],
+      ] as const) {
+        expect((await invoke(a[0], a[1], a[2], a[3])).rows).toEqual([{ id: null }]);
+        expect(await state()).toEqual(initial);
+      }
+      await isolated.db.query(
+        "INSERT INTO calendar_days(shop_id,day) SELECT shop_id,pickup_day+1 FROM orders WHERE id=$1",
+        [shop.orderId],
+      );
+      await isolated.db.query("UPDATE slot_holds h SET day=day+1 WHERE order_id=$1", [shop.orderId]);
+      const wrongDay = await state();
+      expect((await invoke(shop.shopId, shop.orderId, shop.paymentRequestId, 1)).rows).toEqual([{ id: null }]);
+      await expectProblem(await decide(), "internal");
+      expect(await state()).toEqual(wrongDay);
+      await isolated.db.query("UPDATE slot_holds SET day=day-1 WHERE order_id=$1", [shop.orderId]);
+      await isolated.db.query(
+        "UPDATE slot_holds SET status='released',released_at=$2,release_reason='payment_overdue' WHERE order_id=$1",
+        [shop.orderId, now],
+      );
+      const missing = await state();
+      expect((await invoke(shop.shopId, shop.orderId, shop.paymentRequestId, 1)).rows).toEqual([{ id: null }]);
+      expect(await state()).toEqual(missing);
+      await expectProblem(await decide(), "slot_released");
+    } finally {
+      await db.close();
+    }
+  });
+  it("목록의 정렬·커서 필터 및 보관 경계, 상세/쓰기의 없는 주문 응답을 확인한다", async () => {
+    const extra = newUuid();
+    await isolated.db.query(
+      `INSERT INTO payment_requests(id,shop_id,order_id,kind,event_key,status,amount,payment_account_id,issued_at,due_at,due_cap_at,expired_at)
+      SELECT $2,shop_id,order_id,'reissue',$3,'expired',amount,payment_account_id,issued_at-interval '2 hours',due_at-interval '2 hours',due_at-interval '2 hours',$4
+      FROM payment_requests WHERE id=$1`,
+      [shop.paymentRequestId, extra, eventKeys.pay(shop.paymentRequestId, "reissue"), now],
+    );
+    const first = await success<{ items: { paymentRequestId: string }[]; nextCursor: string }>(
+      await request("?limit=1"),
+      "PaymentRequestList",
+    );
+    expect(first.items.map((x) => x.paymentRequestId)).toEqual([extra]);
+    const second = await success<{ items: { paymentRequestId: string }[]; nextCursor: string | null }>(
+      await request(`?limit=1&cursor=${first.nextCursor}`),
+      "PaymentRequestList",
+    );
+    expect(second.items.map((x) => x.paymentRequestId)).toEqual([shop.paymentRequestId]);
+    expect(second.nextCursor).toBeNull();
+    await expectProblem(await request(`?status=open&cursor=${first.nextCursor}`), "validation_failed");
+    await expectProblem(await request("?limit=0"), "validation_failed");
+    await expectProblem(await request("", undefined, undefined, { unregistered: true }), "shop_not_registered");
+    // 보존 기한은 실제 삭제 실행기 전에도 조회하지 않는다.
+    await isolated.db.query(
+      "UPDATE orders SET status='cancelled',cancel_kind='no_payment',cancelled_at=$2,finished_at=$2 WHERE id=$1",
+      [shop.orderId, new Date(+now - 30 * 86400000)],
+    );
+    expect(await success(await request(""), "PaymentRequestList")).toEqual({ items: [], nextCursor: null });
+    await expectProblem(await request(`/${shop.paymentRequestId}`), "not_found");
+    await expectProblem(await decide(), "not_found");
+  });
+  it("실제 기한 실행기와 동시에 입금됨: 하나의 상태만 커밋된다", async () => {
+    const at = new Date(+now + 60000);
+    const [response] = await Promise.all([decide("received", "1", newRequestKey(), { at }), expire(at)]);
+    if (response.status === 200) {
+      await success(response);
+      expect(await state()).toMatchObject({
+        status: "confirmed",
+        payments: 1,
+        notices: 1,
+        writes: 1,
+        hold_status: "fixed",
+      });
+    } else {
+      await expectProblem(response, "slot_released");
+      expect(await state()).toMatchObject({
+        status: "payment_overdue",
+        payments: 0,
+        notices: 0,
+        writes: 0,
+        hold_status: "released",
+      });
+    }
+  });
+  it("손님의 입금 알리기와 입금됨 경합: 최신 revision으로 확정하고 중복 계상하지 않는다", async () => {
+    const card = await showClaim();
+    const [received, pressed] = await Promise.all([decide(), skill("card", now, { cardKey: card.cardKey })]);
+    expect(pressed.status).toBe(200);
+    if (received.status === 409) {
+      await expectProblem(received, "version_conflict");
+      expect(pressed.headers.get("Siljang-Outcome")).toBe("payment_claimed");
+      const read = await success<Record<string, unknown>>(await request(`/${shop.paymentRequestId}`), "PaymentRequest");
+      await success(await decide("received", String(read.revision)));
+    } else await success(received);
+    expect(await state()).toMatchObject({
+      status: "confirmed",
+      payments: 1,
+      notices: 1,
+      writes: 1,
+      productions: 1,
+      hold_status: "fixed",
+    });
+  });
+  it("손님의 새 금액 거절과 입금됨 경합: 취소 후 확정은 없다", async () => {
+    const oldNotice = await makeAmountNotice();
+    const shown = await skill("event", now, { noticeId: oldNotice });
+    expect(shown.status).toBe(200);
+    const card = (
+      await isolated.db.query<{ card_key: string }>(
+        "SELECT c.card_key FROM payment_requests p JOIN confirm_cards c ON c.id=p.amount_card_id WHERE p.id=$1",
+        [shop.paymentRequestId],
+      )
+    ).rows[0];
+    if (!card) throw new Error("synthetic amount card missing");
+    const read = await success<Record<string, unknown>>(await request(`/${shop.paymentRequestId}`), "PaymentRequest");
+    const [received, declined] = await Promise.all([
+      decide("received", String(read.revision)),
+      skill("card", now, { cardKey: card.card_key, choice: "decline" }),
+    ]);
+    expect(declined.status).toBe(200);
+    if (received.status === 200) {
+      await success(received);
+      expect(await state()).toMatchObject({
+        status: "confirmed",
+        payments: 1,
+        notices: 1,
+        writes: 1,
+        hold_status: "fixed",
+      });
+    } else {
+      await expectProblem(received, "invalid_state");
+      expect(await state()).toMatchObject({
+        status: "cancelled",
+        payments: 0,
+        notices: 0,
+        writes: 0,
+        hold_status: "released",
+      });
+    }
+  });
+  it.each(["wait", "cancel"] as const)(
+    "기한 지난 결제의 입금됨과 사장님 %s 경합: 옛 안내의 결제 확정은 없다",
+    async (decision) => {
+      await oldLateClaim(now);
+      const [received, choice] = await Promise.all([
+        decide("received", "3"),
+        overdueDecision(new Date(+now + 1), decision),
+      ]);
+      expect(choice.status, await choice.clone().text()).toBe(200);
+      expect(received.status).toBe(409);
+      expect(["slot_released", "invalid_state"]).toContain(((await received.json()) as { code: string }).code);
+      expect(
+        (await isolated.db.query("SELECT count(*)::int AS n FROM payments WHERE order_id=$1", [shop.orderId])).rows,
+      ).toEqual([{ n: 0 }]);
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT count(*)::int AS n FROM notifications WHERE order_id=$1 AND kind='order_confirmed'",
+            [shop.orderId],
+          )
+        ).rows,
+      ).toEqual([{ n: 0 }]);
+    },
+  );
+  it("픽업 직전 기한과 입금됨·자동 취소 경합: 확정 또는 결제 없어 취소", async () => {
+    const at = new Date(+now + 1000);
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE order_details SET pickup_at=$2 WHERE order_id=$1", [shop.orderId, at]);
+      const changed = await tx.query<{ day: string }>(
+        "UPDATE orders SET pickup_at=$2,pickup_day=($2::timestamptz AT TIME ZONE 'Asia/Seoul')::date WHERE id=$1 RETURNING pickup_day::text AS day",
+        [shop.orderId, at],
+      );
+      const day = changed.rows[0]?.day;
+      await tx.query("INSERT INTO calendar_days(shop_id,day) VALUES($1,$2) ON CONFLICT DO NOTHING", [shop.shopId, day]);
+      await tx.query("UPDATE slot_holds SET day=$2 WHERE order_id=$1", [shop.orderId, day]);
+      await tx.query("UPDATE payment_requests SET due_at=$2,due_cap_at=$2 WHERE id=$1", [shop.paymentRequestId, at]);
+    });
+    const [received] = await Promise.all([decide("received", "1", newRequestKey(), { at }), expire(at)]);
+    await expire(at);
+    if (received.status === 200) {
+      await success(received);
+      expect(await state()).toMatchObject({ status: "confirmed", payments: 1, notices: 1, writes: 1 });
+    } else {
+      expect(received.status).toBe(409);
+      expect(await state()).toMatchObject({ status: "cancelled", payments: 0, notices: 0, writes: 0 });
+    }
+  });
+  it("지연 실행기와 입금됨 경합: 뒤늦은 지연 안내를 전하지 않는다", async () => {
+    await claimed();
+    await isolated.db.query("UPDATE owner_tasks SET wait_due_at=$2 WHERE order_id=$1 AND kind='payment_claim'", [
+      shop.orderId,
+      new Date(+now - 1),
+    ]);
+    const db = connect(),
+      errors: unknown[] = [];
+    const [received] = await Promise.all([
+      decide(),
+      runDueJobs({
+        db,
+        jobs: runnableJobs().filter((j) => j.name === "owner_wait"),
+        now,
+        log: (level, fields) => {
+          if (level === "error") errors.push(fields);
+        },
+      }).finally(() => db.close()),
+    ]);
+    expect(errors).toEqual([]);
+    await success(received);
+    const notices = (
+      await isolated.db.query("SELECT status FROM notifications WHERE order_id=$1 AND kind='delay_notice'", [
+        shop.orderId,
+      ])
+    ).rows;
+    expect(notices.length).toBeLessThanOrEqual(1);
+    for (const notice of notices) expect(notice.status).toBe("dropped");
+    expect(await state()).toMatchObject({ status: "confirmed", payments: 1, notices: 1, writes: 1, answered: 1 });
+  });
+  it("제한 함수 재호출·다른 결정은 확정 뒤 어떤 행도 늘리지 않는다", async () => {
+    await success(await decide());
+    const initial = await state(),
+      db = connect();
+    try {
+      const args = [shop.shopId, shop.orderId, shop.paymentRequestId, 2, now];
+      expect((await db.query("SELECT public.confirm_first_payment($1,$2,$3,$4,$5) AS id", args)).rows).toEqual([
+        { id: null },
+      ]);
+      expect((await db.query("SELECT public.reject_payment_claim($1,$2,$3,$4,$5) AS allowed", args)).rows).toEqual([
+        { allowed: false },
+      ]);
+      expect(await state()).toEqual(initial);
+      const result = (
+        await isolated.db.query(
+          "SELECT w.event_key FROM ledger_writes w JOIN ledger_rows l ON l.id=w.ledger_row_id WHERE l.order_id=$1",
+          [shop.orderId],
+        )
+      ).rows;
+      expect(result).toEqual([{ event_key: eventKeys.ledger(String(initial?.confirmed_payment_id), "confirmed") }]);
+    } finally {
+      await db.close();
+    }
+  });
+  it("API-057/058/059 계약의 인증·기본 오류·입력 오류는 업무 변경 없이 돌려준다", async () => {
+    const path = `/${shop.paymentRequestId}`,
+      before = await state();
+    for (const target of ["", path]) {
+      await expectProblem(await request(target, undefined, undefined, { login: false }), "unauthenticated");
+      await expectProblem(await request(target, undefined, undefined, { failLog: true }), "internal");
+    }
+    await expectProblem(await request(path, undefined, undefined, { unregistered: true }), "shop_not_registered");
+    await expectProblem(
+      await request(`${path}/reconciliation`, { baseRevision: "1", result: "received" }, newRequestKey(), {
+        login: false,
+      }),
+      "unauthenticated",
+    );
+    for (const body of [
+      { baseRevision: "?", result: "received" },
+      { baseRevision: "1", result: "unsupported" },
+      { baseRevision: "1", result: "mismatch" },
+      { baseRevision: "1", result: "received", mismatchAmount: 1 },
+      { baseRevision: "1", result: "mismatch", mismatchAmount: 350001 },
+      { baseRevision: "1", result: "resolved", resolution: ["shortfall_paid"] },
+      { baseRevision: "1", result: "arrived", arrivedAmount: 350001 },
+      { baseRevision: "1", result: "void", voidReason: "" },
+    ])
+      await expectProblem(await request(`${path}/reconciliation`, body), "validation_failed");
+    await expectProblem(await decide("not_received"), "invalid_state");
+    expect(await state()).toEqual(before);
+    const key = newRequestKey();
+    for (const body of [
+      { baseRevision: "1", result: "mismatch", mismatchAmount: 1 },
+      { baseRevision: "1", result: "arrived", arrivedAmount: 1 },
+      { baseRevision: "1", result: "resolved", resolution: "shortfall_paid" },
+      { baseRevision: "1", result: "void", voidReason: "합성 사유" },
+      { baseRevision: "1", result: "close_change" },
+    ])
+      await expectProblem(await request(`${path}/reconciliation`, body, key), "invalid_state");
+    await success(await decide("received", "1", key));
+  });
+  it("차액 결제는 받는 결정 값도 지원 범위 밖이며 요청 키를 소비하지 않는다", async () => {
+    await success(await decide());
+    const diff = newUuid(),
+      change = newUuid(),
+      card = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "INSERT INTO confirm_cards(id,shop_id,consultation_id,customer_id,card_key,kind,order_id,order_version,payload,created_at,expires_at) VALUES($1,$2,$3,$4,$5,'change_request',$6,1,'{}',$7,$8)",
+        [
+          card,
+          shop.shopId,
+          shop.consultationId,
+          shop.customerId,
+          `ck_${card}`,
+          shop.orderId,
+          now,
+          new Date(+now + 1800000),
+        ],
+      );
+      await tx.query(
+        `INSERT INTO change_requests(id,shop_id,order_id,card_id,base_version,changes,status,amount_delta,decided_at)
+        VALUES($1,$2,$3,$4,1,'{"lettering":"합성 변경 문구"}','awaiting_difference',10000,$5)`,
+        [change, shop.shopId, shop.orderId, card, now],
+      );
+      await tx.query(
+        `INSERT INTO payment_requests(shop_id,id,order_id,kind,change_request_id,event_key,amount,needs_amount_confirm,payment_account_id,issued_at,due_at,due_cap_at)
+        VALUES($1,$2,$3,'difference',$4,$5,10000,true,$6,$7,$8,$8)`,
+        [
+          shop.shopId,
+          diff,
+          shop.orderId,
+          change,
+          eventKeys.pay(change, "difference"),
+          shop.paymentAccountId,
+          now,
+          new Date(+now + 60000),
+        ],
+      );
+    });
+    const key = newRequestKey();
+    await expectProblem(await decideId(diff, "received", "1", key), "invalid_state");
+    await expectProblem(await decideId(diff, "not_received", "1", key), "invalid_state");
+    expect(
+      (await isolated.db.query("SELECT status,arrived_amount FROM payment_requests WHERE id=$1", [diff])).rows,
+    ).toEqual([{ status: "open", arrived_amount: null }]);
+    expect(
+      (await isolated.db.query("SELECT count(*)::int AS n FROM payments WHERE order_id=$1", [shop.orderId])).rows,
+    ).toEqual([{ n: 1 }]);
+  });
+  it("열린 확인 요청 할 일이 이미 없어도 미입금이 되며, 모순된 기한 지남 주문은 거절한다", async () => {
+    await claimed();
+    await isolated.db.query("DELETE FROM owner_tasks WHERE order_id=$1", [shop.orderId]);
+    await success(await decide("not_received"));
+    expect(await state()).toMatchObject({ payment_status: "open", hold_status: "held", payments: 0 });
+  });
+  it("잘못 연결된 늦은 claimed는 미입금 함수에서 거절하고 행이 그대로다", async () => {
+    await claimed();
+    await isolated.db.query("UPDATE orders SET status='payment_overdue' WHERE id=$1", [shop.orderId]);
+    const before = await state(),
+      db = connect();
+    try {
+      const args = [shop.shopId, shop.orderId, shop.paymentRequestId, 1, now];
+      expect((await db.query("SELECT public.reject_payment_claim($1,$2,$3,$4,$5) AS allowed", args)).rows).toEqual([
+        { allowed: false },
+      ]);
+      await expectProblem(await decide("not_received"), "invalid_state");
+      expect(await state()).toEqual(before);
+      await isolated.db.query("UPDATE payment_requests SET due_at=$2,expired_at=$2,claimed_at=$2 WHERE id=$1", [
+        shop.paymentRequestId,
+        now,
+      ]);
+      const stillHeld = await state();
+      expect((await db.query("SELECT public.reject_payment_claim($1,$2,$3,$4,$5) AS allowed", args)).rows).toEqual([
+        { allowed: false },
+      ]);
+      await expectProblem(await decide("not_received"), "invalid_state");
+      expect(await state()).toEqual(stillHeld);
+    } finally {
+      await db.close();
+    }
+  });
+});
