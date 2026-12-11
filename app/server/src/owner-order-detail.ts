@@ -91,8 +91,7 @@ export async function getOwnerOrder(r: AccessRequest): Promise<Response> {
   return r.read((db) => readOwnerOrder(db, id, owner, r));
 }
 
-export async function readOwnerOrder(db: ShopDb, id: string, owner: string, r: Context) {
-  const now = r.services.now();
+export async function readOwnerOrder(db: ShopDb, id: string, owner: string, r: Context, now = r.services.now()) {
   // 주문 잠금은 개인정보 삭제·답하기와 직렬화한다. 하위 행은 읽기만 한다.
   const o = await db.found<OrderRow>(
     `SELECT o.id,o.order_no,o.kind,o.status,o.version,o.pickup_at,o.pickup_day::text,

@@ -188,7 +188,7 @@ export class LostClaimError extends Error {
 }
 
 /** 명령의 성공 결과. ref는 다시 왔을 때 본문을 다시 읽을 기록의 ID만(개인정보·시크릿 없음). */
-export interface CommandResult {
+export interface SuccessfulCommandResult {
   readonly status: 200 | 201 | 202 | 204;
   /** 결과 종류(1~60자, 소문자·숫자·_). G7의 결과 이름. */
   readonly code: string;
@@ -196,6 +196,16 @@ export interface CommandResult {
   /** 처음 응답 본문. 204면 undefined. 남기지 않는다. */
   readonly body: unknown;
 }
+
+/** API-063의 마감 전이: 오류 응답과 업무 닫힘을 하나의 트랜잭션으로 커밋한다. */
+export interface CommittedProblemResult {
+  readonly kind: "committed_problem";
+  readonly status: 409;
+  readonly code: "invalid_state";
+  readonly ref: { readonly changeNoAnswer: 1 };
+  readonly body: undefined;
+}
+export type CommandResult = SuccessfulCommandResult | CommittedProblemResult;
 
 export interface CommandSpec {
   /** 명령 이름: 06의 API ID(예: API-010). 지문에 들어가므로 명령마다 하나로 고정. */
@@ -248,7 +258,7 @@ function replayedResponse(c: Context<HonoEnv>, stored: StoredResult, body: unkno
     const detail =
       stored.code === "demo_reset_blocked"
         ? demoResetBlockDetail(stored.ref.demoResetBlock)
-        : stored.code === "invalid_state" && stored.ref.customOrderNoAnswer === 1
+        : stored.code === "invalid_state" && (stored.ref.customOrderNoAnswer === 1 || stored.ref.changeNoAnswer === 1)
           ? CUSTOM_ORDER_NO_ANSWER_DETAIL
           : undefined;
     return problemResponse(stored.code, c.get("traceId"), pathOf(c), detail === undefined ? {} : { detail }, {
@@ -298,6 +308,8 @@ export async function runCommand(c: Context<HonoEnv>, spec: CommandSpec): Promis
       await completeRequestKey(tx, id, token, { status: r.status, code: r.code, ref: r.ref });
       return r;
     });
+    if (result.status === 409)
+      return problemResponse(result.code, c.get("traceId"), pathOf(c), { detail: CUSTOM_ORDER_NO_ANSWER_DETAIL });
     if (result.status === 204 || result.body === undefined) {
       return c.body(null, result.status as 204, { "cache-control": "no-store" });
     }
@@ -307,6 +319,7 @@ export async function runCommand(c: Context<HonoEnv>, spec: CommandSpec): Promis
     if (err instanceof ApiError && !(err instanceof UnimplementedDecisionError) && isStoredError(err.code)) {
       // 롤백한 명령은 상태와 오류 코드만 남긴다. 시연 초기화·맞춤 주문 마감은 허용 목록의 고정 사유 코드만 보존한다.
       const demoResetBlock = err.code === "demo_reset_blocked" ? demoResetBlockReason(err.extras.detail) : undefined;
+      const changeNoAnswer = spec.command === "API-063" && err.code === "invalid_state" && err.extras.detail === CUSTOM_ORDER_NO_ANSWER_DETAIL;
       const customOrderNoAnswer =
         spec.command === "API-046" &&
         err.code === "invalid_state" &&
@@ -316,7 +329,7 @@ export async function runCommand(c: Context<HonoEnv>, spec: CommandSpec): Promis
           status: ERRORS[err.code].status,
           code: err.code,
           ref:
-            demoResetBlock !== undefined ? { demoResetBlock } : customOrderNoAnswer ? { customOrderNoAnswer: 1 } : {},
+            demoResetBlock !== undefined ? { demoResetBlock } : customOrderNoAnswer ? { customOrderNoAnswer: 1 } : changeNoAnswer ? { changeNoAnswer: 1 } : {},
         });
       } catch (e) {
         if (e instanceof LostClaimError) throw new ApiError("request_in_progress");

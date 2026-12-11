@@ -112,7 +112,7 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
       services: { now: () => clock },
       logSink: () => {},
     }).request(`/api/owner/change-requests/${id}`, { headers: { "CF-Connecting-IP": "203.0.113.24" } }, testEnv());
-  const ownerAction = (path: string, body: unknown) =>
+  const ownerAction = (path: string, body: unknown, requestKey = newRequestKey()) =>
     createApp({
       connect,
       scopes: { owner: async () => createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }) },
@@ -124,7 +124,7 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "idempotency-key": newRequestKey(),
+          "idempotency-key": requestKey,
           "CF-Connecting-IP": "203.0.113.24",
         },
         body: JSON.stringify(body),
@@ -349,7 +349,7 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     await expect(show({ size: "2호" })).rejects.toThrow("card source unavailable");
     expect(await changes()).toEqual([]);
   });
-  it("실제 요청에서 시작한 기다림의 저장 시각에 지연 안내·재알림 한 번, 마감 뒤 닫기는 꺼져 있음", async () => {
+  it("실제 요청에서 시작한 기다림의 저장 시각에 지연 안내·재알림 한 번, 마감 뒤 요청만 닫힘", async () => {
     const due = await scoped((tx) => ownerWaitDue(tx, clock));
     const card = await show();
     expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
@@ -371,7 +371,7 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     ).toEqual([{ kind: "new_task" }, { kind: "task_realert" }]);
     expect(await changes()).toMatchObject([{ status: "requested" }]);
     await waitJob(new Date(+(await pickup()) - 48 * 3600000));
-    expect(await changes()).toMatchObject([{ status: "requested" }]);
+    expect(await changes()).toMatchObject([{ status: "closed_no_answer" }]);
   });
   it.each(["customer", "shop"] as const)(
     "변경 요청과 %s 취소가 겹치면 열린 변경과 할 일이 남지 않는다",
@@ -712,4 +712,59 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     expect((await call(keyRow.key)).headers.get("Siljang-Outcome")).toBe("change_requested");
     expect(await changes()).toMatchObject([{ changes: { pickupAt: new Date(+requested + 3600000).toISOString() } }]);
   });
+  async function requestedChange(proposal = { lettering: "합성 새 문구" }) {
+    const card = await show(proposal);
+    expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
+    const row = (await changes()).find((c) => c.status === "requested");
+    if (!row) throw new Error("missing change");
+    return row.id;
+  }
+  const decide = (id: string, body: Record<string, unknown>, requestKey?: string) =>
+    ownerAction(`change-requests/${id}/decision`, { baseRevision: "1", ...body }, requestKey);
+  it("SPEC-042 #1 / SPEC-045 #2: 같은 키 재생, 별도 키 재결정, 버전·안내 한 번", async () => {
+    const id = await requestedChange();
+    const key = newRequestKey();
+    const response = await decide(id, { decision: "accept", amountDirection: "same" }, key);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expectSchema("ChangeDecisionResult", body);
+    expect(body).toMatchObject({ outcome: "done", changeRequest: { status: "applied", appliedVersion: 2 }, paymentRequest: null });
+    const replay = await decide(id, { decision: "accept", amountDirection: "same" }, key);
+    expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
+    expect((await decide(id, { decision: "reject" })).status).toBe(409);
+    expect((await isolated.db.query("SELECT version,amount FROM orders WHERE id=$1", [shop.orderId])).rows)
+      .toEqual([{ version: 2, amount: 35000 }]);
+    expect((await isolated.db.query("SELECT kind FROM notifications WHERE shop_id=$1 AND kind='change_result'", [shop.shopId])).rows).toHaveLength(1);
+  });
+  it("SPEC-042 #3 / SPEC-045 #4: 감소 반영과 환불 할 일", async () => {
+    const id = await requestedChange();
+    const result = await decide(id, { decision: "accept", amountDirection: "down", amountDifference: 35000 });
+    expect(result.status).toBe(200);
+    expect((await isolated.db.query("SELECT version,amount FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([{ version: 2, amount: 0 }]);
+    expect((await isolated.db.query("SELECT detail,change_request_id FROM owner_tasks WHERE shop_id=$1 AND kind='refund_decision' AND closed_at IS NULL", [shop.shopId])).rows)
+      .toEqual([{ detail: { cause: "change_reduced" }, change_request_id: id }]);
+  });
+  it("거절은 주문·자리 대신 사유와 결과만 저장", async () => {
+    const id = await requestedChange();
+    expect((await decide(id, { decision: "reject", rejectReason: "합성 거절 사유" })).status).toBe(200);
+    expect((await isolated.db.query("SELECT status,reject_reason FROM change_requests WHERE id=$1", [id])).rows).toEqual([{ status: "rejected", reject_reason: "합성 거절 사유" }]);
+    expect((await isolated.db.query("SELECT version FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([{ version: 1 }]);
+  });
+  it("up 미연결, 마감 정각에는 stale 요청도 실제 닫힘을 커밋하고 409 재생", async () => {
+    const id = await requestedChange();
+    expect((await decide(id, { decision: "accept", amountDirection: "up", amountDifference: 1000 })).status).toBe(409);
+    expect(await changes()).toMatchObject([{ status: "requested" }]);
+    clock = new Date(+(await pickup()) - 48 * 3600000);
+    const key = newRequestKey(), input = { baseRevision: "999", decision: "reject" };
+    const response = await decide(id, input, key);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "invalid_state", detail: "답 없어 닫혔어요" });
+    expect(await changes()).toMatchObject([{ status: "closed_no_answer" }]);
+    const replay = await decide(id, input, key);
+    expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
+    expect(await replay.json()).toMatchObject({ code: "invalid_state", detail: "답 없어 닫혔어요" });
+    await waitJob(clock);
+    expect((await isolated.db.query("SELECT kind FROM notifications WHERE shop_id=$1 AND kind='no_answer_closed'", [shop.shopId])).rows).toHaveLength(1);
+  });
+
 });

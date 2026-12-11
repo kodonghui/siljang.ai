@@ -411,3 +411,8 @@ GRANT EXECUTE ON FUNCTION public.save_customer_refund_account(uuid,uuid,uuid,uui
 GRANT SELECT (new_pickup_at,needs_owner_day,reject_reason,applied_version,applied_at,closed_at) ON change_requests TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.lock_customer_change_source(uuid,uuid,uuid,uuid,timestamptz),
   public.request_customer_change(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz) TO :"runtime_role";
+
+-- TASK-117/120: 변경 요청의 제한 명령과 감소 환불 가용 금액 계산.
+GRANT EXECUTE ON FUNCTION public.close_owner_change_no_answer(uuid,uuid,timestamptz),
+  public.decide_owner_change(uuid,uuid,uuid,text,timestamptz,text,integer,text,text[],timestamptz),
+  public.pending_change_refund_amount(uuid,uuid,uuid) TO :"runtime_role";

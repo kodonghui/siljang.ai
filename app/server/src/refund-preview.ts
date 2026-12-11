@@ -114,6 +114,11 @@ export async function calculateRefundPreview(
     if (row.open_causes.some((cause) => cause !== null) && paymentRefundCause(row) !== cause)
       throw fieldError(`${fieldPrefix}paymentRequestId`, "not_allowed");
   }
+  const { pending } = await db.found<{ pending: string }>(
+    "SELECT public.pending_change_refund_amount($1,$2,$3) AS pending FROM shops WHERE id=$1",
+    [root.id, cause === "change_reduced" && isUuid(changeId) ? changeId : null],
+  );
+  const available = Math.max(0, funds.received - funds.decided - Number(pending));
   let calculated = quote.amount,
     excluded = funds.decided + funds.reserved;
   if (cause === "change_reduced") {
@@ -126,14 +131,14 @@ export async function calculateRefundPreview(
     ).rows[0];
     if (!row || row.amount_delta === null || row.amount_delta >= 0)
       throw fieldError(`${fieldPrefix}changeRequestId`, "reference_not_found");
-    calculated = Math.min(-row.amount_delta, Math.max(0, funds.received - funds.decided));
-    excluded = funds.decided;
+    calculated = Math.min(-row.amount_delta, available);
+    excluded = funds.decided + Number(pending);
   } else if (cause === "paid_after_cancel" || cause === "over_received") {
     const row = await referencedPayment();
     if (paymentRefundCause(row) !== cause) throw fieldError(`${fieldPrefix}paymentRequestId`, "not_allowed");
     calculated = Math.min(
       unconfirmedRefundAmount({ arrived: row.arrived, confirmed: row.confirmed, counted: row.counted }),
-      Math.max(0, funds.received - funds.decided),
+      available,
     );
     excluded = Math.max(0, row.counted - row.confirmed);
   }
@@ -147,7 +152,7 @@ export async function calculateRefundPreview(
     refundedAmount: funds.decided,
     calculatedAmount: calculated,
     minAmount: calculated,
-    maxAmount: Math.max(0, funds.received - funds.decided),
+    maxAmount: available,
     basis: {
       operatingRulesVersion: quote.operatingRulesVersion,
       clauseTitles: isCancel ? [quote.clauseTitle] : [],
