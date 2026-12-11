@@ -182,6 +182,17 @@ function Basis({
   const pct = basis.tierRefundPct ?? basis.preProductionRefundPct;
   const base = Math.max(0, basis.receivedAmount - basis.excludedAmount);
   const [expanded, setExpanded] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+  const clause = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const element = clause.current;
+    if (!element || expanded) return;
+    const measure = () => setOverflow(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(element);
+    return () => observer?.disconnect();
+  }, [expanded]);
   return (
     <section className="order-section refund-basis">
       <h2>계산 근거</h2>
@@ -192,8 +203,10 @@ function Basis({
             "조문",
             titles.length ? (
               <span key="clauses">
-                <span className={!expanded ? "refund-clause-clamp" : undefined}>{titles.join(", ")}</span>
-                {titles.length > 2 || titles.join(", ").length > 30 ? (
+                <span ref={clause} className={!expanded ? "refund-clause-clamp" : undefined}>
+                  {titles.join(", ")}
+                </span>
+                {expanded || overflow ? (
                   <Button disabled={disabled} aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
                     {expanded ? "접기" : "더 보기"}
                   </Button>
@@ -725,6 +738,7 @@ export function OwnerRefundSentScreen(props: Props) {
   }, [state.kind]);
   const data = done?.refund ?? refund;
   const accountPresent = Boolean(refund?.refundAccount?.accountNumber);
+  const accountComplete = accountPresent && Boolean(refund?.refundAccount?.bankName && refund.refundAccount.holderName);
   const useManual = manual && method === "bank_transfer";
   const digits = account.replace(/-/g, "");
   const manualValid =
@@ -827,7 +841,7 @@ export function OwnerRefundSentScreen(props: Props) {
                 ) : (
                   <p>상담에서 계좌를 받는 중이에요</p>
                 )}
-                {!accountPresent || manual ? (
+                {!accountComplete || manual ? (
                   <Button
                     disabled={!editable}
                     onClick={() => {
@@ -841,6 +855,7 @@ export function OwnerRefundSentScreen(props: Props) {
                 ) : null}
                 {manual && method === "bank_transfer" ? (
                   <div className="refund-manual" ref={manualPanel}>
+                    <h3>내가 아는 계좌</h3>
                     <TextField
                       pointer="/refundAccount/bankName"
                       label="은행"
@@ -961,6 +976,9 @@ export function OwnerRefundSentScreen(props: Props) {
           환불 금액 {money(refund?.amount ?? 0)} · {confirm ? methods[confirm.method] : ""}
         </p>
         <p>{responsibility}</p>
+        {confirm?.method === "bank_transfer" ? (
+          <p>{confirm.refundAccount ? "내가 아는 계좌" : "손님 환불 계좌"}</p>
+        ) : null}
         <p>직접 돌려준 뒤 보냄을 남겨 주세요. 손님에게 환불 안내가 가요</p>
       </ConfirmDialog>
     </Shell>

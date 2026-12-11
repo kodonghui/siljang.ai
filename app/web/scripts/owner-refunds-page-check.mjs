@@ -67,7 +67,19 @@ try {
           release = resolve;
         });
         const preview = structuredClone(basePreview);
+        if (!send && state === "normal") {
+          preview.basis.clauseTitles = Array.from(
+            { length: 10 },
+            (_, i) => `제작 전 취소 및 맞춤 재료 주문과 기준 픽업 일시에 따른 환불 금액 정하기 ${i + 1}항`,
+          );
+        }
         const refund = structuredClone(state === "empty" ? details.decided.value : details.with_account.value);
+        if (send && state === "normal") {
+          refund.refundAccount.accountNumber = Array.from(
+            { length: 16 },
+            (_, i) => `${i % 10}${i < 9 ? "--" : i < 15 ? "-" : ""}`,
+          ).join("");
+        }
         const readOrder = structuredClone(order);
         const posts = [];
         let readCount = 0;
@@ -143,7 +155,15 @@ try {
               await page.locator(".ui-banner__text").filter({ hasText: "그 사이 바뀌었어요" }).waitFor();
               if (await action.isEnabled()) throw Error("불안정 revision에서 활성");
             } else {
-              if (send) await page.getByRole("radio", { name: "계좌 이체" }).check();
+              if (send) {
+                await page.getByRole("radio", { name: "계좌 이체" }).check();
+                if (state === "normal") {
+                  const account = page.getByLabel("계좌번호", { exact: true });
+                  if ((await account.inputValue()).length !== 40) throw Error("40자 계좌 표시");
+                  if (width === 360 && !(await account.evaluate((el) => el.scrollWidth > el.clientWidth)))
+                    throw Error("계좌 필드 내부 스크롤");
+                }
+              }
               if (state === "normal" || state === "confirm-notify") {
                 await action.focus();
                 await page.keyboard.press("Enter");
@@ -162,6 +182,12 @@ try {
                   await page.keyboard.press("Escape");
                   await dialog.waitFor({ state: "hidden" });
                   if (!(await action.evaluate((el) => el === document.activeElement))) throw Error("확인 창 복귀 초점");
+                  if (!send) {
+                    const more = page.getByRole("button", { name: "더 보기" });
+                    await more.click();
+                    await page.getByRole("button", { name: "접기" }).click();
+                    if (!(await more.isVisible())) throw Error("긴 조문 접기");
+                  }
                 }
                 if (posts.length) throw Error("확인 전 요청 발생");
               } else {
@@ -195,7 +221,7 @@ try {
             x: document.documentElement.scrollWidth - innerWidth,
             controls: [
               ...document.querySelectorAll(
-                "button:not([disabled]),a[href],input:not([disabled]),textarea:not([disabled])",
+                "button:not([disabled]),a[href],input:not([disabled]),textarea:not([disabled]),summary,select:not([disabled])",
               ),
             ]
               .filter(
@@ -229,6 +255,10 @@ try {
             // 주요 액션이 모달이나 아래 고정 영역에 있다. 각 상태의 현재 브라우저 화면을 남긴다.
             if (state === "normal") await page.evaluate(() => window.scrollTo(0, 0));
             await page.screenshot({ path: `${output}/${scr}-${state}-${width}.png`, animations: "disabled" });
+            if (state === "normal") {
+              await page.locator(".refund-options").scrollIntoViewIfNeeded();
+              await page.screenshot({ path: `${output}/${scr}-normal-form-${width}.png`, animations: "disabled" });
+            }
           }
         } catch (error) {
           failures++;

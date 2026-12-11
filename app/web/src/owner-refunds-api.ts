@@ -114,6 +114,8 @@ export async function readRefundPreview(
       !matchesOrder(preview, o) ||
       preview.calculatedAmount !== preview.minAmount ||
       preview.minAmount > preview.maxAmount ||
+      preview.maxAmount !== Math.max(0, preview.receivedAmount - preview.refundedAmount) ||
+      preview.basis.receivedAmount !== preview.receivedAmount ||
       preview.receivedAmount !== preview.confirmedAmount + preview.unconfirmedAmount
     )
       return INVALID_API_RESPONSE;

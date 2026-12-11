@@ -497,3 +497,17 @@ it("다른 환불의 계좌 응답은 표시하지 않음", async () => {
   await screen.findByText("문제가 생겼어요. 다시 시도해 주세요");
   expect(screen.queryByDisplayValue(detail.refundAccount.accountNumber)).toBeNull();
 });
+
+it("같은 가게 재확인에서 화면 입력을 유지하고 새 revision을 표시", async () => {
+  open();
+  fireEvent.change(await screen.findByLabelText("일부 환불 금액"), { target: { value: "35000" } });
+  fireEvent.change(screen.getByLabelText("사유"), { target: { value: "검토 내용" } });
+  order.revision = "after-return";
+  preview.calculatedAmount = 32000;
+  preview.minAmount = 32000;
+  fireEvent(document, new Event("visibilitychange"));
+  await screen.findByText("환불 계산값 32,000원");
+  await bannerText("그 사이 바뀌었어요. 지금 상태를 확인해 주세요");
+  expect(screen.getByDisplayValue("35000")).toBeTruthy();
+  expect(screen.getByDisplayValue("검토 내용")).toBeTruthy();
+});
