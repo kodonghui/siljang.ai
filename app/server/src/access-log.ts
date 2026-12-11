@@ -2,7 +2,7 @@
  * 접속기록 남기기(TASK-024; 04 SPEC-074·G6, 05 앱 규칙 A24·결정 E21·TBL-053 access_logs, 06 README 5절 '접속기록',
  * REQ-196, 「개인정보의 안전성 확보조치 기준」 제8조①③).
  *
- * - 남기는 API: 06이 정한 사장님 API-040~066과 운영자의 가게 기록 API-074~077(ACCESS_LOG_APIS). 그 경로는 routes.ts의
+ * - 남기는 API: 06이 정한 사장님 API-040~066·083과 운영자의 가게 기록 API-074~077(ACCESS_LOG_APIS). 그 경로는 routes.ts의
  *   accessRoute로만 선언하고, 처리기는 접속기록을 남기는 읽기(read)와 쓰기 명령(command)으로만 데이터베이스를 쓴다.
  *   시험이 이 목록을 06과, 앱의 선언을 06의 (방법, 경로)와 견준다(test/access-log.test.ts). 목록 밖 경로는 이 도구를 받지 않아
  *   접속기록을 남기지 못한다(가게 설정·카카오 스킬·서버 안의 일, SPEC-074).
@@ -40,11 +40,12 @@ function apiRange(from: number, to: number, via: AccessVia): [string, AccessVia]
 
 /**
  * 06이 접속기록을 남기게 한 API와 그 API를 부르는 쪽: components.x-corthex.jobs의 SPEC-074 seen_in
- * 'API-040~066, API-074~077'과 06 README 5절 '접속기록'(사장님 API-040~066, 운영자의 가게 기록 API-074~077).
+ * 'API-040~066, API-074~077, API-083'과 06 README 5절 '접속기록'(사장님 API-040~066·083, 운영자의 가게 기록 API-074~077).
  */
 export const ACCESS_LOG_APIS: ReadonlyMap<string, AccessVia> = new Map([
   ...apiRange(40, 66, "owner"),
   ...apiRange(74, 77, "operator"),
+  ["API-083", "owner"],
 ]);
 
 /** 운영자가 원래 값 열기(open_original)로 여는 대상(05 target_kind, 보관 기록 kept_record는 open_kept만). */

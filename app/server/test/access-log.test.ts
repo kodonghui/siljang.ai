@@ -289,9 +289,9 @@ function failure(fn: () => unknown): string {
 describe("06과 같은 접속기록 API 목록(SPEC-074)", () => {
   const operations = contractOperations();
 
-  it("06 components.x-corthex.jobs의 SPEC-074 범위(API-040~066, API-074~077)와 ACCESS_LOG_APIS가 같음", () => {
+  it("06 components.x-corthex.jobs의 SPEC-074 범위(API-040~066, API-074~077, API-083)와 ACCESS_LOG_APIS가 같음", () => {
     const fromContract = contractAccessApis();
-    expect(fromContract.length).toBe(31);
+    expect(fromContract.length).toBe(32);
     expect([...ACCESS_LOG_APIS.keys()].sort()).toEqual([...fromContract].sort());
   });
 
@@ -301,6 +301,7 @@ describe("06과 같은 접속기록 API 목록(SPEC-074)", () => {
     expect(line).toBeDefined();
     expect(line).toContain("API-040~066");
     expect(line).toContain("API-074~077");
+    expect(line).toContain("API-040~066·083");
   });
 
   it("목록의 API는 모두 06에 있고 부르는 쪽(사장님·운영자 세션)이 06과 같음, SPEC-074를 적은 06 API는 모두 목록에 있음", () => {

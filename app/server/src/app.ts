@@ -193,7 +193,7 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("GET", "/owner/handoffs/:handoffId", "owner", "API-041", getOwnerHandoff),
   accessRoute("POST", "/owner/handoffs/:handoffId/answer", "owner", "API-042", answerOwnerHandoff),
   accessRoute("GET", "/owner/issue-reports/:issueReportId", "owner", "API-064", getOwnerIssueReport),
-  shopRoute("POST", "/owner/handoffs/:handoffId/issue-report", "owner", reportOwnerIssueFromHandoff),
+  accessRoute("POST", "/owner/handoffs/:handoffId/issue-report", "owner", "API-083", reportOwnerIssueFromHandoff),
   accessRoute("GET", "/owner/tasks", "owner", "API-040", listOwnerTasks),
   accessRoute("GET", "/owner/change-requests/:changeRequestId", "owner", "API-062", getOwnerChangeRequest),
   accessRoute("POST", "/owner/change-requests/:changeRequestId/decision", "owner", "API-063", decideOwnerChangeRequest),

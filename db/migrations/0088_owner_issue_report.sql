@@ -28,7 +28,7 @@ LANGUAGE sql STRICT STABLE SECURITY DEFINER SET search_path=pg_catalog AS $owner
     o.customer_id,s.time_zone
   FROM public.issue_reports r
   JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
-  JOIN public.orders o ON o.shop_id=p_shop AND o.id=r.order_id
+  JOIN public.orders o ON o.shop_id=p_shop AND o.id=r.order_id AND o.personal_data_purged_at IS NULL
   JOIN public.issue_details i ON i.shop_id=p_shop AND i.id=r.issue_details_id
   LEFT JOIN public.orders remake ON remake.shop_id=p_shop AND remake.id=r.remake_order_id
   LEFT JOIN public.handoffs h ON h.shop_id=p_shop AND h.id=r.handoff_id
@@ -75,6 +75,7 @@ BEGIN
     VALUES (p_shop,consultation,ord,p_description,'reported',p_at,p_at) RETURNING id INTO details;
   INSERT INTO public.issue_reports (shop_id,order_id,issue_details_id,follows_report_id,late,reported_at,reported_by,handoff_id)
     VALUES (p_shop,ord,details,first_report,is_late,p_at,'owner_from_handoff',p_handoff) RETURNING id INTO created_report;
+  UPDATE public.orders SET finished_at=NULL WHERE shop_id=p_shop AND id=ord AND finished_at IS NOT NULL;
   RETURN QUERY SELECT created_report,is_late;
 END
 $from_handoff$;

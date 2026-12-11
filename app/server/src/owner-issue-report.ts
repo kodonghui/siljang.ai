@@ -4,7 +4,7 @@ import { handoffRevision } from "./handoff-revision";
 import { lockHandoff } from "./owner-handoff-answer";
 import { ownerHandoffDetails, ownerHandoffScope } from "./owner-handoff-detail";
 import { ApiError, fieldError } from "./problem";
-import type { AccessRequest, ShopRequest } from "./routes";
+import type { AccessRequest } from "./routes";
 import { isUuid, type ShopDb } from "./shop-scope";
 import { toShopIso } from "./time";
 
@@ -80,20 +80,22 @@ function parseIssue(body: unknown) {
   return { baseRevision, description };
 }
 
-export async function reportOwnerIssueFromHandoff(r: ShopRequest): Promise<Response> {
+export async function reportOwnerIssueFromHandoff(r: AccessRequest): Promise<Response> {
   const owner = ownerHandoffScope(r);
   const id = r.pathId("handoffId");
   requireJson(r.req.raw);
   const body = await r.body();
   const input = parseIssue(body);
   const handoffDetails = ownerHandoffDetails(r, id, owner);
-  const display = async (tx: ShopDb, reportId: string, outcome: "done" | "unchanged") => ({
-    outcome,
-    issueReport: (await readIssueReport(tx, r, owner, reportId)).body,
-    handoff: (await handoffDetails(tx)).body,
-  });
+  const display = async (tx: ShopDb, reportId: string, outcome: "done" | "unchanged") => {
+    const report = await readIssueReport(tx, r, owner, reportId);
+    const handoff = await handoffDetails(tx);
+    return {
+      body: { outcome, issueReport: report.body, handoff: handoff.body },
+      subjects: [...new Set([...report.subjects, ...handoff.subjects])],
+    };
+  };
   return r.command({
-    command: "API-083",
     pathIds: [id],
     body,
     async execute(tx) {
@@ -101,13 +103,13 @@ export async function reportOwnerIssueFromHandoff(r: ShopRequest): Promise<Respo
       const existing = (
         await tx.run<{ id: string }>("SELECT id FROM issue_reports WHERE shop_id=$1 AND handoff_id=$2", [id])
       ).rows[0];
-      if (existing !== undefined)
+      if (existing !== undefined) {
+        const shown = await display(tx, existing.id, "unchanged");
         return {
-          status: 200,
-          code: "unchanged",
-          ref: { reportId: existing.id },
-          body: await display(tx, existing.id, "unchanged"),
+          result: { status: 200, code: "unchanged", ref: { reportId: existing.id }, body: shown.body },
+          access: { action: "read", subjects: shown.subjects },
         };
+      }
       if (handoff.status !== "open" || handoff.reason !== "other_user") throw new ApiError("invalid_state");
       if ((await handoffRevision(tx, id, handoff.revision)) !== input.baseRevision)
         throw new ApiError("version_conflict");
@@ -122,16 +124,16 @@ export async function reportOwnerIssueFromHandoff(r: ShopRequest): Promise<Respo
       ).rows[0];
       if (created === undefined) throw new ApiError("invalid_state");
       await createIssueTask(tx, created.report_id, created.late, now, false);
+      const shown = await display(tx, created.report_id, "done");
       return {
-        status: 201,
-        code: "done",
-        ref: { reportId: created.report_id },
-        body: await display(tx, created.report_id, "done"),
+        result: { status: 201, code: "done", ref: { reportId: created.report_id }, body: shown.body },
+        access: { action: "change", subjects: shown.subjects },
       };
     },
     async render(tx, stored) {
       if (!isUuid(stored.ref.reportId)) throw new ApiError("internal");
-      return display(tx, stored.ref.reportId, stored.status === 201 ? "done" : "unchanged");
+      const shown = await display(tx, stored.ref.reportId, stored.status === 201 ? "done" : "unchanged");
+      return { body: shown.body, access: { action: "read", subjects: shown.subjects } };
     },
   });
 }
