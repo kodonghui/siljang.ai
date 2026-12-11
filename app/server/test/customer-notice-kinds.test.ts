@@ -15,7 +15,10 @@ const schema = readFileSync(new URL("../../../db/schema.sql", import.meta.url), 
 const table = schema.slice(schema.indexOf("CREATE TABLE notifications ("));
 const values = /kind\s+text NOT NULL CHECK \(kind IN \(([^)]+)\)\)/.exec(table)?.[1] ?? "";
 const kinds = [...values.matchAll(/'([a-z_]+)'/g)].map((m) => m[1] ?? "");
-const plain = kinds.filter((k) => !["payment_request", "order_confirmed", "day_before", "review_request"].includes(k));
+// 연결된 업무 자료가 필요한 안내는 각 전용 시험에서 확인한다. 완성 사진은 TASK-135에서 두 경로로 전한다.
+const plain = kinds.filter(
+  (k) => !["payment_request", "order_confirmed", "day_before", "review_request", "completion_photo"].includes(k),
+);
 const NOW = new Date("2026-11-25T00:00:00Z"),
   BODY = "합성 사건 안내의 저장된 본문";
 
