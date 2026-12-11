@@ -192,6 +192,11 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
         [shop.orderId, id],
       );
       await tx.query("INSERT INTO productions(shop_id,order_id) VALUES($1,$2)", [shop.shopId, id]);
+      await tx.query(
+        `INSERT INTO slot_holds(shop_id,day,order_id,hold_key,status,fixed_at)
+         SELECT shop_id,pickup_day,id,$2,'fixed',now() FROM orders WHERE id=$1`,
+        [id, `hold:${id}:remake`],
+      );
     });
     return id;
   }
@@ -289,7 +294,10 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
     const before = await readFinished();
     if (!before) throw new Error("합성 미수령 종료 시각 없음");
     const day = 86400_000;
-    await scoped((db) => closeIdleConsultation(db, shop.consultationId, new Date(+before + 10 * day)));
+    await isolated.db.query("UPDATE consultations SET last_customer_message_at=now()-interval '10 days' WHERE id=$1", [
+      shop.consultationId,
+    ]);
+    await scoped((db) => closeIdleConsultation(db, shop.consultationId, new Date()));
     const ended = await isolated.db.query("SELECT status,ended_at FROM consultations WHERE id=$1", [
       shop.consultationId,
     ]);
@@ -505,6 +513,40 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
       await connection.close();
     }
     await result(await request(path("handover", id), input("handover", rev)));
+  });
+
+  it("재제작 인도와 가게 취소가 경합해도 한 쪽만 기록한다", async () => {
+    await paid();
+    const id = await remake();
+    const { revision } = await detail(id);
+    const responses = await Promise.all([
+      request(path("handover", id), input("handover", revision)),
+      request(`orders/${id}/shop-cancel`, { baseRevision: revision, reason: "합성 재제작 취소" }),
+    ]);
+    expect(
+      responses.map((response) => response.status).sort(),
+      (await Promise.all(responses.map((response) => response.text()))).join("\n"),
+    ).toEqual([200, 409]);
+    expect((await detail()).status).toBe("confirmed");
+    expect(logs.lines.join("\n")).not.toMatch(/40P01/);
+  });
+
+  it("제작 되돌리기가 끝나면 상세에서 본 이전 주문 revision도 거절한다", async () => {
+    await paid();
+    const markPath = `orders/${shop.orderId}/production-marks`;
+    const marked = await request(markPath, {
+      baseRevision: (await detail()).production.revision,
+      mark: "production_started",
+    });
+    expect(marked.status, await marked.text()).toBe(200);
+    const seen = await detail();
+    const undone = await request(`${markPath}/undo`, {
+      baseRevision: seen.production.revision,
+      mark: "production_started",
+    });
+    expect(undone.status, await undone.text()).toBe(200);
+    await expectProblem(await handover(seen.revision), "version_conflict");
+    await result(await handover((await detail()).revision));
   });
 
   it("A27은 주문 상태만 바꾸거나 제작 시각만 쓰는 트랜잭션을 각각 거절한다", async () => {
