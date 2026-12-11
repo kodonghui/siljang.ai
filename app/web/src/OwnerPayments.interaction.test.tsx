@@ -371,3 +371,12 @@ it("취소와 경합한 입금됨 계약 응답은 주문 확정이 아니라 �
   );
   expect(screen.queryByText("입금됨을 남겼어요. 주문이 확정됐어요")).toBeNull();
 });
+
+it("기한 지난 차액 안내는 일반 결제 기한 연장 경로를 제공하지 않는다", async () => {
+  const fixture = { ...detail.expired.value, kind: "difference" };
+  read = json(fixture);
+  open(`${path}/${fixture.paymentRequestId}`);
+  expect(await screen.findByRole("link", { name: "주문 상세" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "결제 기한 지난 주문" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "입금됨" })).toBeNull();
+});

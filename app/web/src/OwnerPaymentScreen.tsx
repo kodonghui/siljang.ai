@@ -359,7 +359,10 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
             {commandFailure?.code === "slot_released" ||
             (p.status === "expired" && !seen?.arrivalTask && p.arrivedAmount === null) ||
             (p.status === "claimed" && p.expiredAt) ? (
-              <Banner tone="warning" actions={link(overdueHref(p), "결제 기한 지난 주문")}>
+              <Banner
+                tone="warning"
+                actions={p.kind === "difference" ? undefined : link(overdueHref(p), "결제 기한 지난 주문")}
+              >
                 {p.status === "expired" || p.expiredAt
                   ? "결제 기한이 지나 자리가 풀린 안내예요"
                   : "결제 기한 연장으로 자리를 다시 잡아 주세요"}
