@@ -357,3 +357,10 @@ GRANT EXECUTE ON FUNCTION public.close_answered_custom_order_tasks(uuid,uuid,tim
 
 -- TASK-094: 결제 확인 요청의 시각·카드·입금자 이름만 추가로 기록한다.
 GRANT UPDATE (claimed_at,claim_card_id,depositor_name) ON payment_requests TO :"runtime_role";
+
+-- TASK-098: 기한 지남 주문의 취소·할 일 종료·장부 대기만 제한 함수에 위임한다.
+GRANT EXECUTE ON FUNCTION public.cancel_unpaid_overdue_order(uuid,uuid,timestamptz) TO :"runtime_role";
+
+-- TASK-103: 새 금액 확인·거절 및 제한 취소 함수.
+GRANT UPDATE (amount_card_id,amount_confirmed_at,amount_declined_at,close_reason,closed_at) ON payment_requests TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.finish_declined_amount(uuid,uuid,uuid,timestamptz) TO :"runtime_role";

@@ -1738,12 +1738,12 @@ DEMO_ORDERER_FIELDS = {"customerName": string(0, 210, pattern=r"^[^\u0000]*$"),
                        "customerPhone": string(4, 13, pattern=r"^(?:1234|010-0000-000[0-9]|0100000000[0-9])$")}
 S["OperatorDemoCardActionInput"] = obj({
     "guest": integer(0, 3), "cardKey": DEMO_CARD_REF, "latest": {"const": True},
-    "action": enum(["quote_accept", "allergy_accept", "allergy_decline", "allergy_answer", "orderer_submit", "order_confirm", "order_cancel", "payment_claim_show", "payment_claim_confirm", "payment_claim_depositor", "payment_claim_decline"]),
+    "action": enum(["quote_accept", "allergy_accept", "allergy_decline", "allergy_answer", "orderer_submit", "order_confirm", "order_cancel", "payment_claim_show", "payment_claim_confirm", "payment_claim_depositor", "payment_claim_decline", "amount_confirm_show", "amount_confirm_confirm", "amount_confirm_decline"]),
     "fields": obj({"allergyAnswer": DEMO_ALLERGY_FIELD, "depositorName": DEMO_ALLERGY_FIELD, **DEMO_ORDERER_FIELDS}),
     "allergyConsentRequired": boolean(), "limitFixture": {"const": True},
 }, ["guest", "action"], oneOf=[{"required": ["cardKey"]}, {"required": ["latest"]}],
    allOf=[
-       {"if": {"properties": {"action": enum(["quote_accept", "payment_claim_show"])}}, "then": {"required": ["latest"]}},
+       {"if": {"properties": {"action": enum(["quote_accept", "payment_claim_show", "amount_confirm_show"])}}, "then": {"required": ["latest"]}},
        {"if": {"required": ["limitFixture"]}, "then": {"properties": {"action": {"const": "order_confirm"}}}},
        {"if": {"properties": {"action": enum(["allergy_accept", "allergy_answer"])}},
         "then": {"properties": {"fields": obj({"allergyAnswer": DEMO_ALLERGY_FIELD})}},

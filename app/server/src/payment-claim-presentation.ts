@@ -32,6 +32,8 @@ export async function readPaymentClaimSource(
     readonly customerId: string;
     readonly consultationId: string;
     readonly now?: Date;
+    readonly previewAmount?: boolean;
+    readonly reuseAmountCardKeys?: readonly string[];
   },
 ): Promise<PaymentClaimSource> {
   const row = (
@@ -108,6 +110,9 @@ export async function readPaymentClaimSource(
       db,
       { id: notice.id, customerId: input.customerId, kind: "payment_request", body: notice.body },
       input.now,
+      undefined,
+      input.previewAmount === true,
+      input.reuseAmountCardKeys,
     );
     for (const content of contents ?? [])
       if (typeof content !== "string" && content.kind === "payment_notice" && content.view.state === "amount-confirm")

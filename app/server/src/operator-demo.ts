@@ -29,6 +29,7 @@ import {
   demoHandoffs,
   demoOutbound,
   demoPresentation,
+  demoShowAmountConfirmation,
   demoShowPaymentClaim,
   guestKey,
   setDemoFriend,
@@ -249,9 +250,14 @@ export const operatorDemoRoutes = [
                 await setDemoFriend(db, input.guest, input.isFriend ?? true);
                 subjects = customers;
                 observation = { guestState: await demoGuestState(db, input.guest) };
-              } else if (input.kind === "card-action" && input.action === "payment_claim_show") {
+              } else if (
+                input.kind === "card-action" &&
+                (input.action === "payment_claim_show" || input.action === "amount_confirm_show")
+              ) {
                 if (await demoAiPending(db)) throw new ApiError("invalid_state");
-                const shown = await demoShowPaymentClaim(db, input, now);
+                const shown = await (input.action === "amount_confirm_show"
+                  ? demoShowAmountConfirmation(db, input, now)
+                  : demoShowPaymentClaim(db, input, now));
                 subjects = await demoSubjects(db, guestKey(input.guest));
                 result = { outcome: shown.outcome };
                 resultCode = shown.outcome;

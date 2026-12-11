@@ -9,8 +9,8 @@ import {
   OWNER_WAIT_SUBJECT_SQL,
   type OwnerWaitClosureKind,
 } from "./owner-wait-subject";
+import { expirePaymentInTransaction } from "./payment-overdue";
 import type { ShopDb } from "./shop-scope";
-import { expireOrderSlotInTransaction } from "./slot-holds";
 
 interface Recipient {
   customer_id: string;
@@ -185,38 +185,6 @@ async function closeChange(db: ShopDb, id: string, now: Date) {
   if (recipient) await notice(db, recipient, id, now, "change");
 }
 
-async function closePaymentClaim(db: ShopDb, id: string, now: Date) {
-  // 결제 확인 경로는 주문부터 잠근다. 실행기가 이미 결제 안내를 잡았으므로 주문 잠금을 기다리지 않는다.
-  const order = (
-    await db.run<{ id: string }>(
-      `SELECT o.id FROM orders o JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id
-       WHERE o.shop_id=$1 AND p.id=$2 AND o.status IN ('awaiting_payment','payment_overdue') AND o.personal_data_purged_at IS NULL
-       FOR UPDATE OF o SKIP LOCKED`,
-      [id],
-    )
-  ).rows[0];
-  if (!order) return;
-  const result = await expireOrderSlotInTransaction(db, { orderId: order.id, paymentRequestId: id, now });
-  if (result.kind !== "expired") return;
-  await closeWaitTasks(db, "payment_claim", id, now);
-  const task = await insertOnce(
-    db,
-    "owner_tasks",
-    `INSERT INTO owner_tasks (shop_id, event_key, order_id, payment_request_id, kind, opened_at)
-     VALUES ($1, $2, $3, $4, 'payment_overdue', $5)
-     ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-    [eventKeys.task("payment_overdue", id), order.id, id, now],
-  );
-  await insertOnce(
-    db,
-    "owner_alerts",
-    `INSERT INTO owner_alerts (shop_id, event_key, owner_task_id, kind, next_attempt_at, created_at)
-     VALUES ($1, $2, $3, 'new_task', $4, $4)
-     ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-    [eventKeys.alert("new_task", task.id), task.id, now],
-  );
-}
-
 export function createOwnerWaitHandler(closureKinds: readonly OwnerWaitClosureKind[]): TransactionHandler {
   return {
     mode: "transaction",
@@ -233,7 +201,7 @@ export function createOwnerWaitHandler(closureKinds: readonly OwnerWaitClosureKi
           if (closureKinds.includes("change_request")) return closeChange(db, item.id, now);
           return;
         case "payment_claim_cap":
-          if (closureKinds.includes("payment_claim")) return closePaymentClaim(db, item.id, now);
+          if (closureKinds.includes("payment_claim")) await expirePaymentInTransaction(db, item.id, now);
           return;
         default:
           throw new Error("unexpected owner wait source");

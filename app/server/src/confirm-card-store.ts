@@ -6,6 +6,7 @@ import {
   pressAllergyCard,
   readAllergyCardDelivery,
 } from "./allergy-card-store";
+import { type AmountCardRow, lockAmountCardBeforeOrder, pressAmountCardInTransaction } from "./amount-confirm";
 import { type CancelCardSource, readPreparedCancelCard } from "./cancel-card-presentation";
 import { type ChangeCardSource, type ChangeRequestStatus, readPreparedChangeCard } from "./change-card-presentation";
 import { cardExpiresAt, judgeCardPress, NOT_YOURS, RETRY_NEEDED } from "./confirm-card";
@@ -127,6 +128,9 @@ export interface ConfirmCardCommandResult {
   readonly suggestedDays?: readonly string[];
 }
 export interface ConfirmCardAnswer extends ConfirmCardCommandResult {
+  /** 전송 시점에 다시 읽는 결제 안내 참조. 카드 payload에는 넣지 않는다. */
+  readonly amountPaymentNoticeId?: string;
+  readonly amountCustomerId?: string;
   readonly kind?: CustomerCommandKind;
   readonly card?: ConfirmCardView;
   readonly firstResult?: ConfirmCardCommandResult;
@@ -296,6 +300,8 @@ async function readSource(
   knownBlockId?: string,
   deferUnreadablePaymentClaim = false,
   skipLockedOrder = false,
+  previewAmount = false,
+  reuseAmountCardKeys: readonly string[] = [],
 ): Promise<Source | null> {
   if (!CUSTOMER_COMMAND_KINDS.includes(input.kind)) throw new TypeError("unsupported card kind");
   const blockId =
@@ -354,6 +360,12 @@ async function readSource(
       : null;
   }
   if (input.orderId === undefined || input.draftId !== undefined) return null;
+  if (input.kind === "payment_claim")
+    await lockAmountCardBeforeOrder(db, {
+      orderId: pathId(input.orderId),
+      customerId: input.customerId,
+      consultationId: input.consultationId,
+    });
   const order = await db.run<{ id: string; version: number; order_no: string; amount: number; pickup_day: string }>(
     skipLockedOrder
       ? "SELECT id,version,order_no,amount,pickup_day::text FROM orders WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND (consultation_id=$4 OR $5::boolean) AND personal_data_purged_at IS NULL FOR UPDATE SKIP LOCKED"
@@ -370,7 +382,12 @@ async function readSource(
   let paymentClaimBlocked = false;
   if (row !== undefined && input.kind === "payment_claim") {
     try {
-      paymentClaim = await readPaymentClaimSource(db, { ...input, orderId: row.id });
+      paymentClaim = await readPaymentClaimSource(db, {
+        ...input,
+        orderId: row.id,
+        previewAmount,
+        reuseAmountCardKeys,
+      });
     } catch (error) {
       if (!deferUnreadablePaymentClaim || !(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
       paymentClaimBlocked = true;
@@ -681,7 +698,14 @@ export async function prepareConfirmCardInTransaction(
 ): Promise<ConfirmCardView | UnavailableConfirmCard> {
   validNow(input.now);
   if (!(await identityAvailable(db, input))) throw new Error("card recipient unavailable");
-  const source = await readSource(db, input, undefined, options.deferUnreadablePaymentClaim);
+  const source = await readSource(
+    db,
+    input,
+    undefined,
+    options.deferUnreadablePaymentClaim,
+    false,
+    options.deferUnreadablePaymentClaim === true,
+  );
   if (source === null) throw new Error("card source unavailable");
   if (source.cancel?.available === false) return { unavailable: true, text: source.cancel.text };
   if (source.orderSummaryTooLong) return { unavailable: true, text: source.description };
@@ -1025,7 +1049,7 @@ async function processVerifiedCard(
   orderer?: { readonly name: unknown; readonly phone: unknown; readonly blockId: string },
 ): Promise<ConfirmCardAnswer> {
   let initial = (
-    await tx.run<CardRow | AllergyCardRow>(
+    await tx.run<CardRow | AllergyCardRow | AmountCardRow>(
       "SELECT * FROM confirm_cards WHERE shop_id=$1 AND card_key=$2 AND customer_id=$3 AND consultation_id=$4",
       [input.cardKey, input.customerId, input.consultationId],
     )
@@ -1043,6 +1067,10 @@ async function processVerifiedCard(
           allergyOrderCard(tx, target, binding, declined, ordererReady, knownBlockId, previousKey),
         );
   if (allergy?.answerBlock) return NOT_YOURS;
+  if (initial.kind === "amount_confirm") {
+    if (depositor !== undefined || orderer !== undefined) return NOT_YOURS;
+    return pressAmountCardInTransaction(tx, initial, input);
+  }
   if (!CUSTOMER_COMMAND_KINDS.includes(initial.kind)) return RETRY_NEEDED;
   if (initial.kind === "orderer_info") {
     if (orderer === undefined || input.choice !== "confirm") return NOT_YOURS;
@@ -1881,6 +1909,8 @@ export async function readConfirmCardDelivery(
     ({ readonly sourceMessageId: string } | { readonly retryHandoffId: string }) & {
       readonly now: Date;
       readonly allergyConsentRequired?: boolean | undefined;
+      readonly previewAmount?: boolean;
+      readonly reuseAmountCardKeys?: readonly string[];
     },
 ): Promise<{
   readonly text: string;
@@ -1925,7 +1955,15 @@ export async function readConfirmCardDelivery(
       ? { retryQuote: { cardId: initial.id, prompted: initial.payload.retryQuotePrompted === true } }
       : {}),
   });
-  const source = await readSource(db, target);
+  const source = await readSource(
+    db,
+    target,
+    undefined,
+    false,
+    false,
+    input.previewAmount === true,
+    input.reuseAmountCardKeys,
+  );
   if (source === null) {
     if (initial.kind !== "order_request") return unavailable;
     // 수락 시 준비한 카드는 유효한 견적과 표시할 수 있는 요약이 생길 때까지 같은 안내에 남긴다.

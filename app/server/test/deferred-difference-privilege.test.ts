@@ -207,7 +207,7 @@ describeDb("권한이 없는 차액 뒤의 다른 주문 안내(TASK-106)", () =
     ]);
     return { noticeId: notice.id, paymentId: id };
   }
-  it("맞춤 새 금액 카드가 아직 없는 안내 세 건 뒤에도 정상 안내를 전달한다", async () => {
+  it("맞춤 새 금액 카드 대기 세 건은 배치에 들어갈 때만 만들고 뒤의 정상 안내도 이어 전한다", async () => {
     const blocked: string[] = [];
     for (let i = 0; i < 3; i++) {
       const { orderId } = await addOrder(false);
@@ -263,16 +263,29 @@ describeDb("권한이 없는 차액 뒤의 다른 주문 안내(TASK-106)", () =
       const batch = await scoped.transaction((tx) =>
         deferredKakaoBatch(tx, shop.customerId, { now: AT, fields: () => fc }),
       );
-      expect(batch.messages.map((m) => m.id)).toEqual([normal]);
-      expect(JSON.stringify(deferredKakaoTexts(batch.messages))).toContain("합성 정상 취소");
+      expect(batch.messages.map((m) => m.id)).toEqual(blocked.slice(0, 2));
+      expect(
+        JSON.stringify(kakaoConsultationMessage({ state: "normal", contents: deferredKakaoTexts(batch.messages) })),
+      ).toContain("이 금액으로 할게요");
       await scoped.transaction((tx) => markDeferredKakaoMessages(tx, shop.customerId, batch.messages, AT));
+      const unseen = await isolated.db.query(
+        "SELECT p.amount_card_id FROM payment_requests p JOIN notifications n ON n.event_key='notice:'||p.id::text||':payment_request' WHERE n.id=$1",
+        [blocked[2]],
+      );
+      expect(unseen.rows).toEqual([{ amount_card_id: null }]);
+      const later = await scoped.transaction((tx) =>
+        deferredKakaoBatch(tx, shop.customerId, { now: AT, fields: () => fc }),
+      );
+      expect(later.messages.map((m) => m.id)).toEqual([blocked[2], normal]);
+      expect(JSON.stringify(deferredKakaoTexts(later.messages))).toContain("합성 정상 취소");
+      await scoped.transaction((tx) => markDeferredKakaoMessages(tx, shop.customerId, later.messages, AT));
       const rows = (
         await isolated.db.query("SELECT id,status,sent_at FROM notifications WHERE id=ANY($1::uuid[])", [
           [...blocked, normal],
         ])
       ).rows;
-      expect(rows).toContainEqual({ id: normal, status: "delivered_on_reply", sent_at: AT });
-      for (const id of blocked) expect(rows).toContainEqual({ id, status: "deferred", sent_at: null });
+      for (const id of [...blocked, normal])
+        expect(rows).toContainEqual({ id, status: "delivered_on_reply", sent_at: AT });
     } finally {
       await runtime.close();
     }

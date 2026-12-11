@@ -46,6 +46,7 @@ import {
 } from "./owner-login";
 import { getOwnerOrder } from "./owner-order-detail";
 import { listOwnerOrders } from "./owner-order-list";
+import { decideOwnerOverdueOrder } from "./owner-overdue-decision";
 import type { OwnerScope } from "./owner-scope";
 import { listOwnerTasks } from "./owner-tasks";
 import { getPaymentDestination, setPaymentDestination } from "./payment-destination";
@@ -186,6 +187,7 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("GET", "/owner/orders", "owner", "API-044", listOwnerOrders),
   accessRoute("GET", "/owner/orders/:orderId", "owner", "API-045", getOwnerOrder),
   accessRoute("POST", "/owner/orders/:orderId/custom-decision", "owner", "API-046", decideOwnerCustomOrder),
+  accessRoute("POST", "/owner/orders/:orderId/overdue-decision", "owner", "API-047", decideOwnerOverdueOrder),
   accessRoute("GET", "/owner/orders/:orderId/refund-preview", "owner", "API-049", getRefundPreview),
   shopRoute("POST", "/owner/tasks/:taskId/ledger-confirmation", "owner", confirmOwnerLedgerOrder),
   shopRoute("GET", "/owner/booking-link", "owner", getBookingLink),

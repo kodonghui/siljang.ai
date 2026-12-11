@@ -1,5 +1,6 @@
 /** 운영자 시연에서만 합성 손님·카드·인계의 현재 상태를 관찰한다. */
 import { prepareConfirmCardInTransaction } from "./confirm-card-store";
+import { customerNoticeContents } from "./customer-notice-content";
 import { DEMO_CHANNEL_ID, DEMO_OWNER_ID, DEMO_SHOP_ID } from "./demo-config";
 import { eventKeys } from "./event-keys";
 import { deferredKakaoBatch, deferredKakaoTexts, markDeferredKakaoMessages } from "./kakao-deferred";
@@ -110,7 +111,7 @@ function maskOrderSummaryObservation(description: string, source: CardObservatio
 /** 첫 결제 안내에서 저장된 시각과 일치하는 마지막 기한 줄만 보존한다.
  * 계좌 줄과 사유 등은 계속 마스킹하며 안내 금액·계좌 평문을 새로 조회하지 않는다. */
 async function maskPaymentNoticeObservation(db: ShopDb, text: string): Promise<string> {
-  const orderNo = /^결제 안내 · 주문번호 ([0-9A-Z]{6,8})\n/.exec(text)?.[1];
+  const orderNo = /^(?:새 금액을 확인했어요\n)?결제 안내 · 주문번호 ([0-9A-Z]{6,8})\n/.exec(text)?.[1];
   if (!orderNo) return demoMaskedText(text);
   const payment = (
     await db.run<{ due_at: Date; due_cap_at: Date; time_zone: string; payment_due_hours: number }>(
@@ -278,6 +279,9 @@ const ACTIONS = [
   "orderer_submit",
   "order_confirm",
   "order_cancel",
+  "amount_confirm_show",
+  "amount_confirm_confirm",
+  "amount_confirm_decline",
   "payment_claim_show",
   "payment_claim_confirm",
   "payment_claim_depositor",
@@ -315,7 +319,10 @@ export function demoCardInput(body: Record<string, unknown>): DemoCardInput {
     !(latest === true && cardKey === undefined)
   )
     throw fieldError("/cardKey", "bad_format");
-  if ((action === "quote_accept" || action === "payment_claim_show") && latest !== true)
+  if (
+    (action === "quote_accept" || action === "payment_claim_show" || action === "amount_confirm_show") &&
+    latest !== true
+  )
     throw fieldError("/latest", "required");
   if (allergyConsentRequired !== undefined && typeof allergyConsentRequired !== "boolean")
     throw fieldError("/allergyConsentRequired", "bad_format");
@@ -377,6 +384,38 @@ export async function demoShowPaymentClaim(db: ShopDb, input: DemoCardInput, now
   };
 }
 
+/** 실제 금액 카드 표시 모듈로 합성 주문의 결제 안내를 전한다. */
+export async function demoShowAmountConfirmation(db: ShopDb, input: DemoCardInput, now: Date) {
+  const guest = await demoGuest(db, input.guest);
+  const notices = await db.run<{ id: string; body: string; status: string }>(
+    `SELECT n.id,n.body,n.status FROM notifications n JOIN orders o ON o.shop_id=$1 AND o.id=n.order_id
+      JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id AND n.event_key='notice:'||p.id::text||':payment_request'
+      WHERE n.shop_id=$1 AND n.customer_id=$2 AND n.consultation_id=$3 AND o.customer_id=$2
+      AND n.kind='payment_request' AND n.status<>'dropped' AND o.personal_data_purged_at IS NULL
+      AND p.status='open' AND p.needs_amount_confirm AND p.amount_confirmed_at IS NULL
+      AND p.issued_at<=$4 AND p.due_cap_at>$4 ORDER BY n.id LIMIT 2`,
+    [guest.id, guest.consultation_id, now],
+  );
+  const notice = notices.rows[0];
+  if (notices.rows.length !== 1 || !notice) throw new ApiError("not_found");
+  const contents = await customerNoticeContents(
+    db,
+    { id: notice.id, customerId: guest.id, kind: "payment_request", body: notice.body },
+    now,
+  );
+  if (!contents?.some((c) => typeof c !== "string" && c.kind === "payment_notice" && c.view.state === "amount-confirm"))
+    throw new ApiError("invalid_state");
+  const outputs = kakaoMessageOutputs(contents);
+  if (notice.status === "deferred")
+    await markDeferredKakaoMessages(
+      db,
+      guest.id,
+      [{ id: notice.id, text: notice.body, source: "notification", contents }],
+      now,
+    );
+  return { outcome: "card_shown", outbound: (await demoPresentation(db, outputs)).outbound };
+}
+
 /** 다른 합성 손님의 카드도 명시 키로 전용 처리기에 보낼 수 있다. 외부 가게/손님 키는 선택하지 않는다. */
 export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
   const guest = await demoGuest(db, input.guest);
@@ -384,9 +423,11 @@ export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
     ? "allergy_info"
     : input.action === "orderer_submit"
       ? "orderer_info"
-      : input.action.startsWith("payment_claim_")
-        ? "payment_claim"
-        : "order_request";
+      : input.action.startsWith("amount_confirm_")
+        ? "amount_confirm"
+        : input.action.startsWith("payment_claim_")
+          ? "payment_claim"
+          : "order_request";
   const row = (
     await db.run<{ card_key: string }>(
       `SELECT c.card_key FROM confirm_cards c JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id

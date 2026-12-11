@@ -14,7 +14,7 @@ export type OwnerWaitClosureKind = keyof typeof OWNER_WAIT_CLOSURE_SOURCES;
 /** TASK-075: 실제 응답 API가 연결된 대상만 닫는다.
  * 맞춤 주문(API-046/TASK-092), 변경 요청(API-062·063/TASK-117)은
  * 응답·경합·할 일 연결을 확인할 때까지 지연 안내만 유지한다.
- * 일반 결제 확인 요청은 TASK-094의 상한 처리와 연결한다(차액 제외).
+ * 일반 결제 확인 요청 상한은 TASK-098의 공용 기한 처리로 닫는다(차액 제외).
  */
 export const OWNER_WAIT_CLOSURE_KINDS: readonly OwnerWaitClosureKind[] = ["handoff", "payment_claim"];
 

@@ -168,8 +168,8 @@ export async function decideCustomOrderInTransaction(
       confirm: [{ kind: hold.reason === "day_off" ? "closed_day" : "overbooking", day: o.pickup_day }],
     });
   if (hold.kind !== "held") throw new Error("custom order slot unavailable");
-  // 새 금액 확인이 필요하면 안내는 보류 상태로 기록된다. 카드 제작은 SPEC-076 후속 작업이다.
-  if (!(await createPaymentRequestNotice(db, payment.id, now, { sendEnabled: sendEnabled && !needsAmountConfirm })))
+  // 카드 생성은 안내를 실제로 표시하는 경로가 맡는다. 수락에서는 발신 가능 여부만 기록한다.
+  if (!(await createPaymentRequestNotice(db, payment.id, now, { sendEnabled })))
     throw new Error("payment notice unavailable");
   await closeTask(db, id, now);
   return payment.id;

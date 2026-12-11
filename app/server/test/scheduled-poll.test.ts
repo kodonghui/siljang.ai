@@ -14,6 +14,10 @@ const waitFailures = (fields: { errorName: string; dbCode?: string }) => [
   ...Array.from({ length: 3 }, () => ({ level: "error", event: "job_find_failed", job: "owner_wait", ...fields })),
   { level: "warn", event: "job_run", job: "owner_wait", count: 0 },
 ];
+const paymentFailures = (fields: { errorName: string; dbCode?: string }) => [
+  ...Array.from({ length: 2 }, () => ({ level: "error", event: "job_find_failed", job: "payment_due", ...fields })),
+  { level: "warn", event: "job_run", job: "payment_due", count: 0 },
+];
 // 세 활성 상담 상태를 찾다가 실패해도 원문 없이 같은 오류 분류만 남긴다.
 const idleFailures = (fields: { errorName: string; dbCode?: string }) => [
   ...Array.from({ length: 3 }, () => ({
@@ -48,6 +52,7 @@ describe("기본 Cron의 매분 연결 확인", () => {
     const result = await runScheduled(event(noon), { APP_ENV: "development" }, { logSink: logs.sink });
     expect(result?.jobs.purge?.failed).toBe(1);
     expect(result?.jobs.owner_wait?.failed).toBe(3);
+    expect(result?.jobs.payment_due?.failed).toBe(2);
     expect(result?.jobs.consultation_idle?.failed).toBe(3);
     expect(result?.jobs.day_before_notice?.failed).toBe(1);
     expect(result?.jobs.ledger_write?.failed).toBe(2);
@@ -55,12 +60,13 @@ describe("기본 Cron의 매분 연결 확인", () => {
     expect(result?.jobs.customer_notice?.failed).toBe(2);
     expect(logs.lines.map((line) => JSON.parse(line))).toEqual([
       { level: "error", event: "job_start_failed", job: "purge", errorName: "DbUnavailableError" },
-      ...waitFailures({ errorName: "DbUnavailableError" }),
       ...idleFailures({ errorName: "DbUnavailableError" }),
+      ...paymentFailures({ errorName: "DbUnavailableError" }),
       ...dayBeforeFailures({ errorName: "DbUnavailableError" }),
       ...ledgerFailures({ errorName: "DbUnavailableError" }),
       ...rollbackFailures({ errorName: "DbUnavailableError" }),
       ...noticeFailures({ errorName: "DbUnavailableError" }),
+      ...waitFailures({ errorName: "DbUnavailableError" }),
     ]);
   });
 
@@ -83,6 +89,7 @@ describe("기본 Cron의 매분 연결 확인", () => {
     const result = await runScheduled(event(noon), env, { connect: () => db, logSink: logs.sink });
     expect(result?.jobs.purge?.failed).toBe(1);
     expect(result?.jobs.owner_wait?.failed).toBe(3);
+    expect(result?.jobs.payment_due?.failed).toBe(2);
     expect(result?.jobs.consultation_idle?.failed).toBe(3);
     expect(result?.jobs.day_before_notice?.failed).toBe(1);
     expect(result?.jobs.ledger_write?.failed).toBe(2);
@@ -91,12 +98,13 @@ describe("기본 Cron의 매분 연결 확인", () => {
     expect(closed).toBe(1);
     expect(logs.lines.map((line) => JSON.parse(line))).toEqual([
       { level: "error", event: "job_start_failed", job: "purge", errorName: "DatabaseError", dbCode: "42501" },
-      ...waitFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...idleFailures({ errorName: "DatabaseError", dbCode: "42501" }),
+      ...paymentFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...dayBeforeFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...ledgerFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...rollbackFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...noticeFailures({ errorName: "DatabaseError", dbCode: "42501" }),
+      ...waitFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       {
         level: "error",
         event: "job_find_failed",
@@ -124,6 +132,7 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
     let ownerWaitReads = 0;
     const handoffCutoffs: unknown[] = [];
     let consultationReads = 0;
+    let paymentReads = 0;
     let noticeReads = 0;
     let dayBeforeReads = 0;
     let ledgerReads = 0;
@@ -141,6 +150,8 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
           noticeReads += 1;
         } else if (sql === DUE_SOURCES.owner_task_wait.find || sql === DUE_SOURCES.payment_claim_cap.find) {
           ownerWaitReads += 1;
+        } else if (sql === DUE_SOURCES.payment_due.find || sql === DUE_SOURCES.payment_overdue_pickup.find) {
+          paymentReads += 1;
         } else if (sql === DUE_SOURCES.handoff_open.find) {
           handoffCutoffs.push(params?.[0]);
         } else if (sql.includes("FROM orders t")) {
@@ -172,6 +183,7 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
         expect(result?.dailyStarted).toEqual([]);
         expect(result?.jobs.purge).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
         expect(result?.jobs.owner_wait).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
+        expect(result?.jobs.payment_due).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
         expect(result?.jobs.consultation_idle).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
         expect(result?.jobs.day_before_notice).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
         expect(result?.jobs.ledger_write).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
@@ -184,6 +196,7 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
       expect(reads).toBe(3);
       expect(callbackReads).toBe(3);
       expect(ownerWaitReads).toBe(6);
+      expect(paymentReads).toBe(6);
       expect(handoffCutoffs).toEqual(
         ["2026-11-21T17:59:59Z", "2026-11-21T21:00:00Z", noon.toISOString()].map(
           (time) => new Date(new Date(time).getTime() - HANDOFF_WAIT_MS),

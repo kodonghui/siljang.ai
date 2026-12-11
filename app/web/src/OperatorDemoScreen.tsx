@@ -15,7 +15,14 @@ type DemoCommand =
       action: "card-action";
       body: {
         guest: number;
-        action: "order_confirm" | "payment_claim_show" | "payment_claim_confirm" | "payment_claim_decline";
+        action:
+          | "order_confirm"
+          | "amount_confirm_show"
+          | "amount_confirm_confirm"
+          | "amount_confirm_decline"
+          | "payment_claim_show"
+          | "payment_claim_confirm"
+          | "payment_claim_decline";
         latest: true;
       };
     }
@@ -371,6 +378,30 @@ export function OperatorDemoScreen({
             }
           >
             결제 확인 요청 안 함
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              command.submit({ action: "card-action", body: { guest, action: "amount_confirm_show", latest: true } })
+            }
+          >
+            새 금액 카드 보기
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              command.submit({ action: "card-action", body: { guest, action: "amount_confirm_confirm", latest: true } })
+            }
+          >
+            이 금액으로 할게요
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              command.submit({ action: "card-action", body: { guest, action: "amount_confirm_decline", latest: true } })
+            }
+          >
+            안 할래요
           </Button>
           {result && "outcome" in result && !("card" in result) ? (
             <section aria-live="polite">

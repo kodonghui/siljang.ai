@@ -20,6 +20,7 @@ import {
   OWNER_WAIT_CLOSURE_SOURCES,
   type OwnerWaitClosureKind,
 } from "./owner-wait-subject";
+import { paymentOverdueHandler } from "./payment-overdue";
 import { runPurge } from "./purge-runner";
 
 export type JobCadence =
@@ -74,8 +75,8 @@ export const JOBS: readonly JobEntry[] = [
     name: "payment_due",
     task: "TASK-098",
     runs: MINUTE,
-    sources: ["payment_due"],
-    note: "결제 기한이 지난 첫 결제·다시 낸 결제 안내. 확인 요청의 상한은 owner_wait에서 처리함",
+    sources: ["payment_due", "payment_overdue_pickup"],
+    note: "결제 기한이 지난 첫 결제·다시 낸 결제 안내. 확인 요청의 상한은 owner_wait에서 처리함. 픽업 일시까지 고르지 않은 주문은 자동 취소",
   },
   {
     spec: "SPEC-044",
@@ -192,6 +193,7 @@ export const JOB_HANDLERS: Readonly<Record<JobName, JobHandlerEntry>> = {
   consultation_idle: { handler: consultationIdleHandler },
   day_before_notice: { handler: dayBeforeNoticeHandler },
   owner_wait: ownerWaitJobHandler(),
+  payment_due: { handler: paymentOverdueHandler },
   purge: { handler: { mode: "sweep", run: (db, ctx) => runPurge(db, ctx) } },
 };
 
