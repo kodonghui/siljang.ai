@@ -14,7 +14,12 @@ import { dayBeforeNoticeHandler } from "./day-before-notice";
 import type { DueSourceName } from "./due-sources";
 import type { JobHandler, RunnableJob } from "./job-runner";
 import { createOwnerWaitHandler } from "./owner-wait-job";
-import { HANDOFF_WAIT_MS, OWNER_WAIT_CLOSURE_ENABLED } from "./owner-wait-subject";
+import {
+  HANDOFF_WAIT_MS,
+  OWNER_WAIT_CLOSURE_KINDS,
+  OWNER_WAIT_CLOSURE_SOURCES,
+  type OwnerWaitClosureKind,
+} from "./owner-wait-subject";
 import { paymentOverdueHandler } from "./payment-overdue";
 import { runPurge } from "./purge-runner";
 
@@ -172,16 +177,14 @@ export interface JobHandlerEntry {
   readonly cutoff?: (source: DueSourceName, now: Date) => Date;
 }
 
-export function ownerWaitJobHandler(closureEnabled = OWNER_WAIT_CLOSURE_ENABLED): JobHandlerEntry {
+export function ownerWaitJobHandler(
+  closureKinds: readonly OwnerWaitClosureKind[] = OWNER_WAIT_CLOSURE_KINDS,
+): JobHandlerEntry {
   return {
-    handler: createOwnerWaitHandler(closureEnabled),
-    sources: closureEnabled ? OWNER_WAIT_SOURCES : ["owner_task_wait", "payment_claim_cap"],
-    ...(closureEnabled
-      ? {
-          cutoff: (source: DueSourceName, now: Date) =>
-            source === "handoff_open" ? new Date(now.getTime() - HANDOFF_WAIT_MS) : now,
-        }
-      : {}),
+    handler: createOwnerWaitHandler(closureKinds),
+    sources: ["owner_task_wait", ...closureKinds.map((kind) => OWNER_WAIT_CLOSURE_SOURCES[kind])],
+    cutoff: (source: DueSourceName, now: Date) =>
+      source === "handoff_open" ? new Date(now.getTime() - HANDOFF_WAIT_MS) : now,
   };
 }
 

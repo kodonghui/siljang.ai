@@ -574,7 +574,7 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
         runDueJobs({
           db: runtime,
           now: cutoff,
-          jobs: runnableJobs(undefined, { ...JOB_HANDLERS, owner_wait: ownerWaitJobHandler(true) }).filter(
+          jobs: runnableJobs(undefined, { ...JOB_HANDLERS, owner_wait: ownerWaitJobHandler(["custom_order"]) }).filter(
             (j) => j.name === "owner_wait",
           ),
           log: () => {},
