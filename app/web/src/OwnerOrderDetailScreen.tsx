@@ -246,6 +246,11 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
                 </p>
               ) : null}
               <Button onClick={() => go(`/owner/consultations/${o.consultationId}`)}>상담 대화 보기</Button>
+              {o.kind === "custom" && o.status === "requested" ? (
+                <Button kind="primary" onClick={() => go(`${orderHref(o)}/custom-decision`)}>
+                  맞춤 주문 검토
+                </Button>
+              ) : null}
             </div>
             <DetailSections key={o.revision} order={o} at={read.at} read={() => void read.read()} />
           </>

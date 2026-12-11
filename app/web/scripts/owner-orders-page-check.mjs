@@ -48,7 +48,98 @@ async function snap(page, state, width) {
   if (!pass) failed++;
 }
 try {
-  if (process.argv.includes("--detail")) {
+  if (process.argv.includes("--custom")) {
+    const responses = api.paths["/owner/orders/{orderId}/custom-decision"].post.responses;
+    for (const width of [360, 1280]) {
+      for (const state of [
+        "normal",
+        "error",
+        "loading",
+        "permission",
+        "stale",
+        "submitting",
+        "confirm-notify",
+        "confirm",
+        "done",
+      ]) {
+        const context = await browser.newContext({
+          viewport: { width, height: 800 },
+          locale: "ko-KR",
+          serviceWorkers: "block",
+        });
+        const page = await context.newPage();
+        const order = structuredClone(
+          state === "stale" ? details.custom_no_answer.value : details.custom_requested.value,
+        );
+        for (const photo of order.referencePhotos) {
+          const url = new URL(photo.url);
+          url.searchParams.set("exp", String(Math.floor(Date.now() / 1000) + 900));
+          photo.url = url.href;
+        }
+        let release;
+        const gate = new Promise((resolve) => {
+          release = resolve;
+        });
+        try {
+          await page.route("https://files.siljang.example/**", (route) =>
+            route.fulfill({
+              contentType: "image/svg+xml",
+              body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#eee"/></svg>',
+            }),
+          );
+          await page.route("**/api/owner/**", async (route) => {
+            const request = route.request();
+            const path = new URL(request.url()).pathname;
+            if (path.endsWith("/me")) return route.fulfill({ json: profile });
+            if (request.method() === "POST") {
+              if (state === "submitting") await gate;
+              if (state === "confirm")
+                return route.fulfill({
+                  status: 409,
+                  json: { status: 409, code: "confirmation_required", traceId, confirm: [{ kind: "overbooking" }] },
+                });
+              return route.fulfill({ json: responses[200].content["application/json"].examples.accepted.value });
+            }
+            if (state === "loading") await gate;
+            if (state === "error" || state === "permission") {
+              const status = state === "error" ? 404 : 401;
+              return route.fulfill({
+                status,
+                json: { status, code: status === 404 ? "not_found" : "unauthenticated", traceId },
+              });
+            }
+            return route.fulfill({ json: order });
+          });
+          await page.goto(`${base}owner/orders/${order.orderId}/custom-decision`);
+          if (state === "permission") await page.waitForURL("**/owner/login");
+          else if (state === "loading") await page.getByText("주문을 불러오고 있어요").waitFor({ state: "attached" });
+          else if (state === "error") await page.getByRole("heading", { name: "찾을 수 없어요" }).waitFor();
+          else if (state === "stale") await page.getByText("답이 없어 닫혔어요. 손님에게 알렸어요").waitFor();
+          else {
+            await page.getByLabel("최종 금액").fill("75000");
+            await page.getByLabel("금액 변경 사유").fill("장식 추가");
+            if (state !== "normal") {
+              await page.getByRole("button", { name: "금액 변경 수락", exact: true }).click();
+              await page.getByRole("dialog").getByText("손님에게 정한 금액과 사유가 가요.", { exact: false }).waitFor();
+              if (state !== "confirm-notify") {
+                await page.getByRole("dialog").getByRole("button", { name: "수락하기" }).click();
+                if (state === "submitting")
+                  await page.getByText("처리하고 있어요. 잠시 뒤 다시 확인해 주세요").waitFor();
+                if (state === "confirm")
+                  await page.getByRole("dialog").getByText("그날 남은 자리가 없어요. 추가로 받을까요?").waitFor();
+                if (state === "done")
+                  await page.getByText("수락했어요. 손님이 새 금액을 확인하면 결제 안내가 가요").waitFor();
+              }
+            }
+          }
+          await snap(page, `SCR-022#${state}`, width);
+        } finally {
+          release();
+          await context.close();
+        }
+      }
+    }
+  } else if (process.argv.includes("--detail")) {
     for (const width of [360, 1280]) {
       for (const state of ["normal", "error", "loading", "permission", "stale"]) {
         const context = await browser.newContext({

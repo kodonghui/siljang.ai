@@ -51,6 +51,8 @@ export interface ClientBug {
 export interface CommandOptions {
   readonly clock?: Clock;
   readonly newKey?: () => string;
+  /** API-046은 확인 필요 응답이 요청 키를 소비하지 않으므로 같은 키로 확인을 보낼 수 있다. */
+  readonly confirmationKeepsKey?: boolean;
   /** 화면 코드의 잘못(06: idempotency_key_reused·method_not_allowed). 코드와 추적 ID만 넘김 */
   readonly onClientBug?: (bug: ClientBug) => void;
 }
@@ -90,6 +92,7 @@ export class CommandRunner<I, O> {
   #send: Send<I, O>;
   readonly #clock: Clock;
   readonly #newKey: () => string;
+  readonly #confirmationKeepsKey: boolean;
   readonly #onClientBug: (bug: ClientBug) => void;
   readonly #listeners = new Set<() => void>();
   #state: CommandState<O> = IDLE;
@@ -104,6 +107,7 @@ export class CommandRunner<I, O> {
     this.#clock = options.clock ?? realClock;
     this.#newKey = options.newKey ?? (() => newRequestKey());
     this.#onClientBug = options.onClientBug ?? defaultBug;
+    this.#confirmationKeepsKey = options.confirmationKeepsKey ?? false;
   }
 
   getState = (): CommandState<O> => this.#state;
@@ -154,7 +158,7 @@ export class CommandRunner<I, O> {
         this.#current.input,
         s.items.map((i) => i.kind),
       ),
-      key: this.#newKey(),
+      key: this.#confirmationKeepsKey ? this.#current.key : this.#newKey(),
       send: this.#current.send,
     };
     this.#start();

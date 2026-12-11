@@ -9,6 +9,7 @@ import { KakaoChannelSettings } from "./KakaoChannelSettings";
 import { LedgerScreen } from "./LedgerScreen";
 import { OperatingRulesEditor } from "./OperatingRulesEditor";
 import { OperatingRulesHistory } from "./OperatingRulesHistory";
+import { OwnerCustomDecisionScreen } from "./OwnerCustomDecisionScreen";
 import { OwnerOrderDetailScreen } from "./OwnerOrderDetailScreen";
 import { OwnerOrdersScreen } from "./OwnerOrdersScreen";
 import { OwnerTasksScreen, type OwnerTaskTabFocusRequest } from "./OwnerTasksScreen";
@@ -86,9 +87,14 @@ export function OwnerArea() {
     { path: "/owner/consultations/:consultationId", caseSensitive: true, end: true },
     shopPath ?? "",
   );
-  const orderRoute = matchPath({ path: "/owner/orders/:orderId", caseSensitive: true, end: true }, shopPath ?? "");
+  const customRoute = matchPath(
+    { path: "/owner/orders/:orderId/custom-decision", caseSensitive: true, end: true },
+    shopPath ?? "",
+  );
+  const orderRoute =
+    customRoute ?? matchPath({ path: "/owner/orders/:orderId", caseSensitive: true, end: true }, shopPath ?? "");
   const screenRoute = orderRoute
-    ? { Screen: OwnerOrderDetailScreen }
+    ? { Screen: customRoute ? OwnerCustomDecisionScreen : OwnerOrderDetailScreen }
     : consultationRoute
       ? { Screen: ConsultationMessagesScreen }
       : (historyRoute ?? shopRoute);
