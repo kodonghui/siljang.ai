@@ -1,6 +1,10 @@
-/** SPEC-034·035·036·071: 사장님 입금 대조 트랜잭션. */
+/** SPEC-034·035·036·070·071: 사장님 입금 대조 트랜잭션. */
 
-import { createOrderConfirmedNotice, createPaymentMismatchNotice } from "./customer-notice-store";
+import {
+  createOrderConfirmedNotice,
+  createPaymentCorrectedNotice,
+  createPaymentMismatchNotice,
+} from "./customer-notice-store";
 import { eventKeys } from "./event-keys";
 import { ownerWaitDue } from "./owner-wait";
 import { expirePaymentInTransaction } from "./payment-overdue";
@@ -17,6 +21,7 @@ interface ReconciliationInput {
   result: Decision;
   mismatchAmount?: number;
   arrivedAmount?: number;
+  voidReason?: string;
   resolution?: "shortfall_paid" | "excess_returned";
 }
 export function parseReconciliation(raw: unknown): ReconciliationInput {
@@ -50,6 +55,7 @@ export function parseReconciliation(raw: unknown): ReconciliationInput {
     throw fieldError("/resolution", "not_allowed");
   if (body.voidReason !== undefined) {
     if (typeof body.voidReason !== "string") throw fieldError("/voidReason", "bad_format");
+    if (body.voidReason.includes("\0")) throw fieldError("/voidReason", "bad_format");
     if ([...body.voidReason].length === 0) throw fieldError("/voidReason", "too_short");
     if ([...body.voidReason].length > 200) throw fieldError("/voidReason", "too_long");
   }
@@ -58,6 +64,7 @@ export function parseReconciliation(raw: unknown): ReconciliationInput {
     result: body.result as Decision,
     ...(body.mismatchAmount === undefined ? {} : { mismatchAmount: body.mismatchAmount as number }),
     ...(body.arrivedAmount === undefined ? {} : { arrivedAmount: body.arrivedAmount as number }),
+    ...(body.voidReason === undefined ? {} : { voidReason: body.voidReason as string }),
     ...(body.resolution === undefined ? {} : { resolution: body.resolution }),
   };
 }
@@ -177,6 +184,41 @@ export async function reconcilePaymentInTransaction(
     );
     if (!result.allowed) throw new ApiError("invalid_state");
     return done(null);
+  }
+  if (input.result === "void") {
+    if (payment.kind === "difference") throw new ApiError("invalid_state");
+    if (
+      ["open", "expired"].includes(payment.status) &&
+      ["awaiting_payment", "payment_overdue"].includes(order.status)
+    ) {
+      const previous = (
+        await db.run<{ id: string }>(
+          `SELECT v.id FROM payments v JOIN notifications n ON n.shop_id=$1 AND n.order_id=v.order_id
+         AND n.event_key='notice:'||v.id::text||':payment_corrected' AND n.kind='payment_corrected'
+         WHERE v.shop_id=$1 AND v.order_id=$2 AND v.payment_request_id=$3 AND v.voided_at IS NOT NULL
+         AND n.template_key=$4 AND NOT EXISTS (SELECT 1 FROM payments newer JOIN notifications nn ON nn.shop_id=$1 AND nn.order_id=newer.order_id
+             AND nn.event_key='notice:'||newer.id::text||':payment_corrected' AND nn.kind='payment_corrected'
+           WHERE newer.shop_id=$1 AND newer.order_id=v.order_id AND newer.payment_request_id=v.payment_request_id
+             AND newer.voided_at IS NOT NULL AND substring(nn.template_key from '^payment_corrected:v1:([0-9]{1,10})$')::bigint>$5)`,
+          [
+            order.id,
+            id,
+            `payment_corrected:v1:${input.baseRevision}`,
+            /^\d{1,10}$/.test(input.baseRevision) ? Number(input.baseRevision) : 2147483648,
+          ],
+        )
+      ).rows[0];
+      if (previous) return done(previous.id, "unchanged");
+    }
+    if (String(payment.version) !== input.baseRevision) throw new ApiError("version_conflict");
+    const result = await db.found<{ id: string | null }>(
+      "SELECT public.void_first_payment($1,$2,$3,$4,$5,$6) AS id FROM shops WHERE id=$1",
+      [order.id, id, payment.version, now, input.voidReason],
+    );
+    if (result.id === null) throw new ApiError("invalid_state");
+    if (!(await createPaymentCorrectedNotice(db, order.id, result.id, payment.version, now, { sendEnabled })))
+      throw new Error("correction notice unavailable");
+    return done(result.id);
   }
   if (payment.kind === "difference" || !["received", "not_received", "mismatch", "resolved"].includes(input.result))
     throw new UnimplementedDecisionError();

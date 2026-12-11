@@ -182,9 +182,11 @@ export async function reissueOverdueOrderInTransaction(
       claim_rejected_at: Date | null;
       arrived_amount: number | null;
       depositor_name: string | null;
+      claim_answered_by_void: boolean;
     }>(
       `SELECT p.id,p.status,p.amount,p.requested_amount,p.needs_amount_confirm,p.amount_confirmed_at,p.expired_at,
-         p.due_at,p.due_cap_at,p.claimed_at,p.claim_rejected_at,p.arrived_amount,p.depositor_name
+         p.due_at,p.due_cap_at,p.claimed_at,p.claim_rejected_at,p.arrived_amount,p.depositor_name,
+         EXISTS (SELECT 1 FROM payments v WHERE v.shop_id=$1 AND v.order_id=p.order_id AND v.payment_request_id=p.id AND v.voided_at>=p.claimed_at) AS claim_answered_by_void
        FROM payment_requests p WHERE p.shop_id=$1 AND p.order_id=$2 AND p.kind<>'difference'
        ORDER BY p.issued_at DESC,p.id DESC LIMIT 1 FOR UPDATE`,
       [orderId],
@@ -193,7 +195,7 @@ export async function reissueOverdueOrderInTransaction(
   if (!old || old.expired_at === null || old.expired_at > now || old.arrived_amount !== null)
     throw new ApiError("invalid_state");
   if (old.claimed_at !== null && old.claimed_at > now) throw new ApiError("invalid_state");
-  const transfer = old.claimed_at !== null && old.claim_rejected_at === null;
+  const transfer = old.claimed_at !== null && old.claim_rejected_at === null && !old.claim_answered_by_void;
   if (
     old.status !== "expired" &&
     !(old.status === "claimed" && transfer && old.claimed_at !== null && old.claimed_at >= old.due_at)

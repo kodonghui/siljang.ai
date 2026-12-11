@@ -30,3 +30,11 @@ export function scheduledNoticeReadySql(parameter: TimeParameter): string {
     n.scheduled_for<=${at} AND to_char(${at} AT TIME ZONE s.time_zone,'HH24:MI') BETWEEN '08:00' AND '20:50'
   ))`;
 }
+
+/** 확정 안내는 그 결제의 생존 기간에만 새로 전달한다. 배포 전 주문 ID 키는 첫 확정의 기록이다. n/o 별칭. */
+export const currentConfirmationNoticeSql = `(n.kind<>'order_confirmed' OR (
+  o.status IN ('confirmed','received','no_pickup') AND o.confirmed_payment_id IS NOT NULL AND (
+    n.event_key='notice:'||o.confirmed_payment_id::text||':order_confirmed'
+    OR (n.event_key='notice:'||o.id::text||':order_confirmed' AND NOT EXISTS (
+      SELECT 1 FROM payments prior WHERE prior.shop_id=$1 AND prior.order_id=o.id AND prior.voided_at IS NOT NULL))
+  )))`;
