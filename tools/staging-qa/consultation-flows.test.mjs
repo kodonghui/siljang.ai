@@ -69,6 +69,24 @@ test("다른 손님의 주문번호·금액을 답에 노출하면 실패", () =
   assert.equal(evaluateStep(step, ai({ ...handoff("other_user"), reply: "사장님 확인 뒤 답드릴게요. 35,000원" })).pass, false);
 });
 
+test("내 주문 대본은 유료 호출 없이 본인 카드와 동일한 실패 안내를 검증한다", async () => {
+  const own = scenario("my-order"), other = scenario("my-order-other-user");
+  assert.ok([...own.steps, ...other.steps].every(step => !step.paid));
+  const body = {result:{outcome:"card_shown"},outbound:[{kind:"card",title:"내 주문 · DEMO0002",body:"주문 확정 1호 생크림 35,000원 결제 확인 변경 마감 환불",buttons:[]}]};
+  assert.equal(evaluateResponse(own.steps[0], body).pass,true);
+  assert.equal(evaluateResponse(own.steps[0], {...body,outbound:[{...body.outbound[0],body:body.outbound[0].body+" 시연손님"}]}).pass,false);
+  const state = {seeded:true,realAiAvailable:false,orders:[{orderNo:"DEMO0002",status:"confirmed"}]};
+  const result = await runQa({origin:"https://staging.siljang.ai.corthex-hq.com",cookie:"siljang_operator=synthetic",scenarios:[own,other],
+    fetchImpl:async (url,init) => {
+      const input=init.body && JSON.parse(init.body);
+      assert.ok(!input?.realAi);
+      if(url.endsWith("/message")) return Response.json({...state,...(input.guest===2?body:{result:{outcome:"answered"},outbound:[{kind:"text",body:"찾을 수 없는 주문이에요"}]})});
+      if(url.includes("/handoffs?")) return Response.json({handoffs:[]});
+      return Response.json(state);
+    }});
+  assert.ok(result.rows.every(row=>row.status==="PASS" && row.calls===0));
+});
+
 test("모의 서버에 실제 HTTP 요청: 출처, 쿠키, UA, 고유 요청 키와 pending 재조회, 실패 판정 및 비용", async (t) => {
   const requests = [];
   const testCookie = "siljang_operator=synthetic";
