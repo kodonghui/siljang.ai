@@ -6,6 +6,7 @@ import { ApiError } from "../src/problem";
 import { Secret } from "../src/settings";
 import { createShopScope } from "../src/shop-scope";
 import { failingAccessInsert } from "./support/access-log";
+import { createConsentWithdrawalFixture } from "./support/consent-withdrawal-fixture";
 import { expectProblem, expectSchema } from "./support/contract";
 import { describeDb, newUuid, TEST_DATABASE_URL, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
@@ -47,14 +48,14 @@ describeDb("TASK-091 주문 읽기", () => {
       await admin.close();
     }
   });
-  function call(path: string, login = true, failLog = false, registered = true) {
+  function call(path: string, login = true, failLog = false, registered = true, current = a) {
     return createApp({
       connect: failLog ? failingAccessInsert(() => pgConnector(new Secret(url))) : () => pgConnector(new Secret(url)),
       scopes: {
         owner: async () => {
           if (!login) throw new ApiError("unauthenticated");
           if (!registered) throw new ApiError("shop_not_registered");
-          return createShopScope(a.shopId, { kind: "owner", ownerId: a.ownerId });
+          return createShopScope(current.shopId, { kind: "owner", ownerId: current.ownerId });
         },
       },
       services: { fieldCrypto: fc },
@@ -153,5 +154,20 @@ describeDb("TASK-091 주문 읽기", () => {
     );
     await expectProblem(await call(`/${id}`), "not_found");
     expect(await (await call("")).json()).toMatchObject({ items: [{ orderId: a.orderId }], nextCursor: null });
+  });
+  it("완성 사진과 해당 사진의 동의를 제한 역할에서 읽고 동의의 주문 연결 열은 열지 않는다", async () => {
+    const f = await createConsentWithdrawalFixture(db.db, new Date());
+    const res = await call(`/${f.shop.orderId}`, true, false, true, f.shop);
+    expect(res.status, await res.clone().text()).toBe(200);
+    const body = await res.json();
+    expectSchema("Order", body);
+    expect(body).toMatchObject({
+      production: { completionPhotos: [{ url: expect.stringContaining("/api/files/v1/"), consent: "consented" }] },
+    });
+    const privileges = await db.db.query<{ can_read: boolean }>(
+      "SELECT has_column_privilege($1,'photo_consents','order_id','SELECT') AS can_read",
+      [role],
+    );
+    expect(privileges.rows[0]?.can_read).toBe(false);
   });
 });

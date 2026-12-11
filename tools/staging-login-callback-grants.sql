@@ -347,4 +347,4 @@ GRANT SELECT (resolution,confirmed_at,void_reason) ON payments TO :"runtime_role
 GRANT SELECT (cause,decision,decided_at) ON refunds TO :"runtime_role";
 GRANT SELECT (id,needs_custom_material,completed_at,changed_after_start,handover_kind,discarded_at,xmin) ON productions TO :"runtime_role";
 GRANT SELECT (production_id,position) ON completion_photos TO :"runtime_role";
-GRANT SELECT (order_id,completion_photo_id) ON photo_consents TO :"runtime_role";
+GRANT SELECT (completion_photo_id) ON photo_consents TO :"runtime_role";

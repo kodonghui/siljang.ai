@@ -207,9 +207,9 @@ export async function readOwnerOrder(db: ShopDb, id: string, owner: string, r: C
     ? (
         await db.run<{ storage_key: string; consent: string }>(
           `SELECT cp.storage_key,CASE WHEN pc.withdrawn_at IS NOT NULL THEN 'withdrawn' WHEN pc.consented THEN 'consented' ELSE 'not_consented' END AS consent
-    FROM completion_photos cp LEFT JOIN photo_consents pc ON pc.shop_id=$1 AND pc.completion_photo_id=cp.id AND pc.order_id=$3
+    FROM completion_photos cp LEFT JOIN photo_consents pc ON pc.shop_id=$1 AND pc.completion_photo_id=cp.id
     WHERE cp.shop_id=$1 AND cp.production_id=$2 ORDER BY cp.position,cp.id LIMIT 5`,
-          [p.production_id, id],
+          [p.production_id],
         )
       ).rows
     : [];
