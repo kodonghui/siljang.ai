@@ -541,6 +541,45 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     },
   );
 
+  it("주문이 여러 개일 때 건강 호소 없이 번호만 답해도 문제 신고를 이어 간다", async () => {
+    await confirmIssueOrder("received");
+    const orderNo = "CAKE1234";
+    const remake = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE orders SET order_no=$2,finished_at=NULL WHERE id=$1", [shop.orderId, orderNo]);
+      await tx.query(
+        `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,kind,status,price_list_id,operating_rules_id,
+                            pickup_at,pickup_day,amount,remake_of_order_id,confirmed_at)
+         SELECT $2,shop_id,'REMAKE1',customer_id,consultation_id,kind,'confirmed',price_list_id,operating_rules_id,
+                pickup_at,pickup_day,0,id,$3 FROM orders WHERE id=$1`,
+        [shop.orderId, remake, NOW],
+      );
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,price_list_id,pickup_at,size_option_id,
+                                   flavor_option_id,allergy_consent,allergy_consent_at,amount)
+         SELECT shop_id,$2,1,'remake',price_list_id,pickup_at,size_option_id,flavor_option_id,
+                'not_required',$3,0 FROM order_details WHERE order_id=$1 AND version=1`,
+        [shop.orderId, remake, NOW],
+      );
+    });
+
+    const details = () =>
+      isolated.db.query("SELECT order_id,health_concern FROM issue_details WHERE shop_id=$1 AND status='collecting'", [
+        shop.shopId,
+      ]);
+    await send(shop.userKey, "케이크가 무너졌어요", true);
+    const first = await sentText(required(jobs[0]), consultationModel({ reply: "확인할게요" }));
+    expect(first).toContain("주문번호를 알려 주세요");
+    expect((await details()).rows).toEqual([{ order_id: null, health_concern: false }]);
+
+    jobs.length = 0;
+    await send(shop.userKey, orderNo, true);
+    expect(jobs).toHaveLength(1);
+    const next = await sentText(required(jobs[0]), consultationModel({ reply: "확인할게요" }));
+    expect(next).toContain("어떤 문제가 있었는지 설명해 주세요");
+    expect((await details()).rows).toEqual([{ order_id: shop.orderId, health_concern: false }]);
+  });
+
   it.each(["번호 후보가 여러 개", "번호가 일치하지 않음"])(
     "%s에도 진료를 안내하고 번호를 확인하면 알림을 만든다",
     async (kind) => {
