@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
+import { load } from "exifreader";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import { showConfirmCard } from "../src/confirm-card-store";
 import { eventKeys } from "../src/event-keys";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
+import { createOwnerScope } from "../src/owner-scope";
 import { ApiError } from "../src/problem";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
@@ -11,9 +13,12 @@ import { accessLogRows, failingAccessInsert } from "./support/access-log";
 import { expectProblem, expectSchema } from "./support/contract";
 import { collectLogs, describeDb, newRequestKey, newUuid, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
+import { photoFixture } from "./support/images";
 import { isolatedTestDb } from "./support/isolated-db";
 import { createTestRole, roleConnection } from "./support/purge-role";
+import { MemoryLimiter } from "./support/rate-limit";
 import { createShop, issueTestBookingLink, linkTestChannel, type ShopFixture } from "./support/shops";
+import { MemoryStore } from "./support/storage";
 
 const markers = [
   ["custom_material_ordered", "custom_material_ordered_at", "customMaterialOrderedAt"],
@@ -34,6 +39,8 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
   const { fc } = singleKeyCrypto();
   let isolated: Awaited<ReturnType<typeof isolatedTestDb>>, shop: ShopFixture;
   let logs = collectLogs();
+  let storage: MemoryStore;
+  let now: Date;
   beforeAll(async () => {
     isolated = await isolatedTestDb();
     await createTestRole(isolated.db, role, "app");
@@ -46,6 +53,8 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
   beforeEach(async () => {
     shop = await createShop(isolated.db, "합성 제작 표시");
     logs = collectLogs();
+    storage = new MemoryStore();
+    now = new Date();
     await issueTestBookingLink(isolated.db, shop);
     await linkTestChannel(isolated.db, shop.channelId);
     await isolated.db.query("UPDATE business_calendars SET closed_weekdays='{}' WHERE shop_id=$1", [shop.shopId]);
@@ -77,7 +86,7 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
           return createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId });
         },
       },
-      services: { fieldCrypto: fc },
+      services: { fieldCrypto: fc, storage },
       logSink: logs.sink,
     }).request(
       `https://siljang.example/api/owner/${path}`,
@@ -222,6 +231,116 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     expect(await detail()).toEqual(p);
     expect(await undos()).toEqual([]);
     await result(await owner(path(undo), command, { key }));
+  });
+
+  async function upload(bytes = photoFixture("jpg", "metadata"), purpose = "completion_photo") {
+    const form = new FormData();
+    form.append("purpose", purpose);
+    form.append("file", new File([bytes], "synthetic.jpg", { type: "image/jpeg" }));
+    const response = await createApp({
+      ownerAccount: async () => createOwnerScope(shop.ownerId),
+      services: { storage, limiters: { UPLOAD_RATE_LIMITER: new MemoryLimiter(30) }, now: () => now },
+    }).request("/api/owner/uploads", { method: "POST", body: form }, testEnv());
+    const body = (await response.json()) as { uploadId: string };
+    expect(response.status, JSON.stringify(body)).toBe(201);
+    return body.uploadId;
+  }
+
+  async function completionSkill(endpoint: "event" | "card", extra: object) {
+    const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
+    return createApp({ connect, services: { now: () => now, fieldCrypto: fc }, logSink: logs.sink }).request(
+      `https://siljang.example/api/kakao/skills/${endpoint}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "Siljang-Skill-Key": key },
+        body: JSON.stringify({
+          bot: { id: shop.botId },
+          userRequest: {
+            utterance: "",
+            params: endpoint === "event" ? extra : {},
+            block: { id: endpoint === "card" ? "blk-card" : "notice" },
+            user: { id: shop.userKey, type: "botUserKey" },
+          },
+          action: { id: "synthetic-completion", params: {}, clientExtra: endpoint === "card" ? extra : {} },
+        }),
+      },
+      testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+    );
+  }
+
+  it("TASK-135: 완성 안내의 두 사진에만 게시 동의를 한 번 저장한다", async () => {
+    await ok(await pay());
+    await isolated.db.query("UPDATE shops SET completion_photo_enabled=true WHERE id=$1", [shop.shopId]);
+    const original = photoFixture("jpg", "metadata");
+    expect((await load(original.buffer, { expanded: true, async: true })).gps).toBeDefined();
+    const uploads = [await upload(original), await upload()];
+    const p = await detail();
+    const request = { mark: "completed", baseRevision: p.revision, photoUploadIds: uploads };
+    const result = await ok(await owner(path(), request), "ProductionResult");
+    expect(result).toMatchObject({
+      outcome: "done",
+      production: { completionPhotos: [{ consent: "not_consented" }, { consent: "not_consented" }] },
+      completionPhotoNotice: "deferred",
+    });
+    expect(storage.keys("tmp/")).toHaveLength(0);
+    const photos = storage.keys(`shops/${shop.shopId}/completion_photo/`);
+    expect(photos).toHaveLength(2);
+    for (const file of photos) {
+      const image = storage.objects.get(file);
+      if (image === undefined) throw new Error("missing completion photo");
+      const tags = await load(image.body.slice().buffer, { expanded: true, async: true });
+      expect(tags.exif).toBeUndefined();
+      expect(tags.gps).toBeUndefined();
+      expect(tags.xmp).toBeUndefined();
+    }
+    const notices = await isolated.db.query<{ id: string; status: string; body: string }>(
+      "SELECT id,status,body FROM notifications WHERE order_id=$1 AND kind='completion_photo'",
+      [shop.orderId],
+    );
+    expect(notices.rows).toHaveLength(1);
+    const notice = notices.rows[0];
+    if (!notice) throw new Error("missing completion notice");
+    expect(notice.status).toBe("deferred");
+    expect(notice.body).not.toMatch(/https?:|upl_/);
+    expect((await isolated.db.query("SELECT id FROM photo_consents WHERE order_id=$1", [shop.orderId])).rows).toEqual(
+      [],
+    );
+    await expectProblem(await mark("completed", (await detail()).revision, true), "invalid_state");
+
+    now = new Date(now.getTime() + 40 * 60_000);
+    const displayed = await completionSkill("event", { noticeKey: notice.id });
+    expect(displayed.headers.get("Siljang-Outcome")).toBe("notice_shown");
+    const message = await ok<{
+      template: {
+        outputs: [
+          { carousel: { items: unknown[] } },
+          unknown,
+          {
+            textCard: { buttons: { extra: { cardKey: string; choice: string } }[] };
+          },
+        ];
+      };
+    }>(displayed, "SkillTemplateResponse");
+    expect(message.template.outputs[0].carousel.items).toHaveLength(2);
+    expect(JSON.stringify(message)).toContain("가게 포트폴리오와 예약 링크 페이지");
+    const buttons = message.template.outputs[2].textCard.buttons;
+    const answer = await completionSkill("card", buttons[0]!.extra);
+    expect(answer.headers.get("Siljang-Outcome")).toBe("photo_consent_saved");
+    await ok(answer, "SkillTemplateResponse");
+    expect((await completionSkill("card", buttons[1]!.extra)).headers.get("Siljang-Outcome")).toBe("card_used");
+    expect(
+      (
+        await isolated.db.query("SELECT consented,publishable,decided_at FROM photo_consents WHERE order_id=$1", [
+          shop.orderId,
+        ])
+      ).rows,
+    ).toEqual(Array.from({ length: 2 }, () => ({ consented: true, publishable: true, decided_at: now })));
+    const unchanged = await ok(
+      await owner(path(), { ...request, photoUploadIds: [await upload()] }),
+      "ProductionResult",
+    );
+    expect(unchanged).toMatchObject({ outcome: "unchanged" });
+    expect(storage.keys("tmp/")).toHaveLength(1);
   });
 
   it("사진이 있는 완료 요청은 표시와 키를 남기지 않음", async () => {
