@@ -722,6 +722,65 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
   }
   const decide = (id: string, body: Record<string, unknown>, requestKey?: string) =>
     ownerAction(`change-requests/${id}/decision`, { baseRevision: "1", ...body }, requestKey);
+  it("SPEC-043 / SPEC-045 #3: 차액을 발급하고 같은 주문의 새 날 자리만 잡았다가 대조로 반영", async () => {
+    const old = await pickup(),
+      next = new Date(+old + 86400000);
+    const id = await requestedChange({ pickupAt: next.toISOString(), lettering: "합성 새 문구" });
+    const input = { decision: "accept", amountDirection: "up", amountDifference: 20000 };
+    const key = newRequestKey();
+    const response = await decide(id, input, key);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expectSchema("ChangeDecisionResult", body);
+    expect(body).toMatchObject({
+      outcome: "done",
+      changeRequest: { status: "awaiting_difference" },
+      paymentRequest: { kind: "difference", status: "open", amount: 20000, needsAmountConfirm: true },
+    });
+    const payment = body.paymentRequest.paymentRequestId;
+    expect((await decide(id, input, key)).headers.get("Idempotency-Replayed")).toBe("true");
+    expect((await decide(id, input)).status).toBe(409);
+    expect(
+      (await isolated.db.query("SELECT version,amount,pickup_at FROM orders WHERE id=$1", [shop.orderId])).rows,
+    ).toEqual([{ version: 1, amount: 35000, pickup_at: old }]);
+    expect(
+      (await isolated.db.query("SELECT status FROM slot_holds WHERE order_id=$1 ORDER BY day", [shop.orderId])).rows,
+    ).toEqual([{ status: "fixed" }, { status: "held" }]);
+    expect(
+      (
+        await isolated.db.query("SELECT kind FROM notifications WHERE shop_id=$1 AND kind='payment_request'", [
+          shop.shopId,
+        ])
+      ).rows,
+    ).toHaveLength(1);
+    clock = new Date(+clock + 1000);
+    const paid = await ownerAction(`payment-requests/${payment}/reconciliation`, {
+      baseRevision: body.paymentRequest.revision,
+      result: "received",
+    });
+    expect(paid.status).toBe(200);
+    const result = await paid.json();
+    expectSchema("ReconciliationResult", result);
+    expect(result).toMatchObject({
+      paymentRequest: { status: "paid" },
+      payment: { amount: 20000 },
+      changeRequest: { status: "applied", appliedVersion: 2 },
+    });
+    expect(
+      (await isolated.db.query("SELECT version,amount,pickup_at FROM orders WHERE id=$1", [shop.orderId])).rows,
+    ).toEqual([{ version: 2, amount: 55000, pickup_at: next }]);
+    expect(
+      (await isolated.db.query("SELECT status FROM slot_holds WHERE order_id=$1 ORDER BY day", [shop.orderId])).rows,
+    ).toEqual([{ status: "released" }, { status: "fixed" }]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT sum(amount)::integer AS paid FROM payments WHERE order_id=$1 AND voided_at IS NULL",
+          [shop.orderId],
+        )
+      ).rows,
+    ).toEqual([{ paid: 55000 }]);
+  });
   it("SPEC-042 #1 / SPEC-045 #2: 같은 키 재생, 별도 키 재결정, 버전·안내 한 번", async () => {
     const id = await requestedChange();
     const key = newRequestKey();
@@ -774,9 +833,8 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
       { version: 1 },
     ]);
   });
-  it("up 미연결, 마감 정각에는 stale 요청도 실제 닫힘을 커밋하고 409 재생", async () => {
+  it("마감 정각에는 stale 요청도 실제 닫힘을 커밋하고 409 재생", async () => {
     const id = await requestedChange();
-    expect((await decide(id, { decision: "accept", amountDirection: "up", amountDifference: 1000 })).status).toBe(409);
     expect(await changes()).toMatchObject([{ status: "requested" }]);
     clock = new Date(+(await pickup()) - 48 * 3600000);
     const key = newRequestKey(),
