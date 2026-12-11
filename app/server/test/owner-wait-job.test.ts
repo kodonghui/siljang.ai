@@ -154,7 +154,7 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     }
   });
 
-  it("기본 등록부는 결제 확인 상한만 닫고 다른 대기는 지연 안내만 남긴다", async () => {
+  it("기본 등록부는 결제 확인 상한만 활성화하고 다른 닫힘 실행을 보류한다", async () => {
     const { id, task } = await openHandoff();
     const jobs = runnableJobs().filter((job) => job.name === "owner_wait");
     await runDueJobs({ db: isolated.db, jobs, now: WEEK, log: () => {} });

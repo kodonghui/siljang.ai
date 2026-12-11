@@ -30,7 +30,7 @@ export const OWNER_WAIT_ACTIVE_SQL = `CASE wait_task.kind
   WHEN 'custom_order' THEN wait_order.kind='custom' AND wait_order.status='requested'
   WHEN 'change_request' THEN wait_change.status='requested' AND wait_order.status='confirmed'
   WHEN 'issue_report' THEN wait_issue.status='reported' AND wait_issue.reported_by='orderer'
-  WHEN 'payment_claim' THEN wait_payment.status='claimed' AND (CASE WHEN wait_payment.kind='difference' THEN wait_order.status='confirmed' ELSE wait_order.status IN ('awaiting_payment','payment_overdue') END)
+  WHEN 'payment_claim' THEN wait_payment.status='claimed' AND (CASE WHEN wait_payment.kind='difference' THEN wait_order.status='confirmed' ELSE wait_order.status='awaiting_payment' END)
   WHEN 'payment_mismatch' THEN wait_payment.status='mismatch'
   WHEN 'refund_decision' THEN wait_order.id IS NOT NULL
   ELSE false END`;
@@ -57,5 +57,5 @@ export function ownerWaitDelayMeaningSql(at: string): string {
       AND wait_task.id=substring(n.event_key FROM '^notice:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):delay_notice$')::uuid AND wait_task.wait_status='late'
       AND wait_consultation.id=n.consultation_id AND wait_consultation.customer_id=n.customer_id
       AND (${OWNER_WAIT_ACTIVE_SQL})
-      AND ((NOT ${OWNER_WAIT_CLOSURE_ENABLED} AND wait_task.kind<>'payment_claim') OR coalesce((${OWNER_WAIT_END_SQL})>${at},true))))`;
+      AND ((NOT ${OWNER_WAIT_CLOSURE_ENABLED} AND (wait_task.kind<>'payment_claim' OR wait_payment.kind='difference')) OR coalesce((${OWNER_WAIT_END_SQL})>${at},true))))`;
 }

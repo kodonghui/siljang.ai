@@ -156,11 +156,16 @@ function allowedCrossShop(file: string, sql: string): boolean {
         scopeViolations(DUE_SOURCES.owner_task_wait.claim).length === 0
       );
     }
-    if (found?.[2] === "payment_requests" && found[1] === "due_cap_at" && found[3]?.includes("claim_order")) {
+    if (
+      found?.[2] === "payment_requests" &&
+      (found[1] === "due_cap_at" || found[1] === "due_at") &&
+      found[3]?.includes("claim_order")
+    ) {
       return (
         found[3] ===
-          "t.status = 'claimed' AND t.kind <> 'difference' AND EXISTS (SELECT 1 FROM orders claim_order WHERE claim_order.shop_id=t.shop_id AND claim_order.id=t.order_id AND claim_order.status IN ('awaiting_payment', 'payment_overdue') AND claim_order.personal_data_purged_at IS NULL)" &&
-        scopeViolations(DUE_SOURCES.payment_claim_cap.claim).length === 0
+          `t.status = '${found[1] === "due_at" ? "open" : "claimed"}' AND t.kind <> 'difference' AND EXISTS (SELECT 1 FROM orders claim_order WHERE claim_order.shop_id=t.shop_id AND claim_order.id=t.order_id AND claim_order.status IN ('awaiting_payment', 'payment_overdue') AND claim_order.personal_data_purged_at IS NULL)` &&
+        scopeViolations((found[1] === "due_at" ? DUE_SOURCES.payment_due : DUE_SOURCES.payment_claim_cap).claim)
+          .length === 0
       );
     }
     if (customWait || changeWait) {
