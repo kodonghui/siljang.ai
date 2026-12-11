@@ -97,7 +97,7 @@ function describeAlert(alert: OwnerAlert): AlertCard {
         alert,
       );
     case "health_concern":
-      return orderCard(`손님이 몸이 불편하다고 했어요(주문 ${alert.orderNo})`, alert);
+      return orderCard("건강 관련 문의", alert);
   }
 }
 

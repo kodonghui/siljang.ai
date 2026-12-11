@@ -120,6 +120,12 @@ export async function reviewNoticeContents(
   db: ShopDb,
   notice: NoticeIdentity,
 ): Promise<readonly KakaoMessageContent[] | null> {
+  await db.run(
+    `SELECT o.id FROM orders o JOIN notifications n ON n.shop_id=$1 AND n.order_id=o.id
+     WHERE o.shop_id=$1 AND o.customer_id=$3 AND n.id=$2 AND n.customer_id=$3
+       AND n.kind='review_request' FOR UPDATE OF o`,
+    [notice.id, notice.customerId],
+  );
   const row = (
     await db.run<{ order_no: string; review_block_id: string | null }>(
       `SELECT o.order_no,ch.review_block_id FROM notifications n
@@ -128,7 +134,9 @@ export async function reviewNoticeContents(
       JOIN customers u ON u.shop_id=$1 AND u.id=n.customer_id
       JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id AND ch.status='linked'
       WHERE n.shop_id=$1 AND n.id=$2 AND n.customer_id=$3 AND n.kind='review_request' AND n.status<>'dropped'
-        AND o.personal_data_purged_at IS NULL AND c.status<>'deleted'`,
+        AND o.personal_data_purged_at IS NULL AND c.status<>'deleted' AND o.status='received'
+        AND o.remake_of_order_id IS NULL AND NOT EXISTS (
+          SELECT 1 FROM issue_reports reported WHERE reported.shop_id=$1 AND reported.order_id=o.id)`,
       [notice.id, notice.customerId],
     )
   ).rows[0];

@@ -1,3 +1,4 @@
+import { readCollectingIssue } from "./customer-issue-store";
 /** 사진은 수신에 묶인 암호문에서만 읽고 G10 정리 뒤 저장합니다. 이 경로에는 AI가 없습니다. */
 import { FieldCryptoError } from "./field-crypto";
 import { SKILL_CALLBACK_MS } from "./kakao-callback";
@@ -58,7 +59,7 @@ async function ownedPhoto(tx: ShopDb, messageId: string, claim: KakaoCallbackCla
     [claim.consultation_id, claim.customer_id],
   );
   const m = await tx.run(
-    `SELECT id FROM messages WHERE shop_id=$1 AND id=$2 AND consultation_id=$3 AND trace_id IN ($4,$5)
+    `SELECT id FROM messages WHERE shop_id=$1 AND id=$2 AND consultation_id=$3 AND trace_id IN ($4,$5,$8)
       AND kakao_callback_enc=$6 AND kakao_callback_claim_until=$7 FOR UPDATE`,
     [
       messageId,
@@ -67,6 +68,7 @@ async function ownedPhoto(tx: ShopDb, messageId: string, claim: KakaoCallbackCla
       kakaoPhotoTrace(messageId, "review"),
       claim.kakao_callback_enc,
       claim.kakao_callback_claim_until,
+      kakaoPhotoTrace(messageId, "issue"),
     ],
   );
   return m.rowCount === 1 && c.rows[0] !== undefined && c.rows[0].status !== "deleted";
@@ -157,6 +159,15 @@ export async function runKakaoPhotoTurn(
         ? ({ kind: "ready" } as const)
         : ({ kind: "failure", outcome: "review_not_allowed" } as const);
     }
+    if (context.kind === "issue") {
+      const issue = await readCollectingIssue(tx, claim.customer_id, claim.consultation_id);
+      return issue?.details_id === context.detailsId && issue.photo_count < 5
+        ? ({ kind: "ready" } as const)
+        : ({
+            kind: "failure",
+            outcome: issue?.details_id === context.detailsId ? "issue_photo_full" : "issue_photo_retry",
+          } as const);
+    }
     const draft = await tx.run(
       "SELECT id FROM order_drafts WHERE shop_id=$1 AND id=$2 AND consultation_id=$3 AND status='active' AND EXISTS(SELECT 1 FROM consultations c WHERE c.shop_id=$1 AND c.id=$3 AND c.status IN ('open','awaiting_owner','ordered')) FOR UPDATE",
       [context.draftId, claim.consultation_id],
@@ -204,11 +215,7 @@ export async function runKakaoPhotoTurn(
         await tx.run(
           `INSERT INTO file_deletions(shop_id,storage_key,source,queued_at) VALUES($1,$2,$3,$4)
           ON CONFLICT(storage_key) DO NOTHING`,
-          [
-            key,
-            context.kind === "review" ? "review_photo" : "reference_photo",
-            new Date(claim.kakao_callback_deadline_at.getTime() + 30_000),
-          ],
+          [key, `${context.kind}_photo`, new Date(claim.kakao_callback_deadline_at.getTime() + 30_000)],
         );
         return true;
       });
@@ -285,6 +292,26 @@ export async function runKakaoPhotoTurn(
           now(),
         ]);
       }
+    }
+    if (context?.kind === "issue") {
+      const photo = photos[0];
+      if (outcome === "photo_received" && photo !== undefined && remaining() >= 1) {
+        const attached = await tx.found<{ attached: boolean }>(
+          "SELECT attach_customer_issue_photo($1,$2,$3,$4,$5,$6,$7,$8) AS attached",
+          [
+            claim.customer_id,
+            claim.consultation_id,
+            context.detailsId,
+            messageId,
+            photo.key,
+            photo.contentType,
+            photo.byteSize,
+          ],
+        );
+        if (attached.attached)
+          await tx.run("DELETE FROM file_deletions WHERE shop_id=$1 AND storage_key=$2 AND attempts=0", [photo.key]);
+        else outcome = "issue_photo_retry";
+      } else if (outcome !== "issue_photo_full") outcome = "issue_photo_retry";
     }
     if (outcome === "review_saved" && context?.kind === "review") {
       const order = await tx.run(

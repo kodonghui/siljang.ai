@@ -124,6 +124,13 @@ export function createCustomerNoticeHandler(options: CustomerNoticeOptions): Lea
     mode: "leased",
     async lease(db: ShopDb, item: DueItem, ctx: LeaseContext) {
       const now = at(ctx);
+      if (item.source === "notification_send")
+        await db.run(
+          `SELECT o.id FROM orders o JOIN notifications n ON n.shop_id=$1 AND n.order_id=o.id
+           WHERE o.shop_id=$1 AND n.id=$2 AND n.kind='review_request' FOR UPDATE OF o`,
+          [item.id],
+        );
+      // 같은 주문의 신고 커밋을 기다린 뒤 새 스냅샷에서 확인하고 발송을 선점한다.
       const row = (
         await db.run<NoticeRow>(
           `SELECT n.id,n.customer_id,n.kind,n.status,n.attempts,n.next_attempt_at,n.scheduled_for,n.kakao_task_id,n.requested_at,n.delivery_checked_at,

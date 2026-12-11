@@ -437,3 +437,9 @@ GRANT INSERT (shop_id,production_id,position,storage_key,content_type,byte_size,
 GRANT INSERT (completion_photo_ids), SELECT (completion_photo_ids) ON notifications TO :"runtime_role";
 GRANT INSERT (shop_id,order_id,scope,completion_photo_id,consented,decided_at,publishable)
   ON photo_consents TO :"runtime_role";
+
+-- TASK-139·140 신고 수집과 접수
+GRANT EXECUTE ON FUNCTION public.collect_customer_issue(uuid,uuid,uuid,uuid,uuid,text,boolean,timestamptz) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.read_collecting_issue(uuid,uuid,uuid) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.submit_customer_issue(uuid,uuid,uuid,uuid,uuid,uuid,timestamptz) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid,uuid,text,text,integer) TO :"runtime_role";

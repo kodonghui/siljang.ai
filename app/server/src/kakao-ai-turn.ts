@@ -6,6 +6,7 @@ import { AI_TOTAL_TIMEOUT_MS, type AiFailure, type AiMessage } from "./ai-model"
 import { type AiTurnOutput, checkTurnOutput } from "./ai-turn-output";
 import { prepareAllergyCard } from "./allergy-card-store";
 import { type ConfirmCardView, prepareConfirmCardInTransaction, readConfirmCardDelivery } from "./confirm-card-store";
+import { readCollectingIssue } from "./customer-issue-store";
 import { CustomerNoticeTemporarilyUnavailable } from "./customer-notice-content";
 import { FieldCryptoError } from "./field-crypto";
 import { handoffSourceMatch } from "./handoff-source";
@@ -30,6 +31,13 @@ import {
   unverifiedPossibilityQuestion,
 } from "./kakao-consultation-turn";
 import { formatHandoffText, handoffFriend, recordKakaoHandoff, recordOtherUserHandoff } from "./kakao-handoff";
+import {
+  continuesIssue,
+  describesOrderProblem,
+  prepareIssueIntake,
+  proposesIssue,
+  reportsOrderProblem,
+} from "./kakao-issue-intake";
 import type { KakaoMessageContent, KakaoPickupDayContent } from "./kakao-message-content";
 import { type KakaoOrderReference, kakaoOrderReference } from "./kakao-order-reference";
 import { MaskingFailedError } from "./masked-values";
@@ -294,6 +302,10 @@ export async function runKakaoAiTurn(
       sourceText: text,
       sourceAt: inbound.created_at,
       refundAttempt,
+      issueTurn:
+        !refundAttempt &&
+        (reportsOrderProblem(text) ||
+          (await readCollectingIssue(tx, claim.customer_id, claim.consultation_id)) !== undefined),
       changeOrders: changeOrders.map((order) => ({
         orderNo: order.order_no,
         pickup: toShopLocal(order.pickup_at, order.time_zone),
@@ -333,7 +345,13 @@ export async function runKakaoAiTurn(
         "계좌번호에는 [계좌번호N] 표시자만 쓰고 이전 글의 값을 합치지 마세요. 계좌를 받았다거나 환불을 결정·보냈다고 답하지 마세요. 서버가 답합니다.",
     });
   }
-  const changeTurn = prepared.changeOrders.length > 0;
+  if (prepared.issueTurn)
+    messages.push({
+      role: "system",
+      content:
+        "문제 신고인지 구분하세요. 신고의 주문번호만 issue_patch에 제안하고 원인·책임·보상·기한·권리를 판단하지 마세요. 서버가 답합니다.",
+    });
+  const changeTurn = !prepared.issueTurn && prepared.changeOrders.length > 0;
   if (changeTurn)
     messages.push({
       role: "system",
@@ -350,6 +368,7 @@ export async function runKakaoAiTurn(
   let aiCallId: string | undefined;
   let fixedReply: string | undefined;
   let emptyHandoff = false;
+  let issueTurn = false;
   let rejectedAfterRewrite = false;
   let pendingTool: AiTurnOutput | undefined;
   let pendingToolSignature: string | undefined;
@@ -421,7 +440,10 @@ export async function runKakaoAiTurn(
       result.output,
       prepared.refundAttempt ? "refund_account" : changeTurn ? "change_request" : "contract",
     );
-    if (!check.ok || (safetyHandoff === undefined && !prepared.refundAttempt && !safeProposal(check.value))) {
+    if (
+      !check.ok ||
+      (safetyHandoff === undefined && !prepared.refundAttempt && !safeProposal(check.value, prepared.issueTurn))
+    ) {
       await markAiCallUnused(db, aiCallId, claim.consultation_id, "schema_invalid");
       if (!regenerated && attempt.attempt < MAX_CALLS && left() > AI_TOTAL_TIMEOUT_MS + SEND_RESERVE_MS) {
         if ((await kakaoAiCostLimit(db, claim.consultation_id, now())) !== "ok") return { kind: "cost_limit" };
@@ -438,6 +460,16 @@ export async function runKakaoAiTurn(
         break;
       }
       return { kind: "failure", failure: "schema_invalid" };
+    }
+    if (
+      !prepared.refundAttempt &&
+      (reportsOrderProblem(prepared.sourceText) ||
+        proposesIssue(check.value) ||
+        (prepared.issueTurn && safetyHandoff === undefined && continuesIssue(check.value)))
+    ) {
+      issueTurn = true;
+      output = check.value;
+      break;
     }
     output =
       safetyHandoff === undefined
@@ -559,10 +591,7 @@ export async function runKakaoAiTurn(
       let otherUser = false;
       const relationship = /선물|받았|받은|주문한\s*사람|다른\s*사람|친구|지인|가족|사준/u.test(sourceText);
       // 행동 요청 단어만으로는 사정이 아니다. 구체적인 문제 표현이 있을 때만 인계한다.
-      const issue =
-        /상했|상해|상한|상하|상함|변질|이물|머리카락|아프|썩|벌레|곰팡|파손|깨졌|녹았|쉰\s*냄새|이상한\s*냄새|맛이\s*이상|틀렸|틀려|누락|빠졌|(?:사진|문구|색깔|색상|크기|디자인).{0,16}(?:다르|달라|틀리|틀렸)/u.test(
-          sourceText,
-        );
+      const issue = describesOrderProblem(sourceText) || (relationship && /아프|아파/u.test(sourceText));
       // 취소 자체는 사정이 아니다. 다른 사람이 주문했거나 선물로 받은 주문이라는
       // 원문의 명시적 사정만 SPEC-040의 같은 이관 경로로 보낸다.
       // 사거나 주문한 주체와 받은 곳을 각각 본다. 선물 대상이나 조사 없는 말은 이관 근거가 아니다.
@@ -590,25 +619,33 @@ export async function runKakaoAiTurn(
           otherUser = true;
         }
       }
+      const issueReply =
+        !refundTurn && !otherUser && issueTurn
+          ? await prepareIssueIntake(tx, { ...input(), customerId: claim.customer_id }, reference)
+          : undefined;
       if (emptyHandoff && !otherUser)
         await recordKakaoHandoff(tx, claim.consultation_id, messageId, "empty_answer", now());
       const next = otherUser
         ? { text: KAKAO_CONSULTATION_TEXT.handoff, outcome: "handed_over" as const }
-        : refundTurn && validated.handoff === undefined
-          ? {
-              text: await receiveRefundAccount(
-                tx,
-                { ...input(), customerId: claim.customer_id },
-                validated.refund_account_patch,
-                services,
-              ),
-            }
-          : fixedReply === undefined
-            ? await prepareConsultationDecision(tx, input(), validated, callId)
-            : {
-                text: emptyHandoff ? KAKAO_CONSULTATION_TEXT.handoff : fixedReply,
-                ...(rejectedAfterRewrite ? { outcome: "ai_output_rejected" as const } : {}),
-              };
+        : issueReply !== undefined
+          ? "text" in issueReply
+            ? issueReply
+            : { text: issueReply.card.title }
+          : refundTurn && validated.handoff === undefined
+            ? {
+                text: await receiveRefundAccount(
+                  tx,
+                  { ...input(), customerId: claim.customer_id },
+                  validated.refund_account_patch,
+                  services,
+                ),
+              }
+            : fixedReply === undefined
+              ? await prepareConsultationDecision(tx, input(), validated, callId)
+              : {
+                  text: emptyHandoff ? KAKAO_CONSULTATION_TEXT.handoff : fixedReply,
+                  ...(rejectedAfterRewrite ? { outcome: "ai_output_rejected" as const } : {}),
+                };
       // 변경 차례에서 불명확한 값을 되물은 모델 답은 임의의 답 대신 서버 재질문으로 전한다.
       const decision =
         changeTurn &&
@@ -621,39 +658,41 @@ export async function runKakaoAiTurn(
         (ordinaryQuestion(validated.reply) || /(?:다시\s*)?(?:말씀해|알려)\s*주세요[.! ]*$/u.test(validated.reply))
           ? { ...next, text: `지금은 할 수 없어요: ${CHANGE_CLARIFICATION_TEXT.changes}`, author: "system" as const }
           : next;
-      let prepared =
-        "next" in decision && decision.next === "allergy"
-          ? await prepareAllergyCard(
-              tx,
-              {
-                customerId: claim.customer_id,
-                consultationId: claim.consultation_id,
-                sourceMessageId: messageId,
-                draftId: decision.draftId,
-                quoteId: decision.quoteId,
-                acceptedQuoteId: decision.acceptedQuoteId,
-                now: now(),
-              },
-              services.allergyConsentRequired,
-            )
-          : "text" in decision || validated.card === undefined || ("next" in decision && decision.next === "orderer")
-            ? undefined
-            : await prepareAiConfirmCard(
+      let preparedCard =
+        issueReply !== undefined && "card" in issueReply
+          ? issueReply.card
+          : "next" in decision && decision.next === "allergy"
+            ? await prepareAllergyCard(
                 tx,
-                validated.card,
                 {
                   customerId: claim.customer_id,
                   consultationId: claim.consultation_id,
                   sourceMessageId: messageId,
+                  draftId: decision.draftId,
+                  quoteId: decision.quoteId,
+                  acceptedQuoteId: decision.acceptedQuoteId,
                   now: now(),
-                  ...("next" in decision && decision.next === "order_card"
-                    ? { acceptedQuoteId: decision.acceptedQuoteId }
-                    : {}),
                 },
-                reference,
-              );
+                services.allergyConsentRequired,
+              )
+            : "text" in decision || validated.card === undefined || ("next" in decision && decision.next === "orderer")
+              ? undefined
+              : await prepareAiConfirmCard(
+                  tx,
+                  validated.card,
+                  {
+                    customerId: claim.customer_id,
+                    consultationId: claim.consultation_id,
+                    sourceMessageId: messageId,
+                    now: now(),
+                    ...("next" in decision && decision.next === "order_card"
+                      ? { acceptedQuoteId: decision.acceptedQuoteId }
+                      : {}),
+                  },
+                  reference,
+                );
       if ("next" in decision && decision.next === "orderer")
-        prepared = await prepareConfirmCardInTransaction(tx, {
+        preparedCard = await prepareConfirmCardInTransaction(tx, {
           kind: "orderer_info",
           draftId: decision.draftId,
           ordererQuoteId: decision.quoteId,
@@ -664,14 +703,14 @@ export async function runKakaoAiTurn(
           now: now(),
         });
       if (
-        prepared === null &&
+        preparedCard === null &&
         (!("next" in decision) || !["order_card", "allergy", "orderer"].includes(decision.next))
       ) {
         await markAiCallUnused(tx, callId, claim.consultation_id, "schema_invalid");
         return { kind: "failure", failure: "schema_invalid" } as const;
       }
-      const card = prepared != null && "cardKey" in prepared ? prepared : undefined;
-      const unavailable = prepared != null && "unavailable" in prepared ? prepared : undefined;
+      const card = preparedCard != null && "cardKey" in preparedCard ? preparedCard : undefined;
+      const unavailable = preparedCard != null && "unavailable" in preparedCard ? preparedCard : undefined;
       const storedCard = card !== undefined || unavailable?.deferredCard === true;
       const deferredCard = unavailable?.deferredCard === true && unavailable.contents === undefined;
       let text =
@@ -731,13 +770,13 @@ export async function runKakaoAiTurn(
     });
 }
 
-function safeProposal(output: AiTurnOutput): boolean {
+function safeProposal(output: AiTurnOutput, issueTurn: boolean): boolean {
   return (
     (output.card === undefined ||
       (supportedCardProposal(output.card) &&
         (output.card.kind === "order_request" ||
           (output.draft_patch === undefined && output.quote_request === undefined)))) &&
-    !output.issue_patch &&
+    (issueTurn || !output.issue_patch) &&
     !output.refund_account_patch &&
     safeDraftPatch(output.draft_patch) &&
     safeDraftPatch(output.quote_request)

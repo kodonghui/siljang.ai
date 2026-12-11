@@ -19,6 +19,7 @@ interface TaskRow {
   handoff_id: string | null;
   change_request_id: string | null;
   issue_report_id: string | null;
+  issue_late: boolean | null;
   payment_request_id: string | null;
   refund_id: string | null;
   linked_order_id: string | null;
@@ -150,7 +151,7 @@ export async function listOwnerTasks(r: AccessRequest): Promise<Response> {
     const rows = (
       await db.run<TaskRow>(
         `SELECT t.id,t.kind,t.event_key,t.wait_status,t.wait_due_at,t.opened_at,t.closed_at,t.order_id,t.handoff_id,
-       t.change_request_id,t.issue_report_id,t.payment_request_id,t.refund_id,o.id AS linked_order_id,o.order_no,
+       t.change_request_id,t.issue_report_id,ir.late AS issue_late,t.payment_request_id,t.refund_id,o.id AS linked_order_id,o.order_no,
        coalesce(o.customer_id,c.customer_id) AS customer_id,${rank} AS cursor_rank,${phase} AS cursor_phase,
        (${at})::bigint::text AS cursor_at
        FROM owner_tasks t
@@ -180,7 +181,9 @@ export async function listOwnerTasks(r: AccessRequest): Promise<Response> {
           summary:
             row.kind === "ledger_relink"
               ? (ledgerDuplicateSummary(row.event_key, row.order_no) ?? TASK_LABELS[row.kind])
-              : TASK_LABELS[row.kind],
+              : row.kind === "issue_report" && row.issue_late === true
+                ? "문제 신고 · 기한 뒤"
+                : TASK_LABELS[row.kind],
           openedAt: toShopIso(row.opened_at, owner.time_zone),
           closedAt: row.closed_at === null ? null : toShopIso(row.closed_at, owner.time_zone),
         })),

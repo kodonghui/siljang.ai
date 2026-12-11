@@ -41,7 +41,7 @@ export interface KakaoIssueReportBody {
 }
 export const ISSUE_REPORTED_TEXT = "신고를 받았어요. 사장님이 보시고 정하실 거예요";
 const DECLINED = "알겠어요. 더 궁금한 것이 있으면 말씀해 주세요";
-const MEDICAL_NOTICE = "몸이 불편하시면 병원 진료를 먼저 받으세요";
+export const ISSUE_MEDICAL_NOTICE = "몸이 불편하시면 병원 진료를 먼저 받으세요";
 function text(value: string, maximum: number): string {
   if (typeof value !== "string") throw new RangeError("invalid issue report text");
   const normalized = normalizeLineBreaks(value);
@@ -104,7 +104,8 @@ export function kakaoIssueReportMessage(view: KakaoIssueReportView): KakaoIssueR
   )
     throw new RangeError("invalid issue report card");
   const description = text(view.description, 1000);
-  const segments = [...new Intl.Segmenter("ko", { granularity: "grapheme" }).segment(description)].map(
+  const displayDescription = description.replace(/기한/gu, "시간");
+  const segments = [...new Intl.Segmenter("ko", { granularity: "grapheme" }).segment(displayDescription)].map(
     ({ segment }) => segment,
   );
   const excerpt = segments.slice(0, 40).join("") + (segments.length > 40 ? "…" : "");
@@ -116,7 +117,7 @@ export function kakaoIssueReportMessage(view: KakaoIssueReportView): KakaoIssueR
       : view.state === "expired"
         ? "시간이 지나 새 카드를 보내 드려요"
         : "";
-  const medical = view.showMedicalNotice ? MEDICAL_NOTICE : "";
+  const medical = view.showMedicalNotice ? ISSUE_MEDICAL_NOTICE : "";
   const heading = `주문번호 ${view.orderNo}`;
   const receivedText = `받은 날 ${received}`;
   const photos = `사진 ${view.photoCount}장`;

@@ -18,6 +18,7 @@ import {
 } from "./consent-withdrawal-card-presentation";
 import { submitCustomerCancellation } from "./customer-cancel";
 import { submitCustomerChange } from "./customer-change";
+import { createIssueTask } from "./customer-issue-store";
 import { CustomerNoticeTemporarilyUnavailable } from "./customer-notice-content";
 import { type IssueCardBinding, type IssueCardSource, readPreparedIssueCard } from "./issue-card-presentation";
 import { type KakaoCancelCard, kakaoCancelCardMessage } from "./kakao-cancel-card-message";
@@ -30,6 +31,7 @@ import {
 } from "./kakao-consent-withdrawal-message";
 import { formatHandoffText, handoffFriend, recordKakaoHandoff, recordOrderLimitHandoff } from "./kakao-handoff";
 import {
+  ISSUE_REPORTED_TEXT,
   type KakaoIssueReportCard,
   type KakaoIssueReportView,
   kakaoIssueReportMessage,
@@ -1311,6 +1313,28 @@ async function processVerifiedCard(
     });
     if (result.outcome === "order_cancelled") await storeOrderPressResult(tx, card, input, result);
     return { ...result, kind: "cancel" };
+  }
+  if (
+    execute === undefined &&
+    card.kind === "issue_report" &&
+    card.order_id !== null &&
+    source.issueReport?.available
+  ) {
+    const report = (
+      await tx.run<{ report_id: string; late: boolean }>("SELECT * FROM submit_customer_issue($1,$2,$3,$4,$5,$6,$7)", [
+        input.customerId,
+        input.consultationId,
+        card.order_id,
+        source.issueReport.binding.detailsId,
+        card.id,
+        input.now,
+      ])
+    ).rows[0];
+    if (report === undefined) return RETRY_NEEDED;
+    await createIssueTask(tx, report.report_id, report.late, input.now, true);
+    const result = { kind: "issue_report" as const, outcome: "issue_reported", text: ISSUE_REPORTED_TEXT };
+    await storeOrderPressResult(tx, card, input, result);
+    return result;
   }
   if (execute === undefined) return RETRY_NEEDED;
   const result = await execute(tx, {

@@ -1,4 +1,4 @@
-/** 실제 신고 쓰기는 TASK140의 합성 명령으로 대체하고 카드 저장/전달 경계만 검사한다. */
+/** 합성 신고의 수집·접수 및 저장된 카드 첫 결과를 검사한다. */
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
@@ -9,6 +9,7 @@ import {
   showConfirmCard,
 } from "../src/confirm-card-store";
 import { CustomerNoticeTemporarilyUnavailable } from "../src/customer-notice-content";
+import { createCustomerNoticeHandler } from "../src/customer-notices";
 import type { Queryable, RequestDb } from "../src/db";
 import { kakaoConfirmCardReply } from "../src/kakao-confirm-card";
 import { kakaoConsultationMessage } from "../src/kakao-consultation-message";
@@ -18,8 +19,11 @@ import { Secret } from "../src/settings";
 import { createShopScope, type ShopDb, shopRequestDb } from "../src/shop-scope";
 import { expectSchema } from "./support/contract";
 import { describeDb, newUuid, TEST_HASH_KEY, testEnv } from "./support/db";
+import { newFieldKey } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
 import { createShop, issueTestBookingLink, linkTestChannel, type ShopFixture } from "./support/shops";
+
+import { MemoryStore } from "./support/storage";
 
 const NOW = new Date("2026-11-28T06:00:00Z");
 describeDb("신고 카드의 실제 저장 첫 결과와 재전달(TASK-147)", () => {
@@ -98,16 +102,30 @@ describeDb("신고 카드의 실제 저장 첫 결과와 재전달(TASK-147)", (
     });
   it("모은 신고를 실제 접수하고 같은 카드를 반복해도 한 건만 남긴다", async () => {
     const card = await prepare();
-    const input = {
-      customerId: shop.customerId,
-      consultationId: shop.consultationId,
-      cardKey: card.cardKey,
-      choice: "confirm" as const,
-      now: NOW,
-    };
-    expect((await pressConfirmCard(scoped(), input)).outcome).toBe("issue_reported");
-    const replay = await pressConfirmCard(scoped(), input);
-    expect(replay.firstResult?.outcome).toBe("issue_reported");
+    const call = (user: string) =>
+      createApp({ connect: isolated.connect, services: { now: () => NOW }, logSink: () => {} }).request(
+        "/api/kakao/skills/card",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+          body: JSON.stringify({
+            bot: { id: shop.botId },
+            userRequest: { utterance: "문제 신고", block: { id: "blk-card" }, user: { id: user, type: "botUserKey" } },
+            action: { id: "issue-confirm", params: {}, clientExtra: { cardKey: card.cardKey, choice: "confirm" } },
+          }),
+        },
+        testEnv(),
+      );
+    const refused = await call(newUuid());
+    expect(await refused.text()).toContain("카드를 받은 분만");
+    expect((await isolated.db.query("SELECT id FROM issue_reports WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(0);
+    const first = await call(shop.userKey);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("Siljang-Outcome")).toBe("issue_reported");
+    const body: unknown = await first.json();
+    expectSchema("SkillTemplateResponse", body);
+    const again = await call(shop.userKey);
+    expect(await again.json()).toEqual(body);
     expect((await isolated.db.query("SELECT late FROM issue_reports WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
       { late: false },
     ]);
@@ -115,8 +133,167 @@ describeDb("신고 카드의 실제 저장 첫 결과와 재전달(TASK-147)", (
       { kind: "issue_report" },
     ]);
     expect((await isolated.db.query("SELECT kind FROM owner_alerts WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
-      { kind: "issue_report" },
+      { kind: "new_task" },
     ]);
+  });
+
+  it("늦은 접수 안내는 같고 같은 주문의 새 신고를 첫 신고에 잇는다", async () => {
+    const press = (cardKey: string, now: Date) =>
+      pressConfirmCard(scoped(), {
+        customerId: shop.customerId,
+        consultationId: shop.consultationId,
+        cardKey,
+        choice: "confirm",
+        now,
+      });
+    const first = await press((await prepare()).cardKey, NOW);
+    const later = new Date(NOW.getTime() + 30 * 3600_000);
+    await isolated.db.query(
+      "INSERT INTO issue_details(shop_id,consultation_id,order_id,description) VALUES($1,$2,$3,'추가 합성 설명')",
+      [shop.shopId, shop.consultationId, shop.orderId],
+    );
+    const second = await showConfirmCard(scoped(), {
+      customerId: shop.customerId,
+      consultationId: shop.consultationId,
+      kind: "issue_report",
+      orderId: shop.orderId,
+      now: later,
+    });
+    const compared = await press(second.cardKey, later);
+    expect(compared.text).toEqual(first.text);
+    expect(compared.text).not.toContain("기한");
+    const reports = (
+      await isolated.db.query(
+        "SELECT id,late,follows_report_id FROM issue_reports WHERE shop_id=$1 ORDER BY reported_at",
+        [shop.shopId],
+      )
+    ).rows;
+    expect(reports).toHaveLength(2);
+    expect(reports[0]).toMatchObject({ late: false, follows_report_id: null });
+    expect(reports[1]).toMatchObject({ late: true, follows_report_id: reports[0]?.id });
+  });
+
+  it("신고와 경합하는 후기 발송 선점이 신고 커밋 뒤 후기 부탁을 폐기한다", async () => {
+    const card = await prepare();
+    const notice = newUuid();
+    await isolated.db.query(
+      `INSERT INTO notifications(id,shop_id,customer_id,consultation_id,order_id,kind,event_key,template_key,body,status,scheduled_for,next_attempt_at)
+       VALUES($1,$2,$3,$4,$5,'review_request',$6,'review_request:v1','합성 후기 부탁','pending',$7,$7)`,
+      [notice, shop.shopId, shop.customerId, shop.consultationId, shop.orderId, `notice:${notice}:review_request`, NOW],
+    );
+    const sender = isolated.connect();
+    let reached: (() => void) | undefined;
+    const waiting = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const observed: RequestDb = {
+      ...sender,
+      query: sender.query.bind(sender),
+      abort: sender.abort.bind(sender),
+      close: sender.close.bind(sender),
+      transaction: (work) =>
+        sender.transaction((tx) =>
+          work({
+            query: (sql, params) => {
+              if (sql.includes("FROM orders o JOIN notifications n") && sql.includes("FOR UPDATE OF o")) reached?.();
+              return tx.query(sql, params);
+            },
+          }),
+        ),
+    };
+    const handler = createCustomerNoticeHandler({
+      enabled: true,
+      now: () => NOW,
+      events: () => {
+        throw new Error("실제 발신 금지");
+      },
+    });
+    let sending: Promise<unknown> | undefined;
+    try {
+      await withRawScope(async (db, raw) => {
+        const cardId = (
+          await raw.query<{ id: string }>("SELECT id FROM confirm_cards WHERE shop_id=$1 AND card_key=$2", [
+            shop.shopId,
+            card.cardKey,
+          ])
+        ).rows[0]?.id;
+        const report = await db.run("SELECT * FROM submit_customer_issue($1,$2,$3,$4,$5,$6,$7)", [
+          shop.customerId,
+          shop.consultationId,
+          shop.orderId,
+          detailsId,
+          cardId,
+          NOW,
+        ]);
+        expect(report.rowCount).toBe(1);
+        sending = shopRequestDb(
+          createShopScope(shop.shopId, { kind: "job", job: "customer_notice" }),
+          observed,
+        ).transaction((tx) =>
+          handler.lease(
+            tx,
+            { id: notice, shopId: shop.shopId, source: "notification_send", dueAt: NOW },
+            { job: "customer_notice", now: NOW, leaseUntil: new Date(NOW.getTime() + 120_000) },
+          ),
+        );
+        await Promise.race([waiting, sending]);
+      });
+      expect(await sending).toBeNull();
+      expect((await isolated.db.query("SELECT status,attempts FROM notifications WHERE id=$1", [notice])).rows).toEqual(
+        [{ status: "dropped", attempts: 0 }],
+      );
+    } finally {
+      await sender.close();
+    }
+  });
+
+  it("API070 신고 사진은 메타데이터를 지워 저장하고 다섯 장까지만 받는다 (G10)", async () => {
+    const image = new Uint8Array(readFileSync(new URL("./fixtures/photos/metadata.png", import.meta.url)));
+    const store = new MemoryStore();
+    const network = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(image, { headers: { "Content-Type": "image/png" } }));
+    const env = testEnv({ FIELD_KEY_CURRENT: "1", FIELD_KEY_V1: newFieldKey() });
+    const sendPhoto = (index: number) =>
+      createApp({
+        connect: () => isolated.connect(),
+        services: { now: () => new Date(NOW.getTime() + index * 1000), storage: store },
+        logSink: () => {},
+      }).request(
+        "/api/kakao/skills/message",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+          body: JSON.stringify({
+            bot: { id: shop.botId },
+            userRequest: {
+              utterance: `https://t1.daumcdn.net/synthetic/issue-${index}.png`,
+              block: { id: "conversation" },
+              user: { id: shop.userKey, type: "botUserKey" },
+            },
+            action: { id: "issue-photo", params: {} },
+          }),
+        },
+        env,
+      );
+    try {
+      network.mockResolvedValueOnce(new Response("합성 정리 실패", { headers: { "Content-Type": "image/png" } }));
+      expect(await (await sendPhoto(0)).text()).toContain("사진을 다시 보내 주세요");
+      expect(store.objects.size).toBe(0);
+      for (const i of [1, 2, 3]) expect(await (await sendPhoto(i)).text()).toContain("사진을 받았어요");
+      expect(await (await sendPhoto(4)).text()).toContain("신고 사진은 5장까지");
+      expect(store.objects.size).toBe(3);
+      for (const stored of store.objects.values()) expect(stored.body.byteLength).toBeLessThan(image.byteLength);
+      expect(
+        (
+          await isolated.db.query("SELECT position FROM issue_photos WHERE issue_details_id=$1 ORDER BY position", [
+            detailsId,
+          ])
+        ).rows.map((row) => row.position),
+      ).toEqual([1, 2, 3, 4, 5]);
+    } finally {
+      network.mockRestore();
+    }
   });
 
   it("30분 경계에서는 지금 값의 새 카드만 보내고 명령을 실행하지 않는다", async () => {
