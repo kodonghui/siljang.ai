@@ -380,7 +380,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     expect(next.status, await next.clone().text()).toBe(200);
   });
 
-  it("에스컬레이션에서 등록한 신고는 안내 없이 닫아 두 손님을 접속기록에 남긴다", async () => {
+  it("에스컬레이션 신고의 환불 안내는 주문자에게만 남기고 두 손님을 접속기록에 남긴다", async () => {
     const response = await post(await revision());
     expect(response.status).toBe(201);
     const { issueReport } = (await response.json()) as { issueReport: { issueReportId: string; revision: string } };
@@ -397,7 +397,11 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       ).rows;
       expect(audit).toEqual([{ subject_ids: expect.arrayContaining([shop.customerId, guestId]) }]);
     }
-    expect((await db.db.query("SELECT id FROM notifications WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(0);
+    expect(
+      (await db.db.query("SELECT kind, customer_id, body FROM notifications WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([
+      { kind: "refund", customer_id: shop.customerId, body: expect.stringContaining("은행, 계좌번호, 예금주") },
+    ]);
     expect((await db.db.query("SELECT status FROM handoffs WHERE id=$1", [handoffId])).rows).toEqual([
       { status: "open" },
     ]);

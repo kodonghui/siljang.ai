@@ -43,7 +43,7 @@ LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog,pg_temp A
 $subjects$;
 
 CREATE FUNCTION public.record_issue_compensation_refund(p_shop uuid,p_report uuid,p_order uuid,p_root uuid,
-  p_amount integer,p_full boolean,p_notice boolean,p_at timestamptz)
+  p_amount integer,p_full boolean,p_at timestamptz)
 RETURNS uuid LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $refund$
 DECLARE
   original public.orders%ROWTYPE;
@@ -76,12 +76,10 @@ BEGIN
   RETURNING id INTO saved;
   INSERT INTO public.owner_tasks(shop_id,event_key,order_id,refund_id,kind,opened_at)
     VALUES(p_shop,'task:refund_send:'||saved::text,p_root,saved,'refund_send',p_at);
-  IF p_notice THEN
-    INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
-    VALUES(p_shop,'notice:'||saved::text||':refund',original.customer_id,original.consultation_id,p_root,'refund','refund:v1',
-      '환불 금액은 '||amount_to_write::text||'원이에요. 가게 계좌에서 반환하거나 카드 결제를 취소해 드려요. 계좌로 환불받으시려면 은행, 계좌번호, 예금주를 한 번에 적어 주세요. 카드로 결제하셨다면 계좌는 적지 않으셔도 돼요.',
-      'deferred',p_at);
-  END IF;
+  INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+  VALUES(p_shop,'notice:'||saved::text||':refund',original.customer_id,original.consultation_id,p_root,'refund','refund:v1',
+    '환불 금액은 '||amount_to_write::text||'원이에요. 가게 계좌에서 반환하거나 카드 결제를 취소해 드려요. 계좌로 환불받으시려면 은행, 계좌번호, 예금주를 한 번에 적어 주세요. 카드로 결제하셨다면 계좌는 적지 않으셔도 돼요.',
+    'deferred',p_at);
   IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
     INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_root) ON CONFLICT(order_id) DO NOTHING;
     SELECT id INTO STRICT ledger_id FROM public.ledger_rows WHERE shop_id=p_shop AND order_id=p_root;
@@ -212,7 +210,7 @@ BEGIN
   END IF;
   IF p_compensation IN ('partial_refund','full_refund') THEN
     saved := public.record_issue_compensation_refund(p_shop,p_report,target.reported_order_id,target.original_order_id,p_amount,
-      p_compensation='full_refund',target.reporter='orderer',p_at);
+      p_compensation='full_refund',p_at);
     IF saved IS NULL THEN RETURN QUERY SELECT 'exceeds_received',NULL::uuid; RETURN; END IF;
   END IF;
   PERFORM public.complete_issue_compensation(p_shop,p_report,target.reported_order_id,target.original_order_id,
@@ -268,7 +266,7 @@ DECLARE
 BEGIN
   FOREACH routine IN ARRAY ARRAY[
     'public.reopen_issue_money_order()',
-    'public.record_issue_compensation_refund(uuid,uuid,uuid,uuid,integer,boolean,boolean,timestamptz)',
+    'public.record_issue_compensation_refund(uuid,uuid,uuid,uuid,integer,boolean,timestamptz)',
     'public.lock_issue_compensation(uuid,uuid,uuid,text)',
     'public.complete_issue_compensation(uuid,uuid,uuid,uuid,text,text,text,text,integer,uuid,text,timestamptz)',
     'public.issue_compensation_subjects(uuid,uuid,uuid)',
