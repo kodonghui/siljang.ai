@@ -45,9 +45,12 @@ export function refundAccountAttempt(text: string, waiting: boolean): boolean {
   const numbers = [...text.matchAll(maskedValuePlaceholderPattern()), ...text.matchAll(/\p{Nd}+/gu)];
   if (explicitRefund && numbers.length > 0) return true;
   if (!waiting) return false;
+  // 손님이 했거나 하겠다는 진술만 제외한다. 가게에 '해 주세요/해줘/해주시면/부탁'하는 말은 계좌 입력일 수 있다.
   if (
     !text.includes("환불") &&
-    /(?:입금|송금|결제)\s*(?:(?:을|를)\s*)?(?:하|했|할|해|합니|완료|예정|되|됐|드렸)/u.test(text)
+    /(?:입금|송금|결제)\s*(?:(?:을|를)\s*)?(?:했|하였|할|하겠|합니|완료|예정|되었|됐|됩니다|(?:해\s*)?드(?:렸|릴|리겠))/u.test(
+      text,
+    )
   )
     return false;
   if (accountPlaceholders(text).length > 0) return true;
