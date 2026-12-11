@@ -72,7 +72,7 @@ afterEach(() => {
 it("기본 확인 요청 탭에서 계약의 목록을 열고 개인정보를 주소에 넣지 않는다", async () => {
   read = json({ items: [claimed], nextCursor: null });
   open(path);
-  const link = (await screen.findAllByRole("link", { name: claimed.order.orderNo }))[0];
+  const link = (await screen.findAllByRole("link", { name: new RegExp(claimed.order.orderNo) }))[0];
   expect(link?.getAttribute("href")).toBe(`${path}/${claimed.paymentRequestId}`);
   expect(
     vi
@@ -358,4 +358,16 @@ it("들어옴을 다시 남길 때 다음 revision과 새 요청 키를 사용�
     arrivedAmount: 1000,
   });
   expect(calls[0]?.key).not.toBe(calls[1]?.key);
+});
+
+it("취소와 경합한 입금됨 계약 응답은 주문 확정이 아니라 환불 결정 경로를 보인다", async () => {
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "입금됨" }));
+  write = json(command.paid_after_cancel.value);
+  fireEvent.click(screen.getByRole("dialog").querySelector("button:last-child") as HTMLButtonElement);
+  await screen.findAllByText("취소된 주문에 들어온 입금이에요. 환불을 정해 주세요");
+  expect(screen.getByRole("link", { name: "환불 결정" }).getAttribute("href")).toBe(
+    `/owner/orders/${claimed.order.orderId}/refund-decision`,
+  );
+  expect(screen.queryByText("입금됨을 남겼어요. 주문이 확정됐어요")).toBeNull();
 });

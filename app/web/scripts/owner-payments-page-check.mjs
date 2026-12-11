@@ -85,6 +85,7 @@ try {
         const fixture = structuredClone(list.claimed.value);
         // 시연 시점의 기한을 사용해 1시간 라벨도 확인.
         if (state !== "stale") fixture.items = fixture.items.filter((p) => p.status === "claimed");
+        if (state === "stale") fixture.items[0].depositorName = "가".repeat(30);
         fixture.items[0].dueAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
         fixture.items[0].dueCapAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
         await page.route("**/api/owner/**", async (route) => {
@@ -106,7 +107,10 @@ try {
         else if (state === "error") await page.getByText("입력한 내용을 확인해 주세요").waitFor();
         else if (state === "empty") await page.getByText("대조할 결제 안내가 없어요").waitFor();
         else {
-          await page.getByRole("link", { name: fixture.items[0].order.orderNo }).first().waitFor();
+          await page
+            .getByRole("link", { name: new RegExp(fixture.items[0].order.orderNo) })
+            .first()
+            .waitFor();
           await page.getByText("곧 기한").first().waitFor({ state: "attached" });
           if (state === "stale") await page.getByRole("button", { name: "새로 고침" }).waitFor();
         }
@@ -145,6 +149,7 @@ try {
             ? detail.mismatch.value
             : detail.claimed.value,
       );
+      if (state === "normal") fixture.depositorName = "가".repeat(30);
       let reads = 0;
       try {
         await page.route("**/api/owner/**", async (route) => {
@@ -205,6 +210,14 @@ try {
               await page.keyboard.press("Tab");
             }
           }
+        }
+        if (state === "normal") {
+          const lines = await page.locator(".payment-depositor").evaluate((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return range.getClientRects().length;
+          });
+          if (lines > 2) throw new Error(`입금자 30자: ${lines}줄`);
         }
         await snap(page, "SCR-029", state, width);
       } finally {

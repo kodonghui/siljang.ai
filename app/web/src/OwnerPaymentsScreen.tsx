@@ -100,7 +100,19 @@ export function OwnerPaymentsScreen(props: OwnerPaymentsProps) {
   const busy = blocked || (query !== null && loading);
   const validation = !query || failure?.result.status === 422;
   const columns: ListColumn<PaymentRequest>[] = [
-    { label: "주문번호", card: "title", cell: (p) => p.order.orderNo },
+    {
+      label: "주문번호",
+      card: "title",
+      cell: (p) => (
+        <>
+          {p.order.orderNo}
+          <span className="ui-sr-only">
+            {" "}
+            · {PAYMENT_KINDS[p.kind]} · {formatKoreanDateTime(p.issuedAt)}
+          </span>
+        </>
+      ),
+    },
     { label: "종류", card: "meta", cell: (p) => PAYMENT_KINDS[p.kind] },
     { label: "금액", card: "foot", cell: (p) => money(p.amount) },
     { label: "입금자", card: "meta", cell: (p) => <span className="payment-name">{p.depositorName ?? "—"}</span> },
@@ -108,12 +120,12 @@ export function OwnerPaymentsScreen(props: OwnerPaymentsProps) {
       label: "결제 기한",
       card: "meta",
       cell: (p) => {
-        const remaining =
-          Date.parse(p.status === "claimed" && Date.parse(p.dueAt) < (current?.at ?? 0) ? p.dueCapAt : p.dueAt) -
-          (current?.at ?? Date.now());
+        const cap = p.status === "claimed" && Date.parse(p.dueAt) < (current?.at ?? 0);
+        const remaining = Date.parse(cap ? p.dueCapAt : p.dueAt) - (current?.at ?? Date.now());
         return (
           <>
             {formatKoreanDateTime(p.dueAt)}
+            {cap ? <span className="payment-cap">상한 {formatKoreanDateTime(p.dueCapAt)}</span> : null}
             {remaining > 0 && remaining <= 3600000 && ["open", "claimed"].includes(p.status) ? (
               <span className="payment-tag payment-tag--warning">곧 기한</span>
             ) : null}

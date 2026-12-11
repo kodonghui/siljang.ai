@@ -381,7 +381,12 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
                 rows={[
                   ["종류", PAYMENT_KINDS[p.kind]],
                   ["상태", PAYMENT_STATES[p.status]],
-                  ["입금자", p.depositorName ?? "—"],
+                  [
+                    "입금자",
+                    <span className="payment-depositor" key="depositor">
+                      {p.depositorName ?? "—"}
+                    </span>,
+                  ],
                   ["요청한 견적", p.requestedQuote ? quoteText(p.requestedQuote) : "—"],
                   [
                     "전해진 시각",
