@@ -1,14 +1,14 @@
 /** SPEC-033: 입금 알림은 입금 대조나 결제 확정이 아니다. */
-import { eventKeys, insertOnce } from "./event-keys";
-import { ownerWaitDue } from "./owner-wait";
+
 import {
   CLAIM_CAP_PASSED,
   CLAIM_NOT_DELIVERED,
   type PaymentClaimBinding,
   rejectedClaimText,
 } from "./payment-claim-presentation";
+import { expirePaymentInTransaction } from "./payment-overdue";
+import { createPaymentClaimTask, ensurePaymentOverdueTask } from "./payment-owner-tasks";
 import type { ShopDb } from "./shop-scope";
-import { expireOrderSlotInTransaction } from "./slot-holds";
 
 const unavailable = (text: string) => ({ outcome: "not_allowed_now", text }) as const;
 
@@ -86,12 +86,8 @@ export async function submitPaymentClaimInTransaction(
   let version = p.version;
   if (p.status === "open" && p.due_at <= input.now) {
     if (p.kind === "difference") return unavailable(CLAIM_CAP_PASSED);
-    const expired = await expireOrderSlotInTransaction(db, {
-      orderId: input.orderId,
-      paymentRequestId: p.id,
-      now: input.now,
-    });
-    if (expired.kind !== "expired") throw new Error("payment expiry changed after lock");
+    const expired = await expirePaymentInTransaction(db, p.id, input.now);
+    if (!expired) throw new Error("payment expiry changed after lock");
     version++;
   }
   const updated = await db.run(
@@ -101,22 +97,8 @@ export async function submitPaymentClaimInTransaction(
     [p.id, input.now, input.cardId, input.depositorName, version],
   );
   if (updated.rowCount !== 1) throw new Error("payment changed after claim lock");
-  const task = await insertOnce(
-    db,
-    "owner_tasks",
-    `INSERT INTO owner_tasks (shop_id, event_key, order_id, payment_request_id, kind, wait_status, wait_due_at, opened_at)
-     VALUES ($1, $2, $3, $4, 'payment_claim', 'waiting', $5, $6)
-     ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-    [eventKeys.task("payment_claim", p.id), input.orderId, p.id, await ownerWaitDue(db, input.now), input.now],
-  );
-  await insertOnce(
-    db,
-    "owner_alerts",
-    `INSERT INTO owner_alerts (shop_id, event_key, owner_task_id, kind, next_attempt_at, created_at)
-     VALUES ($1, $2, $3, 'new_task', $4, $4)
-     ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-    [eventKeys.alert("new_task", task.id), task.id, input.now],
-  );
+  if (p.status === "expired") await ensurePaymentOverdueTask(db, input.orderId, p.id, input.now);
+  await createPaymentClaimTask(db, input.orderId, p.id, input.now);
   return { outcome: "payment_claimed", text: "사장님께 알렸어요. 확인되면 알려 드릴게요" } as const;
 }
 

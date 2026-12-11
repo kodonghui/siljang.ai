@@ -53,6 +53,7 @@ interface NoticeRow {
   order_customer_id: string | null;
   personal_data_purged_at: Date | null;
   payment_status: string | null;
+  inherited_claim: boolean | null;
   payment_cap: Date | null;
   pickup_at: Date | null;
   pickup_day: string | null;
@@ -91,7 +92,9 @@ function meaningless(row: NoticeRow, now: Date, sending: boolean) {
     (row.order_id !== null && (row.order_customer_id !== row.customer_id || row.order_status === null)) ||
     (row.kind === "order_confirmed" && !["confirmed", "received", "no_pickup"].includes(row.order_status ?? "")) ||
     (row.kind === "payment_request" &&
-      (row.payment_status !== "open" || row.payment_cap === null || row.payment_cap <= now)) ||
+      ((row.payment_status !== "open" && !row.inherited_claim) ||
+        row.payment_cap === null ||
+        row.payment_cap <= now)) ||
     (row.kind === "day_before" &&
       (row.order_status !== "confirmed" ||
         row.scheduled_for === null ||
@@ -117,7 +120,7 @@ export function createCustomerNoticeHandler(options: CustomerNoticeOptions): Lea
           `SELECT n.id,n.customer_id,n.kind,n.status,n.attempts,n.next_attempt_at,n.scheduled_for,n.kakao_task_id,n.requested_at,n.delivery_checked_at,
           ch.id AS channel_id,ch.bot_id,u.kakao_user_key AS user_key,u.channel_friend,ch.status AS channel_status,ch.event_status,ch.event_checked_at,
           s.time_zone,c.status AS consultation_status,n.order_id,o.status AS order_status,o.customer_id AS order_customer_id,o.personal_data_purged_at,
-          p.status AS payment_status,p.due_cap_at AS payment_cap,o.pickup_at,o.pickup_day::text,o.remake_of_order_id,
+          p.status AS payment_status,(p.kind='reissue' AND p.status='claimed' AND p.claimed_at=p.issued_at) AS inherited_claim,p.due_cap_at AS payment_cap,o.pickup_at,o.pickup_day::text,o.remake_of_order_id,
           EXISTS(SELECT 1 FROM issue_reports reported WHERE reported.shop_id=$1 AND reported.order_id=o.id) AS had_issue,
           ${ownerWaitDelayMeaningSql("$3::timestamptz")} AS has_active_wait
           FROM notifications n JOIN customers u ON u.shop_id=$1 AND u.id=n.customer_id

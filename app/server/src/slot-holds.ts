@@ -225,7 +225,7 @@ export async function expireOrderSlotInTransaction(db: ShopDb, input: HoldOrderS
       [change.id, input.now, change.lock_version],
     );
     if (updated.rowCount !== 1) throw new Error("change changed after order lock");
-  } else {
+  } else if (order.status !== "payment_overdue") {
     const updated = await db.run(
       "UPDATE orders SET status='payment_overdue',lock_version=lock_version+1 WHERE shop_id=$1 AND id=$2 AND lock_version=$3 AND status IN('awaiting_payment','payment_overdue')",
       [order.id, order.lock_version],
