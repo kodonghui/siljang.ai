@@ -3768,10 +3768,11 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const same = required(replay.card);
     expect(same.cardKey).toBe(card.buttons[0]?.extra.cardKey);
     expect(JSON.stringify(kakaoMessageOutputs([same]))).toContain("결제 기한 2026-11-23 22:00");
+    const cardLogs: string[] = [];
     const response = await createApp({
       connect: () => isolated.connect(),
       services: { now: () => new Date(NOW.getTime() + 2000) },
-      logSink: () => {},
+      logSink: (line) => cardLogs.push(line),
     }).request(
       "/api/kakao/skills/card",
       {
@@ -3802,7 +3803,13 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       ).rows,
     ).toEqual([{ status: "claimed", depositor_name: "합성 입금확인자", paid_at: null }]);
     expect(ai.call).toHaveBeenCalledOnce();
-    expect(JSON.stringify(ai.call.mock.calls[0]?.[0].messages)).not.toContain("합성 입금확인자");
+    expect(JSON.stringify(cardLogs)).not.toContain("합성 입금확인자");
+    now = new Date(NOW.getTime() + 3000);
+    const following = model();
+    await send(shop.userKey, "사장님 확인을 기다리고 있어요");
+    await consume(required(jobs[1]), following);
+    expect(following.call).toHaveBeenCalledOnce();
+    expect(JSON.stringify(following.call.mock.calls[0]?.[0].messages)).not.toContain("합성 입금확인자");
   });
   async function withQuote(mode = "valid") {
     const ai = model();
