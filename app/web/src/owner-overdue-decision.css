@@ -1,0 +1,39 @@
+.overdue-columns {
+  display: grid;
+  gap: var(--space-md);
+}
+.overdue-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm);
+  padding-block: var(--space-md);
+  background: var(--color-paper);
+}
+.overdue-actions > button {
+  min-width: 0;
+  min-height: var(--size-control-lg);
+  white-space: normal;
+}
+@media (min-width: 1260px) {
+  .overdue-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+  .overdue-actions {
+    position: static;
+    display: flex;
+    justify-content: flex-start;
+  }
+}
+
+.owner-overdue-decision .order-section .ui-skeleton__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: var(--space-sm);
+  min-height: var(--font-size-heading);
+  padding: 0;
+  border: 0;
+}

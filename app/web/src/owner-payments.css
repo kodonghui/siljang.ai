@@ -93,7 +93,7 @@
   color: var(--color-ink-muted);
 }
 @media (max-width: 767px) {
-  .payment-info .order-info > div:has(.payment-depositor) {
-    grid-template-columns: 54px minmax(0, 1fr);
+  .payment-info .order-info > div {
+    grid-template-columns: 5em minmax(0, 1fr);
   }
 }

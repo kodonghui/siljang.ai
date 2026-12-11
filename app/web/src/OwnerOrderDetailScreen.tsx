@@ -361,6 +361,11 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
                   맞춤 주문 검토
                 </Button>
               ) : null}
+              {o.status === "payment_overdue" ? (
+                <Button kind="primary" onClick={() => go(`${orderHref(o)}/overdue-decision`)}>
+                  결제 기한 지난 주문
+                </Button>
+              ) : null}
               <Button onClick={() => go(`/owner/consultations/${o.consultationId}`)}>상담 대화 보기</Button>
             </div>
             <DetailSections key={o.revision} order={o} at={read.at} read={() => void read.read()} go={go} />
