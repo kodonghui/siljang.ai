@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { OwnerArea } from "./OwnerArea";
 
-const api = parse(readFileSync(new URL("../../../api/openapi.yaml", import.meta.url), "utf8"));
+const api = parse(readFileSync(resolve(process.cwd(), "../../api/openapi.yaml"), "utf8"));
 const example = (path: string, name: string) =>
   structuredClone(api.paths[path].get.responses[200].content["application/json"].examples[name].value);
 const reportPath = "/owner/issue-reports/{issueReportId}";
