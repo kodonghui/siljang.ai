@@ -4,9 +4,16 @@ import { requireJson } from "./body";
 import { ownerOrderScope } from "./owner-order-list";
 import { ApiError, fieldError } from "./problem";
 import { paymentRefundCause, readRefundPaymentFacts } from "./refund-ledger-store";
-import { calculateRefundPreview, type DecisionCause, lockRefundOrders, refundCauses } from "./refund-preview";
+import {
+  calculateRefundPreview,
+  type DecisionCause,
+  lockRefundOrders,
+  refundBasisView,
+  refundCauses,
+} from "./refund-preview";
 import type { AccessRequest } from "./routes";
 import { isUuid, type ShopDb } from "./shop-scope";
+import { toShopIso } from "./time";
 
 type Decision = "full" | "partial" | "none";
 type Method = "bank_transfer" | "card_cancel";
@@ -163,12 +170,12 @@ async function readRefund(db: ShopDb, id: string, r: AccessRequest, withAccount 
       decision: row.decision,
       amount: row.amount,
       calculatedAmount: row.calculated_amount,
-      basis: row.calc_basis,
+      basis: refundBasisView(row.calc_basis, orders.root.time_zone),
       overrideReason: row.override_reason,
       method: row.method,
       refundAccount,
-      decidedAt: row.decided_at.toISOString(),
-      sentAt: row.sent_at?.toISOString() ?? null,
+      decidedAt: toShopIso(row.decided_at, orders.root.time_zone),
+      sentAt: row.sent_at === null ? null : toShopIso(row.sent_at, orders.root.time_zone),
       revision: row.revision,
     },
     subjects: [orders.root.customer_id],
@@ -196,6 +203,8 @@ export async function decideRefund(r: AccessRequest) {
       const orders = await lockRefundOrders(db, id),
         { requested, root } = orders;
       const now = r.services.now();
+      for (const o of [requested, root])
+        if (o.finished_at !== null && +o.finished_at <= +now - 30 * 86400000) throw new ApiError("not_found");
       if (requested.id !== root.id && !cancel(cause)) throw new ApiError("invalid_state");
       const facts = await readRefundPaymentFacts(db, root.id);
       let paymentId = input.paymentId;

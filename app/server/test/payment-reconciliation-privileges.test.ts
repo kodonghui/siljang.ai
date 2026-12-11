@@ -218,3 +218,61 @@ describeDb("0075 결제 확인 취소 제한 함수 권한", () => {
     }
   }, 30000);
 });
+
+describeDb("0076 환불 결정/보냄 제한 함수 권한", () => {
+  it("공개 역할의 기본 실행 권한을 회수하고 앱 역할만 허용한다", async () => {
+    const isolated = await isolatedTestDb({ lastMigration: 75 });
+    try {
+      await isolated.db
+        .transaction(async (tx) => {
+          await tx.query(`DO $$ DECLARE role_name text; BEGIN
+          FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role','siljang_runtime','siljang_purge'] LOOP
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname=role_name) THEN EXECUTE format('CREATE ROLE %I',role_name); END IF;
+          END LOOP;
+        END $$;
+        ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC,anon,authenticated,service_role,siljang_purge;`);
+          await tx.query(
+            readFileSync(new URL("../../../db/migrations/0076_refund_decision.sql", import.meta.url), "utf8"),
+          );
+          for (const fn of [
+            "public.decide_order_refund(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,integer,jsonb,text,integer,integer,timestamptz)",
+            "public.mark_order_refund_sent(uuid,uuid,text,text,text,text,text,text,timestamptz)",
+            "public.read_order_refund(uuid,uuid)",
+            "public.read_order_refund_account(uuid,uuid)",
+          ]) {
+            expect(
+              (await tx.query("SELECT has_function_privilege('siljang_runtime',$1,'EXECUTE') AS allowed", [fn])).rows,
+            ).toEqual([{ allowed: true }]);
+            for (const role of ["anon", "authenticated", "service_role", "siljang_purge"]) {
+              expect(
+                (await tx.query("SELECT has_function_privilege($1,$2,'EXECUTE') AS allowed", [role, fn])).rows,
+              ).toEqual([{ allowed: false }]);
+            }
+            expect(
+              (
+                await tx.query(
+                  `SELECT count(*)::int AS n FROM pg_proc p,LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+            WHERE p.oid=$1::regprocedure AND a.grantee=0 AND a.privilege_type='EXECUTE'`,
+                  [fn],
+                )
+              ).rows,
+            ).toEqual([{ n: 0 }]);
+          }
+          expect(
+            (
+              await tx.query(
+                "SELECT has_column_privilege('siljang_runtime','refunds','refund_account_enc','SELECT') AS allowed",
+              )
+            ).rows,
+          ).toEqual([{ allowed: false }]);
+          throw new Error("rollback roles");
+        })
+        .catch((error) => {
+          if (error instanceof Error && error.message === "rollback roles") return;
+          throw error;
+        });
+    } finally {
+      await isolated.close();
+    }
+  }, 30000);
+});

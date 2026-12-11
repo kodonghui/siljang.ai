@@ -4,6 +4,7 @@ import { RefundTotalTooLarge, unconfirmedRefundAmount } from "./refund-ledger";
 import { paymentRefundCause, readRefundLedger, readRefundPaymentFacts } from "./refund-ledger-store";
 import type { AccessRequest } from "./routes";
 import { isUuid, type ShopDb } from "./shop-scope";
+import { toShopIso } from "./time";
 
 export const refundCauses = [
   "customer_cancel",
@@ -40,7 +41,10 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
       r.services.now(),
       "query:",
     );
-    return { subjects: [orders.requested.customer_id], body };
+    return {
+      subjects: [orders.requested.customer_id],
+      body: { ...body, basis: refundBasisView(body.basis, orders.requested.time_zone) },
+    };
   });
 }
 
@@ -55,14 +59,15 @@ interface RefundOrder {
   status: string;
   lock_version: number;
   finished_at: Date | null;
+  time_zone: string;
 }
 
 /** 재제작→원래 주문 순서로 잠근다. 입금·삭제도 원래 주문 잠금에서 직렬화된다. */
 export async function lockRefundOrders(db: ShopDb, orderId: string) {
   const lock = (id: string) =>
     db.found<RefundOrder>(
-      `SELECT id,order_no,customer_id,consultation_id,remake_of_order_id,cancelled_at,cancel_kind,status,lock_version,finished_at
-    FROM orders WHERE shop_id=$1 AND id=$2 AND personal_data_purged_at IS NULL FOR UPDATE`,
+      `SELECT o.id,o.order_no,o.customer_id,o.consultation_id,o.remake_of_order_id,o.cancelled_at,o.cancel_kind,o.status,o.lock_version,o.finished_at,s.time_zone
+    FROM orders o JOIN shops s ON s.id=$1 WHERE o.shop_id=$1 AND o.id=$2 AND o.personal_data_purged_at IS NULL FOR UPDATE OF o`,
       [id],
     );
   const requested = await lock(orderId);
@@ -159,4 +164,15 @@ export async function calculateRefundPreview(
         requested.remake_of_order_id === null ? null : { orderId: requested.id, orderNo: requested.order_no },
     },
   };
+}
+
+/** 계산 근거의 정확한 UTC 시각은 그대로 저장하고, API 응답에서 가게 시간대(DEC-15)로 표시한다. */
+export function refundBasisView(basis: unknown, zone: string) {
+  if (basis === null || typeof basis !== "object" || Array.isArray(basis)) throw new ApiError("internal");
+  const view = { ...basis } as Record<string, unknown>;
+  for (const key of ["cancelledAt", "customMaterialOrderedAt", "productionStartedAt", "pickupBasisAt"]) {
+    const value = view[key];
+    if (typeof value === "string") view[key] = toShopIso(new Date(value), zone);
+  }
+  return view;
 }

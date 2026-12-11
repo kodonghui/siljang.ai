@@ -2447,8 +2447,12 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     await success(await decide());
     const key = newRequestKey();
     const orderBefore = (
-      await isolated.db.query("SELECT lock_version,updated_at FROM orders WHERE id=$1", [shop.orderId])
+      await isolated.db.query<{ lock_version: number; updated_at: Date }>(
+        "SELECT lock_version,updated_at FROM orders WHERE id=$1",
+        [shop.orderId],
+      )
     ).rows;
+    if (!orderBefore[0]) throw new Error("합성 주문 없음");
     await success(await arrived(36000, "2", key, shop.paymentRequestId, new Date(+now + 1)));
     const task = (await openRefundTasks())[0];
     expect(task).toMatchObject({ detail: { cause: "over_received" }, payment_request_id: shop.paymentRequestId });

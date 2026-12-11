@@ -133,6 +133,27 @@ BEGIN
 END
 $record_unmatched$;
 
+-- 0072: 이전 결제 안내의 환불 결정과 새 안내의 불일치 입금이 겹칠 수 있어 주문 revision도 증가.
+CREATE OR REPLACE FUNCTION public.mark_payment_mismatch(p_shop uuid, p_order uuid, p_request uuid,
+  p_revision integer, p_at timestamptz, p_amount integer)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $mark_mismatch$
+DECLARE
+  p public.payment_requests%ROWTYPE;
+BEGIN
+  IF p_amount IS NULL OR p_amount<=0 OR p_amount>100000000 THEN RETURN false; END IF;
+  p := public.lock_first_payment_for_reconciliation(p_shop,p_order,p_request,p_revision,p_at,'mismatch');
+  IF p.id IS NULL OR p_amount=p.amount OR p_amount>p.amount*10 THEN RETURN false; END IF;
+  UPDATE public.payment_requests SET status='mismatch',mismatch_amount=p_amount,mismatch_at=p_at,
+    arrived_amount=p_amount,arrived_at=p_at,version=version+1 WHERE shop_id=p_shop AND order_id=p_order AND id=p_request;
+  UPDATE public.orders SET lock_version=lock_version+1,updated_at=p_at WHERE shop_id=p_shop AND id=p_order;
+  UPDATE public.owner_tasks SET wait_status='answered',closed_at=p_at WHERE shop_id=p_shop AND kind='payment_claim'
+    AND payment_request_id=p_request AND (order_id=p_order OR order_id IS NULL) AND wait_status IN ('waiting','late')
+    AND closed_at IS NULL AND opened_at<=p_at;
+  RETURN true;
+END
+$mark_mismatch$;
+
 -- 기존 환불·재제작 트리거는 제한 함수 안에서도 동일한 규칙과 테이블을 사용한다.
 CREATE OR REPLACE FUNCTION public.refunds_unconfirmed_check() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $unconfirmed$
