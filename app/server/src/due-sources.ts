@@ -154,7 +154,7 @@ export const DUE_SOURCES = {
     find: `SELECT t.shop_id, t.id, t.created_at AS due_at FROM change_requests t WHERE t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND public.owner_change_wait_deadline(t.shop_id,t.id) <= $1) AND t.created_at <= $1 ORDER BY t.created_at, t.id LIMIT $2`,
     claim: `SELECT t.id FROM change_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND public.owner_change_wait_deadline(t.shop_id,t.id) <= $3) AND t.created_at <= $3`,
   },
-  /** 기한이 지난 차액 결제 안내(SPEC-044, REQ-233). */
+  /** 기한이 지난 차액 결제 안내(SPEC-044, REQ-233). 손님부터 잠그는 업무 함수가 다시 판정한다. */
   difference_due: {
     table: "payment_requests",
     dueColumn: "due_at",
