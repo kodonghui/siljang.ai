@@ -557,6 +557,26 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
   });
 
   it.each([
+    ["변경하려다가 그냥 취소할게요", "cancel", "주문 취소하기"],
+    ["변경 말고 결제 확인해 주세요", "payment_claim", "결제 확인 요청"],
+  ] as const)("TASK-116 변경 차례여도 마지막 손님 의도에 따른 카드를 준비한다: %s", async (utterance, kind, label) => {
+    const received = await send(shop.userKey, utterance);
+    expect(received.headers.get("Siljang-Outcome")).toBe("callback_pending");
+    const ai = consultationModel({ reply: "내용을 확인해 주세요", card: { kind } });
+    const callback = await consume(required(jobs[0]), ai);
+    expect(ai.call).toHaveBeenCalledOnce();
+    const input = required(ai.call.mock.calls[0])[0];
+    expect(input.promptVersion).toBe("consultation-2026-12-11-change-request");
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain(label);
+    expect(
+      (await isolated.db.query("SELECT kind,order_id,used_at FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ kind, order_id: shop.orderId, used_at: null }]);
+    expect(
+      (await isolated.db.query("SELECT id FROM change_requests WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toHaveLength(0);
+  });
+
+  it.each([
     "내가 가족에게 사준 케이크 주문 취소해 주세요",
     "내가 친구한테 사준 케이크 주문 취소해 주세요",
     "내가 지인께 선물한 케이크 주문 취소해 주세요",
