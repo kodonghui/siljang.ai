@@ -1453,7 +1453,8 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       forcedOutput = { reply: "질문을 확인했어요." };
       await isolated.db.query("UPDATE shops SET daily_ai_cost_limit_krw=10000 WHERE id=$1", [DEMO_SHOP_ID]);
       await ok(await post("new-consultation", { guest: 2 }));
-      const orderCount = await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1", [DEMO_SHOP_ID]);
+      const demoOrderIds = "SELECT id FROM orders WHERE shop_id=$1 ORDER BY id";
+      const beforeOrderIds = (await isolated.db.query(demoOrderIds, [DEMO_SHOP_ID])).rows;
       const draft = {
         pickupDay: "2026-12-03",
         pickupTime: "15:00",
@@ -1486,9 +1487,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       ).toMatchObject({
         result: { ai: { status: "answered", handoff: null, reply: "알레르기 정보", draft, calls: 1 } },
       });
-      expect((await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1", [DEMO_SHOP_ID])).rows).toEqual(
-        orderCount.rows,
-      );
+      expect((await isolated.db.query(demoOrderIds, [DEMO_SHOP_ID])).rows).toEqual(beforeOrderIds);
       expect(vendor.seen).toHaveLength(8);
       expect(outside).not.toHaveBeenCalled();
     } finally {
