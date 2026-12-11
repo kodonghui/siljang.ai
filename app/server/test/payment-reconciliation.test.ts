@@ -986,6 +986,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     });
     expect(await state()).toMatchObject({ payment_status: "claimed", version: 5, hold_status: "held", answered: 1 });
     await expect(showClaim(new Date(+at + 1))).rejects.toThrow("card source unavailable");
+    await finishCurrentClaim(new Date(+at + 2));
   });
   it("항목 539: 미입금 뒤 실제 확인/취소에서도 거절 이력을 보존하고 다시 한 번 요청", async () => {
     const { first, voidId } = await firstClaimAndVoid(true);
@@ -1009,6 +1010,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     ]);
     const replay = await skill("card", at, { cardKey: first.cardKey });
     expect(JSON.stringify(await replay.json())).not.toMatch(/not_received|synthetic_internal_marker/);
+    await finishCurrentClaim(new Date(+at + 2));
   });
   async function aiClaim(at: Date) {
     return scoped().transaction((tx) =>
@@ -1043,6 +1045,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     const denied = await aiClaim(new Date(+at + 1));
     expect(JSON.stringify(denied)).toContain("이미 사장님께 알렸어요");
     expect(JSON.stringify(denied)).not.toMatch(/not_received|synthetic_internal_marker/);
+    await finishCurrentClaim(new Date(+at + 2));
   });
   it("항목 539: 서로 다른 카드와 이전 취소 반복이 경합해도 새 업무 하나, 두 번째 취소 뒤 다시 한 번", async () => {
     const { voidId } = await firstClaimAndVoid();
@@ -1073,6 +1076,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       { event_key: eventKeys.task("payment_claim", paid.payment.paymentId), wait_status: "waiting", alerts: 1 },
     ]);
     expect(await voidEffects()).toEqual({ voids: 2, corrections: 2, void_writes: 2 });
+    await finishCurrentClaim(new Date(+next + 2));
   });
   it("항목 539: 두 금액 불일치 업무와 안내는 다른 키, 대조 완료 뒤 새 안내도 닫힘", async () => {
     await linkTestChannel(isolated.db, shop.channelId);
@@ -1180,12 +1184,25 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       });
       await expect(showClaim(cap)).rejects.toThrow("card source unavailable");
       const revision = String((await state())?.lock_version);
-      const result = await success(await overdueDecision(new Date(+cap + 1), decision, revision), "OrderCommandResult");
+      const result = await success<{ paymentRequest: { paymentRequestId: string; revision: string } | null }>(
+        await overdueDecision(new Date(+cap + 1), decision, revision),
+        "OrderCommandResult",
+      );
       if (decision === "wait") {
         expect(result).toMatchObject({
           order: { status: "awaiting_payment" },
           paymentRequest: { status: "claimed", kind: "reissue" },
         });
+        if (!result.paymentRequest) throw new Error("reissue missing");
+        await success(
+          await decideId(
+            result.paymentRequest.paymentRequestId,
+            "not_received",
+            result.paymentRequest.revision,
+            newRequestKey(),
+            new Date(+cap + 2),
+          ),
+        );
       } else {
         expect(result).toMatchObject({ order: { status: "cancelled" } });
         expect(await relatedTasks()).toEqual(
@@ -1209,6 +1226,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       expect(deleted).toBe(0);
       expect(claim.headers.get("Siljang-Outcome")).toBe("payment_claimed");
       expect(await claimTasks()).toHaveLength(2);
+      await finishCurrentClaim(new Date(+at + 2));
     } finally {
       await purgeDb.close();
     }
@@ -1240,6 +1258,39 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       "payment_claimed",
     );
     expect(await claimTasks()).toHaveLength(2);
+    await finishCurrentClaim(new Date(+next + 2));
+  });
+  it("항목 539: 손님 확정 전 사장님이 확인했다 취소한 새 금액은 먼저 다시 확인", async () => {
+    const notice = await makeAmountNotice();
+    expect(await showClaim(now)).toMatchObject({ amountConfirmation: { state: "amount-confirm" } });
+    const rev = Number((await state())?.version);
+    const paid = await success<{ payment: { paymentId: string } }>(
+      await decide("received", String(rev), newRequestKey(), { at: new Date(+now + 1000) }),
+    );
+    await success(await voidPayment(String(rev + 1), newRequestKey(), { at: new Date(+now + 2000) }));
+    const at = new Date(+now + 3000);
+    expect(await showClaim(at)).toMatchObject({ amountConfirmation: { state: "amount-confirm" } });
+    expect(await claimTasks()).toHaveLength(0);
+    expect((await skill("event", at, { noticeId: notice })).headers.get("Siljang-Outcome")).toBe("notice_shown");
+    const row = (
+      await isolated.db.query<{ card_key: string }>(
+        "SELECT c.card_key FROM confirm_cards c JOIN payment_requests p ON p.amount_card_id=c.id WHERE p.id=$1",
+        [shop.paymentRequestId],
+      )
+    ).rows[0];
+    if (!row) throw new Error("synthetic amount card missing");
+    expect((await skill("card", at, { cardKey: row.card_key })).headers.get("Siljang-Outcome")).toBe(
+      "amount_confirmed",
+    );
+    const next = new Date(+now + 4000),
+      card = await showClaim(next);
+    expect((await skill("card", next, { cardKey: card.cardKey })).headers.get("Siljang-Outcome")).toBe(
+      "payment_claimed",
+    );
+    expect(await claimTasks()).toMatchObject([
+      { event_key: eventKeys.task("payment_claim", paid.payment.paymentId), wait_status: "waiting", alerts: 1 },
+    ]);
+    await finishCurrentClaim(new Date(+next + 2));
   });
   it("항목 539: 제한 역할은 취소 경계·카드·안내·가게·revision이 틀리면 변경하지 않음", async () => {
     const { voidId, first } = await firstClaimAndVoid(true);
@@ -1285,6 +1336,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       await db.close();
     }
     expect((await skill("card", at, { cardKey: card.cardKey })).headers.get("Siljang-Outcome")).toBe("payment_claimed");
+    await finishCurrentClaim(new Date(+at + 2));
   });
   it("항목 539: 실제 삭제된 합성 주문의 옛 새 카드는 확인 요청을 다시 만들지 않음", async () => {
     await firstClaimAndVoid();
@@ -1310,6 +1362,10 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       await purgeDb.close();
     }
   });
+  // 같은 합성 DB에서 뒤 시험은 50일 뒤 실행기를 돌린다. 이 시험의 마지막 요청은 정상 접수로 답해 둔다.
+  async function finishCurrentClaim(at: Date) {
+    await success(await decide("received", String((await state())?.version), newRequestKey(), { at }));
+  }
   function decideId(id: string, result: string, revision: string, key = newRequestKey(), at = now) {
     return request(`/${id}/reconciliation`, { baseRevision: revision, result }, key, { at });
   }
