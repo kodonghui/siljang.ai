@@ -1748,7 +1748,7 @@ CREATE TABLE file_deletions (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- 지울 파일 ID
   shop_id        uuid NOT NULL REFERENCES shops (id) ON DELETE RESTRICT, -- 어느 가게의 사진 파일인지
   storage_key    text NOT NULL,                            -- 저장소에서 지울 사진 파일의 저장 위치. 지운 참고 사진·신고 사진 또는 바꾼 옛 영업 신고증 사진. 사진의 내용·손님 정보는 두지 않음
-  source         text NOT NULL CHECK (source IN ('reference_photo', 'issue_photo', 'license_photo', 'review_photo') OR (source='completion_photo' AND shop_id='de000000-0000-4000-8000-000000000001')), -- 지운 참고·신고 사진, 옛 신고증, 중단된 후기 사진 또는 초기화한 시연 완성 사진
+  source         text NOT NULL CONSTRAINT file_deletions_source_check CHECK (source IN ('reference_photo', 'issue_photo', 'license_photo', 'review_photo') OR (source='completion_photo' AND shop_id='de000000-0000-4000-8000-000000000001')), -- 지운 참고·신고 사진, 옛 신고증, 중단된 후기 사진 또는 초기화한 시연 완성 사진
   queued_at      timestamptz NOT NULL DEFAULT now(),       -- 사진 행을 지우거나 신고증 사진을 바꾼 트랜잭션의 시각. 그 트랜잭션에서 이 행을 넣음(5절 E24)
   attempts       integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 10000), -- 저장소에서 지우려다 실패한 횟수. 지우면 이 행을 지움
   last_tried_at  timestamptz,                              -- 마지막으로 지우려다 실패한 시각. 다음 날 지우기가 다시 지움
