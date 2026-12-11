@@ -83,7 +83,8 @@ async function dropObsoleteNotices(db: ShopDb, orderId: string) {
     `UPDATE notifications n SET status='dropped',next_attempt_at=NULL,reply_claim_id=NULL,reply_claim_until=NULL
     WHERE n.shop_id=$1 AND n.order_id=$2 AND n.sent_at IS NULL AND n.status IN ('pending','retrying','deferred')
     AND (n.kind='payment_request' OR (n.kind='delay_notice' AND EXISTS (
-      SELECT 1 FROM owner_tasks t WHERE t.shop_id=$1 AND t.order_id=$2 AND t.kind='payment_claim'
+      SELECT 1 FROM owner_tasks t JOIN payment_requests p ON p.shop_id=$1 AND p.id=t.payment_request_id
+      WHERE t.shop_id=$1 AND p.order_id=$2 AND (t.order_id=$2 OR t.order_id IS NULL) AND t.kind='payment_claim'
       AND t.closed_at IS NOT NULL AND n.event_key='notice:'||t.id::text||':delay_notice')))`,
     [orderId],
   );

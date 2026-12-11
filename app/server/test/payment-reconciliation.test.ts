@@ -631,7 +631,7 @@ describeDb("TASK-095·097 입금 대조", () => {
         [shop.shopId, shop.orderId, other.paymentRequestId, 1],
         [shop.shopId, shop.orderId, shop.paymentRequestId, 2],
       ] as const) {
-        expect((await invoke(...a)).rows).toEqual([{ id: null }]);
+        expect((await invoke(a[0], a[1], a[2], a[3])).rows).toEqual([{ id: null }]);
         expect(await state()).toEqual(initial);
       }
       await isolated.db.query(
