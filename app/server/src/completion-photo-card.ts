@@ -70,7 +70,7 @@ async function readTarget(
           WHEN $5='event' THEN n.status IN ('pending','retrying','confirming') AND n.attempts>0
           ELSE n.status='deferred' AND n.sent_at IS NULL END
         AND ($5='press' OR ${completionPhotoMeaningSql("$4")})
-      ${preview ? "" : mode === "press" ? "FOR UPDATE OF o" : "FOR UPDATE OF o,n SKIP LOCKED"}`,
+      ${preview || mode === "event" ? "" : mode === "press" ? "FOR UPDATE OF o" : "FOR UPDATE OF o,n SKIP LOCKED"}`,
       [input.noticeId, input.customerId, input.now, mode],
     )
   ).rows[0];

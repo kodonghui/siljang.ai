@@ -19,7 +19,6 @@ AS $demo_clear$
 DECLARE demo_shop constant uuid := 'de000000-0000-4000-8000-000000000001';
 BEGIN
   IF public.operator_demo_lock(p_operator) THEN
-    PERFORM 1 FROM public.shops WHERE id=demo_shop FOR NO KEY UPDATE;
     PERFORM 1 FROM public.orders WHERE shop_id=demo_shop ORDER BY id FOR UPDATE;
     DELETE FROM public.portfolio_items WHERE shop_id=demo_shop AND completion_photo_id IS NOT NULL;
     DELETE FROM public.photo_consents WHERE shop_id=demo_shop AND scope='completion_photo';

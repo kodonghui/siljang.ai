@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import { showConfirmCard } from "../src/confirm-card-store";
 import { createCustomerNoticeHandler } from "../src/customer-notices";
+import type { DbConnector, Queryable, RequestDb } from "../src/db";
 import { eventKeys } from "../src/event-keys";
 import { runDueJobs } from "../src/job-runner";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
@@ -84,10 +85,10 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
   async function owner(
     path: string,
     body?: unknown,
-    options: { key?: string; anonymous?: boolean; failLog?: boolean } = {},
+    options: { key?: string; anonymous?: boolean; failLog?: boolean; connect?: DbConnector } = {},
   ) {
     return createApp({
-      connect: options.failLog ? failingAccessInsert(connect) : connect,
+      connect: options.connect ?? (options.failLog ? failingAccessInsert(connect) : connect),
       scopes: {
         owner: async () => {
           if (options.anonymous) throw new ApiError("unauthenticated");
@@ -870,6 +871,271 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     expect((await isolated.db.query("SELECT status FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
       { status: "confirmed" },
     ]);
+  });
+
+  function gate() {
+    let open: () => void = () => {};
+    const reached = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { reached, open };
+  }
+
+  async function whileOrderLocked<T>(work: (tx: Queryable) => Promise<T>) {
+    const db = isolated.connect();
+    try {
+      return await db.transaction(async (tx) => {
+        await tx.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [shop.orderId]);
+        return work(tx);
+      });
+    } finally {
+      await db.close();
+    }
+  }
+
+  const waitForLock = (queryPart: string) =>
+    vi.waitFor(
+      async () => {
+        const locks = await isolated.db.query(
+          "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE $1",
+          [`%${queryPart}%`],
+        );
+        expect(locks.rowCount).toBeGreaterThan(0);
+      },
+      { timeout: 1800, interval: 25 },
+    );
+
+  const photoRequest = async () => ({
+    mark: "completed",
+    baseRevision: (await detail()).revision,
+    photoUploadIds: [await upload()],
+  });
+
+  it("리뷰 P2: 사진 복사 중 같은 가게의 수신과 다른 주문 명령이 먼저 끝난다", async () => {
+    await ok(await pay());
+    const other = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,kind,status,price_list_id,operating_rules_id,
+         pickup_at,pickup_day,amount,remake_of_order_id,confirmed_at)
+         SELECT $2,shop_id,'REMAKE',customer_id,consultation_id,kind,'confirmed',price_list_id,operating_rules_id,
+         pickup_at,pickup_day,0,id,confirmed_at FROM orders WHERE id=$1`,
+        [shop.orderId, other],
+      );
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,price_list_id,pickup_at,size_option_id,flavor_option_id,
+          allergy_consent,allergy_consent_version,allergy_consent_at,amount)
+          SELECT shop_id,$2,1,'remake',price_list_id,pickup_at,size_option_id,flavor_option_id,
+          allergy_consent,allergy_consent_version,allergy_consent_at,0 FROM order_details WHERE order_id=$1 AND version=1`,
+        [shop.orderId, other],
+      );
+      await tx.query("INSERT INTO productions(shop_id,order_id) VALUES($1,$2)", [shop.shopId, other]);
+    });
+    const secondary = (await ok<{ production: Production }>(await owner(`orders/${other}`))).production;
+    const copyStarted = gate(),
+      release = gate();
+    const copy = storage.copy.bind(storage);
+    vi.spyOn(storage, "copy").mockImplementation(async (from, to) => {
+      copyStarted.open();
+      await release.reached;
+      return copy(from, to);
+    });
+    const primary = owner(path(), await photoRequest());
+    let inbound: Promise<Response> | undefined;
+    let otherMark: Promise<Response> | undefined;
+    try {
+      await copyStarted.reached;
+      inbound = completionSkill("message", {});
+      otherMark = owner(path(false, other), { mark: "production_started", baseRevision: secondary.revision });
+      let statuses: number[] | undefined;
+      void Promise.all([inbound, otherMark]).then((responses) => {
+        statuses = responses.map((response) => response.status);
+      });
+      await vi.waitFor(() => expect(statuses).toEqual([200, 200]), { timeout: 1800, interval: 25 });
+    } finally {
+      release.open();
+      await Promise.all([primary, inbound, otherMark]);
+    }
+    expect((await primary).status).toBe(200);
+  });
+
+  it("리뷰 P2: 차액 변경 수락이 주문을 먼저 잡아도 사진 완성과 교착하지 않는다", async () => {
+    await ok(await pay());
+    const request = await card("change_request");
+    if (!request) throw new Error("missing change request card");
+    expect((await confirmCard(request.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
+    const change = (
+      await isolated.db.query<{ id: string }>("SELECT id FROM change_requests WHERE order_id=$1", [shop.orderId])
+    ).rows[0];
+    if (!change) throw new Error("missing change");
+    const input = await photoRequest();
+    const accepting = gate(),
+      release = gate();
+    const changing = owner(
+      `change-requests/${change.id}/decision`,
+      {
+        decision: "accept",
+        baseRevision: "1",
+        amountDirection: "up",
+        amountDifference: 5000,
+      },
+      {
+        connect: () => {
+          const db = connect();
+          return {
+            ...db,
+            transaction: (fn) =>
+              db.transaction(async (tx) => {
+                await tx.query("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE", [
+                  shop.shopId,
+                  shop.customerId,
+                ]);
+                await tx.query("SELECT id FROM consultations WHERE shop_id=$1 AND id=$2 FOR UPDATE", [
+                  shop.shopId,
+                  shop.consultationId,
+                ]);
+                await tx.query("SELECT id FROM orders WHERE shop_id=$1 AND id=$2 FOR UPDATE", [
+                  shop.shopId,
+                  shop.orderId,
+                ]);
+                accepting.open();
+                await release.reached;
+                return fn(tx);
+              }),
+          };
+        },
+      },
+    );
+    let completion: Promise<Response> | undefined;
+    try {
+      await accepting.reached;
+      completion = owner(path(), input);
+      await waitForLock("change_production_mark");
+    } finally {
+      release.open();
+    }
+    if (!completion) throw new Error("missing completion request");
+    expect((await changing).status).toBe(200);
+    expect((await completion).status).toBe(200);
+    expect(
+      (await isolated.db.query("SELECT deadlocks::int FROM pg_stat_database WHERE datname=current_database()")).rows,
+    ).toEqual([{ deadlocks: 0 }]);
+  });
+
+  it("리뷰 P2: 사진 복사 중 차액 수락이 손님을 잡으면 교착 없이 수락만 성공한다", async () => {
+    await ok(await pay());
+    await isolated.db.query("UPDATE shops SET completion_photo_enabled=true WHERE id=$1", [shop.shopId]);
+    const request = await card("change_request");
+    if (!request) throw new Error("missing change request card");
+    expect((await confirmCard(request.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
+    const change = (
+      await isolated.db.query<{ id: string }>("SELECT id FROM change_requests WHERE order_id=$1", [shop.orderId])
+    ).rows[0];
+    if (!change) throw new Error("missing change");
+    const copyStarted = gate(),
+      release = gate();
+    const copy = storage.copy.bind(storage);
+    vi.spyOn(storage, "copy").mockImplementation(async (from, to) => {
+      copyStarted.open();
+      await release.reached;
+      return copy(from, to);
+    });
+    const photo = owner(path(), await photoRequest());
+    let accept: Promise<Response> | undefined;
+    try {
+      await copyStarted.reached;
+      accept = owner(`change-requests/${change.id}/decision`, {
+        decision: "accept",
+        baseRevision: "1",
+        amountDirection: "up",
+        amountDifference: 5000,
+      });
+      await waitForLock("decide_owner_change");
+    } finally {
+      release.open();
+    }
+    if (!accept) throw new Error("missing change decision request");
+    expect((await accept).status).toBe(200);
+    await expectProblem(await photo, "request_in_progress");
+    expect(storage.keys(`shops/${shop.shopId}/completion_photo/`)).toHaveLength(0);
+    expect(
+      (await isolated.db.query("SELECT deadlocks::int FROM pg_stat_database WHERE datname=current_database()")).rows,
+    ).toEqual([{ deadlocks: 0 }]);
+  });
+
+  it.each([true, false])(
+    "리뷰 P2: 커밋 응답 유실(commit=%s)은 커밋 결과를 기다려 복사 파일을 정리한다",
+    async (commit) => {
+      await ok(await pay());
+      const prepared = gate(),
+        settleWrite = gate();
+      const writer = connect();
+      let pending: Promise<unknown> | undefined;
+      const uncertain: DbConnector = () => {
+        const next = connect();
+        let initial = true;
+        return {
+          ...next,
+          query: (sql, params) => {
+            if (sql.includes("DELETE FROM request_keys")) return Promise.reject(new Error("synthetic connection lost"));
+            return next.query(sql, params);
+          },
+          async transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T> {
+            if (!initial) return next.transaction(fn);
+            initial = false;
+            pending = writer
+              .transaction(async (tx) => {
+                const result = await fn(tx);
+                prepared.open();
+                await settleWrite.reached;
+                if (!commit) throw new Error("synthetic rollback");
+                return result;
+              })
+              .catch(() => {});
+            await prepared.reached;
+            throw new Error("synthetic commit response lost");
+          },
+        } satisfies RequestDb;
+      };
+      const response = owner(path(), await photoRequest(), { connect: uncertain });
+      try {
+        await prepared.reached;
+        await waitForLock("FOR");
+        expect(storage.keys(`shops/${shop.shopId}/completion_photo/`)).toHaveLength(1);
+      } finally {
+        settleWrite.open();
+        await pending;
+        await writer.close();
+      }
+      await expectProblem(await response, "internal");
+      const kept = (
+        await isolated.db.query<{ storage_key: string }>("SELECT storage_key FROM completion_photos WHERE shop_id=$1", [
+          shop.shopId,
+        ])
+      ).rows;
+      expect(kept).toHaveLength(commit ? 1 : 0);
+      expect(storage.keys(`shops/${shop.shopId}/completion_photo/`)).toEqual(kept.map((photo) => photo.storage_key));
+    },
+  );
+
+  it("리뷰 P3: 이벤트가 잠긴 주문을 기다렸다가 현재 사진을 표시한다", async () => {
+    const notice = await queuedPhotos();
+    await isolated.db.query("UPDATE notifications SET status='pending',attempts=1,next_attempt_at=$2 WHERE id=$1", [
+      notice,
+      now,
+    ]);
+    let event: Promise<Response> | undefined;
+    await whileOrderLocked(async () => {
+      event = completionSkill("event", { noticeKey: notice });
+      await waitForLock("FOR UPDATE");
+    }).catch(async (error) => {
+      await event;
+      throw error;
+    });
+    if (!event) throw new Error("missing event request");
+    const response = await event;
+    expect(response.headers.get("Siljang-Outcome")).toBe("notice_shown");
+    expect(photoUrls(await readPhotoMessage(response))).toHaveLength(1);
   });
 
   async function applyAfterLock(action: () => Promise<unknown>, attempted: () => Promise<Response>) {

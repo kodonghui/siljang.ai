@@ -23,8 +23,15 @@ export async function receiveKakaoNotice(r: ShopRequest): Promise<Response> {
   if (request.status !== "linked" || !isUuid(key)) return kakaoReply(r, "notice_gone");
   const now = r.services.now();
   const row = (
-    await r.db.run<{ body: string; kind: string; template_key: string; customer_id: string }>(
-      `SELECT n.body,n.kind,n.template_key,n.customer_id FROM notifications n
+    await r.db.run<{
+      body: string;
+      kind: string;
+      template_key: string;
+      customer_id: string;
+      consultation_id: string;
+      order_id: string | null;
+    }>(
+      `SELECT n.body,n.kind,n.template_key,n.customer_id,n.consultation_id,n.order_id FROM notifications n
       JOIN customers u ON u.shop_id=$1 AND u.id=n.customer_id AND u.kakao_channel_id=$3 AND u.kakao_user_key=$4
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=u.id
       JOIN shops s ON s.id=$1
@@ -47,7 +54,23 @@ export async function receiveKakaoNotice(r: ShopRequest): Promise<Response> {
           AND kakao_channel_id=$3 AND kakao_user_key=$4 FOR UPDATE`,
         [row.customer_id, request.channelId, request.payload.userId],
       );
-      if (recipient.rowCount !== 1) return kakaoReply(r, "notice_gone");
+      if (recipient.rowCount !== 1 || row.order_id === null) return kakaoReply(r, "notice_gone");
+      // 버튼 처리와 같은 순서로 기다린 뒤 새 스냅샷에서 안내를 검증한다.
+      const consultation = await tx.run(
+        "SELECT id FROM consultations WHERE shop_id=$1 AND id=$2 AND customer_id=$3 FOR UPDATE",
+        [row.consultation_id, row.customer_id],
+      );
+      if (consultation.rowCount !== 1) return kakaoReply(r, "notice_gone");
+      const order = await tx.run(
+        "SELECT id FROM orders WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND consultation_id=$4 FOR UPDATE",
+        [row.order_id, row.customer_id, row.consultation_id],
+      );
+      if (order.rowCount !== 1) return kakaoReply(r, "notice_gone");
+      const notice = await tx.run(
+        "SELECT id FROM notifications WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND consultation_id=$4 AND order_id=$5 FOR UPDATE",
+        [key, row.customer_id, row.consultation_id, row.order_id],
+      );
+      if (notice.rowCount !== 1) return kakaoReply(r, "notice_gone");
       const sign = completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin);
       if (sign === undefined) throw new Error("completion photo signer unavailable");
       const contents = await prepareCompletionPhotoNotice(

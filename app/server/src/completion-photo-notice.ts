@@ -1,5 +1,7 @@
 /** SPEC-053: 주문당 안내 하나와 수신 가능한 상태를 기존 안내 대기열에서 관리합니다. */
+import { sqlStateOf } from "./db";
 import { eventKeys } from "./event-keys";
+import { ApiError } from "./problem";
 import type { ShopDb } from "./shop-scope";
 
 type NoticeTime = "$3" | "$4" | "$5" | "$6";
@@ -27,8 +29,10 @@ export async function createCompletionPhotoNotice(
   now: Date,
   sendEnabled: boolean,
 ): Promise<void> {
-  await db.run(
-    `INSERT INTO notifications(shop_id,customer_id,consultation_id,order_id,kind,event_key,template_key,body,status,
+  try {
+    // 안내 FK가 손님·상담 잠금을 기다리면 주문을 기다리는 차액 수락과 서로 막을 수 있다.
+    await db.run(
+      `INSERT INTO notifications(shop_id,customer_id,consultation_id,order_id,kind,event_key,template_key,body,status,
        next_attempt_at,created_at,completion_photo_ids)
     SELECT $1,o.customer_id,o.consultation_id,o.id,'completion_photo',$3,'completion_photo:v1','완성 사진을 확인해 주세요',
       CASE WHEN $6 AND u.channel_friend AND k.status='linked' AND k.event_status='ready' THEN 'pending' ELSE 'deferred' END,
@@ -39,9 +43,14 @@ export async function createCompletionPhotoNotice(
     JOIN kakao_channels k ON k.shop_id=$1 AND k.id=u.kakao_channel_id
     WHERE o.shop_id=$1 AND o.id=$2 AND o.status='confirmed' AND o.pickup_at>$5 AND s.completion_photo_enabled
       AND c.status NOT IN ('ended','deleted','dropped')
+    FOR KEY SHARE OF u,c NOWAIT
     ON CONFLICT(shop_id,event_key) DO NOTHING`,
-    [orderId, eventKeys.notice(orderId, "completion_photo"), ids, now, sendEnabled],
-  );
+      [orderId, eventKeys.notice(orderId, "completion_photo"), ids, now, sendEnabled],
+    );
+  } catch (error) {
+    if (sqlStateOf(error) === "55P03") throw new ApiError("request_in_progress");
+    throw error;
+  }
 }
 
 export async function completionPhotoNoticeResult(db: ShopDb, orderId: string, now: Date) {

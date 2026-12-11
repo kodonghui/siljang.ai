@@ -47,7 +47,6 @@ async function productionCommand(r: AccessRequest, undo: boolean): Promise<Respo
   const origin = new URL(r.req.url).origin;
   const ownerScope = ownerOfShopScope(r.scope);
   const copied: string[] = [];
-  const lockCopies = (db: ShopDb) => db.found("SELECT id FROM shops WHERE id=$1 FOR NO KEY UPDATE");
   let consumed = false;
   async function display(db: ShopDb, outcome: "done" | "unchanged", productionId: string | null = null) {
     const now = r.services.now();
@@ -76,7 +75,6 @@ async function productionCommand(r: AccessRequest, undo: boolean): Promise<Respo
     pathIds: [id],
     body: raw,
     async execute(db) {
-      if (input.photoUploadIds.length) await lockCopies(db);
       const { outcome } = await db.found<{ outcome: string }>(
         "SELECT public.change_production_mark($1,$2,$3,$4,$5,$6) AS outcome FROM shops WHERE id=$1",
         [id, owner, input.baseRevision, input.mark, undo],
@@ -102,8 +100,10 @@ async function productionCommand(r: AccessRequest, undo: boolean): Promise<Respo
           r.services.now(),
         );
         const copyBatch = crypto.randomUUID();
-        const ids = [];
-        for (const [index, photo] of photos.entries()) {
+        const ids: string[] = [];
+        // 같은 업로드를 다른 주문에서 동시에 제출하면 소비 키를 같은 순서로 잡는다.
+        const byUpload = [...photos.entries()].sort(([, a], [, b]) => a.uploadId.localeCompare(b.uploadId));
+        for (const [index, photo] of byUpload) {
           const key = permanentKey(r.scope.shopId, photo.purpose, photo.uploadId, copyBatch);
           const saved = await db.run<{ id: string }>(
             `INSERT INTO completion_photos(shop_id,production_id,position,storage_key,content_type,byte_size,upload_digest)
@@ -114,7 +114,7 @@ async function productionCommand(r: AccessRequest, undo: boolean): Promise<Respo
           );
           const stored = saved.rows[0];
           if (stored === undefined) throw fieldError(photo.field, "upload_not_found");
-          ids.push(stored.id);
+          ids[index] = stored.id;
           copied.push(key);
         }
         await promoteUploads(store, photos, r.scope.shopId, copyBatch);
@@ -145,7 +145,8 @@ async function productionCommand(r: AccessRequest, undo: boolean): Promise<Respo
       if (!copied.length) return;
       try {
         await connection.transaction(async (db) => {
-          await lockCopies(db);
+          // 응답을 잃은 쓰기가 같은 주문에서 끝날 때까지 기다린 뒤 다시 조회한다.
+          await db.run("SELECT id FROM orders WHERE shop_id=$1 AND id=$2 FOR UPDATE", [id]);
           const used = await db.run<{ storage_key: string }>(
             "SELECT storage_key FROM completion_photos WHERE shop_id=$1 AND storage_key=ANY($2::text[])",
             [copied],
