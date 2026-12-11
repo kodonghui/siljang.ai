@@ -5,7 +5,8 @@ import { createHandoffTask } from "../src/handoff-task";
 import { runDueJobs } from "../src/job-runner";
 import { JOB_HANDLERS, ownerWaitJobHandler, runnableJobs } from "../src/jobs";
 import { deferredKakaoBatch } from "../src/kakao-deferred";
-import { createShopScope, shopRequestDb } from "../src/shop-scope";
+import { createOwnerWaitHandler } from "../src/owner-wait-job";
+import { createShopScope, type ShopDb, shopRequestDb } from "../src/shop-scope";
 import { describeDb, newUuid, testDb } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
 import { createShop, issueTestBookingLink, type ShopFixture } from "./support/shops";
@@ -439,7 +440,7 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     ).toBe("ended");
   });
 
-  it("#5 및 A28 결제 확인 요청을 다시 알리고 상한에서만 기한 지남으로 바꾼다", async () => {
+  async function openPaymentClaim() {
     await isolated.db.query(
       "UPDATE payment_requests SET status='claimed',issued_at=$2,delivered_at=$3,claimed_at=$3,due_at=$4,due_cap_at=$5 WHERE id=$1",
       [shop.paymentRequestId, new Date(EVENING.getTime() - 60000), EVENING, LATE, CUTOFF],
@@ -458,6 +459,72 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
       "INSERT INTO owner_tasks(id,shop_id,kind,event_key,payment_request_id,wait_status,wait_due_at,opened_at) VALUES($1,$2,'payment_claim',$3,$4,'waiting',$5,$6)",
       [task, shop.shopId, eventKeys.task("payment_claim", shop.paymentRequestId), shop.paymentRequestId, LATE, EVENING],
     );
+    return task;
+  }
+
+  it("기한이 지난 주문의 결제 확인 요청도 지연 안내와 재알림을 받는다", async () => {
+    const task = await openPaymentClaim();
+    await isolated.db.query("UPDATE orders SET status='payment_overdue' WHERE id=$1", [shop.orderId]);
+    await run(LATE);
+    expect(await taskState(task)).toMatchObject({ wait_status: "late" });
+    expect(await notices()).toEqual([expect.objectContaining({ kind: "delay_notice" })]);
+    expect(await alerts()).toHaveLength(1);
+  });
+
+  it("주문 잠금을 얻기 전에 확인 요청이 처리되면 예전 상태로 지연 안내를 남기지 않는다", async () => {
+    const task = await openPaymentClaim();
+    const runtime = isolated.connect();
+    const owner = isolated.connect();
+    let processed = false;
+    try {
+      await runtime.query(`SET ROLE "${role}"`);
+      const scoped = shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "owner_wait" }), runtime);
+      await scoped.transaction(async (tx) => {
+        await tx.run("SELECT id FROM owner_tasks WHERE shop_id=$1 AND id=$2 FOR UPDATE", [task]);
+        const observe: ShopDb = {
+          ...tx,
+          run: async <R>(sql: string, params?: readonly unknown[]) => {
+            // 처음 읽은 claimed 상태와 주문 잠금 사이에 사장님 응답을 완료한다.
+            if (!processed && sql.includes("FROM orders WHERE") && sql.includes("FOR KEY SHARE")) {
+              await owner.transaction(async (other) => {
+                await other.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [shop.orderId]);
+                await other.query(
+                  "UPDATE payment_requests SET status='mismatch',arrived_at=$2,arrived_amount=amount-1,mismatch_amount=amount-1,mismatch_at=$2 WHERE id=$1",
+                  [shop.paymentRequestId, LATE],
+                );
+              });
+              processed = true;
+            }
+            return tx.run<R>(sql, params);
+          },
+        };
+        await createOwnerWaitHandler(true).run(
+          observe,
+          {
+            source: "owner_task_wait",
+            shopId: shop.shopId,
+            id: task,
+            dueAt: LATE,
+          },
+          { job: "owner_wait", now: LATE },
+        );
+      });
+    } finally {
+      await owner.close();
+      await runtime.close();
+    }
+    expect(processed).toBe(true);
+    expect(await taskState(task)).toMatchObject({
+      wait_status: "waiting",
+      late_notice_at: null,
+      realerted_at: null,
+    });
+    expect(await notices()).toEqual([]);
+    expect(await alerts()).toEqual([]);
+  });
+
+  it("#5 및 A28 결제 확인 요청을 다시 알리고 상한에서만 기한 지남으로 바꾼다", async () => {
+    const task = await openPaymentClaim();
     await run(LATE);
     await run(before(CUTOFF));
     expect(await taskState(task)).toMatchObject({ wait_status: "late", closed_at: null });

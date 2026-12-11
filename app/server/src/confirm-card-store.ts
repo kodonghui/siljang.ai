@@ -301,6 +301,7 @@ async function readSource(
   deferUnreadablePaymentClaim = false,
   skipLockedOrder = false,
   previewAmount = false,
+  reuseAmountCardKeys: readonly string[] = [],
 ): Promise<Source | null> {
   if (!CUSTOMER_COMMAND_KINDS.includes(input.kind)) throw new TypeError("unsupported card kind");
   const blockId =
@@ -381,7 +382,12 @@ async function readSource(
   let paymentClaimBlocked = false;
   if (row !== undefined && input.kind === "payment_claim") {
     try {
-      paymentClaim = await readPaymentClaimSource(db, { ...input, orderId: row.id, previewAmount });
+      paymentClaim = await readPaymentClaimSource(db, {
+        ...input,
+        orderId: row.id,
+        previewAmount,
+        reuseAmountCardKeys,
+      });
     } catch (error) {
       if (!deferUnreadablePaymentClaim || !(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
       paymentClaimBlocked = true;
@@ -1904,6 +1910,7 @@ export async function readConfirmCardDelivery(
       readonly now: Date;
       readonly allergyConsentRequired?: boolean | undefined;
       readonly previewAmount?: boolean;
+      readonly reuseAmountCardKeys?: readonly string[];
     },
 ): Promise<{
   readonly text: string;
@@ -1948,7 +1955,15 @@ export async function readConfirmCardDelivery(
       ? { retryQuote: { cardId: initial.id, prompted: initial.payload.retryQuotePrompted === true } }
       : {}),
   });
-  const source = await readSource(db, target, undefined, false, false, input.previewAmount === true);
+  const source = await readSource(
+    db,
+    target,
+    undefined,
+    false,
+    false,
+    input.previewAmount === true,
+    input.reuseAmountCardKeys,
+  );
   if (source === null) {
     if (initial.kind !== "order_request") return unavailable;
     // 수락 시 준비한 카드는 유효한 견적과 표시할 수 있는 요약이 생길 때까지 같은 안내에 남긴다.

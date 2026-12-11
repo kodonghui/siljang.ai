@@ -25,7 +25,7 @@ import {
   validateDeferredKakaoCallback,
 } from "./kakao-deferred";
 import { handoffText } from "./kakao-handoff";
-import { mergeKakaoAmountConfirmations } from "./kakao-message-content";
+import { amountConfirmationCardKeys, mergeKakaoAmountConfirmations } from "./kakao-message-content";
 import { runKakaoPhotoTurn } from "./kakao-photo-turn";
 import { KAKAO_HANDOFF_TEXT, kakaoAiFailureOutcome } from "./kakao-reply";
 import { type LogSink, log } from "./log";
@@ -277,7 +277,14 @@ export async function consumeKakaoCallback(
     ) {
       let fresh: Awaited<ReturnType<typeof readClaimedKakaoCard>> | undefined;
       try {
-        fresh = await readClaimedKakaoCard(db, job.messageId, claim, now, services.allergyConsentRequired);
+        fresh = await readClaimedKakaoCard(
+          db,
+          job.messageId,
+          claim,
+          now,
+          services.allergyConsentRequired,
+          amountConfirmationCardKeys(previousTexts),
+        );
       } catch (error) {
         if (!(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
         replyIncluded = false;

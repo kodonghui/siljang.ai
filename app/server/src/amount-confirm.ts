@@ -121,6 +121,7 @@ export async function prepareAmountCardForNotice(
   now: Date,
   preview = false,
   expected?: { orderVersion: number; amount: number },
+  reuseAmountCardKeys: readonly string[] = [],
 ): Promise<{ card_key: string; card_block_id: string; expires_at: Date } | undefined> {
   if (
     !preview &&
@@ -150,16 +151,18 @@ export async function prepareAmountCardForNotice(
             [target.card_id, customerId, target.consultation_id, target.order_id],
           )
         ).rows[0];
+  // 같은 콜백에서 앞서 선택한 키만 예외로 재사용한다. 버전·유효 시간·현재 결제 안내는 아래에서 그대로 대조한다.
   const reusable =
     previous &&
-    !(
-      previous.payload.amountPrepared &&
-      !previous.payload.amountDeliveredAt &&
-      target.notice_status === "deferred" &&
-      target.notice_sent_at === null &&
-      (target.reply_claim_until === null || target.reply_claim_until <= now) &&
-      previous.created_at < now
-    );
+    (reuseAmountCardKeys.includes(previous.card_key) ||
+      !(
+        previous.payload.amountPrepared &&
+        !previous.payload.amountDeliveredAt &&
+        target.notice_status === "deferred" &&
+        target.notice_sent_at === null &&
+        (target.reply_claim_until === null || target.reply_claim_until <= now) &&
+        previous.created_at < now
+      ));
   if (preview) {
     // 후보 계산용 키는 전송하지 않는다. 선택된 안내만 실제 카드 행을 만든다.
     if (

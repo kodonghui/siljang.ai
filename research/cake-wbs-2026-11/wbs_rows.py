@@ -251,7 +251,7 @@ TASKS = [
     dict(id='TASK-100', it=4, name='결제 없어 취소', owner='Claude', size=1, src=['SPEC-039'], api=['API-047'], dep=['TASK-098']),
     dict(id='TASK-101', it=4, name='잘못 누른 결제 확인 취소', owner='Claude', size=1, src=['SPEC-070'], api=['API-059'], rules=['A17'], dep=['TASK-097']),
     dict(id='TASK-102', it=4, name='결제로 확인하지 않은 들어온 입금 남기기', owner='Claude', size=1, src=['SPEC-071'], api=['API-059'], dep=['TASK-095'], done='취소 전 닫힌 차액 안내의 15,000원이 들어온 뒤 취소 후 1,000원이 더 들어와도 API-059 → API-049에서 기존 `over_received` 사유와 16,000원이 유지되는 통합 시험을 통과함.'),
-    dict(id='TASK-103', it=4, name='손님이 새 금액 확인하기', owner='Claude', size=2, src=['SPEC-076'], api=['API-070', 'API-071', 'API-073'], rules=['A32'], dep=['TASK-092']),
+    dict(id='TASK-103', it=4, name='손님이 새 금액 확인하기', owner='Claude', size=2, src=['SPEC-076'], api=['API-070', 'API-071', 'API-073'], tbl=['TBL-032', 'TBL-042', 'TBL-044', 'TBL-045', 'TBL-046'], rules=['A32'], dep=['TASK-092'], done='SPEC-076 수락 #1~#4와 A32: 실제 수락 직후 카드 0건, 전달 시 새 금액 카드, 확인 전 계좌·결제 링크 없음, 확인한 때부터 상한 안에서 기한 시작, 거절 시 주문 취소·자리 해제·할 일·장부 처리, 차액 거절 시 새 자리만 해제 및 원주문 유지. 합성 제한 역할과 경합 시험을 app/server/test/amount-confirm-submit.test.ts·amount-confirm-privileges.test.ts·custom-order-decision.test.ts에서 확인함. 실제 카카오 발신 및 시연 실행은 남아 있음.'),
     dict(id='TASK-104', it=4, name='손님에게 먼저 보내는 안내와 다음 대화 때 전하기', owner='Claude', size=2, src=['SPEC-066'], api=['API-073'], rules=['A12', 'A20'], dep=['TASK-043', 'TASK-023']),
     dict(id='TASK-105', it=4, name='내 주문 보기와 본인 확인', owner='Claude', size=2, src=['SPEC-040'], api=['API-070', 'API-071'], dep=['TASK-083']),
     dict(id='TASK-106', it=4, name='SCR-005 결제 안내 카카오 응답', owner='Claude', size=1, src=['SPEC-032', 'SPEC-066', 'SPEC-076'], scr=['SCR-005'], dep=['TASK-028']),

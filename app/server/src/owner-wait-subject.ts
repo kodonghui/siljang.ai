@@ -30,7 +30,7 @@ export const OWNER_WAIT_ACTIVE_SQL = `CASE wait_task.kind
   WHEN 'custom_order' THEN wait_order.kind='custom' AND wait_order.status='requested'
   WHEN 'change_request' THEN wait_change.status='requested' AND wait_order.status='confirmed'
   WHEN 'issue_report' THEN wait_issue.status='reported' AND wait_issue.reported_by='orderer'
-  WHEN 'payment_claim' THEN wait_payment.status='claimed' AND (CASE WHEN wait_payment.kind='difference' THEN wait_order.status='confirmed' ELSE wait_order.status='awaiting_payment' END)
+  WHEN 'payment_claim' THEN wait_payment.status='claimed' AND (CASE WHEN wait_payment.kind='difference' THEN wait_order.status='confirmed' ELSE wait_order.status IN ('awaiting_payment','payment_overdue') END)
   WHEN 'payment_mismatch' THEN wait_payment.status='mismatch'
   WHEN 'refund_decision' THEN wait_order.id IS NOT NULL
   ELSE false END`;
