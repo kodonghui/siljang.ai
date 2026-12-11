@@ -231,6 +231,15 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     const input = { baseRevision: p.revision, mark: "completed" };
     const upload = `upl_${"x".repeat(20)}`;
     await expectProblem(await owner(path(), { ...input, photoUploadIds: [newUuid()] }, { key }), "validation_failed");
+    const excess = await expectProblem(
+      await owner(
+        path(),
+        { ...input, photoUploadIds: Array.from({ length: 6 }, (_, index) => upload + index) },
+        { key },
+      ),
+      "validation_failed",
+    );
+    expect(excess).toMatchObject({ errors: [{ field: "/photoUploadIds", code: "too_many" }] });
     const unavailable = await expectProblem(
       await owner(path(), { ...input, photoUploadIds: [upload] }, { key }),
       "validation_failed",
@@ -239,6 +248,21 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     expect(await detail()).toEqual(p);
     expect((await isolated.db.query("SELECT 1 FROM request_keys WHERE request_key=$1", [key])).rowCount).toBe(0);
     await result(await owner(path(), input, { key }));
+  });
+
+  it("취소 주문에는 같은 표시와 비어 있는 표시의 되돌리기도 409", async () => {
+    await ok(await pay());
+    const marked = await result(await mark("production_started", (await detail()).revision));
+    const order = await ok<{ revision: string }>(await owner(`orders/${shop.orderId}`));
+    await ok(
+      await owner(`orders/${shop.orderId}/shop-cancel`, {
+        baseRevision: order.revision,
+        reason: "합성 취소",
+      }),
+    );
+    await expectProblem(await mark("production_started", marked.revision), "invalid_state");
+    await expectProblem(await mark("custom_material_ordered", marked.revision, true), "invalid_state");
+    expect(await undos()).toEqual([]);
   });
 
   it("가장 최근 표시가 살아 있어도 지정한 표시가 5분이면 되돌릴 수 없음", async () => {
