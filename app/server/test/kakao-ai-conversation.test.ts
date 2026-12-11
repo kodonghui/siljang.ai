@@ -168,14 +168,21 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     return id;
   }
 
-  it("TASK-125 SPEC-049 #1·#2: 환불 계좌 수신은 현재 손님 말에서 복원해 환불 AAD로 저장하고 정해진 문장만 답함", async () => {
+  it.each([
+    "",
+    ", 여기로 입금해 주세요",
+    ", 여기로 송금해 주세요",
+    ", 여기로 입금 부탁드려요",
+    ", 여기로 입금해주시면 돼요",
+    ", 여기로 입금해줘",
+  ])("TASK-125 SPEC-049 #1·#2: 환불 계좌를 환불 AAD로 저장하고 정해진 문장만 답함(%s)", async (request) => {
     const refundId = await waitingRefund();
     const account = "123456789012";
     const ai = consultationModel({
       reply: "환불을 완료했어요",
       refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "합성손님" },
     });
-    const result = await send(shop.userKey, `국민 ${account} 합성손님`);
+    const result = await send(shop.userKey, `국민 ${account} 합성손님${request}`);
     expect(result.status).toBe(200);
     const callback = await consume(required(jobs[0]), ai);
     const row = required(
