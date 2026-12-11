@@ -16,6 +16,20 @@ const DAY = "2026-12-12";
 const PICKUP = "2026-12-12T05:00:00Z";
 const PATH = "/api/owner/production-days/";
 
+interface ProductionDayResponse {
+  readonly day: string;
+  readonly items: readonly {
+    readonly order: { readonly orderId: string };
+    readonly summary: { readonly lettering: string | null };
+    readonly production: {
+      readonly undoableUntil: string | null;
+      readonly revision: string;
+      readonly needsCustomMaterial: boolean;
+      readonly completionPhotos: readonly { readonly url: string; readonly consent: string }[];
+    };
+  }[];
+}
+
 describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
   const role = `owner132_${newUuid().replaceAll("-", "")}`;
   let isolated: Awaited<ReturnType<typeof isolatedTestDb>>, url: string, a: ShopFixture, b: ShopFixture;
@@ -75,7 +89,7 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
         [payment, shop.shopId, shop.orderId, shop.paymentRequestId, NOW],
       );
       await tx.query(
-        `UPDATE orders SET status='confirmed',confirmed_at=$2,confirmed_payment_id=$3,pickup_at=$4,
+        `UPDATE orders SET status='confirmed',confirmed_at=$2,confirmed_payment_id=$3,pickup_at=$4,order_no='ROOT01',
          pickup_day=($4::timestamptz AT TIME ZONE 'Asia/Seoul')::date,lock_version=lock_version+1 WHERE id=$1`,
         [shop.orderId, NOW, payment, pickup],
       );
@@ -144,7 +158,7 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
     });
     return id;
   }
-  function call(
+  async function call(
     day = DAY,
     options: {
       cookie?: string;
@@ -194,7 +208,7 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     const data = await response.json();
     expectSchema("ProductionDay", data);
-    return data;
+    return data as ProductionDayResponse;
   }
   it("SPEC-050 #1 확정 2건·결제 전 1건, 다른 가게 제외, 날짜와 주문번호 순", async () => {
     await paid(a);
@@ -241,6 +255,20 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
       { order: { orderId: next }, pickupAt: "2026-12-13T00:01:00+09:00" },
     ]);
     expect(await body(await call("2026-12-14"))).toEqual({ day: "2026-12-14", items: [] });
+    await isolated.db.query("UPDATE shops SET time_zone='America/Los_Angeles' WHERE id=$1", [a.shopId]);
+    expect((await body(await call("2026-12-11"))).items).toMatchObject([
+      { order: { orderId: before }, pickupAt: "2026-12-11T06:59:00-08:00" },
+      { order: { orderId: a.orderId }, pickupAt: "2026-12-11T07:01:00-08:00" },
+      { order: { orderId: missed }, pickupAt: "2026-12-11T21:00:00-08:00" },
+    ]);
+    await isolated.db.query(
+      "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2,lock_version=lock_version+1 WHERE id=$1",
+      [a.orderId, NOW],
+    );
+    expect((await body(await call("2026-12-11"))).items).toMatchObject([
+      { order: { orderId: before } },
+      { order: { orderId: missed } },
+    ]);
   });
   it("SPEC-050 #2~3 현재 내용·옵션·알레르기, 빼야 할 재료와 사진 수는 해당 주문에만", async () => {
     await paid(a);
@@ -269,7 +297,13 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
       );
     await isolated.db.query("DELETE FROM reference_photos WHERE draft_id=$1 AND position=1", [a.draftId]);
     await isolated.db.query("UPDATE productions SET needs_custom_material=true WHERE order_id=$1", [a.orderId]);
-    const data = await body(await call());
+    const logged = await expectOneAccessRow(isolated.db, a.shopId, () => call(), {
+      api_id: "API-051",
+      action: "read",
+      subject_ids: [a.customerId],
+    });
+    const data = JSON.parse(logged.text);
+    expectSchema("ProductionDay", data);
     const items = data.items as { order: { orderId: string }; summary: unknown; production: unknown }[];
     expect(items.find((i) => i.order.orderId === a.orderId)).toMatchObject({
       summary: {
@@ -308,8 +342,19 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
       "합성 재제작 답",
     ])
       expect(serialized).not.toContain(value);
-    for (const value of ["합성 땅콩 답", "땅콩", "합성 문구", "합성 디자인", "합성 재제작 재료"])
+    for (const value of ["합성 땅콩 답", "땅콩", "합성 문구", "합성 디자인", "합성 재제작 재료"]) {
       expect(logs.lines.join("\n")).not.toContain(value);
+      expect(logged.row.row_text).not.toContain(value);
+    }
+    await isolated.db.query(
+      "INSERT INTO business_calendars(shop_id,daily_capacity,order_cutoff_days,order_cutoff_time) VALUES($1,2,2,'18:00')",
+      [a.shopId],
+    );
+    const detail = await call(DAY, { detail: a.orderId });
+    expect(detail.status).toBe(200);
+    const order = (await detail.json()) as { referencePhotos: unknown[] };
+    expectSchema("Order", order);
+    expect(order.referencePhotos).toHaveLength(1);
   });
   it("변경 협의 중·차액 결제 중에도 미반영 값을 읽지 않고 반영된 현재 버전만 읽음", async () => {
     await paid(a);
@@ -325,12 +370,12 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
        VALUES($1,$2,$3,$4,1,'{"lettering":"미반영 문구"}','2026-12-13T03:00:00Z')`,
       [change, a.shopId, a.orderId, card],
     );
-    expect((await body(await call())).items[0].summary.lettering).toBeNull();
+    expect((await body(await call())).items[0]?.summary.lettering).toBeNull();
     await isolated.db.query(
       "UPDATE change_requests SET status='awaiting_difference',amount_delta=1000,decided_at=$2,lock_version=lock_version+1 WHERE id=$1",
       [change, NOW],
     );
-    expect((await body(await call())).items[0].summary.lettering).toBeNull();
+    expect((await body(await call())).items[0]?.summary.lettering).toBeNull();
     expect((await body(await call("2026-12-13"))).items).toEqual([]);
     await isolated.db.transaction(async (tx) => {
       await tx.query(
@@ -363,7 +408,10 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
       await isolated.db.query<{ id: string }>("SELECT id FROM productions WHERE order_id=$1", [a.orderId])
     ).rows[0]?.id;
     if (!production) throw new Error("합성 제작 없음");
-    const first = (await body(await call())).items[0].production;
+    const beforePhotos: string[] = [],
+      afterPhotos: string[] = [];
+    const first = (await body(await call(DAY, { queryCount: beforePhotos }))).items[0]?.production;
+    if (!first) throw new Error("제작 응답 없음");
     expect(first.undoableUntil).toBeNull();
     await isolated.db.query(
       "UPDATE productions SET custom_material_ordered_at='2026-12-11T02:53:00Z',production_started_at='2026-12-11T02:56:00Z',completed_at='2026-12-11T02:58:00Z' WHERE id=$1",
@@ -385,7 +433,9 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
           [a.shopId, a.orderId, photo, consent === "withdrawn" ? NOW : null, consent === "consented"],
         );
     }
-    const marked = (await body(await call())).items[0].production;
+    const marked = (await body(await call(DAY, { queryCount: afterPhotos }))).items[0]?.production;
+    if (!marked) throw new Error("제작 응답 없음");
+    expect(afterPhotos).toEqual(beforePhotos);
     expect(marked.revision).not.toBe(first.revision);
     expect(marked.undoableUntil).toBe("2026-12-11T12:03:00+09:00");
     expect(marked.completionPhotos).toMatchObject(
@@ -399,10 +449,10 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
       expect(photo.url).not.toContain("synthetic/completion");
     }
     expect(
-      (await body(await call(DAY, { now: new Date("2026-12-11T03:03:00Z") }))).items[0].production.undoableUntil,
+      (await body(await call(DAY, { now: new Date("2026-12-11T03:03:00Z") }))).items[0]?.production.undoableUntil,
     ).toBeNull();
     await isolated.db.query("UPDATE productions SET completed_at=NULL WHERE id=$1", [production]);
-    expect((await body(await call())).items[0].production.undoableUntil).toBe("2026-12-11T12:01:00+09:00");
+    expect((await body(await call())).items[0]?.production.undoableUntil).toBe("2026-12-11T12:01:00+09:00");
   });
   it("1건과 30건 동일한 질의 수, 한 스냅샷에서 목록을 반환", async () => {
     await paid(a);
@@ -421,17 +471,18 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
       }),
     );
     expect(data.items).toHaveLength(30);
-    expect(many.length).toBe(one.length);
+    expect(one).toHaveLength(5);
+    expect(many).toEqual(one);
     expect(many.filter((sql) => /FROM orders o\b/.test(sql))).toHaveLength(1);
     expect(changed).toBe(true);
+    expect(data.items.find((i) => i.order.orderId === a.orderId)?.production.needsCustomMaterial).toBe(false);
     expect(
-      data.items.find((i: { order: { orderId: string } }) => i.order.orderId === a.orderId).production
-        .needsCustomMaterial,
-    ).toBe(false);
-    expect(
-      (await body(await call())).items.find((i: { order: { orderId: string } }) => i.order.orderId === a.orderId)
-        .production.needsCustomMaterial,
+      (await body(await call())).items.find((i) => i.order.orderId === a.orderId)?.production.needsCustomMaterial,
     ).toBe(true);
+    for (let i = 29; i < 99; i++) await remake(`R${String(i).padStart(5, "0")}`);
+    expect((await body(await call())).items).toHaveLength(100);
+    await remake("R00100");
+    await expectProblem(await call(), "internal");
   });
   it("401·404·422·default 오류 계약, 누락 제작·접속기록 실패는 값 없이 닫는다", async () => {
     await expectProblem(await call(DAY, { cookie: "" }), "unauthenticated");

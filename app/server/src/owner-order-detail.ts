@@ -1,5 +1,12 @@
 /** API-045: 주문·첫 견적·현재 가예약과 관련 기록의 사장님용 읽기. */
 import { ownerOrderScope } from "./owner-order-list";
+import {
+  ALLERGY_ANSWER_SQL,
+  type ProductionRow,
+  productionColumns,
+  productionView,
+  REFERENCE_PHOTO_LIMIT,
+} from "./owner-production";
 import type { AccessRequest } from "./routes";
 import type { ShopDb } from "./shop-scope";
 import { toShopIso } from "./time";
@@ -114,7 +121,7 @@ export async function readOwnerOrder(db: ShopDb, id: string, owner: string, r: C
     coalesce((SELECT jsonb_agg(jsonb_build_object('optionId',po.id,'name',po.name) ORDER BY po.position,po.id)
       FROM order_detail_extras ex JOIN price_options po ON po.shop_id=$1 AND po.id=ex.option_id AND po.price_list_id=ex.price_list_id
       WHERE ex.shop_id=$1 AND ex.order_detail_id=d.id),'[]'::jsonb) AS extras,
-    d.design_notes,d.lettering,d.colors,CASE WHEN d.allergy_consent='declined' THEN NULL ELSE d.allergy_answer END AS allergy_answer,
+    d.design_notes,d.lettering,d.colors,${ALLERGY_ANSWER_SQL} AS allergy_answer,
     d.allergy_consent,d.excluded_ingredients,d.customer_name,d.customer_phone,d.amount,d.amount_change_reason
     FROM order_details d
     LEFT JOIN price_options sz ON sz.shop_id=$1 AND sz.id=d.size_option_id AND sz.price_list_id=d.price_list_id
@@ -136,7 +143,7 @@ export async function readOwnerOrder(db: ShopDb, id: string, owner: string, r: C
   ).rows[0];
   const refPhotos = (
     await db.run<{ storage_key: string }>(
-      `SELECT storage_key FROM reference_photos WHERE shop_id=$1 AND draft_id=$2 ORDER BY created_at,position,id LIMIT 10`,
+      `SELECT storage_key FROM reference_photos WHERE shop_id=$1 AND draft_id=$2 ORDER BY created_at,position,id LIMIT ${REFERENCE_PHOTO_LIMIT}`,
       [o.draft_id],
     )
   ).rows;
@@ -194,34 +201,14 @@ export async function readOwnerOrder(db: ShopDb, id: string, owner: string, r: C
     )
   ).rows.map((x) => camel(x, zone));
   const p = (
-    await db.run<RecordView & { production_id: string }>(
-      `SELECT prod.id AS production_id,needs_custom_material,custom_material_ordered_at,production_started_at,completed_at,changed_after_start,
-    handed_over_at,handover_kind,no_pickup_at,discarded_at,prod.xmin::text AS revision,
-    CASE WHEN status_order.status='confirmed' AND greatest(custom_material_ordered_at,production_started_at,completed_at)+interval '5 minutes'>$3
-      THEN greatest(custom_material_ordered_at,production_started_at,completed_at)+interval '5 minutes' ELSE NULL END AS undoable_until
-    FROM productions prod JOIN orders status_order ON status_order.shop_id=$1 AND status_order.id=prod.order_id
+    await db.run<ProductionRow>(
+      `SELECT ${productionColumns("$3")}
+    FROM productions prod JOIN orders o ON o.shop_id=$1 AND o.id=prod.order_id
     WHERE prod.shop_id=$1 AND prod.order_id=$2`,
       [id, now],
     )
   ).rows[0];
-  const photos = p
-    ? (
-        await db.run<{ storage_key: string; consent: string }>(
-          `SELECT cp.storage_key,CASE WHEN pc.withdrawn_at IS NOT NULL THEN 'withdrawn' WHEN pc.consented THEN 'consented' ELSE 'not_consented' END AS consent
-    FROM completion_photos cp LEFT JOIN photo_consents pc ON pc.shop_id=$1 AND pc.completion_photo_id=cp.id
-    WHERE cp.shop_id=$1 AND cp.production_id=$2 ORDER BY cp.position,cp.id LIMIT 5`,
-          [p.production_id],
-        )
-      ).rows
-    : [];
-  const production = p
-    ? {
-        ...camel(p, zone),
-        completionPhotos: await Promise.all(
-          photos.map(async (x) => ({ url: await sign(x.storage_key), consent: x.consent })),
-        ),
-      }
-    : null;
+  const production = p ? await productionView(p, zone, sign) : null;
   const issueReports = (
     await db.run<RecordView>(
       `SELECT id AS issue_report_id,status,late,reported_at FROM issue_reports WHERE shop_id=$1 AND order_id=$2 ORDER BY reported_at DESC,id DESC LIMIT 20`,
