@@ -1,6 +1,6 @@
 import type { AiTurnOutput } from "./ai-turn-output";
 import { type ConfirmCardView, prepareConfirmCardInTransaction } from "./confirm-card-store";
-import { readCollectingIssue } from "./customer-issue-store";
+import { type CollectingIssue, readCollectingIssue } from "./customer-issue-store";
 import { eventKeys } from "./event-keys";
 import { consultationIntent, containsHealthInformation } from "./kakao-consultation-guard";
 import { KAKAO_CONSULTATION_TEXT } from "./kakao-consultation-message";
@@ -68,6 +68,31 @@ interface IssueTurn {
   readonly now: Date;
 }
 
+function saveIssue(db: ShopDb, input: IssueTurn, orderId: string | null, description: string | null, health: boolean) {
+  return db.found<{ saved: boolean }>("SELECT collect_customer_issue($1,$2,$3,$4,$5,$6,$7,$8) AS saved", [
+    input.customerId,
+    input.consultationId,
+    orderId,
+    input.messageId,
+    description,
+    health,
+    input.now,
+  ]);
+}
+
+async function askIssueOrder(db: ShopDb, input: IssueTurn, collecting: CollectingIssue | undefined, health: boolean) {
+  if (collecting === undefined || (collecting.order_id === null && health && !collecting.health_concern))
+    await saveIssue(db, input, null, null, health);
+  return { text: health ? `${ISSUE_MEDICAL_NOTICE}\n${ASK_ORDER}` : ASK_ORDER };
+}
+
+/** 현재 손님 주문으로 확인되지 않아 인계하는 동안에도 진료를 안내한다. */
+export async function prepareUnresolvedHealthIssue(db: ShopDb, input: IssueTurn) {
+  if (!reportsHealthConcern(input.sourceText)) return undefined;
+  const collecting = await readCollectingIssue(db, input.customerId, input.consultationId);
+  return askIssueOrder(db, input, collecting, true);
+}
+
 /** 상태와 현재 수신은 서버 자료를 기준으로 읽고, 모델의 답 문장은 사용하지 않는다. */
 export async function prepareIssueIntake(
   db: ShopDb,
@@ -77,20 +102,7 @@ export async function prepareIssueIntake(
   const collecting = await readCollectingIssue(db, input.customerId, input.consultationId);
   const pendingHealth = collecting?.order_id === null && collecting.health_concern;
   const health = reportsHealthConcern(input.sourceText) || pendingHealth;
-  const saveIssue = (orderId: string | null, description: string | null) =>
-    db.found<{ saved: boolean }>("SELECT collect_customer_issue($1,$2,$3,$4,$5,$6,$7,$8) AS saved", [
-      input.customerId,
-      input.consultationId,
-      orderId,
-      input.messageId,
-      description,
-      health,
-      input.now,
-    ]);
-  const askOrder = async () => {
-    if (collecting === undefined || health) await saveIssue(null, null);
-    return { text: health ? `${ISSUE_MEDICAL_NOTICE}\n${ASK_ORDER}` : ASK_ORDER };
-  };
+  const askOrder = () => askIssueOrder(db, input, collecting, health);
   if (reference?.kind === "ambiguous") return askOrder();
   const number = reference?.kind === "explicit" ? reference.orderNo : null;
   const orders = (
@@ -102,11 +114,11 @@ export async function prepareIssueIntake(
     )
   ).rows;
   const order = orders[0];
-  if (order === undefined) return number !== null ? { text: "찾을 수 없는 주문이에요" } : askOrder();
+  if (order === undefined) return number !== null && !health ? { text: "찾을 수 없는 주문이에요" } : askOrder();
   if (orders.length !== 1) return askOrder();
   if (health) await alertIssueHealth(db, input, order.id);
   if (order.status !== "received") {
-    if (collecting?.order_id === null) await saveIssue(order.id, null);
+    if (collecting?.order_id === null) await saveIssue(db, input, order.id, null, health);
     await recordKakaoHandoff(db, input.consultationId, input.messageId, "pre_receipt_issue", input.now, order.id);
     return {
       text: health ? `${ISSUE_MEDICAL_NOTICE}\n${KAKAO_CONSULTATION_TEXT.handoff}` : KAKAO_CONSULTATION_TEXT.handoff,
@@ -124,7 +136,7 @@ export async function prepareIssueIntake(
     (collecting?.order_id === order.id || describesOrderProblem(description)) &&
     [...description].length >= 1 &&
     [...description].length <= 1000;
-  const saved = await saveIssue(order.id, haveDescription ? description : null);
+  const saved = await saveIssue(db, input, order.id, haveDescription ? description : null, health);
   if (!saved.saved) return { text: ASK_DETAILS };
   if (!windowQuestion && collecting?.order_id === order.id) {
     const card = await prepareConfirmCardInTransaction(db, {

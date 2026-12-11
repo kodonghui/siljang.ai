@@ -35,6 +35,7 @@ import {
   continuesIssue,
   describesOrderProblem,
   prepareIssueIntake,
+  prepareUnresolvedHealthIssue,
   proposesIssue,
   reportsOrderProblem,
 } from "./kakao-issue-intake";
@@ -619,14 +620,20 @@ export async function runKakaoAiTurn(
           otherUser = true;
         }
       }
+      const issueInput = { ...input(), customerId: claim.customer_id };
       const issueReply =
-        !refundTurn && !otherUser && issueTurn
-          ? await prepareIssueIntake(tx, { ...input(), customerId: claim.customer_id }, reference)
-          : undefined;
+        !refundTurn && !otherUser && issueTurn ? await prepareIssueIntake(tx, issueInput, reference) : undefined;
+      const healthHandoff =
+        otherUser && !refundTurn && issueTurn ? await prepareUnresolvedHealthIssue(tx, issueInput) : undefined;
       if (emptyHandoff && !otherUser)
         await recordKakaoHandoff(tx, claim.consultation_id, messageId, "empty_answer", now());
       const next = otherUser
-        ? { text: KAKAO_CONSULTATION_TEXT.handoff, outcome: "handed_over" as const }
+        ? {
+            text: healthHandoff
+              ? `${healthHandoff.text}\n${KAKAO_CONSULTATION_TEXT.handoff}`
+              : KAKAO_CONSULTATION_TEXT.handoff,
+            outcome: "handed_over" as const,
+          }
         : issueReply !== undefined
           ? "text" in issueReply
             ? issueReply
