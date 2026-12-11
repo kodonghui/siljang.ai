@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
@@ -17,18 +17,22 @@ const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { sta
 const traceId = "0123456789abcdef0123456789abcdef";
 const err = (status: number, code: string, extra = {}) => json({ status, code, traceId, ...extra }, status);
 let order = ex("custom_requested");
+let currentProfile: typeof profile;
+let identityResponse: (() => Promise<Response>) | null;
 let readError: Response | null;
 let posts: { key: string | null; body: Record<string, unknown> }[];
 let post: (n: number) => Promise<Response> | Response;
 beforeEach(() => {
   order = ex("custom_requested");
+  currentProfile = structuredClone(profile);
+  identityResponse = null;
   readError = null;
   posts = [];
   post = () => json(result("accepted"));
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: unknown, init?: RequestInit) => {
-      if (String(input) === "/api/owner/me") return json(profile);
+      if (String(input) === "/api/owner/me") return identityResponse?.() ?? json(currentProfile);
       if (init?.method === "POST") {
         posts.push({ key: new Headers(init.headers).get("Idempotency-Key"), body: JSON.parse(String(init.body)) });
         return post(posts.length);
@@ -152,7 +156,7 @@ it.each([
 it.each([
   ["overbooking", "그날 남은 자리가 없어요. 추가로 받을까요?"],
   ["closed_day", "휴무일이에요. 이날로 정할까요?"],
-])("API-046 confirmation_required %s 같은 키", async (kind, label) => {
+])("API-046 confirmation_required %s 새 키", async (kind, label) => {
   post = (n) => (n === 1 ? err(409, "confirmation_required", { confirm: [{ kind }] }) : json(result("accepted")));
   open();
   await chooseAmount();
@@ -161,7 +165,7 @@ it.each([
   fireEvent.click(within(dialog).getByRole("button", { name: "추가로 받기" }));
   await screen.findByText("수락했어요. 손님이 새 금액을 확인하면 결제 안내가 가요");
   expect(posts).toHaveLength(2);
-  expect(posts[1]?.key).toBe(posts[0]?.key);
+  expect(posts[1]?.key).not.toBe(posts[0]?.key);
   expect(posts[1]?.body.confirm).toEqual([kind]);
 });
 it("API-046 request_in_progress 자동 동일 키 재전송", async () => {
@@ -223,4 +227,83 @@ it.each([
   await screen.findByText("수락했어요. 손님이 새 금액을 확인하면 결제 안내가 가요");
   expect(posts[0]?.body).toEqual(posts[1]?.body);
   expect(posts[0]?.key === posts[1]?.key).toBe(!newKey);
+});
+
+async function fillDraft() {
+  await screen.findByLabelText("최종 금액");
+  fireEvent.change(screen.getByLabelText("최종 금액"), { target: { value: "75,000" } });
+  fireEvent.change(screen.getByLabelText("금액 변경 사유"), { target: { value: "장식 추가" } });
+}
+function restoreVisibility() {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  fireEvent(document, new Event("visibilitychange"));
+}
+it("다시 보이는 동안 같은 가게의 입력과 첫 확인을 숨겼다가 복원", async () => {
+  open();
+  await fillDraft();
+  fireEvent.click(screen.getByRole("button", { name: "금액 변경 수락" }));
+  await screen.findByRole("dialog");
+  let release: (r: Response) => void = () => {};
+  identityResponse = () =>
+    new Promise((r) => {
+      release = r;
+    });
+  restoreVisibility();
+  await waitFor(() => expect(screen.queryByLabelText("최종 금액")).toBeNull());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(async () => {
+    release(json(currentProfile));
+  });
+  await screen.findByRole("dialog");
+  expect((screen.getByLabelText("최종 금액") as HTMLInputElement).value).toBe("75,000");
+  expect((screen.getByLabelText("금액 변경 사유") as HTMLTextAreaElement).value).toBe("장식 추가");
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "수락하기" }));
+  await screen.findByText("수락했어요. 손님이 새 금액을 확인하면 결제 안내가 가요");
+  expect(posts[0]?.body.amount).toBe(75000);
+});
+it("다른 가게로 돌아오면 이전 입력과 열린 확인을 버린다", async () => {
+  open();
+  await fillDraft();
+  fireEvent.click(screen.getByRole("button", { name: "금액 변경 수락" }));
+  await screen.findByRole("dialog");
+  currentProfile.shop.shopId = "00000000-0000-4000-8000-000000000050";
+  restoreVisibility();
+  await waitFor(() => expect((screen.getByLabelText("최종 금액") as HTMLInputElement).value).toBe(""));
+  expect((screen.getByLabelText("금액 변경 사유") as HTMLTextAreaElement).value).toBe("");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+it("같은 가게라도 revision이 달라지면 입력을 버리고 최신 상태를 알린다", async () => {
+  open();
+  await fillDraft();
+  order = { ...order, revision: "new-revision" };
+  restoreVisibility();
+  await screen.findByText("그 사이 바뀌었어요. 지금 상태를 확인해 주세요", { selector: ".ui-banner__text" });
+  expect((screen.getByLabelText("최종 금액") as HTMLInputElement).value).toBe("");
+});
+it("신원 확인 중 명령 결과가 돌아오면 같은 신원에서 결과를 보존한다", async () => {
+  let resolvePost: (r: Response) => void = () => {};
+  post = () =>
+    new Promise((r) => {
+      resolvePost = r;
+    });
+  open();
+  await chooseAmount();
+  await waitFor(() => expect(posts.length).toBe(1));
+  let release: (r: Response) => void = () => {};
+  identityResponse = () =>
+    new Promise((r) => {
+      release = r;
+    });
+  restoreVisibility();
+  await waitFor(() => expect(screen.queryByLabelText("최종 금액")).toBeNull());
+  order = result("accepted").order;
+  await act(async () => {
+    resolvePost(json(result("accepted")));
+  });
+  expect(screen.queryByText("수락했어요. 손님이 새 금액을 확인하면 결제 안내가 가요")).toBeNull();
+  await act(async () => {
+    release(json(currentProfile));
+  });
+  await screen.findByText("수락했어요. 손님이 새 금액을 확인하면 결제 안내가 가요");
+  expect(posts).toHaveLength(1);
 });

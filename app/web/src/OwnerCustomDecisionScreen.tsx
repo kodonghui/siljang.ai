@@ -19,7 +19,7 @@ import {
   Skeleton,
   TextField,
 } from "./ui";
-import { useCommand } from "./useCommand";
+import { type Command, useCommand } from "./useCommand";
 import { type OwnerOrderProps, useOwnerOrder } from "./useOwnerOrder";
 import "./owner-order-detail.css";
 import "./owner-custom-decision.css";
@@ -39,22 +39,18 @@ function DecisionForm({
   order,
   quote,
   at,
-  shopId,
   onRefresh,
-  onStale,
-  onFatal,
-  onDone,
-  onBusy,
+  command,
+  onSubmit,
+  suspended,
 }: {
   order: Order;
   quote: QuoteView;
   at: number;
-  shopId: string;
   onRefresh: () => void;
-  onStale: (failure: Failure) => void;
-  onFatal: (failure: Failure) => void;
-  onDone: (text: string) => void;
-  onBusy: (busy: boolean) => void;
+  command: Command<CustomDecisionInput, OrderCommandResult>;
+  onSubmit: (input: CustomDecisionInput) => boolean;
+  suspended: boolean;
 }) {
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
@@ -63,32 +59,11 @@ function DecisionForm({
   const [notice, setNotice] = useState<CustomDecisionInput | null>(null);
   const [sentDecision, setSentDecision] = useState<CustomDecisionInput["decision"] | null>(null);
   const [local, setLocal] = useState<Record<string, string>>({});
-  const command = useCommand<CustomDecisionInput, OrderCommandResult>(
-    (input, key) => decideCustomOrder(order.orderId, shopId, input, key),
-    { confirmationKeepsKey: true },
-  );
-  const callbacks = useRef({ onStale, onFatal, onDone, onBusy });
-  callbacks.current = { onStale, onFatal, onDone, onBusy };
-  useEffect(() => {
-    if (command.state.kind === "done") callbacks.current.onDone(doneText(command.state.data));
-    else if (command.state.kind === "failed") {
-      const f = command.state.failure;
-      if (
-        f.status === 409 &&
-        ["version_conflict", "already_decided", "order_cancelled", "invalid_state"].includes(f.code ?? "")
-      )
-        callbacks.current.onStale(f);
-      else if (f.status === 401 || f.status === 404) callbacks.current.onFatal(f);
-    }
-  }, [command.state]);
-  const pending = command.busy || command.state.kind === "confirm" || command.state.kind === "done" || command.blocked;
-  useEffect(() => {
-    callbacks.current.onBusy(pending);
-    return () => callbacks.current.onBusy(false);
-  }, [pending]);
+  const pending =
+    suspended || command.busy || command.state.kind === "confirm" || command.state.kind === "done" || command.blocked;
   const failure = command.state.kind === "failed" ? command.state.failure : null;
   const byField = fieldErrorsFor(failure?.fieldErrors ?? [], fields).byField;
-  const num = /^\d+$/.test(amount) ? Number(amount) : NaN;
+  const num = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(amount) ? Number(amount.replaceAll(",", "")) : NaN;
   const seen = quote.displayKind === "range" ? (quote.amountMax ?? quote.amount) : quote.amount;
   const validAmount = Number.isInteger(num) && num >= 1 && num <= 10000000;
   const high = validAmount && num > seen;
@@ -133,13 +108,14 @@ function DecisionForm({
           ? "손님에게 정한 금액과 사유가 가요. 손님이 새 금액을 먼저 확인해요"
           : "손님에게 정한 금액과 사유가 가요"
         : "손님에게 결제 안내가 가요";
+  if (suspended) return null;
   return (
     <>
-      <div className="custom-decision-columns" inert={pending}>
-        <section className="order-section">
+      <div className="custom-decision-columns">
+        <section className="order-section" inert={pending}>
           <OrderPhotos photos={order.referencePhotos} at={at} onRefresh={onRefresh} />
         </section>
-        <section className="order-section">
+        <section className="order-section" inert={pending}>
           <h2>요청 내용</h2>
           <InfoRows
             rows={[
@@ -216,36 +192,38 @@ function DecisionForm({
           ) : null}
         </section>
       </div>
-      {Object.keys(local).length ? <Banner tone="danger">입력한 내용을 확인해 주세요</Banner> : null}
-      <CommandStatus state={command.state} fields={fields} disabled={pending} onRetry={command.retry} />
-      {command.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
-      <div className="custom-decision-actions">
-        {quote.displayKind === "fixed" ? (
+      <div className="custom-decision-feedback">
+        {Object.keys(local).length ? <Banner tone="danger">입력한 내용을 확인해 주세요</Banner> : null}
+        <CommandStatus state={command.state} fields={fields} disabled={pending} onRetry={command.retry} />
+        {command.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
+        <div className="custom-decision-actions">
+          {quote.displayKind === "fixed" ? (
+            <Button
+              kind="primary"
+              disabled={pending}
+              busy={command.busy && sentDecision === "accept"}
+              onClick={() => prepare("accept")}
+            >
+              수락
+            </Button>
+          ) : null}
           <Button
             kind="primary"
             disabled={pending}
-            busy={command.busy && sentDecision === "accept"}
-            onClick={() => prepare("accept")}
+            busy={command.busy && sentDecision === "accept_with_amount"}
+            onClick={() => prepare("accept_with_amount")}
           >
-            수락
+            금액 변경 수락
           </Button>
-        ) : null}
-        <Button
-          kind="primary"
-          disabled={pending}
-          busy={command.busy && sentDecision === "accept_with_amount"}
-          onClick={() => prepare("accept_with_amount")}
-        >
-          금액 변경 수락
-        </Button>
-        <Button
-          kind="danger"
-          disabled={pending}
-          busy={command.busy && sentDecision === "reject"}
-          onClick={() => (rejecting ? prepare("reject") : setRejecting(true))}
-        >
-          {rejecting ? "거절하기" : "거절"}
-        </Button>
+          <Button
+            kind="danger"
+            disabled={pending}
+            busy={command.busy && sentDecision === "reject"}
+            onClick={() => (rejecting ? prepare("reject") : setRejecting(true))}
+          >
+            {rejecting ? "거절하기" : "거절"}
+          </Button>
+        </div>
       </div>
       <ConfirmDialog
         open={notice !== null}
@@ -255,7 +233,7 @@ function DecisionForm({
         onConfirm={() => {
           if (notice) {
             setSentDecision(notice.decision);
-            command.submit(notice);
+            onSubmit(notice);
             setNotice(null);
           }
         }}
@@ -274,28 +252,60 @@ function DecisionForm({
 export function OwnerCustomDecisionScreen(props: OwnerOrderProps) {
   const location = useLocation();
   const id = props.orderId ?? location.pathname.split("/")[3] ?? "";
-  const read = useOwnerOrder(props, id);
+  const read = useOwnerOrder(props, id, true);
   const order = read.order;
   const href = orderHref({ orderId: id });
   const [stale, setStale] = useState<string | null>(null);
   const [fatal, setFatal] = useState<Failure | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  const [commandBusy, setCommandBusy] = useState(false);
+  const command = useCommand<CustomDecisionInput, OrderCommandResult>((input, key) =>
+    decideCustomOrder(id, props.shopId, input, key),
+  );
+  const commandRevision = useRef<string | null>(null);
+  const commandBusy =
+    command.busy || command.state.kind === "confirm" || command.state.kind === "done" || command.blocked;
+  const callbacks = useRef({ read: read.read, onSessionExpired: props.onSessionExpired });
+  callbacks.current = { read: read.read, onSessionExpired: props.onSessionExpired };
+  useEffect(() => {
+    if (command.state.kind === "done") setDone(doneText(command.state.data));
+    else if (command.state.kind === "failed") {
+      const f = command.state.failure;
+      if (
+        f.status === 409 &&
+        ["version_conflict", "already_decided", "order_cancelled", "invalid_state"].includes(f.code ?? "")
+      ) {
+        setStale(f.message);
+        void callbacks.current.read();
+      } else if (f.status === 401 || f.status === 404) {
+        setFatal(f);
+        if (f.status === 401) callbacks.current.onSessionExpired();
+      }
+    }
+  }, [command.state]);
+  const obsoleteCommand = Boolean(
+    order &&
+      commandRevision.current &&
+      order.revision !== commandRevision.current &&
+      !command.busy &&
+      command.state.kind !== "done" &&
+      command.state.kind !== "idle",
+  );
+  useEffect(() => {
+    if (obsoleteCommand) {
+      commandRevision.current = null;
+      command.reset();
+    }
+  }, [obsoleteCommand, command.reset]);
   const navigate = useRef(props.onNavigate);
   navigate.current = props.onNavigate;
   useEffect(() => {
-    if (!done || read.blocked) return;
+    if (!done || read.loading || read.failure || fatal) return;
     const timer = setTimeout(() => navigate.current(href), 3000);
     return () => clearTimeout(timer);
-  }, [done, read.blocked, href]);
-  useEffect(() => {
-    if (read.blocked) {
-      setDone(null);
-      setFatal(null);
-      setStale(null);
-    }
-  }, [read.blocked]);
-  const canDecide = order?.kind === "custom" && order.status === "requested" && order.quote !== null;
+  }, [done, read.loading, read.failure, fatal, href]);
+  const retained = read.retainedOrder;
+  const canDecide = retained?.kind === "custom" && retained.status === "requested" && retained.quote !== null;
+  const staleMessage = stale ?? (read.revisionChanged ? "그 사이 바뀌었어요. 지금 상태를 확인해 주세요" : null);
   const failure = read.failure
     ? classify(read.failure.status, read.failure.problem, read.failure.retryAfterSeconds)
     : fatal;
@@ -339,30 +349,11 @@ export function OwnerCustomDecisionScreen(props: OwnerOrderProps) {
           </Banner>
         ) : order ? (
           <>
-            {stale ? <Banner tone="warning">{stale}</Banner> : null}
-            {canDecide && order.quote ? (
-              <DecisionForm
-                key={order.revision}
-                order={order}
-                quote={order.quote}
-                at={read.at}
-                shopId={props.shopId}
-                onRefresh={() => void read.read()}
-                onStale={(f) => {
-                  setStale(f.message);
-                  void read.read();
-                }}
-                onFatal={(f) => {
-                  setFatal(f);
-                  if (f.status === 401) props.onSessionExpired();
-                }}
-                onDone={setDone}
-                onBusy={setCommandBusy}
-              />
-            ) : (
+            {staleMessage ? <Banner tone="warning">{staleMessage}</Banner> : null}
+            {canDecide ? null : (
               <div className="order-section">
                 <Banner tone="warning" actions={<Button onClick={() => props.onNavigate(href)}>주문 상세</Button>}>
-                  {stale ? orderStatusText(order) : requestState(order)}
+                  {staleMessage ? orderStatusText(order) : requestState(order)}
                 </Banner>
                 <InfoRows
                   rows={[
@@ -376,6 +367,21 @@ export function OwnerCustomDecisionScreen(props: OwnerOrderProps) {
               </div>
             )}
           </>
+        ) : null}
+        {canDecide && retained?.quote && !done && !fatal ? (
+          <DecisionForm
+            key={retained.revision}
+            order={retained}
+            quote={retained.quote}
+            at={read.retainedAt}
+            command={command}
+            suspended={read.loading || Boolean(failure) || obsoleteCommand}
+            onRefresh={() => void read.read()}
+            onSubmit={(input) => {
+              commandRevision.current = input.baseRevision;
+              return command.submit(input);
+            }}
+          />
         ) : null}
         {props.logoutFailure ? <LoadFailure failure={props.logoutFailure} onRetry={props.onLogout} /> : null}
         <Button disabled={read.loading || commandBusy} onClick={props.onLogout}>

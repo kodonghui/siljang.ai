@@ -30,6 +30,9 @@
   resize: vertical;
 }
 @media (max-width: 767px) {
+  .custom-decision-feedback {
+    display: contents;
+  }
   .custom-decision-columns {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -43,5 +46,15 @@
   .custom-decision-actions button {
     min-width: 0;
     white-space: normal;
+  }
+}
+
+@media (min-width: 768px) {
+  .custom-decision-feedback {
+    width: calc((100% - var(--space-md)) / 2);
+    justify-self: end;
+  }
+  .custom-decision-actions {
+    justify-content: flex-start;
   }
 }
