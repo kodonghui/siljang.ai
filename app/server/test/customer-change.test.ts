@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { recordAiCall } from "../src/ai-calls";
 import { prepareAiConfirmCard } from "../src/ai-confirm-card";
 import type { AiModel } from "../src/ai-model";
+import type { AiTurnOutput } from "../src/ai-turn-output";
 import { createApp } from "../src/app";
 import {
   prepareConfirmCardInTransaction,
@@ -624,6 +625,255 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     );
     expect(await changes()).toEqual([]);
   });
+  async function changeConversationTurn(utterance: string, output: AiTurnOutput) {
+    clock = new Date(+clock + 3000);
+    const jobs: KakaoCallbackJob[] = [];
+    const response = await createApp({
+      connect,
+      services: {
+        now: () => clock,
+        fieldCrypto: fc,
+        kakaoCallbackQueue: { send: async (job) => void jobs.push(job) },
+      },
+      logSink: () => {},
+    }).request(
+      "/api/kakao/skills/message",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "Siljang-Skill-Key": key },
+        body: JSON.stringify({
+          bot: { id: shop.botId },
+          userRequest: {
+            utterance,
+            callbackUrl: "https://bot-api.kakao.com/v1/callback/synthetic_change_review",
+            block: { id: "conversation" },
+            user: { id: shop.userKey, type: "botUserKey" },
+          },
+          action: { id: "synthetic-ai-change", params: {} },
+        }),
+      },
+      testEnv(),
+    );
+    expect(response.headers.get("Siljang-Outcome")).toBe("callback_pending");
+    const job = jobs[0];
+    if (!job) throw new Error("missing callback job");
+    const model = vi.fn<AiModel["call"]>(async (input) => ({
+      ok: true,
+      aiCallId: await recordAiCall(input.db, {
+        consultationId: input.consultationId,
+        traceId: input.traceId,
+        attempt: input.attempt,
+        provider: "anthropic",
+        model: "claude-haiku-5-5",
+        promptVersion: input.promptVersion,
+        reasoning: {},
+        sentAt: clock,
+        firstTokenMs: 0,
+        totalMs: 1,
+        tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        cost: { usd: "0.00", krw: "0.00", basis: "synthetic" },
+        result: "success",
+        stopReason: null,
+        errorKind: null,
+        fallbackReason: null,
+      }),
+      output,
+    }));
+    const send = vi.fn<typeof fetch>(async () => Response.json({ status: "SUCCESS" }));
+    expect(
+      await consumeKakaoCallback(job, testEnv(), {
+        connect: () => isolated.connect(),
+        now: () => new Date(+clock + 1000),
+        fetch: send,
+        logSink: () => {},
+        services: { fieldCrypto: fc, aiModel: { provider: "anthropic", model: "claude-haiku-5-5", call: model } },
+      }),
+    ).toBe("done");
+    expect(send).toHaveBeenCalledOnce();
+    return {
+      sourceId: job.messageId,
+      promptVersion: model.mock.calls[0]?.[0].promptVersion,
+      body: String(send.mock.calls[0]?.[1]?.body),
+    };
+  }
+  const CHANGE_PROMPT = "consultation-2026-12-11-change-request";
+  async function askChange(utterance = "픽업 시간을 변경하고 싶어요") {
+    const first = await changeConversationTurn(utterance, {
+      reply: "어떤 시간으로 바꾸실까요?",
+      card: { kind: "change_request" },
+    });
+    expect(first.promptVersion).toBe(CHANGE_PROMPT);
+    expect(first.body).toContain("바꾸려는 내용을 다시 말씀해 주세요");
+    return first;
+  }
+  it("TASK-116 리뷰 P2: 실제 변경 재질문에 답하면 변경 동사 없이도 최신 시간으로 카드를 만든다", async () => {
+    const before = await pickup();
+    await askChange();
+    const proposed = new Date(+before + 3600000).toISOString();
+    const second = await changeConversationTurn("오후 4시로 해주세요", {
+      reply: "확인해 주세요",
+      card: { kind: "change_request", changes: { pickupAt: proposed } },
+    });
+    expect(second.promptVersion).toBe(CHANGE_PROMPT);
+    expect(second.body).toContain("픽업 시간");
+    const card = (
+      await isolated.db.query<{ card_key: string }>(
+        "SELECT card_key FROM confirm_cards WHERE shop_id=$1 AND kind='change_request'",
+        [shop.shopId],
+      )
+    ).rows[0];
+    if (!card) throw new Error("missing change card");
+    expect(await changes()).toEqual([]);
+    clock = new Date(+clock + 2000);
+    expect((await call(card.card_key)).headers.get("Siljang-Outcome")).toBe("change_requested");
+    expect(await changes()).toMatchObject([{ changes: { pickupAt: proposed } }]);
+  });
+  it("TASK-116 리뷰 P2: 카드 제안 없이 되물은 변경 차례도 실제로 질문을 전하고 다음 차례를 잇는다", async () => {
+    const first = await changeConversationTurn("픽업 시간을 변경하고 싶어요", { reply: "어떤 시간으로 바꾸실까요?" });
+    expect(first.promptVersion).toBe(CHANGE_PROMPT);
+    expect(first.body).toContain("바꾸려는 내용을 다시 말씀해 주세요");
+    const second = await changeConversationTurn("오후 4시로 해주세요", {
+      reply: "확인해 주세요",
+      card: { kind: "change_request", changes: { pickupAt: new Date(+(await pickup()) + 3600000).toISOString() } },
+    });
+    expect(second.promptVersion).toBe(CHANGE_PROMPT);
+    expect(second.body).toContain("픽업 시간");
+  });
+  it("TASK-116 리뷰 P2: 이전 주문번호를 자동 적용하지 않고 여러 주문이면 다시 묻는다", async () => {
+    const orderNo = (
+      await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId])
+    ).rows[0]?.order_no;
+    await askChange(`주문번호 ${orderNo} 픽업 시간을 변경하고 싶어요`);
+    const remake = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,kind,status,version,price_list_id,operating_rules_id,pickup_at,pickup_day,amount,remake_of_order_id,confirmed_at)
+         SELECT $2,shop_id,'ORDER2',customer_id,consultation_id,kind,'confirmed',1,price_list_id,operating_rules_id,pickup_at,pickup_day,0,id,$3 FROM orders WHERE id=$1`,
+        [shop.orderId, remake, clock],
+      );
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,amount)
+         SELECT shop_id,$2,1,'remake',price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,0 FROM order_details WHERE order_id=$1 AND version=1`,
+        [shop.orderId, remake],
+      );
+    });
+    const second = await changeConversationTurn("오후 4시로 해주세요", {
+      reply: "확인해 주세요",
+      card: {
+        kind: "change_request",
+        ...(orderNo ? { order_no: orderNo } : {}),
+        changes: { pickupAt: new Date(+(await pickup()) + 3600000).toISOString() },
+      },
+    });
+    expect(second.promptVersion).toBe(CHANGE_PROMPT);
+    expect(second.body).toContain("주문번호를 다시 말씀해 주세요");
+    expect((await isolated.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows).toEqual([]);
+  });
+  it("TASK-116 리뷰 P2: 변경 문맥을 이어도 이전 발화의 값을 섞지 않는다", async () => {
+    await askChange("문구를 합성 축하 문구로, 픽업 시간도 변경하고 싶어요");
+    const proposed = new Date(+(await pickup()) + 3600000).toISOString();
+    const second = await changeConversationTurn("오후 4시로 해주세요", {
+      reply: "확인해 주세요",
+      card: { kind: "change_request", changes: { pickupAt: proposed, lettering: "합성 축하 문구" } },
+    });
+    expect(second.promptVersion).toBe(CHANGE_PROMPT);
+    expect(second.body).toContain("바꾸려는 내용을 다시 말씀해 주세요");
+    expect((await isolated.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows).toEqual([]);
+    expect(await changes()).toEqual([]);
+  });
+  it.each(["card", "handoff", "new_message", "not_question", "undelivered"] as const)(
+    "TASK-116 리뷰 P2: 변경 재질문 문맥을 이어서는 안 되는 저장 기록(%s)",
+    async (boundary) => {
+      const first = await askChange();
+      const between = new Date(+clock + 2000);
+      if (boundary === "card")
+        await isolated.db.query(
+          `INSERT INTO messages(shop_id,consultation_id,direction,author,kind,body_masked,delivery,created_at,sent_at)
+           VALUES($1,$2,'outbound','system','card','합성 다른 카드','skill_response',$3,$3)`,
+          [shop.shopId, shop.consultationId, between],
+        );
+      else if (boundary === "handoff")
+        await isolated.db.query(
+          `INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason,status,answer_text,created_at,answered_at)
+           VALUES($1,$2,$3,'cannot_answer','answered','합성 사장님 답',$4,$4)`,
+          [shop.shopId, shop.consultationId, first.sourceId, between],
+        );
+      else if (boundary === "new_message")
+        await isolated.db.query(
+          `INSERT INTO messages(shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked,created_at)
+           VALUES($1,$2,'inbound','customer','text',$3,'다른 질문',$4)`,
+          [shop.shopId, shop.consultationId, newUuid(), between],
+        );
+      else if (boundary === "not_question")
+        await isolated.db.query("UPDATE messages SET body_masked='지금 변경할 수 없는 주문이에요' WHERE trace_id=$1", [
+          first.sourceId,
+        ]);
+      else
+        await isolated.db.query("UPDATE messages SET delivery='failed',sent_at=NULL WHERE trace_id=$1", [
+          first.sourceId,
+        ]);
+      const second = await changeConversationTurn("오후 4시로 해주세요", { reply: "말씀을 확인했어요" });
+      expect(second.promptVersion).not.toBe(CHANGE_PROMPT);
+      expect((await isolated.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows).toEqual(
+        [],
+      );
+    },
+  );
+  it.each([
+    ['색을 "파랑"으로 변경해 주세요', { colors: "파랑" }],
+    ["맛을 ‘초코’로 변경해 주세요", { flavor: "초코" }],
+    ['픽업 시간을 "오후 4시"로 변경해 주세요', { pickupAt: "time" }],
+  ] as const)("TASK-116 리뷰 P2: 따옴표의 실제 변경값도 카드에 받는다(%s)", async (utterance, proposed) => {
+    await isolated.db.query(
+      `INSERT INTO price_options(shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position)
+       VALUES($1,$2,'flavor','초코','fixed',0,true,2)`,
+      [shop.shopId, shop.priceListId],
+    );
+    const values =
+      "pickupAt" in proposed ? { pickupAt: new Date(+(await pickup()) + 3600000).toISOString() } : proposed;
+    await isolated.db.query("UPDATE messages SET body_masked=$2 WHERE id=$1", [shop.messageId, utterance]);
+    const result = await scoped((tx) =>
+      prepareAiConfirmCard(
+        tx,
+        { kind: "change_request", changes: values },
+        { ...identity(), sourceMessageId: shop.messageId, now: clock },
+        { kind: "none" },
+      ),
+    );
+    expect(result).toHaveProperty("cardKey");
+    if (!result || !("cardKey" in result)) throw new Error("missing quoted value card");
+    expect((await call(result.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
+    expect(await changes()).toMatchObject([{ changes: values }]);
+  });
+  it("TASK-116 리뷰 P2: 인용문 안의 변경·취소는 변경 의도로 분류하지 않는다", async () => {
+    const turn = await changeConversationTurn('문구는 "변경하고 취소해 주세요"로 해주세요', {
+      reply: "합성 문구 확인",
+    });
+    expect(turn.promptVersion).not.toBe(CHANGE_PROMPT);
+    expect((await isolated.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows).toEqual([]);
+  });
+  it.each([
+    ['색을 "파랑" 말고 빨강으로 변경해 주세요', { colors: "파랑" }],
+    ['문구를 "[전화번호1]"로 변경해 주세요', { lettering: "[전화번호1]" }],
+    ['디자인 설명을 "알레르기 답"으로 변경해 주세요', { designNotes: "알레르기 답" }],
+  ] as const)(
+    "TASK-116 리뷰 P2: 인용문도 부정·마스킹·건강 정보 검사를 통과하지 못한다(%s)",
+    async (utterance, proposed) => {
+      await isolated.db.query("UPDATE messages SET body_masked=$2 WHERE id=$1", [shop.messageId, utterance]);
+      const result = await scoped((tx) =>
+        prepareAiConfirmCard(
+          tx,
+          { kind: "change_request", changes: proposed },
+          { ...identity(), sourceMessageId: shop.messageId, now: clock },
+          { kind: "none" },
+        ),
+      );
+      expect(result).toMatchObject({ unavailable: true });
+      expect((await isolated.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows).toEqual(
+        [],
+      );
+    },
+  );
   it("재제작 주문의 픽업 일시와 원래 주문 규정으로 마감을 정한다", async () => {
     const remake = newUuid(),
       rules = newUuid(),
