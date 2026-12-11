@@ -20,6 +20,7 @@ import {
   receiveAndHandleKakaoMessage,
   receiveKakaoMessage,
 } from "./kakao-skill-store";
+import { myOrderIntent, receiveMyOrder } from "./my-orders";
 import { fieldError } from "./problem";
 import { type ShopRequest, shopRoute } from "./routes";
 import { ForgedScopeError } from "./shop-scope";
@@ -104,6 +105,8 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
           if (receipt.kind === "not_accepting")
             return kakaoReply(r, receipt.kind, { contactPhone: receipt.contactPhone });
           if (receipt.kind === "duplicate") return kakaoReply(r, receipt.kind);
+          const orderIntent = myOrderIntent(request.payload.utterance);
+          if (orderIntent !== null) return receiveMyOrder(tx, r, receipt, orderIntent, disclosurePolicy, simulation);
           const admission = await prepareKakaoTextReceipt(
             tx,
             receipt,
