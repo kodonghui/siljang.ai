@@ -150,7 +150,7 @@ export interface AiTurnOutput {
 }
 
 /** 일반 상담은 신고·환불 계좌의 전용 입력이나 카드의 변경 내용을 직접 제안하지 않는다. */
-export type AiOutputScope = "contract" | "consultation";
+export type AiOutputScope = "contract" | "consultation" | "refund_account";
 const contractProperties = AI_TURN_OUTPUT_SCHEMA.properties as Record<string, Json>;
 const contractCard = contractProperties.card as Json;
 const cardProperties = contractCard.properties as Record<string, Json>;
@@ -164,8 +164,17 @@ const CONSULTATION_SCHEMA: Json = {
     card: { ...contractCard, properties: { kind: cardProperties.kind, order_no: cardProperties.order_no } },
   },
 };
+const REFUND_ACCOUNT_SCHEMA: Json = {
+  ...AI_TURN_OUTPUT_SCHEMA,
+  properties: {
+    reply: contractProperties.reply,
+    refund_account_patch: contractProperties.refund_account_patch,
+    handoff: contractProperties.handoff,
+  },
+};
 const validator = new Validator(AI_TURN_OUTPUT_SCHEMA, "2020-12", false);
 const consultationValidator = new Validator(CONSULTATION_SCHEMA, "2020-12", false);
+const refundAccountValidator = new Validator(REFUND_ACCOUNT_SCHEMA, "2020-12", false);
 
 export type TurnOutputCheck =
   | { readonly ok: true; readonly value: AiTurnOutput }
@@ -175,7 +184,9 @@ export type TurnOutputCheck =
 /** 계약 스키마로 다시 확인한다. 회사가 무엇이든 같은 검사다. */
 export function checkTurnOutput(value: unknown, scope: AiOutputScope = "contract"): TurnOutputCheck {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return { ok: false, paths: ["#"] };
-  const result = (scope === "consultation" ? consultationValidator : validator).validate(value);
+  const result = (
+    scope === "consultation" ? consultationValidator : scope === "refund_account" ? refundAccountValidator : validator
+  ).validate(value);
   if (result.valid) return { ok: true, value: value as AiTurnOutput };
   const paths = [...new Set(result.errors.map((e) => e.instanceLocation))].sort();
   return { ok: false, paths };
@@ -243,11 +254,13 @@ function anthropicSchema(schema: Json): Json {
 
 const ANTHROPIC_SCHEMA = anthropicSchema(AI_TURN_OUTPUT_SCHEMA);
 const OPENAI_CONSULTATION_SCHEMA = openaiStrict(CONSULTATION_SCHEMA);
+const OPENAI_REFUND_ACCOUNT_SCHEMA = openaiStrict(REFUND_ACCOUNT_SCHEMA);
 
 /** 회사에 보낼 출력 스키마. 받은 뒤의 확인은 언제나 계약 스키마(checkTurnOutput)다. */
 export function providerOutputSchema(provider: AiProvider, scope: AiOutputScope = "contract"): Json {
   // 상담은 선택 필드가 24개 이하여서 Anthropic의 원래 선택 필드를 그대로 쓸 수 있다.
   if (scope === "consultation") return provider === "openai" ? OPENAI_CONSULTATION_SCHEMA : CONSULTATION_SCHEMA;
+  if (scope === "refund_account") return provider === "openai" ? OPENAI_REFUND_ACCOUNT_SCHEMA : REFUND_ACCOUNT_SCHEMA;
   return provider === "openai" ? OPENAI_SCHEMA : ANTHROPIC_SCHEMA;
 }
 
@@ -295,11 +308,9 @@ export function normalizeProviderOutput(
   value: unknown,
   scope: AiOutputScope = "contract",
 ): unknown {
+  const schema =
+    scope === "consultation" ? CONSULTATION_SCHEMA : scope === "refund_account" ? REFUND_ACCOUNT_SCHEMA : undefined;
   return provider === "openai"
-    ? stripOpenaiNulls(value, scope === "consultation" ? CONSULTATION_SCHEMA : undefined)
-    : stripAnthropicPlaceholders(
-        scope === "consultation" ? CONSULTATION_SCHEMA : AI_TURN_OUTPUT_SCHEMA,
-        value,
-        scope !== "consultation",
-      );
+    ? stripOpenaiNulls(value, schema)
+    : stripAnthropicPlaceholders(schema ?? AI_TURN_OUTPUT_SCHEMA, value, scope === "contract");
 }

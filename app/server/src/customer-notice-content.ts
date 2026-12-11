@@ -90,6 +90,33 @@ async function differenceDetails(db: ShopDb, notice: CustomerNoticeView) {
     )
   ).rows[0];
 }
+/** 0080에서 함께 기록한 계좌 요청. 계좌가 먼저 들어오거나 보냄이면 보낼 때 이 문단만 제외한다. */
+export const REFUND_ACCOUNT_NOTICE_SUFFIX =
+  " 계좌로 환불받으시려면 은행, 계좌번호, 예금주를 한 번에 적어 주세요. 카드로 결제하셨다면 계좌는 적지 않으셔도 돼요.";
+
+export async function refundNoticeText(db: ShopDb, notice: Pick<CustomerNoticeView, "id" | "customerId" | "body">) {
+  if (!notice.body.endsWith(REFUND_ACCOUNT_NOTICE_SUFFIX)) return notice.body;
+  const row = (
+    await db.run<{ needs_account: boolean }>(
+      `SELECT (f.sent_at IS NULL AND EXISTS (
+          SELECT 1 FROM public.read_order_refund_account($1,f.id) a WHERE a.shop_id=$1 AND a.account_enc IS NULL
+        )) AS needs_account
+       FROM notifications n JOIN refunds f ON f.shop_id=$1 AND f.order_id=n.order_id
+         AND n.event_key='notice:'||f.id::text||':refund'
+       JOIN orders o ON o.shop_id=$1 AND o.id=f.order_id AND o.customer_id=n.customer_id
+       WHERE n.shop_id=$1 AND n.id=$2 AND n.customer_id=$3 AND n.kind='refund'
+         AND n.status<>'dropped' AND o.personal_data_purged_at IS NULL`,
+      [notice.id, notice.customerId],
+    )
+  ).rows[0];
+  // 조회에는 계좌 사용 여부만 나오고, 암호문·끝 네 자리도 응답 데이터에 옮기지 않는다.
+  return row === undefined
+    ? null
+    : row.needs_account
+      ? notice.body
+      : notice.body.slice(0, -REFUND_ACCOUNT_NOTICE_SUFFIX.length);
+}
+
 export async function customerNoticeContents(
   db: ShopDb,
   notice: CustomerNoticeView,
@@ -145,6 +172,10 @@ export async function customerNoticeContents(
     }
   }
   if (notice.kind === "review_request") return reviewNoticeContents(db, notice);
+  if (notice.kind === "refund" && notice.body.endsWith(REFUND_ACCOUNT_NOTICE_SUFFIX)) {
+    const text = await refundNoticeText(db, notice);
+    return text === null ? null : [text];
+  }
   if (notice.kind !== "payment_request") {
     if (!notice.body.trim()) return null;
     return [

@@ -27,7 +27,8 @@ import { formatHandoffText, handoffFriend, recordKakaoHandoff, recordOtherUserHa
 import type { KakaoMessageContent, KakaoPickupDayContent } from "./kakao-message-content";
 import type { KakaoOrderReference } from "./kakao-order-reference";
 import { MaskingFailedError } from "./masked-values";
-import { messageNumbers } from "./message-masking";
+import { maskMessageText, messageNumbers } from "./message-masking";
+import { pendingRefundOrders, receiveRefundAccount, refundAccountAttempt } from "./refund-account-intake";
 import type { Services } from "./services";
 import { type ShopDb, type ShopRequestDb, withShopSavepoint } from "./shop-scope";
 import { toShopLocal } from "./time";
@@ -184,14 +185,32 @@ export async function runKakaoAiTurn(
     const text = inbound?.body_masked;
     if (inbound === undefined || text === null || text === undefined || text.trim() === "" || left() <= SEND_RESERVE_MS)
       return { kind: "failure", failure: "timeout" } as const;
+    const refundAttempt =
+      refundAccountAttempt(text, false) ||
+      (refundAccountAttempt(text, true) &&
+        (await pendingRefundOrders(tx, claim.customer_id, inbound.created_at)).length > 0);
     let messages: readonly AiMessage[];
     try {
-      messages = await withShopSavepoint(tx, (part) =>
-        readAiConversation(
-          part,
-          { messageId, consultationId: claim.consultation_id, customerId: claim.customer_id },
-          services,
-        ),
+      messages = await withShopSavepoint(tx, async (part) =>
+        refundAttempt
+          ? [
+              {
+                role: "user" as const,
+                content: [
+                  ...(await maskMessageText(part, () => services.fieldCrypto(), claim.consultation_id, text, {
+                    storedMessage: true,
+                    refundAccount: true,
+                  })),
+                ]
+                  .slice(0, 1000)
+                  .join(""),
+              },
+            ]
+          : readAiConversation(
+              part,
+              { messageId, consultationId: claim.consultation_id, customerId: claim.customer_id },
+              services,
+            ),
       );
     } catch (error) {
       if (!(error instanceof MaskingFailedError) && !(error instanceof FieldCryptoError)) throw error;
@@ -212,6 +231,7 @@ export async function runKakaoAiTurn(
       messages,
       sourceText: text,
       sourceAt: inbound.created_at,
+      refundAttempt,
       date: toShopLocal(now(), shop.time_zone).date,
     } as const;
   });
@@ -237,6 +257,14 @@ export async function runKakaoAiTurn(
     { role: "system", content: `가게의 오늘 날짜: ${prepared.date}. ${TURN_GUIDANCE}` },
     ...prepared.messages,
   ];
+  if (prepared.refundAttempt) {
+    messages.push({
+      role: "system",
+      content:
+        "환불 계좌 입력 차례입니다. 마지막 손님 글에서 실제로 명시한 계좌 표시자, 은행, 예금주만 refund_account_patch에 제안하세요. " +
+        "계좌번호에는 [계좌번호N] 표시자만 쓰고 이전 글의 값을 합치지 마세요. 계좌를 받았다거나 환불을 결정·보냈다고 답하지 마세요. 서버가 답합니다.",
+    });
+  }
   const safetyHandoff = inferredHandoff(prepared.sourceText);
   const unverifiedPossibility = unverifiedPossibilityQuestion(prepared.sourceText);
   let attempt = FIRST_ATTEMPT;
@@ -251,13 +279,16 @@ export async function runKakaoAiTurn(
   let pendingToolSignature: string | undefined;
   for (;;) {
     if (left() <= SEND_RESERVE_MS) return { kind: "failure", failure: "timeout" };
-    const model = services.aiModel({ totalTimeoutMs: Math.min(AI_TOTAL_TIMEOUT_MS, left() - SEND_RESERVE_MS) });
+    const model = services.aiModel({
+      totalTimeoutMs: Math.min(AI_TOTAL_TIMEOUT_MS, left() - SEND_RESERVE_MS),
+      ...(prepared.refundAttempt ? { outputSchema: "refund_account" as const } : {}),
+    });
     const result = await model.call({
       db,
       consultationId: claim.consultation_id,
       traceId: messageId,
       attempt,
-      promptVersion: PROMPT_VERSION,
+      promptVersion: prepared.refundAttempt ? "consultation-2026-12-11-refund-account" : PROMPT_VERSION,
       stableSystemPrompt: SYSTEM_PROMPT,
       messages: [...messages],
     });
@@ -294,11 +325,16 @@ export async function runKakaoAiTurn(
         attempt = nextAttempt(attempt, "retry");
         continue;
       }
+      if (result.failure === "schema_invalid" && prepared.refundAttempt && safetyHandoff === undefined) {
+        aiCallId = result.aiCallId;
+        output = { reply: "" };
+        break;
+      }
       return { kind: "failure", failure: result.failure };
     }
     aiCallId = result.aiCallId;
-    const check = checkTurnOutput(result.output);
-    if (!check.ok || (safetyHandoff === undefined && !safeProposal(check.value))) {
+    const check = checkTurnOutput(result.output, prepared.refundAttempt ? "refund_account" : "contract");
+    if (!check.ok || (safetyHandoff === undefined && !prepared.refundAttempt && !safeProposal(check.value))) {
       await markAiCallUnused(db, aiCallId, claim.consultation_id, "schema_invalid");
       if (!regenerated && attempt.attempt < MAX_CALLS && left() > AI_TOTAL_TIMEOUT_MS + SEND_RESERVE_MS) {
         if ((await kakaoAiCostLimit(db, claim.consultation_id, now())) !== "ok") return { kind: "cost_limit" };
@@ -309,6 +345,10 @@ export async function runKakaoAiTurn(
         regenerated = true;
         attempt = nextAttempt(attempt, "regenerate");
         continue;
+      }
+      if (prepared.refundAttempt && safetyHandoff === undefined) {
+        output = { reply: "" };
+        break;
       }
       return { kind: "failure", failure: "schema_invalid" };
     }
@@ -322,6 +362,8 @@ export async function runKakaoAiTurn(
               ? { draft_patch: check.value.draft_patch }
               : {}),
           };
+    // 계좌 접수의 응답은 AI 문장을 사용하지 않는다. 일반 상담의 검사와 에스컬레이션은 그대로 유지한다.
+    if (prepared.refundAttempt && output.handoff === undefined) break;
     // 관련 없는 모델 조회나 카드가 확인할 수 없는 가능 문의를 답변 완료시키지 않게 한다.
     // 건강·법률·손님 요청 등 명시적 인계는 유지한다.
     if (unverifiedPossibility && (output.handoff === undefined || output.handoff.reason === "closed_day"))
@@ -408,6 +450,7 @@ export async function runKakaoAiTurn(
   }
   if (output === undefined || aiCallId === undefined) throw new Error("AI output was not prepared");
   const validated = output;
+  const refundTurn = prepared.refundAttempt;
   const callId = aiCallId;
   const deadline = new Error("consultation turn deadline");
   return db
@@ -463,12 +506,21 @@ export async function runKakaoAiTurn(
         await recordKakaoHandoff(tx, claim.consultation_id, messageId, "empty_answer", now());
       const next = otherUser
         ? { text: KAKAO_CONSULTATION_TEXT.handoff, outcome: "handed_over" as const }
-        : fixedReply === undefined
-          ? await prepareConsultationDecision(tx, input(), validated, callId)
-          : {
-              text: emptyHandoff ? KAKAO_CONSULTATION_TEXT.handoff : fixedReply,
-              ...(rejectedAfterRewrite ? { outcome: "ai_output_rejected" as const } : {}),
-            };
+        : refundTurn && validated.handoff === undefined
+          ? {
+              text: await receiveRefundAccount(
+                tx,
+                { ...input(), customerId: claim.customer_id },
+                validated.refund_account_patch,
+                services,
+              ),
+            }
+          : fixedReply === undefined
+            ? await prepareConsultationDecision(tx, input(), validated, callId)
+            : {
+                text: emptyHandoff ? KAKAO_CONSULTATION_TEXT.handoff : fixedReply,
+                ...(rejectedAfterRewrite ? { outcome: "ai_output_rejected" as const } : {}),
+              };
       const decision = next;
       let prepared =
         "next" in decision && decision.next === "allergy"
@@ -596,6 +648,9 @@ function safeProposal(output: AiTurnOutput): boolean {
 function rejectedReply(text: string): "empty_answer" | "forbidden_phrase" | "amount_mismatch" | null {
   if (!text) return "empty_answer";
   if (
+    /환불.{0,18}(?:보냈|정했|결정했|돌려드렸|송금했|계좌.{0,8}받았)|(?:계좌|계좌번호).{0,12}(?:받았|저장했|등록했)/u.test(
+      text,
+    ) ||
     /확정|예약[이가을를]?\s*(?:됐|되었|완료|해\s*드렸)|(?:주문|결제|환불)[이가을를]?\s*(?:됐|되었|완료)|(?:날짜|픽업|주문|제작|그날|그\s*날|[0-9]일).{0,20}(?:가능|마감|휴무|받을 수)/u.test(
       text,
     )

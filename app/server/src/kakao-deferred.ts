@@ -7,6 +7,8 @@ import {
   DIFFERENCE_NOTICE_SELECT_SQL,
   LimitRetryCardNeedsQuote,
   READABLE_CUSTOMER_NOTICE_KINDS,
+  REFUND_ACCOUNT_NOTICE_SUFFIX,
+  refundNoticeText,
 } from "./customer-notice-content";
 import {
   currentConfirmationNoticeSql,
@@ -570,8 +572,8 @@ export async function validateDeferredKakaoCallback(
       return false;
     if (row.source !== "notification") continue;
     if (row.callbackClaim?.id !== claim.id || row.callbackClaim.until.getTime() !== claim.until.getTime()) return false;
-    const valid = await db.run(
-      `SELECT n.id FROM notifications n
+    const valid = await db.run<{ kind: string }>(
+      `SELECT n.kind FROM notifications n
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=n.customer_id
       JOIN shops s ON s.id=$1 LEFT JOIN orders o ON o.shop_id=$1 AND o.id=n.order_id
       WHERE n.shop_id=$1 AND n.customer_id=$2 AND n.id=$3 AND n.body=$4
@@ -595,6 +597,11 @@ export async function validateDeferredKakaoCallback(
       ],
     );
     if (valid.rowCount !== 1) return false;
+    // 선점 뒤 계좌가 접수되거나 보냄이 표시됐으면 낡은 계좌 요청을 전하지 않는다.
+    if (valid.rows[0]?.kind === "refund" && row.text.endsWith(REFUND_ACCOUNT_NOTICE_SUFFIX)) {
+      const currentText = await refundNoticeText(db, { id: row.id, customerId, body: row.text });
+      if (deferredContents(row)[0] !== currentText) return false;
+    }
     const amount = row.contents?.find(
       (c) => typeof c !== "string" && c.kind === "payment_notice" && c.view.state === "amount-confirm",
     );

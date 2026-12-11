@@ -211,6 +211,21 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(body).not.toMatch(/9012|환불을 완료/);
   });
 
+  it("TASK-125: 0원 결정에는 계좌를 남기지 않고 같은 안내로 답한다", async () => {
+    const refundId = await waitingRefund(0);
+    const ai = consultationModel({
+      reply: "",
+      refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "합성손님" },
+    });
+    await send(shop.userKey, "국민은행 123456789012 합성손님");
+    const callback = await consume(required(jobs[0]), ai);
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("환불받을 계좌를 남길 환불이 없어요");
+    expect(
+      (await isolated.db.query("SELECT refund_account_enc FROM refunds WHERE id=$1", [refundId])).rows[0]
+        ?.refund_account_enc,
+    ).toBeNull();
+  });
+
   it("TASK-125: 환불을 기다리면 은행 없는 숫자도 계좌로 마스킹하지만 필드 없이 저장하지 않음", async () => {
     const refundId = await waitingRefund();
     const ai = consultationModel({ reply: "확인했어요", refund_account_patch: { account_number: "[계좌번호1]" } });

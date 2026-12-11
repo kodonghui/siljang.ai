@@ -59,7 +59,7 @@ function digitsOf(text: string): string {
     .join("");
 }
 
-function bankContext(text: string, start: number, end: number): boolean {
+export function bankContext(text: string, start: number, end: number): boolean {
   const before = text.slice(Math.max(0, start - 40), start);
   const after = text.slice(end, end + 40);
   return BANK_FULL.test(before) || BANK_FULL.test(after) || BANK_BEFORE.test(before) || BANK_AFTER.test(after);
@@ -255,8 +255,9 @@ export async function storeMaskedMessageText(
   crypto: () => FieldCrypto,
   source: { readonly messageId: string; readonly consultationId: string },
   text: string,
+  context: MaskingContext = {},
 ): Promise<void> {
-  const body = await maskMessageText(db, crypto, source.consultationId, text);
+  const body = await maskMessageText(db, crypto, source.consultationId, text, context);
   const result = await db.run(
     `UPDATE messages SET body_masked = $3 WHERE shop_id = $1 AND id = $2 AND consultation_id = $4
       AND direction = 'inbound' AND kind = 'text' AND body_masked IS NULL`,

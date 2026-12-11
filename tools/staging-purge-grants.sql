@@ -24,8 +24,8 @@ GRANT SELECT (id,shop_id,order_id,issue_keep_until,issue_purged_at,contract_keep
 GRANT SELECT (shop_id,draft_id,storage_key), DELETE ON reference_photos TO :"purge_role";
 GRANT SELECT (shop_id,issue_details_id,storage_key), DELETE ON issue_photos TO :"purge_role";
 GRANT SELECT (id,shop_id,order_id,depositor_name,version), UPDATE (depositor_name,version) ON payment_requests TO :"purge_role";
-GRANT SELECT (id,shop_id,order_id,refund_bank_name,refund_account_enc,refund_account_last4,refund_holder_name),
-  UPDATE (refund_bank_name,refund_account_enc,refund_account_last4,refund_holder_name) ON refunds TO :"purge_role";
+GRANT SELECT (id,shop_id,order_id,refund_bank_name,refund_account_enc,refund_account_last4,refund_holder_name,refund_account_received_at),
+  UPDATE (refund_bank_name,refund_account_enc,refund_account_last4,refund_holder_name,refund_account_received_at) ON refunds TO :"purge_role";
 GRANT SELECT (id,shop_id,order_id,changes,lock_version), UPDATE (changes,lock_version) ON change_requests TO :"purge_role";
 GRANT SELECT (id,shop_id,order_id,change_request_id,issue_report_id,payment_request_id,refund_id,detail), UPDATE (detail) ON owner_tasks TO :"purge_role";
 GRANT SELECT (shop_id,consultation_id,order_id), DELETE ON notifications TO :"purge_role";

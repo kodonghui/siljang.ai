@@ -1210,6 +1210,7 @@
           "03h8boz8n9dqhnqy7uk3dqqf3",
           "03h8boz8nevwtdwzh2io2c4ee",
           "03h7y0179cdtx0zvnxhqr0v0z",
+          "03hebszdyopjvrbm0xfas6kbn",
           "03h7y0179cdtx0zvnxkaf78h1",
           "03h7y0179cdtx0zvnxmbz3tbl"
         ],
@@ -5781,6 +5782,14 @@
         "name": "counted_arrived_amount",
         "comment": "이 환불이 셈한 그 결제 안내의 들어온 금액(합). 비어 있으면 트리거 refunds_unconfirmed가 지금 값으로 채움. 같은 결제 안내에 다시 들어온 입금의 환불은 앞 환불보다 크게 셈하고 계산값은 새로 들어온 몫까지(4절 A29, 설계 재검토 남은 빈 곳)",
         "dataType": "integer",
+        "options": 0
+      },
+      "03hebszdyopjvrbm0xfas6kbn": {
+        "id": "03hebszdyopjvrbm0xfas6kbn",
+        "tableId": "03h7y0179cdtx0zvnwm6jizml",
+        "name": "refund_account_received_at",
+        "comment": "손님이 환불 계좌를 말한 메시지의 수신 시각. 같은 시각 또는 이전 메시지는 계좌를 덮어쓰지 않음(SPEC-049).",
+        "dataType": "timestamptz",
         "options": 0
       },
       "03h7y0179cdtx0zvnxpphy6ai": {
