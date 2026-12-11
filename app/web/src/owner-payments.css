@@ -1,0 +1,99 @@
+@import "./owner-orders.css";
+.owner-payments {
+  min-width: 0;
+}
+.payment-tabs {
+  display: flex;
+  min-width: 0;
+  gap: var(--space-xs);
+  overflow-x: auto;
+  padding: 2px;
+}
+.payment-tabs > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.payment-name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.payment-tag {
+  display: inline-block;
+  padding: var(--space-xxs) var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.payment-tag--warning {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+.payment-heading {
+  margin: 0;
+  font-size: var(--font-size-title);
+}
+.payment-amount {
+  display: grid;
+  gap: var(--space-xxs);
+}
+.payment-amount > span,
+.payment-help {
+  color: var(--color-ink-muted);
+}
+.payment-amount > strong {
+  font-size: var(--font-size-display);
+  line-height: var(--font-line-height-tight);
+  overflow-wrap: anywhere;
+}
+.payment-info dd {
+  font-weight: var(--font-weight-medium);
+}
+.payment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  align-items: center;
+}
+.payment-actions .ui-button {
+  min-height: 48px;
+}
+.owner-payments select {
+  font: inherit;
+  min-height: 44px;
+  width: 100%;
+  border: 1px solid var(--color-line-control);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+.owner-payments textarea {
+  font: inherit;
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-sm);
+  border: 1px solid var(--color-line-control);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+@media (max-width: 767px) {
+  .payment-actions {
+    display: grid;
+  }
+  .payment-actions > button {
+    width: 100%;
+  }
+}
+
+.payment-cap {
+  display: block;
+  color: var(--color-ink-muted);
+}
+@media (max-width: 767px) {
+  .payment-info .order-info > div:has(.payment-depositor) {
+    grid-template-columns: 54px minmax(0, 1fr);
+  }
+}
