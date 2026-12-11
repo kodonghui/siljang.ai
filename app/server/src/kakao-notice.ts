@@ -42,7 +42,12 @@ export async function receiveKakaoNotice(r: ShopRequest): Promise<Response> {
   return r.db.transaction(async (tx) => {
     if (row.kind === "completion_photo") {
       // 이월 응답과 같은 손님 잠금을 잡고 현재 안내를 다시 확인한다.
-      await tx.found("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE", [row.customer_id]);
+      const recipient = await tx.run(
+        `SELECT id FROM customers WHERE shop_id=$1 AND id=$2
+          AND kakao_channel_id=$3 AND kakao_user_key=$4 FOR UPDATE`,
+        [row.customer_id, request.channelId, request.payload.userId],
+      );
+      if (recipient.rowCount !== 1) return kakaoReply(r, "notice_gone");
       const sign = completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin);
       if (sign === undefined) throw new Error("completion photo signer unavailable");
       const contents = await prepareCompletionPhotoNotice(

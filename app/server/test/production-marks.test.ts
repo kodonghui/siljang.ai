@@ -12,6 +12,7 @@ import { ApiError } from "../src/problem";
 import { purgeOrder } from "../src/purge-order";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
+import { newUploadId, tempKey } from "../src/uploads";
 import { accessLogRows, failingAccessInsert } from "./support/access-log";
 import { expectProblem, expectSchema } from "./support/contract";
 import { collectLogs, describeDb, newRequestKey, newUuid, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
@@ -245,12 +246,12 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     await result(await owner(path(undo), command, { key }));
   });
 
-  async function upload(bytes = photoFixture("jpg", "metadata"), purpose = "completion_photo") {
+  async function upload(bytes = photoFixture("jpg", "metadata"), purpose = "completion_photo", ownerId = shop.ownerId) {
     const form = new FormData();
     form.append("purpose", purpose);
     form.append("file", new File([bytes], "synthetic.jpg", { type: "image/jpeg" }));
     const response = await createApp({
-      ownerAccount: async () => createOwnerScope(shop.ownerId),
+      ownerAccount: async () => createOwnerScope(ownerId),
       services: { storage, limiters: { UPLOAD_RATE_LIMITER: new MemoryLimiter(30) }, now: () => now },
     }).request("/api/owner/uploads", { method: "POST", body: form }, testEnv());
     const body = (await response.json()) as { uploadId: string };
@@ -514,13 +515,25 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     expect(
       await expectProblem(await owner(path(), { ...input, photoUploadIds: [good, wrong] }), "validation_failed"),
     ).toMatchObject({ errors: [{ field: "/photoUploadIds/1", code: "upload_wrong_purpose" }] });
+    const ownerScope = createOwnerScope(shop.ownerId);
+    const foreign = await upload(photoFixture("jpg"), "completion_photo", newUuid());
+    const expired = newUploadId("completion_photo", new Date(now.getTime() - 60 * 60_000));
+    await storage.put(tempKey(ownerScope, expired), photoFixture("jpg"), "image/jpeg");
+    const otherType = newUploadId("completion_photo", now);
+    await storage.put(tempKey(ownerScope, otherType), Uint8Array.of(1), "text/plain");
+    for (const id of [foreign, expired, otherType]) {
+      expect(
+        await expectProblem(await owner(path(), { ...input, photoUploadIds: [id] }), "validation_failed"),
+      ).toMatchObject({ errors: [{ field: "/photoUploadIds/0", code: "upload_not_found" }] });
+    }
     const photos = { ...input, photoUploadIds: [good] };
+    const originalTemporary = storage.keys("tmp/");
     storage.failOn.add("copy");
     await expectProblem(await owner(path(), photos), "storage_unavailable");
     storage.failOn.delete("copy");
     await expectProblem(await owner(path(), photos, { failLog: true }), "internal");
     expect(await detail()).toEqual(p);
-    expect(storage.keys("tmp/")).toHaveLength(2);
+    expect(storage.keys("tmp/")).toEqual(originalTemporary);
     expect(storage.keys(`shops/${shop.shopId}/completion_photo/`)).toEqual([]);
     expect(
       (
@@ -640,6 +653,15 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     const repeatEvent = await readPhotoMessage(await completionSkill("event", { noticeKey: notice.id }));
     expect(photoUrls(repeatEvent)).not.toEqual(photoUrls(message));
     expect(photoButtons(repeatEvent)).toEqual(photoButtons(message));
+    expect(
+      (await completionSkill("event", { noticeKey: notice.id }, { userId: "synthetic-foreign-customer" })).headers.get(
+        "Siljang-Outcome",
+      ),
+    ).toBe("notice_gone");
+    await isolated.db.query("UPDATE notifications SET attempts=2 WHERE id=$1", [notice.id]);
+    expect((await completionSkill("event", { noticeKey: notice.id })).headers.get("Siljang-Outcome")).toBe(
+      "notice_gone",
+    );
     await isolated.db.query("UPDATE notifications SET status='deferred',next_attempt_at=NULL WHERE id=$1", [notice.id]);
     await isolateCompletionNotice();
     expect(photoUrls(await readPhotoMessage(await completionSkill("message", {})))).toEqual([]);
@@ -667,6 +689,26 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
         SELECT shop_id,id,completion_photo_id FROM photo_consents WHERE order_id=$1`,
       [shop.orderId],
     );
+    const agreed = (
+      await isolated.db.query<{ id: string }>("SELECT id FROM photo_consents WHERE order_id=$1 ORDER BY id LIMIT 1", [
+        shop.orderId,
+      ])
+    ).rows[0];
+    if (!agreed) throw new Error("missing consent");
+    await expect(
+      isolated.db.query("UPDATE photo_consents SET publishable=false,withdrawn_at=$2 WHERE id=$1", [agreed.id, now]),
+    ).rejects.toMatchObject({ code: "23503", constraint: "portfolio_items_consent_live_fk" });
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE portfolio_items SET consent_live=NULL,unpublished_at=$2,unpublish_reason='consent_withdrawn' WHERE photo_consent_id=$1",
+        [agreed.id, now],
+      );
+      await tx.query("UPDATE photo_consents SET publishable=false,withdrawn_at=$2 WHERE id=$1", [agreed.id, now]);
+    });
+    expect((await completionSkill("card", confirm.extra)).headers.get("Siljang-Outcome")).toBe("card_used");
+    expect(await consentRows()).toContainEqual({ consented: true, publishable: false, decided_at: now });
+    for (const id of uploads) expect(logs.lines.join("\n")).not.toContain(id);
+    for (const photo of photos) expect(logs.lines.join("\n")).not.toContain(photo);
     await recordHandover();
     const purge = shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), isolated.db);
     expect(await purge.transaction((tx) => purgeOrder(tx, shop.orderId, new Date(now.getTime() + 31 * 86400000)))).toBe(

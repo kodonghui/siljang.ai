@@ -25,6 +25,7 @@ interface Binding {
   noticeId: string;
   photoIds: string[];
   delivery: "event" | "reply" | "replacement";
+  eventAttempt?: number;
 }
 interface Card {
   id: string;
@@ -46,6 +47,7 @@ interface Target {
   card_block_id: string;
   completion_photo_ids: string[];
   fail_code: string | null;
+  attempts: number;
 }
 async function readTarget(
   db: ShopDb,
@@ -55,7 +57,7 @@ async function readTarget(
 ): Promise<Target | undefined> {
   return (
     await db.run<Target>(
-      `SELECT o.id AS order_id,o.version,o.order_no,c.id AS consultation_id,s.time_zone,k.card_block_id,n.completion_photo_ids,n.fail_code
+      `SELECT o.id AS order_id,o.version,o.order_no,c.id AS consultation_id,s.time_zone,k.card_block_id,n.completion_photo_ids,n.fail_code,n.attempts
       FROM notifications n JOIN orders o ON o.shop_id=$1 AND o.id=n.order_id AND o.customer_id=n.customer_id
       JOIN shops s ON s.id=$1
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.id=o.consultation_id AND c.customer_id=n.customer_id
@@ -104,7 +106,12 @@ async function createCard(
 ) {
   const key = `ck_${crypto.randomUUID().replaceAll("-", "")}`;
   const expires = cardExpiresAt(input.now);
-  const binding: Binding = { noticeId: input.noticeId, photoIds: target.completion_photo_ids, delivery };
+  const binding: Binding = {
+    noticeId: input.noticeId,
+    photoIds: target.completion_photo_ids,
+    delivery,
+    ...(delivery === "event" ? { eventAttempt: target.attempts } : {}),
+  };
   const row = await db.found<{ id: string }>(
     `INSERT INTO confirm_cards(shop_id,consultation_id,customer_id,card_key,kind,order_id,order_version,payload,created_at,expires_at)
       VALUES($1,$2,$3,$4,'photo_consent',$5,$6,$7::jsonb,$8,$9) RETURNING id`,
@@ -172,7 +179,13 @@ export async function prepareCompletionPhotoNotice(
     !["skill_error", "not_friend", "cannot_send", "event_setup", "wallet", "limit"].includes(target.fail_code ?? "")
   )
     return null;
-  if (mode === "event" && prior !== undefined && prior.expires_at <= input.now) return null;
+  // 같은 발송 요청의 스킬 응답만 다시 만들 수 있다. 새 발송 시도로 카드나 사진을 보내지 않는다.
+  if (
+    mode === "event" &&
+    prior !== undefined &&
+    (prior.payload.completionPhoto?.eventAttempt !== target.attempts || prior.expires_at <= input.now)
+  )
+    return null;
   const card = preview
     ? { card_key: "preview_completion_photo", expires_at: cardExpiresAt(input.now) }
     : prior?.payload.completionPhoto?.delivery === mode && prior.expires_at > input.now
