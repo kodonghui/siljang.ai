@@ -493,6 +493,11 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       )
     ).rows[0];
     if (!otherCard || !otherHandoff) throw new Error("다른 합성 가게의 기록 없음");
+    await isolated.db.query(
+      `INSERT INTO production_undos(shop_id,order_id,production_id,mark,marked_at,undone_at)
+       VALUES($1,$2,$3,'production_started',$4,$4)`,
+      [realShop.shopId, realShop.orderId, newUuid(), now],
+    );
     const before = await snapshotShop(isolated.db, realShop);
     const countDemoLogs = async () =>
       (
@@ -639,11 +644,6 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(
         (await isolated.db.query("SELECT id FROM production_undos WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount,
       ).toBeGreaterThan(0);
-      await isolated.db.query(
-        `INSERT INTO production_undos(shop_id,order_id,production_id,mark,marked_at,undone_at)
-         VALUES($1,$2,$3,'production_started',$4,$4)`,
-        [realShop.shopId, realShop.orderId, newUuid(), now],
-      );
       expect((await ok(await post("clear"))).seeded).toBe(false);
       expect(
         (await isolated.db.query("SELECT id FROM production_undos WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount,
