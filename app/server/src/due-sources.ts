@@ -95,6 +95,15 @@ export const DUE_SOURCES = {
     find: `SELECT t.shop_id, t.id, t.wait_due_at AS due_at FROM owner_tasks t WHERE t.wait_status = 'waiting' AND ${ownerWaitCanRunSql("$1")} AND t.wait_due_at <= $1 ORDER BY t.wait_due_at, t.id LIMIT $2`,
     claim: `SELECT t.id FROM owner_tasks t WHERE t.shop_id = $1 AND t.id = $2 AND t.wait_status = 'waiting' AND ${ownerWaitCanRunSql("$3")} AND t.wait_due_at <= $3 FOR UPDATE SKIP LOCKED`,
   },
+  /** 환불 결정 시각(할 일 열린 시각) 뒤 24시간. 보냄이나 삭제된 업무 제외. */
+  refund_send_wait: {
+    table: "owner_tasks",
+    dueColumn: "opened_at",
+    index: "owner_tasks_refund_send_due_idx",
+    find: "SELECT t.shop_id, t.id, t.opened_at AS due_at FROM owner_tasks t WHERE t.closed_at IS NULL AND t.kind = 'refund_send' AND t.realerted_at IS NULL AND EXISTS (SELECT 1 FROM refunds f JOIN orders o ON o.shop_id=t.shop_id AND o.id=f.order_id WHERE f.shop_id=t.shop_id AND f.id=t.refund_id AND f.order_id=t.order_id AND f.sent_at IS NULL AND f.amount>0 AND o.personal_data_purged_at IS NULL) AND t.opened_at <= $1 ORDER BY t.opened_at, t.id LIMIT $2",
+    claim:
+      "SELECT t.id FROM owner_tasks t WHERE t.shop_id = $1 AND t.id = $2 AND t.closed_at IS NULL AND t.kind = 'refund_send' AND t.realerted_at IS NULL AND EXISTS (SELECT 1 FROM refunds f JOIN orders o ON o.shop_id=t.shop_id AND o.id=f.order_id WHERE f.shop_id=t.shop_id AND f.id=t.refund_id AND f.order_id=t.order_id AND f.sent_at IS NULL AND f.amount>0 AND o.personal_data_purged_at IS NULL) AND t.opened_at <= $3 FOR UPDATE SKIP LOCKED",
+  },
   /** 열린 에스컬레이션 건(남긴 지 7일이면 답 없어 닫힘, REQ-216). 기준 시각은 지금 − 7일. */
   handoff_open: {
     table: "handoffs",

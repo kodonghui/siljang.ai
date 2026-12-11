@@ -59,6 +59,7 @@ import { ApiError, problemResponse } from "./problem";
 import { getPublicBookingPage } from "./public-booking-page";
 import { assertPublicShopRateCoverage, resolvePublicShop } from "./public-shop";
 import type { RateLimitBinding } from "./rate-limit";
+import { decideRefund, getRefund, markRefundSent } from "./refund-decision";
 import { getRefundPreview } from "./refund-preview";
 import {
   accessRoute,
@@ -200,6 +201,9 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("POST", "/owner/orders/:orderId/custom-decision", "owner", "API-046", decideOwnerCustomOrder),
   accessRoute("POST", "/owner/orders/:orderId/overdue-decision", "owner", "API-047", decideOwnerOverdueOrder),
   accessRoute("GET", "/owner/orders/:orderId/refund-preview", "owner", "API-049", getRefundPreview),
+  accessRoute("POST", "/owner/orders/:orderId/refunds", "owner", "API-050", decideRefund),
+  accessRoute("GET", "/owner/refunds/:refundId", "owner", "API-060", getRefund),
+  accessRoute("POST", "/owner/refunds/:refundId/sent", "owner", "API-061", markRefundSent),
   shopRoute("POST", "/owner/tasks/:taskId/ledger-confirmation", "owner", confirmOwnerLedgerOrder),
   shopRoute("GET", "/owner/booking-link", "owner", getBookingLink),
   shopRoute("GET", "/owner/ledger", "owner", getLedger),

@@ -202,6 +202,33 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
     }),
   },
   {
+    method: "POST",
+    path: "/owner/orders/:orderId/refunds",
+    kind: "path",
+    ownStatus: 409,
+    request: (_own, target) => ({
+      url: `/owner/orders/${target.orderId}/refunds`,
+      body: { baseRevision: "1", cause: "customer_cancel", decision: "none", amount: 0 },
+    }),
+  },
+  {
+    method: "GET",
+    path: "/owner/refunds/:refundId",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({ url: `/owner/refunds/${target.orderId}` }),
+  },
+  {
+    method: "POST",
+    path: "/owner/refunds/:refundId/sent",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({
+      url: `/owner/refunds/${target.orderId}/sent`,
+      body: { baseRevision: "1", method: "card_cancel" },
+    }),
+  },
+  {
     method: "GET",
     path: "/owner/orders/:orderId/refund-preview",
     kind: "path",

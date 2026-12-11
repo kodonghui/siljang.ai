@@ -22,6 +22,7 @@ import {
 } from "./owner-wait-subject";
 import { paymentOverdueHandler } from "./payment-overdue";
 import { runPurge } from "./purge-runner";
+import { REFUND_SEND_WAIT_MS, refundSendRealertHandler } from "./refund-send-realert";
 
 export type JobCadence =
   | { readonly every: "minute" }
@@ -163,8 +164,8 @@ export const JOBS: readonly JobEntry[] = [
     name: "refund_send_realert",
     task: "TASK-123",
     runs: MINUTE,
-    sources: [],
-    note: "환불을 정한 뒤 24시간 동안 '보냄'이 없으면 한 번 다시 알림. 찾을 곳(할 일의 기다림이나 환불 행)은 TASK-123이 05 인덱스를 보고 정함",
+    sources: ["refund_send_wait"],
+    note: "환불 결정 뒤 24시간 동안 보냄이 없으면 열린 환불 보내기 할 일에 다시 알림을 한 번 남김",
   },
 ];
 
@@ -195,6 +196,10 @@ export const JOB_HANDLERS: Readonly<Record<JobName, JobHandlerEntry>> = {
   owner_wait: ownerWaitJobHandler(),
   payment_due: { handler: paymentOverdueHandler },
   purge: { handler: { mode: "sweep", run: (db, ctx) => runPurge(db, ctx) } },
+  refund_send_realert: {
+    handler: refundSendRealertHandler,
+    cutoff: (_source, now) => new Date(+now - REFUND_SEND_WAIT_MS),
+  },
 };
 
 /** 등록부와 처리로 실행기에 넘길 일을 만든다. 처리가 없거나 요청 안에서 하는 일은 빠진다. */

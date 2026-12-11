@@ -4,6 +4,7 @@ import type { RequestDb } from "../src/db";
 import { DUE_SOURCES } from "../src/due-sources";
 import { type RunnableJob, runDueJobs } from "../src/job-runner";
 import { HANDOFF_WAIT_MS } from "../src/owner-wait-subject";
+import { REFUND_SEND_WAIT_MS } from "../src/refund-send-realert";
 import { runScheduled } from "../src/scheduled";
 import { collectLogs, describeDb, testEnv } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
@@ -46,6 +47,11 @@ const rollbackFailures = (fields: { errorName: string; dbCode?: string }) => [
   { level: "warn", event: "job_run", job: "ledger_rollback", count: 0 },
 ];
 
+const refundSendFailures = (fields: { errorName: string; dbCode?: string }) => [
+  { level: "error", event: "job_find_failed", job: "refund_send_realert", ...fields },
+  { level: "warn", event: "job_run", job: "refund_send_realert", count: 0 },
+];
+
 describe("기본 Cron의 매분 연결 확인", () => {
   it("실행 시각 밖에도 DB 연결 실패를 숨기지 않고 다음 분에 다시 확인할 수 있게 남김", async () => {
     const logs = collectLogs();
@@ -58,15 +64,17 @@ describe("기본 Cron의 매분 연결 확인", () => {
     expect(result?.jobs.ledger_write?.failed).toBe(2);
     expect(result?.jobs.ledger_rollback?.failed).toBe(1);
     expect(result?.jobs.customer_notice?.failed).toBe(2);
+    expect(result?.jobs.refund_send_realert?.failed).toBe(1);
     expect(logs.lines.map((line) => JSON.parse(line))).toEqual([
       { level: "error", event: "job_start_failed", job: "purge", errorName: "DbUnavailableError" },
-      ...idleFailures({ errorName: "DbUnavailableError" }),
-      ...paymentFailures({ errorName: "DbUnavailableError" }),
-      ...dayBeforeFailures({ errorName: "DbUnavailableError" }),
       ...ledgerFailures({ errorName: "DbUnavailableError" }),
       ...rollbackFailures({ errorName: "DbUnavailableError" }),
       ...noticeFailures({ errorName: "DbUnavailableError" }),
+      ...refundSendFailures({ errorName: "DbUnavailableError" }),
       ...waitFailures({ errorName: "DbUnavailableError" }),
+      ...idleFailures({ errorName: "DbUnavailableError" }),
+      ...paymentFailures({ errorName: "DbUnavailableError" }),
+      ...dayBeforeFailures({ errorName: "DbUnavailableError" }),
     ]);
   });
 
@@ -95,16 +103,18 @@ describe("기본 Cron의 매분 연결 확인", () => {
     expect(result?.jobs.ledger_write?.failed).toBe(2);
     expect(result?.jobs.ledger_rollback?.failed).toBe(1);
     expect(result?.jobs.customer_notice?.failed).toBe(2);
+    expect(result?.jobs.refund_send_realert?.failed).toBe(1);
     expect(closed).toBe(1);
     expect(logs.lines.map((line) => JSON.parse(line))).toEqual([
       { level: "error", event: "job_start_failed", job: "purge", errorName: "DatabaseError", dbCode: "42501" },
-      ...idleFailures({ errorName: "DatabaseError", dbCode: "42501" }),
-      ...paymentFailures({ errorName: "DatabaseError", dbCode: "42501" }),
-      ...dayBeforeFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...ledgerFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...rollbackFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...noticeFailures({ errorName: "DatabaseError", dbCode: "42501" }),
+      ...refundSendFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       ...waitFailures({ errorName: "DatabaseError", dbCode: "42501" }),
+      ...idleFailures({ errorName: "DatabaseError", dbCode: "42501" }),
+      ...paymentFailures({ errorName: "DatabaseError", dbCode: "42501" }),
+      ...dayBeforeFailures({ errorName: "DatabaseError", dbCode: "42501" }),
       {
         level: "error",
         event: "job_find_failed",
@@ -131,6 +141,7 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
     let callbackReads = 0;
     let ownerWaitReads = 0;
     const handoffCutoffs: unknown[] = [];
+    const refundSendCutoffs: unknown[] = [];
     let consultationReads = 0;
     let paymentReads = 0;
     let noticeReads = 0;
@@ -152,6 +163,8 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
           ownerWaitReads += 1;
         } else if (sql === DUE_SOURCES.payment_due.find || sql === DUE_SOURCES.payment_overdue_pickup.find) {
           paymentReads += 1;
+        } else if (sql === DUE_SOURCES.refund_send_wait.find) {
+          refundSendCutoffs.push(params?.[0]);
         } else if (sql === DUE_SOURCES.handoff_open.find) {
           handoffCutoffs.push(params?.[0]);
         } else if (sql.includes("FROM orders t")) {
@@ -188,6 +201,7 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
         expect(result?.jobs.day_before_notice).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
         expect(result?.jobs.ledger_write).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
         expect(result?.jobs.customer_notice).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
+        expect(result?.jobs.refund_send_realert).toEqual({ found: 0, done: 0, skipped: 0, failed: 0 });
         expect(logs.lines.map((line) => JSON.parse(line))).toEqual([
           { level: "info", event: "job_polled", job: "purge" },
           { level: "info", event: "kakao_callback_recovery_polled", count: 0 },
@@ -200,6 +214,11 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
       expect(handoffCutoffs).toEqual(
         ["2026-11-21T17:59:59Z", "2026-11-21T21:00:00Z", noon.toISOString()].map(
           (time) => new Date(new Date(time).getTime() - HANDOFF_WAIT_MS),
+        ),
+      );
+      expect(refundSendCutoffs).toEqual(
+        ["2026-11-21T17:59:59Z", "2026-11-21T21:00:00Z", noon.toISOString()].map(
+          (time) => new Date(new Date(time).getTime() - REFUND_SEND_WAIT_MS),
         ),
       );
       expect(consultationReads).toBe(9);

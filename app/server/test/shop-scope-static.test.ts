@@ -151,6 +151,13 @@ function allowedCrossShop(file: string, sql: string): boolean {
     const dayBefore = found?.[2] === "orders" && found[1] === "confirmed_at";
     const customWait = found?.[2] === "orders" && found[1] === "requested_at";
     const changeWait = found?.[2] === "change_requests" && found[1] === "created_at";
+    if (found?.[2] === "owner_tasks" && found[1] === "opened_at") {
+      return (
+        found[3] ===
+          "t.closed_at IS NULL AND t.kind = 'refund_send' AND t.realerted_at IS NULL AND EXISTS (SELECT 1 FROM refunds f JOIN orders o ON o.shop_id=t.shop_id AND o.id=f.order_id WHERE f.shop_id=t.shop_id AND f.id=t.refund_id AND f.order_id=t.order_id AND f.sent_at IS NULL AND f.amount>0 AND o.personal_data_purged_at IS NULL)" &&
+        scopeViolations(DUE_SOURCES.refund_send_wait.claim).length === 0
+      );
+    }
     if (found?.[2] === "owner_tasks" && found[1] === "wait_due_at") {
       const expanded = FIND_SHAPE.exec(DUE_SOURCES.owner_task_wait.find)?.[3] ?? "";
       return (
@@ -380,6 +387,21 @@ describe("서버 코드의 SQL(정적 검사)", () => {
         expect(allowedCrossShop(CROSS_SHOP_FILE, bad)).toBe(false);
       expect(allowedCrossShop("job-runner.ts", find)).toBe(false);
     }
+  });
+
+  it("환불 다시 알림 찾기는 후보의 같은 가게 환불/주문 상태만 읽고 추가 출력은 막음", () => {
+    const find = DUE_SOURCES.refund_send_wait.find;
+    expect(allowedCrossShop(CROSS_SHOP_FILE, find)).toBe(true);
+    for (const bad of [
+      find.replace("t.shop_id, t.id,", "t.shop_id, t.id, t.refund_id,"),
+      find.replace("f.shop_id=t.shop_id", "f.shop_id<>t.shop_id"),
+      find.replace("o.shop_id=t.shop_id", "true"),
+      find.replace("SELECT 1 FROM refunds", "SELECT f.refund_account_enc FROM refunds"),
+    ]) {
+      expect(bad).not.toBe(find);
+      expect(allowedCrossShop(CROSS_SHOP_FILE, bad)).toBe(false);
+    }
+    expect(allowedCrossShop("refund-send-realert.ts", find)).toBe(false);
   });
 
   it("문의 끊김 찾기는 후보 가게의 메타데이터만 읽고 다른 가게·원문·추가 출력은 막음", () => {
