@@ -458,6 +458,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     const replay = await mismatch(30001, "1", key);
     expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
     expect(await success(replay)).toMatchObject({ outcome: "done" });
+    await expectProblem(await mismatch(30002, "1", key), "idempotency_key_reused");
     expect(await success(await mismatch(30001))).toMatchObject({ outcome: "unchanged" });
     await expectProblem(await mismatch(30002, "2"), "already_decided");
     await expectProblem(await decide("received", "2"), "already_decided");
@@ -608,9 +609,10 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     await makeAmountNotice();
     await success(await mismatch(40000));
     const key = newRequestKey();
-    const [first, second] = await Promise.all(
-      [resolve("excess_returned", "2", key), resolve("excess_returned", "2")].map(async (r) => success(await r)),
-    );
+    const [first, second] = await Promise.all([
+      Promise.resolve(resolve("excess_returned", "2", key)).then((response) => success(response)),
+      Promise.resolve(resolve("excess_returned", "2")).then((response) => success(response)),
+    ]);
     expect([first.outcome, second.outcome].sort()).toEqual(["done", "unchanged"]);
     expect(first).toMatchObject({
       paymentRequest: {
@@ -635,6 +637,21 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       event_key: eventKeys.task("refund_decision", shop.paymentRequestId),
     });
     expect(await state()).toMatchObject({ payments: 1, notices: 1, writes: 1, productions: 1, arrived_amount: 40000 });
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT amount_confirmed_at,delivered_at,amount_card_id FROM payment_requests WHERE id=$1",
+          [shop.paymentRequestId],
+        )
+      ).rows,
+    ).toEqual([{ amount_confirmed_at: now, delivered_at: now, amount_card_id: null }]);
+    const noticeRows = (
+      await isolated.db.query("SELECT body FROM notifications WHERE order_id=$1 AND kind='order_confirmed'", [
+        shop.orderId,
+      ])
+    ).rows;
+    expect(JSON.stringify(noticeRows)).not.toMatch(/40000|40,000/);
+
     const app = createApp({
       connect,
       scopes: { owner: async () => createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }) },
