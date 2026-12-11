@@ -16018,6 +16018,17 @@ paths:
                       baseVersion: 1
                       orderVersion: 2
                       orderAmount: 36000
+                      baseDetails:
+                        size: 1호
+                        flavor: 생크림
+                        design: 레터링
+                        extras: []
+                        designNotes: null
+                        lettering: 생일 축하해
+                        colors: null
+                        pickupAt: '2026-11-20T14:00:00+09:00'
+                        courierPickup: false
+                      isRemake: false
                       changes:
                         extras:
                         - 초 추가
@@ -16857,6 +16868,17 @@ paths:
                       baseVersion: 1
                       orderVersion: 1
                       orderAmount: 36000
+                      baseDetails:
+                        size: 1호
+                        flavor: 생크림
+                        design: 레터링
+                        extras: []
+                        designNotes: null
+                        lettering: 생일 축하해
+                        colors: null
+                        pickupAt: '2026-11-20T14:00:00+09:00'
+                        courierPickup: false
+                      isRemake: false
                       changes:
                         extras:
                         - 초 추가
@@ -17811,7 +17833,7 @@ paths:
       operationId: getChangeRequest
       summary: 변경 요청 하나
       description: |-
-        바꾸려는 내용, 묶인 주문 버전과 현재 버전, 변경 마감 시각, 새 날을 사장님이 정해야 하는지, 차액 결제(손님의 새 금액 확인 포함, SPEC-076). 차액 결제 기한이 지나거나 손님이 새 금액을 받지 않으면 서버가 '차액 없어 닫힘'으로 두고 차액을 기다리며 잡아 둔 새 날 자리를 푼다(SPEC-044, REQ-233, REQ-234). 맞추는 중인 차액 결제는 기한으로 닫지 않고 사장님의 '대조 완료'나 '변경 닫기'(API-059)로만 끝난다(REQ-235). 변경 마감까지 사장님 답이 없으면 서버가 '답 없어 닫힘'(closed_no_answer)으로 닫고 주문은 원래대로 둔다(REQ-214).
+        바꾸려는 내용, 묶인 주문 버전의 비교용 값(baseDetails), 재제작 여부(isRemake), 묶인 주문 버전과 현재 버전, 변경 마감 시각, 새 날을 사장님이 정해야 하는지, 차액 결제(손님의 새 금액 확인 포함, SPEC-076). 차액 결제 기한이 지나거나 손님이 새 금액을 받지 않으면 서버가 '차액 없어 닫힘'으로 두고 차액을 기다리며 잡아 둔 새 날 자리를 푼다(SPEC-044, REQ-233, REQ-234). 맞추는 중인 차액 결제는 기한으로 닫지 않고 사장님의 '대조 완료'나 '변경 닫기'(API-059)로만 끝난다(REQ-235). 변경 마감까지 사장님 답이 없으면 서버가 '답 없어 닫힘'(closed_no_answer)으로 닫고 주문은 원래대로 둔다(REQ-214).
 
         SPEC: SPEC-042, SPEC-041, SPEC-043, SPEC-044
       tags:
@@ -17845,6 +17867,17 @@ paths:
                     baseVersion: 1
                     orderVersion: 1
                     orderAmount: 36000
+                    baseDetails:
+                      size: 1호
+                      flavor: 생크림
+                      design: 레터링
+                      extras: []
+                      designNotes: null
+                      lettering: 생일 축하해
+                      colors: null
+                      pickupAt: '2026-11-20T14:00:00+09:00'
+                      courierPickup: false
+                    isRemake: false
                     changes:
                       lettering: 생일 축하해 지우야!
                     newPickupAt: null
@@ -17869,6 +17902,17 @@ paths:
                     baseVersion: 1
                     orderVersion: 1
                     orderAmount: 36000
+                    baseDetails:
+                      size: 1호
+                      flavor: 생크림
+                      design: 레터링
+                      extras: []
+                      designNotes: null
+                      lettering: 생일 축하해
+                      colors: null
+                      pickupAt: '2026-11-20T14:00:00+09:00'
+                      courierPickup: false
+                    isRemake: false
                     changes:
                       extras:
                       - 초 추가
@@ -17921,6 +17965,17 @@ paths:
                     baseVersion: 1
                     orderVersion: 1
                     orderAmount: 36000
+                    baseDetails:
+                      size: 1호
+                      flavor: 생크림
+                      design: 레터링
+                      extras: []
+                      designNotes: null
+                      lettering: 생일 축하해
+                      colors: null
+                      pickupAt: '2026-11-20T14:00:00+09:00'
+                      courierPickup: false
+                    isRemake: false
                     changes:
                       extras:
                       - 초 추가
@@ -17973,6 +18028,17 @@ paths:
                     baseVersion: 1
                     orderVersion: 1
                     orderAmount: 36000
+                    baseDetails:
+                      size: 1호
+                      flavor: 생크림
+                      design: 레터링
+                      extras: []
+                      designNotes: null
+                      lettering: 생일 축하해
+                      colors: null
+                      pickupAt: '2026-11-20T14:00:00+09:00'
+                      courierPickup: false
+                    isRemake: false
                     changes:
                       lettering: 생일 축하해 지우야!
                     newPickupAt: null
@@ -18134,6 +18200,17 @@ paths:
                       baseVersion: 1
                       orderVersion: 2
                       orderAmount: 36000
+                      baseDetails:
+                        size: 1호
+                        flavor: 생크림
+                        design: 레터링
+                        extras: []
+                        designNotes: null
+                        lettering: 생일 축하해
+                        colors: null
+                        pickupAt: '2026-11-20T14:00:00+09:00'
+                        courierPickup: false
+                      isRemake: false
                       changes:
                         lettering: 생일 축하해 지우야!
                       newPickupAt: null
@@ -18328,6 +18405,17 @@ paths:
                       baseVersion: 1
                       orderVersion: 1
                       orderAmount: 36000
+                      baseDetails:
+                        size: 1호
+                        flavor: 생크림
+                        design: 레터링
+                        extras: []
+                        designNotes: null
+                        lettering: 생일 축하해
+                        colors: null
+                        pickupAt: '2026-11-20T14:00:00+09:00'
+                        courierPickup: false
+                      isRemake: false
                       changes:
                         extras:
                         - 초 추가
@@ -18572,6 +18660,17 @@ paths:
                       baseVersion: 1
                       orderVersion: 1
                       orderAmount: 36000
+                      baseDetails:
+                        size: 1호
+                        flavor: 생크림
+                        design: 레터링
+                        extras: []
+                        designNotes: null
+                        lettering: 생일 축하해
+                        colors: null
+                        pickupAt: '2026-11-20T14:00:00+09:00'
+                        courierPickup: false
+                      isRemake: false
                       changes:
                         extras:
                         - 초 추가
@@ -31270,6 +31369,70 @@ components:
               x-corthex-column: refunds.refund_holder_name
           additionalProperties: false
       additionalProperties: false
+    ChangeBaseDetails:
+      type: object
+      description: 변경 요청이 본 주문 버전(baseVersion)의 비교용 값. 주문자 이름·전화번호·알레르기·제외할 재료는 포함하지 않음
+      required:
+      - size
+      - flavor
+      - design
+      - extras
+      - designNotes
+      - lettering
+      - colors
+      - pickupAt
+      - courierPickup
+      properties:
+        size:
+          type:
+          - string
+          - "null"
+          minLength: 1
+          maxLength: 30
+        flavor:
+          type:
+          - string
+          - "null"
+          minLength: 1
+          maxLength: 30
+        design:
+          type:
+          - string
+          - "null"
+          minLength: 1
+          maxLength: 30
+        extras:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 30
+          minItems: 0
+          maxItems: 20
+        designNotes:
+          type:
+          - string
+          - "null"
+          minLength: 0
+          maxLength: 500
+        lettering:
+          type:
+          - string
+          - "null"
+          minLength: 0
+          maxLength: 50
+        colors:
+          type:
+          - string
+          - "null"
+          minLength: 0
+          maxLength: 100
+        pickupAt:
+          type: string
+          format: date-time
+        courierPickup:
+          type: boolean
+      additionalProperties: false
     ChangeRequest:
       type: object
       required:
@@ -31278,6 +31441,8 @@ components:
       - baseVersion
       - orderVersion
       - orderAmount
+      - baseDetails
+      - isRemake
       - changes
       - newPickupAt
       - needsOwnerDay
@@ -31314,6 +31479,11 @@ components:
           maximum: 10000000
           description: 지금 주문 버전의 금액(원, 재제작 주문은 0). 변경 요청 화면이 수락 전 결과 한 줄의 새 금액(지금 금액에 고른 방향과 차이 금액을 더하거나 뺌)과 내려감의 한도(지금 금액 이하)를 보임(SPEC-042)
           x-corthex-column: order_details.amount
+        baseDetails:
+          $ref: '#/components/schemas/ChangeBaseDetails'
+        isRemake:
+          type: boolean
+          description: 재제작 주문인지
         changes:
           $ref: '#/components/schemas/ChangeSet'
         newPickupAt:
@@ -37917,3 +38087,11 @@ components:
       why: 이미 저장된 긴 입력도 기존4000자 응답 상한을 지킴(PR301 코드P3)
       decided: 2026-11-26 PR301 리뷰7187746867 처리
       client: textLength가4000이면4000자 이상으로 보이고 열린 글은 앞4000자임을 보임. 스키마 상한은 그대로이고 표시 규칙이라 A13은 찾지 않아 여기 적음
+    - what: '꼭 넣을 필드 더함: ChangeRequest.baseDetails'
+      why: 변경 요청 화면에서 주문 상세를 별도로 읽지 않고 손님이 본 주문 버전의 비교 항목만 보임(SCR-024, TASK-128)
+      decided: 2026-12-12 01시대 KST 실장님 TASK-128 구현 결정(Orca msg_930afd7b0276)
+      client: 응답에만 더한 필드. API-062·063·059의 변경 요청 객체에 항상 들어감. 이름·전화번호·알레르기·제외할 재료는 포함하지 않음
+    - what: '꼭 넣을 필드 더함: ChangeRequest.isRemake'
+      why: 금액이 그대로일 때만 재제작 변경을 수락할 수 있음을 화면에서 확인(SPEC-042, SPEC-060)
+      decided: 2026-12-12 01시대 KST 실장님 TASK-128 구현 결정(Orca msg_930afd7b0276)
+      client: 응답에만 더한 필드. API-062·063·059의 변경 요청 객체에 항상 들어감

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { type ApiFailure, CONNECTION_FAILED } from "./api";
 import { InfoRows, time } from "./OwnerOrderParts";
 import type { OwnerPaymentsProps } from "./OwnerPaymentsScreen";
+import { changeRequestHref } from "./owner-change-request-api";
 import { awaitingAmount, quoteText } from "./owner-order-detail-api";
 import type { PaymentRequest, ReconciliationInput } from "./owner-order-types";
 import { money, orderHref } from "./owner-orders-api";
@@ -57,6 +58,9 @@ const confirms: Record<Decision, string> = {
   close_change: "변경 닫기",
 };
 const notification = (action: Decision, p: PaymentRequest) => {
+  if (action === "close_change") return "변경은 반영하지 않고 원래 주문대로 가요. 들어온 돈은 환불을 정할 일로 남겨요";
+  if (action === "received" && p.kind === "difference" && awaitingAmount(p))
+    return "입금됨을 누르면 손님이 새 금액에 동의한 것으로 남아요. 손님에게 변경 반영 안내가 가요";
   if (action === "received" || action === "resolved")
     return p.kind === "difference" ? "손님에게 변경 반영 안내가 가요" : "손님에게 주문 확정 안내가 가요";
   if (action === "mismatch") return "손님에게 보내신 금액이 안내와 달라 사장님이 연락드린다는 말이 가요";
@@ -136,7 +140,7 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
         }
         voidReason = eligibility.ok ? eligibility.data : "제작 상태를 확인하지 못했어요. 다시 불러와 주세요";
       }
-      if (p.status === "closed" || (p.status === "expired" && p.kind !== "difference")) {
+      if (p.status === "closed" || p.status === "expired") {
         const task = await hasArrivalTask(p, props.shopId, controller.signal);
         if (stale()) return;
         if (!task.ok && task.status === 401) {
@@ -234,9 +238,23 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
     (!commandFailure || commandFailure.outcome === "field");
   // PR 387은 일반 열림 안내의 미입금 및 자리가 이미 풀린 안내의 입금됨을 받지 않는다.
   const capacity = p ? p.amount * 10 - (p.arrivedAmount ?? 0) : 0;
-  const allowed: Decision[] =
-    !p || p.kind === "difference"
-      ? []
+  const allowed: Decision[] = !p
+    ? []
+    : p.kind === "difference"
+      ? p.status === "open"
+        ? ["received", "mismatch"]
+        : p.status === "claimed"
+          ? ["received", "not_received", "mismatch"]
+          : p.status === "mismatch"
+            ? ["resolved", "close_change"]
+            : p.status === "paid" || p.status === "closed" || p.status === "expired"
+              ? [
+                  ...(capacity > 0 ? ["arrived" as const] : []),
+                  ...(p.status !== "paid" && seen?.arrivalTask && p.arrivedAmount === null
+                    ? ["not_received" as const]
+                    : []),
+                ]
+              : []
       : p.status === "open"
         ? ["received", "mismatch"]
         : p.status === "claimed"
@@ -255,6 +273,7 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
                 : [];
   const byField = fieldErrorsFor(commandFailure?.fieldErrors ?? [], fields).byField;
   const numeric = /^\d+$/.test(amount) ? Number(amount) : NaN;
+  const resolutionAmount = p?.kind === "difference" ? p.arrivedAmount : p?.mismatchAmount;
   const inputError = (action: Decision) => {
     if (!p) return "다시 불러와 주세요";
     if (action === "mismatch" || action === "arrived") {
@@ -266,9 +285,8 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
     if (
       action === "resolved" &&
       (!resolution ||
-        (resolution === "shortfall_paid"
-          ? (p.mismatchAmount ?? p.amount) >= p.amount
-          : (p.mismatchAmount ?? p.amount) <= p.amount))
+        resolutionAmount == null ||
+        (resolution === "shortfall_paid" ? resolutionAmount >= p.amount : resolutionAmount <= p.amount))
     )
       return "들어온 금액에 맞는 대조 완료 사유를 골라 주세요";
     return undefined;
@@ -300,7 +318,7 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
   function choose(action: Decision) {
     if (!safeToEdit) return;
     edit();
-    if (action === "received" || action === "not_received") prepare(action);
+    if (action === "received" || action === "not_received" || action === "close_change") prepare(action);
     else {
       setOpening(action);
       setAmount("");
@@ -460,6 +478,7 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
             {done && sent ? (
               <div className="payment-actions">
                 {refundTarget ? link(refundHref(p, refundTarget), "환불 결정") : null}
+                {done.appliedChangeId ? link(changeRequestHref(done.appliedChangeId), "변경 요청 보기") : null}
                 {link(orderHref(p.order), "주문 상세")}
                 <Button
                   kind="secondary"
@@ -592,10 +611,16 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
                             }}
                           >
                             <option value="">골라 주세요</option>
-                            <option value="shortfall_paid" disabled={(p.mismatchAmount ?? p.amount) >= p.amount}>
+                            <option
+                              value="shortfall_paid"
+                              disabled={resolutionAmount == null || resolutionAmount >= p.amount}
+                            >
                               모자란 금액이 마저 들어옴
                             </option>
-                            <option value="excess_returned" disabled={(p.mismatchAmount ?? p.amount) <= p.amount}>
+                            <option
+                              value="excess_returned"
+                              disabled={resolutionAmount == null || resolutionAmount <= p.amount}
+                            >
                               더 들어온 금액을 반환함
                             </option>
                           </select>

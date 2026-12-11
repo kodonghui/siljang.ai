@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
@@ -322,6 +322,64 @@ it("차액 결제는 대조 완료와 변경 닫기를 제공한다", async () =
   fireEvent.click(screen.getByRole("button", { name: "변경 닫기" }));
   expect(await screen.findByRole("dialog")).toBeTruthy();
   expect(screen.getByText(/원래 주문대로/)).toBeTruthy();
+});
+
+it("새 금액 확인 전에도 차액을 입금됨으로 결정하고 반영된 변경 요청으로 이동할 수 있다", async () => {
+  const fixture = structuredClone(
+    examples("/owner/change-requests/{changeRequestId}").awaiting_difference.value.differencePayment,
+  );
+  read = json(fixture);
+  write = json(command.difference_applied.value);
+  open(`${path}/${fixture.paymentRequestId}`);
+  fireEvent.click(await screen.findByRole("button", { name: "입금됨" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(screen.getByText(/손님이 새 금액에 동의한 것으로 남아요/)).toBeTruthy();
+  fireEvent.click(dialog.querySelector("button:last-child") as HTMLButtonElement);
+  await screen.findAllByText("차액을 확인해 변경을 반영했어요");
+  const link = screen.getByRole("link", { name: "변경 요청 보기" });
+  expect(link.getAttribute("href")).toBe(
+    `/owner/change-requests/${command.difference_applied.value.changeRequest.changeRequestId}`,
+  );
+  expect(calls[0]?.body).toEqual({ result: "received", baseRevision: fixture.revision });
+});
+
+it("차액 불일치는 금액에 맞는 대조 완료 사유만 선택하고 변경 닫기 뒤 환불 결정으로 연결한다", async () => {
+  const result = structuredClone(command.change_closed.value);
+  const fixture = { ...result.paymentRequest, status: "mismatch", arrivedAmount: 1000, mismatchAmount: 1000 };
+  read = json(fixture);
+  write = json(result);
+  open(`${path}/${fixture.paymentRequestId}`);
+  fireEvent.click(await screen.findByRole("button", { name: "대조 완료" }));
+  const select = screen.getByLabelText("대조 완료 사유");
+  expect((within(select).getByRole("option", { name: "더 들어온 금액을 반환함" }) as HTMLOptionElement).disabled).toBe(
+    true,
+  );
+  expect(
+    (within(select).getByRole("option", { name: "모자란 금액이 마저 들어옴" }) as HTMLOptionElement).disabled,
+  ).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "변경 닫기" }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(dialog.querySelector("button:last-child") as HTMLButtonElement);
+  expect((await screen.findAllByText("변경을 닫았어요. 들어온 금액은 환불을 정해 주세요")).length).toBeGreaterThan(0);
+  expect(screen.getByRole("link", { name: "환불 결정" }).getAttribute("href")).toContain(
+    `cause=over_received&paymentRequestId=${fixture.paymentRequestId}`,
+  );
+  expect(calls[0]?.body.result).toBe("close_change");
+});
+
+it.each(["open", "claimed"] as const)("차액 %s에서 허용된 입금 대조와 잘못된 불일치 금액을 막는다", async (status) => {
+  const fixture = { ...detail.claimed.value, kind: "difference", status };
+  read = json(fixture);
+  open();
+  expect(await screen.findByRole("button", { name: "입금됨" })).toBeTruthy();
+  expect(Boolean(screen.queryByRole("button", { name: "미입금" }))).toBe(status === "claimed");
+  fireEvent.click(screen.getByRole("button", { name: "금액 불일치" }));
+  for (const value of ["0", String(fixture.amount)]) {
+    fireEvent.change(screen.getByLabelText("들어온 금액"), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "금액 불일치로 남기기" }));
+    expect(screen.getByLabelText("들어온 금액").getAttribute("aria-invalid")).toBe("true");
+    expect(calls).toHaveLength(0);
+  }
 });
 
 it("기한 지난 안내에서 실제 들어온 입금 대조 할 일이 있는지 확인해 미입금 또는 들어옴을 고른다", async () => {

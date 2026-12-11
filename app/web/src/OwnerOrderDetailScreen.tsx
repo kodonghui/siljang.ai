@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { InfoRows, OrderContent, OrderPhotos, orderStatusText, QuoteSummary, time } from "./OwnerOrderParts";
+import { changeRequestHref } from "./owner-change-request-api";
 import { awaitingAmount, quoteText } from "./owner-order-detail-api";
 import type { Order } from "./owner-order-types";
 import { money, ORDER_KIND, orderHref, PAYMENT_STATUS } from "./owner-orders-api";
@@ -241,6 +242,24 @@ function DetailSections({
                 ["상태", changes[p.status]],
                 ["버전", p.baseVersion],
                 ["요청 시각", time(p.createdAt)],
+                ...(p.status === "requested" || p.status === "awaiting_difference"
+                  ? [
+                      [
+                        "변경 요청",
+                        <a
+                          key={p.changeRequestId}
+                          className="ui-button ui-button--secondary"
+                          href={changeRequestHref(p.changeRequestId)}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            go(changeRequestHref(p.changeRequestId));
+                          }}
+                        >
+                          변경 요청 보기
+                        </a>,
+                      ] as [string, ReactNode],
+                    ]
+                  : []),
               ]}
             />
           ))
