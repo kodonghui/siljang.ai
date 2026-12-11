@@ -11,6 +11,7 @@ type DemoCommand =
   | { action: "seed" | "clear"; body: Record<string, never> }
   | { action: "new-consultation"; body: { guest: number } }
   | { action: "message"; body: { guest: number; utterance: string; realAi?: true } }
+  | { action: "card-action"; body: { guest: number; action: "order_confirm"; latest: true } }
   | { action: "deposit"; body: { paymentRequestId: string; amount: number } }
   | { action: "job"; body: { job: "payment_due" | "day_before_notice" } };
 
@@ -29,7 +30,8 @@ interface DemoState {
   }[];
   readonly deposits: readonly { id: string; orderNo: string; amount: number; receivedAt: string }[];
   readonly replayed?: boolean;
-  readonly result?: { outcome: string; card: unknown } | { job: string; changed: number } | { ai: DemoAiResult };
+  readonly outbound?: readonly { kind: string; title: string | null; body: string }[];
+  readonly result?: { outcome: string; card?: unknown } | { job: string; changed: number } | { ai: DemoAiResult };
 }
 
 interface DemoAiResult {
@@ -311,6 +313,26 @@ export function OperatorDemoScreen({
               메시지 보내기
             </Button>
           </form>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              command.submit({ action: "card-action", body: { guest, action: "order_confirm", latest: true } })
+            }
+          >
+            준비된 주문 요청 확인
+          </Button>
+          {result && "outcome" in result && !("card" in result) ? (
+            <section aria-live="polite">
+              <h3>주문 요청 응답</h3>
+              {data.outbound?.length ? (
+                <p className="operator-demo__reply">
+                  {data.outbound.map((item) => (item.title ? `${item.title}\n${item.body}` : item.body)).join("\n\n")}
+                </p>
+              ) : (
+                <p>지금은 표시할 응답이 없어요.</p>
+              )}
+            </section>
+          ) : null}
           {result && "ai" in result ? <AiResult result={result.ai} /> : null}
           {result && "card" in result ? (
             <section aria-live="polite">

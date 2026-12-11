@@ -205,3 +205,39 @@ it("선택한 손님의 새 상담을 시작한다", async () => {
     ).toBe(true),
   );
 });
+
+it("준비된 주문 요청 카드는 모델 없이 제출하고 마스킹된 결제 안내를 표시한다", async () => {
+  const fetch = vi.fn(async (url: string, _init: RequestInit) => {
+    if (!url.endsWith("/card-action")) return json(seeded);
+    return json({
+      ...seeded,
+      result: { outcome: "order_requested" },
+      outbound: [
+        {
+          kind: "text",
+          title: null,
+          body: "주문을 요청했어요(주문번호 DEMO0001). 결제가 확인되면 확정돼요",
+          buttons: [],
+          cardKey: null,
+        },
+        {
+          kind: "text",
+          title: null,
+          body: "결제 안내 · 주문번호 DEMO0001\n결제할 금액 35,000원\n계좌번호 [MASKED]\n이 안내가 전달된 때부터 12시간 안",
+          buttons: [],
+          cardKey: null,
+        },
+      ],
+    });
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
+  fireEvent.change(await screen.findByLabelText("시연 손님"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "준비된 주문 요청 확인" }));
+  expect(await screen.findByText(/계좌번호 \[MASKED\]/)).toBeTruthy();
+  expect(screen.getByText(/12시간 안/)).toBeTruthy();
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith("/card-action")).map(([, init]) => init.body)).toEqual([
+    JSON.stringify({ guest: 1, action: "order_confirm", latest: true }),
+  ]);
+  expect(fetch.mock.calls.some(([url]) => url.endsWith("/message"))).toBe(false);
+});
