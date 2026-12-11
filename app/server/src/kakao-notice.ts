@@ -4,7 +4,11 @@ import {
   LimitRetryCardNeedsQuote,
   READABLE_CUSTOMER_NOTICE_KINDS,
 } from "./customer-notice-content";
-import { scheduledNoticeMeaningSql, scheduledNoticeReadySql } from "./customer-notice-lifecycle";
+import {
+  currentConfirmationNoticeSql,
+  scheduledNoticeMeaningSql,
+  scheduledNoticeReadySql,
+} from "./customer-notice-lifecycle";
 import { kakaoConsultationMessage } from "./kakao-consultation-message";
 import { kakaoReply } from "./kakao-reply";
 import type { ShopRequest } from "./routes";
@@ -28,7 +32,7 @@ export async function receiveKakaoNotice(r: ShopRequest): Promise<Response> {
         AND c.status<>'deleted' AND o.personal_data_purged_at IS NULL
         AND (n.scheduled_for IS NULL OR n.scheduled_for<=$6)
         AND (n.order_id IS NULL OR o.customer_id=n.customer_id)
-        AND (n.kind<>'order_confirmed' OR o.status IN ('confirmed','received','no_pickup'))
+        AND ${currentConfirmationNoticeSql}
         AND ${scheduledNoticeMeaningSql(6)} AND ${scheduledNoticeReadySql(6)}`,
       [key, request.channelId, request.payload.userId, READABLE_CUSTOMER_NOTICE_KINDS, now],
     )

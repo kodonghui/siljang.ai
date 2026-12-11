@@ -383,3 +383,6 @@ REVOKE ALL ON FUNCTION public.settled_order_at(uuid,uuid),
 
 -- TASK-102: 결제로 확인하지 않은 들어온 입금 및 대조 종료.
 GRANT EXECUTE ON FUNCTION public.record_unmatched_payment(uuid,uuid,uuid,integer,timestamptz,integer,timestamptz) TO :"runtime_role";
+
+-- TASK-101: 제작 전 결제 확인 취소 함수만 실행.
+GRANT EXECUTE ON FUNCTION public.void_first_payment(uuid,uuid,uuid,integer,timestamptz,text) TO :"runtime_role";

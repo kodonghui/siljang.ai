@@ -109,6 +109,8 @@ export async function recordPaymentNoticeDelivery(
 }
 
 interface ConfirmedOrder {
+  payment_id: string;
+  has_previous_void: boolean;
   version: number;
   customer_id: string;
   consultation_id: string;
@@ -131,14 +133,10 @@ export async function createOrderConfirmedNotice(
   now: Date,
   options: { readonly sendEnabled?: boolean } = {},
 ): Promise<Once | null> {
-  const key = eventKeys.notice(orderId, "order_confirmed");
-  const existing = (
-    await db.run<{ id: string }>("SELECT n.id FROM notifications n WHERE n.shop_id=$1 AND n.event_key=$2", [key])
-  ).rows[0];
-  if (existing) return { id: existing.id, created: false };
   const order = (
     await db.run<ConfirmedOrder>(
-      `SELECT o.customer_id,o.consultation_id,o.order_no,o.version,o.pickup_at,p.amount AS paid_amount,
+      `SELECT o.customer_id,o.consultation_id,o.order_no,o.version,o.pickup_at,p.amount AS paid_amount,p.id AS payment_id,
+      EXISTS(SELECT 1 FROM payments old WHERE old.shop_id=$1 AND old.order_id=o.id AND old.voided_at IS NOT NULL) AS has_previous_void,
       s.business_name,s.representative_name,s.business_address,s.contact_phone,s.time_zone,
       u.channel_friend,ch.status AS channel_status,ch.event_status
       FROM orders o JOIN shops s ON s.id=$1
@@ -152,6 +150,15 @@ export async function createOrderConfirmedNotice(
     )
   ).rows[0];
   if (!order) return null;
+  const key = eventKeys.notice(order.payment_id, "order_confirmed");
+  // 0075 적용 전 주문 ID로 만든 안내는 첫 결제의 기록이다. 재확정에는 새 결제 ID를 쓴다.
+  const existing = (
+    await db.run<{ id: string }>(
+      "SELECT id FROM notifications WHERE shop_id=$1 AND order_id=$2 AND kind='order_confirmed' AND (event_key=$3 OR event_key=$4) ORDER BY created_at,id LIMIT 1",
+      [orderId, key, order.has_previous_void ? key : eventKeys.notice(orderId, "order_confirmed")],
+    )
+  ).rows[0];
+  if (existing) return { id: existing.id, created: false };
   const summary = await readOrderNoticeSummary(db, orderId, order.version);
   if (summary === null) return null;
   const pickup = toShopLocal(order.pickup_at, order.time_zone);
@@ -226,6 +233,58 @@ export async function createPaymentMismatchNotice(
       source.consultation_id,
       source.order_id,
       "보내신 금액이 안내와 달라 사장님이 연락드릴게요",
+      send ? "pending" : "deferred",
+      send ? now : null,
+      now,
+    ],
+  );
+}
+
+/** SPEC-070: 사유 없이 정정 문구만 보낸다. 취소 직전 revision은 반복 응답 식별에만 사용한다. */
+export async function createPaymentCorrectedNotice(
+  db: ShopDb,
+  orderId: string,
+  paymentId: string,
+  voidRevision: number,
+  now: Date,
+  options: { readonly sendEnabled?: boolean } = {},
+): Promise<Once | null> {
+  const source = (
+    await db.run<{
+      customer_id: string;
+      consultation_id: string;
+      channel_friend: boolean;
+      channel_status: string;
+      event_status: string;
+    }>(
+      `SELECT o.customer_id,o.consultation_id,u.channel_friend,ch.status AS channel_status,ch.event_status
+      FROM orders o JOIN payments p ON p.shop_id=$1 AND p.order_id=o.id AND p.id=$3 AND p.voided_at=$4
+      JOIN consultations c ON c.shop_id=$1 AND c.id=o.consultation_id AND c.customer_id=o.customer_id
+      JOIN customers u ON u.shop_id=$1 AND u.id=o.customer_id
+      JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id
+      WHERE o.shop_id=$1 AND o.id=$2 AND o.status='awaiting_payment' AND o.personal_data_purged_at IS NULL AND c.status<>'deleted'`,
+      [orderId, paymentId, now],
+    )
+  ).rows[0];
+  if (!source) return null;
+  const send =
+    options.sendEnabled === true &&
+    source.channel_friend &&
+    source.channel_status === "linked" &&
+    source.event_status === "ready";
+  return insertOnce(
+    db,
+    "notifications",
+    `INSERT INTO notifications (shop_id, event_key, customer_id, consultation_id, order_id, kind, template_key, body, status, next_attempt_at, created_at)
+    VALUES ($1, $2, $3, $4, $5, 'payment_corrected', $6, $7, $8, $9, $10)
+    ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
+    [
+      eventKeys.notice(paymentId, "payment_corrected"),
+      source.customer_id,
+      source.consultation_id,
+      orderId,
+      `payment_corrected:v1:${voidRevision}`,
+      "결제 확인을 잘못 남겨 바로잡았어요. 이미 보내셨다면 알려 주세요",
       send ? "pending" : "deferred",
       send ? now : null,
       now,

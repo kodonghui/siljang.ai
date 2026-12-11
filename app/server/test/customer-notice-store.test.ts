@@ -103,7 +103,7 @@ describeDb("손님 안내 생성(TASK-104)", () => {
       expect(rows[0]).toMatchObject({
         id: first?.id,
         kind: "order_confirmed",
-        event_key: `notice:${shop.orderId}:order_confirmed`,
+        event_key: `notice:${(await isolated.db.query<{ id: string }>("SELECT confirmed_payment_id AS id FROM orders WHERE id=$1", [shop.orderId])).rows[0]?.id}:order_confirmed`,
         status: "deferred",
         next_attempt_at: null,
         sent_at: null,

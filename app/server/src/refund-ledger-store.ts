@@ -9,6 +9,7 @@ export interface RefundPaymentFacts {
   close_reason: string | null;
   claimed_at: Date | null;
   claim_rejected_at: Date | null;
+  claim_answered_by_void: boolean;
   mismatch_at_close: boolean;
   previous_over_received: boolean;
   cancelled: boolean;
@@ -24,6 +25,7 @@ export async function readRefundPaymentFacts(db: ShopDb, orderId: string): Promi
   return (
     await db.run<RefundPaymentFacts>(
       `SELECT p.id,p.status,p.kind,p.close_reason,p.claimed_at,p.claim_rejected_at,
+      EXISTS (SELECT 1 FROM payments v WHERE v.shop_id=$1 AND v.order_id=p.order_id AND v.payment_request_id=p.id AND v.voided_at>=p.claimed_at) AS claim_answered_by_void,
       coalesce(p.mismatch_at <= p.closed_at,false) AS mismatch_at_close,
       coalesce(p.arrived_amount,0)::int AS arrived,
       coalesce((SELECT sum(x.amount) FROM payments x WHERE x.shop_id=$1 AND x.order_id=p.order_id AND x.payment_request_id=p.id AND x.voided_at IS NULL),0)::int AS confirmed,
@@ -61,7 +63,7 @@ export function paymentRefundCause(row: RefundPaymentFacts): PaymentRefundCause 
       ? cause
       : null;
   }
-  const wasClaimed = row.claimed_at !== null && row.claim_rejected_at === null;
+  const wasClaimed = row.claimed_at !== null && row.claim_rejected_at === null && !row.claim_answered_by_void;
   if (
     row.status === "closed" &&
     row.close_reason === "order_cancelled" &&

@@ -1,3 +1,4 @@
+import { currentConfirmationNoticeSql } from "./customer-notice-lifecycle";
 /** 확정 시점의 표시를 저장하고, 주문에 고정한 규정과 연결 채널의 버튼만 읽는다. */
 
 import type { KakaoMessageContent } from "./kakao-message-content";
@@ -66,7 +67,7 @@ export async function confirmedNoticeContents(
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=n.customer_id
       JOIN operating_rules r ON r.shop_id=$1 AND r.id=o.operating_rules_id
       WHERE n.shop_id=$1 AND n.id=$2 AND n.customer_id=$3 AND n.kind='order_confirmed' AND n.status<>'dropped'
-        AND o.status IN ('confirmed','received','no_pickup') AND o.personal_data_purged_at IS NULL AND c.status<>'deleted'`,
+        AND ${currentConfirmationNoticeSql} AND o.personal_data_purged_at IS NULL AND c.status<>'deleted'`,
       [notice.id, notice.customerId],
     )
   ).rows[0];

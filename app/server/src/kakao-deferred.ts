@@ -8,7 +8,11 @@ import {
   LimitRetryCardNeedsQuote,
   READABLE_CUSTOMER_NOTICE_KINDS,
 } from "./customer-notice-content";
-import { scheduledNoticeMeaningSql, scheduledNoticeReadySql } from "./customer-notice-lifecycle";
+import {
+  currentConfirmationNoticeSql,
+  scheduledNoticeMeaningSql,
+  scheduledNoticeReadySql,
+} from "./customer-notice-lifecycle";
 import { recordPaymentNoticeDelivery } from "./customer-notice-store";
 import { refreshDeferredDayBeforeNotices } from "./day-before-notice";
 import type { FieldCrypto } from "./field-crypto";
@@ -291,7 +295,7 @@ export async function deferredKakaoBatch(
       WHERE n.shop_id=$1 AND n.customer_id=$2 AND n.status='deferred' AND n.kind='order_confirmed'
         AND o.shop_id=$1 AND o.id=n.order_id
         AND (n.reply_claim_until IS NULL OR n.reply_claim_until<=$3)
-        AND (o.status NOT IN ('confirmed','received','no_pickup') OR o.customer_id<>n.customer_id OR o.personal_data_purged_at IS NOT NULL)`,
+        AND (NOT ${currentConfirmationNoticeSql} OR o.customer_id<>n.customer_id OR o.personal_data_purged_at IS NOT NULL)`,
     [customerId, readAt],
   );
   // 선점 때문에 캘린더 저장 때 건너뛴 미발송 안내를 현재 설정으로 복구한 뒤 폐기 여부를 본다.
@@ -345,7 +349,7 @@ export async function deferredKakaoBatch(
         AND n.kind=ANY($4::text[]) AND c.status<>'deleted' AND o.personal_data_purged_at IS NULL
         AND (n.scheduled_for IS NULL OR n.scheduled_for<=$5)
         AND (n.order_id IS NULL OR o.customer_id=n.customer_id)
-        AND (n.kind<>'order_confirmed' OR o.status IN ('confirmed','received','no_pickup'))
+        AND ${currentConfirmationNoticeSql}
         AND ${scheduledNoticeMeaningSql(5)} AND ${scheduledNoticeReadySql(5)}
       ORDER BY CASE WHEN n.kind='payment_request' AND o.kind='custom' AND o.status='awaiting_payment' AND EXISTS(
         SELECT 1 FROM payment_requests pending_amount
@@ -573,7 +577,7 @@ export async function validateDeferredKakaoCallback(
         AND n.reply_claim_id=$6 AND n.reply_claim_until=$7 AND n.reply_claim_until>$5
         AND n.kind=ANY($8::text[]) AND c.status<>'deleted' AND o.personal_data_purged_at IS NULL
         AND (n.order_id IS NULL OR o.customer_id=n.customer_id)
-        AND (n.kind<>'order_confirmed' OR o.status IN ('confirmed','received','no_pickup'))
+        AND ${currentConfirmationNoticeSql}
         AND (n.scheduled_for IS NULL OR n.scheduled_for<=$5)
         AND ${scheduledNoticeMeaningSql(5)} AND ${scheduledNoticeReadySql(5)}`,
       [
