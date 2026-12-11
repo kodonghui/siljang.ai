@@ -10,6 +10,8 @@ import type {
   ReconciliationResult,
 } from "./owner-order-types";
 import { uuid } from "./owner-orders-api";
+import { type RefundTarget, refundDecisionHref } from "./owner-refund-path";
+import { readRefundPreview } from "./owner-refunds-api";
 import { fetchOwnerTasks } from "./owner-tasks-api";
 import { parseProblem } from "./problems";
 import { type Schema, sanitize } from "./schema-response";
@@ -29,7 +31,23 @@ export type PaymentQuery = { status: PaymentFilter; cursor: string | null; limit
 export const DEFAULT_PAYMENT_QUERY: PaymentQuery = { status: "claimed", cursor: null, limit: 20 };
 export const paymentHref = (p: PaymentRequest) => `${PAYMENT_LIST}/${p.paymentRequestId}`;
 export const overdueHref = (p: PaymentRequest) => `/owner/orders/${p.order.orderId}/overdue-decision`;
-export const refundHref = (p: PaymentRequest) => `/owner/orders/${p.order.orderId}/refund-decision`;
+export const refundHref = (p: PaymentRequest, target: RefundTarget) => refundDecisionHref(p.order.orderId, target);
+function reconciliationRefundTarget(input: ReconciliationInput, result: ReconciliationResult): RefundTarget | null {
+  const p = result.paymentRequest;
+  const paymentRequestId = p.paymentRequestId;
+  if (result.outcome === "paid_after_cancel") return { cause: "paid_after_cancel", paymentRequestId };
+  if (input.result === "resolved" && input.resolution === "excess_returned" && p.status === "paid")
+    return { cause: "over_received", paymentRequestId };
+  if (input.result !== "arrived" && input.result !== "close_change") return null;
+  if (p.status === "paid" || result.order.status !== "cancelled") return { cause: "over_received", paymentRequestId };
+  // 닫힌 안내의 이전 환불/열린 업무 원인은 API-045·040으로 정확히 구분할 수 없다.
+  if (
+    result.order.cancelKind === "no_payment" &&
+    !result.order.refunds.some((f) => f.cause === "paid_after_cancel" || f.cause === "over_received")
+  )
+    return { cause: "paid_after_cancel", paymentRequestId };
+  return null;
+}
 export function parsePaymentSearch(search: string): PaymentQuery | null {
   const p = new URLSearchParams(search);
   if (["status", "cursor", "limit"].some((k) => p.getAll(k).length > 1)) return null;
@@ -100,7 +118,9 @@ export async function fetchPayment(
   const data = verifiedPayment(result.data, id);
   return data ? { ...result, data } : INVALID_API_RESPONSE;
 }
-export type ReconciliationView = Pick<ReconciliationResult, "outcome" | "paymentRequest" | "payment">;
+export type ReconciliationView = Pick<ReconciliationResult, "outcome" | "paymentRequest" | "payment"> & {
+  refundTarget: RefundTarget | null;
+};
 export async function reconcilePayment(
   id: string,
   shopId: string,
@@ -128,7 +148,15 @@ export async function reconcilePayment(
   )
     return INVALID_API_RESPONSE;
   // 주문의 연락처·사진 등 이 화면에 필요 없는 응답은 보관하지 않는다.
-  return { ...result, data: { outcome: d.outcome, paymentRequest: p, payment: d.payment } };
+  return {
+    ...result,
+    data: {
+      outcome: d.outcome,
+      paymentRequest: p,
+      payment: d.payment,
+      refundTarget: reconciliationRefundTarget(input, d),
+    },
+  };
 }
 export function voidBlock(p: PaymentRequest, o: Order): string | null {
   if (p.kind === "difference") return "차액 결제는 결제 확인을 취소할 수 없어요";
@@ -161,6 +189,33 @@ export function voidBlock(p: PaymentRequest, o: Order): string | null {
 export async function paymentVoidBlock(p: PaymentRequest, shopId: string, signal: AbortSignal) {
   const result = await fetchOwnerOrder(p.order.orderId, shopId, signal);
   return result.ok ? { ...result, data: voidBlock(p, result.data) } : result;
+}
+/** 이미 열어 봤던 입금 상세도, 원인이 확실하고 해당 안내의 새 계산값이 있을 때만 환불로 연결한다. */
+export async function paymentRefundTarget(
+  p: PaymentRequest,
+  shopId: string,
+  signal: AbortSignal,
+): Promise<ApiResult<RefundTarget | null>> {
+  const hidden = { ok: true, status: 200, data: null, replayed: false } as const;
+  if (!(p.arrivedAmount && p.arrivedAmount > 0)) return hidden;
+  let target: RefundTarget | null = null;
+  if (p.status === "paid" && p.arrivedAmount > p.amount)
+    target = { cause: "over_received", paymentRequestId: p.paymentRequestId };
+  else if (p.status === "closed" || p.status === "expired") {
+    const o = await fetchOwnerOrder(p.order.orderId, shopId, signal);
+    if (!o.ok) return o.status === 401 ? o : hidden;
+    if (
+      o.data.status === "cancelled" &&
+      o.data.cancelKind === "no_payment" &&
+      !o.data.refunds.some((f) => f.cause === "paid_after_cancel" || f.cause === "over_received")
+    )
+      target = { cause: "paid_after_cancel", paymentRequestId: p.paymentRequestId };
+    // 취소·감액·이전 환불의 대상 ID가 없는 경우는 그 주문 상세에서 확인한다.
+  }
+  if (!target) return hidden;
+  const read = await readRefundPreview(p.order.orderId, shopId, target, signal);
+  if (!read.ok) return read.status === 401 ? read : hidden;
+  return { ...read, data: read.data.stable && (read.data.preview?.calculatedAmount ?? 0) > 0 ? target : null };
 }
 export async function hasArrivalTask(p: PaymentRequest, shopId: string, signal: AbortSignal) {
   let cursor: string | null = null;

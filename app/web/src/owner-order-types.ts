@@ -208,3 +208,63 @@ export type ChangeSet = {
   pickupAt?: string;
   courierPickup?: boolean;
 };
+export type RefundPreview = {
+  order: OrderRef;
+  cause: "customer_cancel" | "shop_cancel" | "change_reduced" | "compensation" | "paid_after_cancel" | "over_received";
+  receivedAmount: number;
+  confirmedAmount: number;
+  unconfirmedAmount: number;
+  refundedAmount: number;
+  calculatedAmount: number;
+  minAmount: number;
+  maxAmount: number;
+  basis: RefundBasis;
+};
+export type RefundBasis = {
+  operatingRulesVersion: number;
+  clauseTitles: string[];
+  cancelledAt: string | null;
+  customMaterialOrderedAt: string | null;
+  productionStartedAt: string | null;
+  tierRefundPct: number | null;
+  preProductionRefundPct: number | null;
+  pickupBasisAt: string | null;
+  cancellationFeeKrw: number;
+  receivedAmount: number;
+  excludedAmount: number;
+  remakeOrder: OrderRef | null;
+};
+export type RefundInput = {
+  baseRevision: string;
+  cause: "customer_cancel" | "shop_cancel" | "change_reduced" | "paid_after_cancel" | "over_received";
+  changeRequestId?: string;
+  paymentRequestId?: string;
+  decision: "full" | "partial" | "none";
+  amount: number;
+  overrideReason?: string;
+};
+export type Refund = {
+  refundId: string;
+  order: OrderRef;
+  cause: "customer_cancel" | "shop_cancel" | "change_reduced" | "compensation" | "paid_after_cancel" | "over_received";
+  decision: "full" | "partial" | "none";
+  amount: number;
+  calculatedAmount: number;
+  basis: RefundBasis;
+  overrideReason: string | null;
+  method: "bank_transfer" | "card_cancel" | null;
+  refundAccount: { bankName: string | null; accountNumber: string; holderName: string | null } | null;
+  decidedAt: string;
+  sentAt: string | null;
+  revision: string;
+};
+export type RefundResult = {
+  outcome: "done" | "unchanged";
+  refund: Refund;
+  customerNotice: "sent" | "deferred" | "none";
+};
+export type RefundSentInput = {
+  baseRevision: string;
+  method: "bank_transfer" | "card_cancel";
+  refundAccount?: { bankName: string; accountNumber: string; holderName: string } | null;
+};

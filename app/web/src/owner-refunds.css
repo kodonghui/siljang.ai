@@ -1,0 +1,120 @@
+@import "./owner-order-detail.css";
+
+.owner-refunds {
+  min-width: 0;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+.refund-heading {
+  margin: 0;
+  font-size: var(--font-size-title);
+}
+.refund-amount {
+  font-size: var(--font-size-display);
+  line-height: var(--font-line-height-tight);
+  overflow-wrap: anywhere;
+}
+.refund-basis .order-info dd {
+  overflow-wrap: break-word;
+  word-break: keep-all;
+}
+.refund-formula {
+  padding: var(--space-md);
+  background: var(--color-surface-sunken);
+  border-radius: var(--radius-md);
+}
+.refund-options {
+  display: grid;
+  gap: var(--space-xs);
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.refund-radio {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  cursor: pointer;
+  padding-inline: var(--space-sm);
+  border: 1px solid var(--color-line-control);
+  border-radius: var(--radius-md);
+}
+.refund-radio:has(input:checked) {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+.refund-radio:has(input:focus-visible) {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.refund-radio input {
+  accent-color: var(--color-accent);
+}
+.refund-textarea {
+  width: 100%;
+  min-height: 88px;
+  resize: vertical;
+  padding: var(--space-sm);
+  border: 1px solid var(--color-line-control);
+  border-radius: var(--radius-md);
+  font: inherit;
+  color: var(--color-ink);
+  background: var(--color-surface);
+}
+.refund-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+}
+.owner-refunds .copy-value {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-sm);
+  align-items: end;
+}
+.owner-refunds .copy-value input {
+  min-width: 0;
+  width: 100%;
+  white-space: nowrap;
+}
+.owner-refunds .copy-value p {
+  grid-column: 1 / -1;
+}
+@media (max-width: 767px) {
+  .refund-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding: var(--space-sm) 0;
+    background: var(--color-surface);
+  }
+  .refund-actions .ui-button {
+    width: 100%;
+  }
+}
+
+.refund-clause-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.owner-refunds .order-info > div {
+  grid-template-columns: var(--size-thumb) minmax(0, 1fr);
+}
+.refund-basis-details .refund-basis {
+  border: 0;
+  padding: 0;
+}
+.refund-basis-details .refund-basis h2 {
+  display: none;
+}
+
+.refund-manual {
+  display: grid;
+  gap: var(--space-md);
+  min-width: 0;
+}

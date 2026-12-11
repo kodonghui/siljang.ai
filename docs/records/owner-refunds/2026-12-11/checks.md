@@ -21,4 +21,64 @@
 | 026 submitting | 061 409 request_in_progress | useCommand | 없음 |
 | 026 done | 060 sentAt, 061 RefundResult | CommandStatus, InfoRows | 없음 |
 
-구현 전 확인 요청: API-040의 환불 결정 업무는 subject가 order이며 detail.cause 및 paymentRequestId·changeRequestId를 반환하지 않는다. API-049는 이 값들을 요청에 요구하고 revision을 반환하지 않는다. API-045는 주문 revision을 제공하지만 환불 요약에 결제 안내·변경 요청·재제작 주문 ID가 없어 050의 already_decided를 정확한 송금으로 연결할 수 없다. API-049의 미리보기와 주문 revision을 짝지으려면 045→049→045로 확인해야 하며, 재제작 원래 주문의 동시 변경은 서버 명령의 현재 검증 범위 밖이다.
+구현 전 확인 요청: API-040의 환불 결정 업무는 subject가 order이며 detail.cause 및 paymentRequestId·changeRequestId를 반환하지 않는다. API-049는 이 값들을 요청에 요구하고 revision을 반환하지 않는다. API-045는 주문 revision을 제공하지만 환불 요약에 결제 안내·변경 요청·재제작 주문 ID가 없어 050의 already_decided를 정확한 송금으로 연결할 수 없다. API-049의 미리보기와 주문 revision을 짝지으려면 045→049→045로 확인해야 하다.
+
+
+## 구현 범위 (실장님 답변 msg_aed53aa8a46c)
+
+- 취소된 주문의 cancelKind와 열린 환불 결정 업무를 함께 확인한다. 같은 주문에 열린 결정 업무가 여러 건이거나 원인을 정할 수 없으면 주문 상세에서 환불 정하기를 보이지 않는다. 할 일 목록(SCR-016)은 이미 구현되어 있어 기존 링크와 연결한다.
+- 입금 대조에서 확실한 원인과 결제 안내 ID를 함께 넘긴다. 확인된 안내에서 더 들어온 금액 및 결제 없어서 취소된 주문의 첫 별도 입금은 새 계산값이 있는지 다시 확인한다. 계약 응답에서 구별할 수 없는 취소 전 확인 요청·이전 환불의 대상은 주문 상세로 돌아간다.
+- 045 → 049 → 045 순서로 조회한다. 두 번의 주문 revision이 같아야 활성화한다. 다르면 한 차례 재조회하고 다시 바뀌면 현재 계산값을 보여 주되 명령은 막는다.
+- 050의 이미 처리됨에서 다시 조회한 요약에 동일 원인 환불이 한 건뿐이고 양수일 때 송금 링크, 아니면 주문 상세 링크. 감액 변경·재제작의 실명령 경로와 보상·취소 버튼은 추가하지 않는다. 명시된 원인과 ID로 직접 화면에 온 감액·재제작은 합성 응답으로 검사한다.
+- 두 명령은 확인 창 뒤에만 보낸다. 새 결정마다 요청 키 하나, 연결 실패·처리 중 재시도에는 같은 키, 키 충돌에는 새 키. 409의 재조회에서 직접 입력한 금액·사유·계좌를 덮어쓰지 않는다.
+- 원본 계좌는 API-060에서만 받아 이 화면에 표시하고 050·061 응답에서는 제거한다. 화면의 상태와 요청 본문 외에는 사유·은행·계좌번호·예금주를 보관하지 않는다. 가게 및 화면이 바뀌면 그 화면 상태를 버린다. 세션 재확인 중 내용을 가리고 같은 가게 확인 후 다시 읽는다. 오류 자유 서술은 전달하지 않으며 표준 코드와 추적 ID만 사용한다.
+
+## 수락 기준과 화면 상태
+
+| API | 응답 예시·코드 (08의 응답 행) | 상태와 검증 |
+| --- | --- | --- |
+| 049 | customer_cancel, shop_cancel, over_received, over_received_again, after_start, remake_cancel | normal: 계산값·근거와 원인·계좌 없는 데이터, 원래 주문, 이전에 셈한 입금 표시 (6행) |
+| 049 | 401, 404, 422, default | permission, error: 복귀 주소·같은 찾을 수 없음·필드 오류·추적 ID (4행) |
+| 050 | 201 decided, deferred_notice | done: 결과·송금 이동, 안내 다음 대화. 0원은 주문 상세 (2행) |
+| 050 | 401, 404 | permission, error (2행) |
+| 050 | 409 version_conflict, already_decided, invalid_state | stale: 다시 읽은 값·이미 처리됨과 확실한 링크·현재 불가 (3행) |
+| 050 | 409 request_in_progress | submitting: 같은 키·본문과 1초 뒤 재시도 (1행) |
+| 050 | 422 validation_failed, idempotency_key_reused, default | error: 필드와 기존 입력·새 키·같은 키·추적 ID (3행) |
+| 060 | decided, with_account, sent | empty, normal, done: 계좌 없이 카드 취소·직접 입력·복사·읽기 전용 (3행) |
+| 060 | 401, 404, default | permission, error (3행) |
+| 061 | 200 sent, sent_deferred, unchanged | done: 보낸 시각과 방법·안내·중복 안내 없음 (3행) |
+| 061 | 401, 404 | permission, error (2행) |
+| 061 | 409 version_conflict, invalid_state | stale: 새 계좌와 보존한 입력·현재 불가 (2행) |
+| 061 | 409 request_in_progress | submitting: 같은 키·본문과 1초 뒤 재시도 (1행) |
+| 061 | 422 validation_failed, idempotency_key_reused, default | error: 필드와 기존 입력·새 키·같은 키·추적 ID (3행) |
+
+- TASK-129: SCR-025의 8개 상태 × 두 너비, API-049·050의 21개 응답 행(표), 감액 전액 숨김·최소/최대·사유·0원·재제작·반복 입금과 revision.
+- TASK-130: SCR-026의 8개 상태 × 두 너비, API-060·061의 17개 응답 행(표), 계좌 입력·복사 실패 시 선택·계좌 없는 카드 취소·보냄 재시도와 읽기 전용.
+- 구현 전 실패 시험 9건 (커밋 `cf2c7158`). 신규 상호작용 시험 파일 `OwnerRefunds.interaction.test.tsx`와 입금 대조·주문 상세 회귀 시험에서 위 응답과 경로를 검증한다.
+- Chromium 360·1280 각 16개 상태, 총 32/32 page-check 통과. 가로 넘침 0, 활성 액션 및 연결된 라디오 라벨 44px 미달 0, 콘솔 예외 0. 확인 창 첫 초점·Shift+Tab 순환·Escape 및 복귀 초점. [원본](page-check.jsonl).
+- [SCR-025 360 정상](SCR-025-normal-360.png) · [1280 정상](SCR-025-normal-1280.png) · [360 확인 창](SCR-025-confirm-notify-360.png) · [1280 확인 창](SCR-025-confirm-notify-1280.png).
+- [SCR-026 360 정상](SCR-026-normal-360.png) · [1280 정상](SCR-026-normal-1280.png) · [360 계좌 없음](SCR-026-empty-360.png) · [1280 계좌 없음](SCR-026-empty-1280.png). 같은 폴더에 두 화면의 오류·로딩·권한·오래된 상태·처리 중·완료 화면도 남긴다.
+
+## 후속 서버 계약
+
+1. API-040 환불 결정 업무의 subject에 원인과 결제 안내·변경 요청 ID를 식별할 수 있는 값 추가.
+2. API-045 환불 요약에 해당 환불의 대상 ID 추가.
+3. API-049 계산 근거와 같은 시점의 주문 revision 제공.
+4. API-050 already_decided 응답에서 정확한 refundId 제공.
+
+이번 PR은 실장님 확인에 따라 서버, API 및 설계 원본, 이행을 고치지 않는다. 불확실한 경로는 추측하지 않으며 위 네 가지를 다음 서버 작업에서 다룬다.
+
+## 재현 및 미확인 범위
+
+```sh
+cd app
+npm ci
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npm run test -w web
+node web/scripts/owner-refunds-page-check.mjs
+```
+
+page-check에는 Playwright 및 Chromium 설치가 필요하다. `PLAYWRIGHT_MODULE`, `CHROMIUM_EXECUTABLE`로 위치를 지정할 수 있고 `REFUND_SCREENSHOTS`를 지정하면 PNG를 저장한다. 로컬 사장님 화면의 계약 응답을 합성 값으로 재현했다. 실제 스테이징 사장님 세션, 계좌 수신과 송금, 손님 안내 발신, 장부 전송, 실제 휴대폰과 화면 읽기 프로그램은 확인하지 않았다. 배포나 병합을 하지 않았으며 WBS의 완료 표시는 보류한다.

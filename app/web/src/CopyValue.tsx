@@ -5,8 +5,14 @@ interface Props {
   readonly label: string;
   readonly value: string;
   readonly disabled?: boolean;
+  readonly fallbackText?: string;
 }
-export function CopyValue({ label, value, disabled = false }: Props) {
+export function CopyValue({
+  label,
+  value,
+  disabled = false,
+  fallbackText = "복사가 막혀 있어요. 선택한 값을 복사해 주세요",
+}: Props) {
   const input = useRef<HTMLInputElement>(null),
     latest = useRef(value),
     generation = useRef(0),
@@ -58,7 +64,7 @@ export function CopyValue({ label, value, disabled = false }: Props) {
         복사
       </Button>
       {state?.value === value && state.kind !== "copying" ? (
-        <p role="status">{state.kind === "copied" ? "복사했어요" : "복사가 막혀 있어요. 선택한 값을 복사해 주세요"}</p>
+        <p role="status">{state.kind === "copied" ? "복사했어요" : fallbackText}</p>
       ) : null}
     </div>
   );
