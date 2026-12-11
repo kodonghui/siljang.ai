@@ -182,7 +182,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       expect((await db.db.query(sql, [shop.shopId])).rowCount).toBe(0);
   });
 
-  it("전환·새 키 반복·같은 키 재생의 두 손님을 기록하고 접속기록 실패 시 응답을 차단한다", async () => {
+  it("전환·두 재요청·상세 조회에서 주문자와 신고자를 접속기록에 남긴다", async () => {
     const version = await revision();
     const failing = app(true, shop, failingAccessInsert(runtime));
     await expectProblem(await post(version, undefined, { client: failing }), "internal");
@@ -192,11 +192,14 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       (await db.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows[0]?.finished_at,
     ).toBeInstanceOf(Date);
     const key = newRequestKey();
-    expect((await post(version, undefined, { key })).status).toBe(201);
+    const description = "선물로 받은 케이크의 포장 안에 이물질이 있었어요";
+    const created = await post(version, description, { key });
+    expect(created.status).toBe(201);
+    const { issueReport } = (await created.json()) as { issueReport: { issueReportId: string } };
     expect((await post(version)).status).toBe(200);
-    expect((await post(version, undefined, { key })).status).toBe(201);
+    expect((await post(version, description, { key })).status).toBe(201);
     await expectProblem(await post(version, undefined, { client: failing }), "internal");
-    await expectProblem(await post(version, undefined, { client: failing, key }), "internal");
+    await expectProblem(await post(version, description, { client: failing, key }), "internal");
     const rows = (
       await db.db.query<{ action: string; subject_ids: string[] }>(
         "SELECT action,subject_ids FROM access_logs WHERE shop_id=$1 AND api_id='API-083' ORDER BY accessed_at",
@@ -206,6 +209,22 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     expect(rows).toHaveLength(3);
     expect(rows.map((row) => row.action)).toEqual(["change", "read", "read"]);
     for (const row of rows) expect(new Set(row.subject_ids)).toEqual(new Set([shop.customerId, guestId]));
+
+    const detail = await get(issueReport.issueReportId);
+    expect(detail.status).toBe(200);
+    const body = await detail.json();
+    expect(body).toMatchObject({ description });
+    expect(JSON.stringify(body)).not.toContain(guestId);
+    await expectProblem(await get(issueReport.issueReportId, failing), "internal");
+    const detailLogs = (
+      await db.db.query<{ action: string; subject_ids: string[] }>(
+        "SELECT action,subject_ids FROM access_logs WHERE shop_id=$1 AND api_id='API-064'",
+        [shop.shopId],
+      )
+    ).rows;
+    expect(detailLogs).toHaveLength(1);
+    expect(detailLogs[0]?.action).toBe("read");
+    expect(new Set(detailLogs[0]?.subject_ids)).toEqual(new Set([shop.customerId, guestId]));
   });
 
   it("전환으로 열린 주문은 정리를 건너뛰고 보관 전환 뒤 신고 상세는 404다", async () => {

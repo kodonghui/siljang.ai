@@ -20,6 +20,7 @@ interface ReportRow {
   };
   photo_keys: string[];
   customer_id: string;
+  reporter_id: string;
   time_zone: string;
 }
 
@@ -53,7 +54,7 @@ async function readIssueReport(db: ShopDb, r: ReportRequest, owner: string, id: 
               sentAt: optionalTime(report.refund.sentAt),
             },
     },
-    subjects: [row.customer_id],
+    subjects: [row.customer_id, row.reporter_id],
   };
 }
 

@@ -7915,7 +7915,7 @@ REVOKE ALL ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid,uu
 
 -- API-064: 가게 사장님에게만 신고와 화면에 필요한 항목을 반환한다.
 CREATE FUNCTION public.read_owner_issue_report(p_shop uuid, p_owner uuid, p_report uuid)
-RETURNS TABLE(report jsonb, photo_keys text[], customer_id uuid, time_zone text)
+RETURNS TABLE(report jsonb, photo_keys text[], customer_id uuid, reporter_id uuid, time_zone text)
 LANGUAGE sql STRICT STABLE SECURITY DEFINER SET search_path=pg_catalog AS $owner_report$
   SELECT jsonb_build_object(
     'issueReportId',r.id,'order',jsonb_build_object('orderId',o.id,'orderNo',o.order_no),
@@ -7940,11 +7940,12 @@ LANGUAGE sql STRICT STABLE SECURITY DEFINER SET search_path=pg_catalog AS $owner
     'reportedAt',r.reported_at,'revision',r.xmin::text),
     ARRAY(SELECT ip.storage_key FROM public.issue_photos ip
       WHERE ip.shop_id=p_shop AND ip.issue_details_id=i.id AND i.content_purged_at IS NULL ORDER BY ip.position),
-    o.customer_id,s.time_zone
+    o.customer_id,c.customer_id,s.time_zone
   FROM public.issue_reports r
   JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
   JOIN public.orders o ON o.shop_id=p_shop AND o.id=r.order_id AND o.personal_data_purged_at IS NULL
   JOIN public.issue_details i ON i.shop_id=p_shop AND i.id=r.issue_details_id
+  JOIN public.consultations c ON c.shop_id=p_shop AND c.id=i.consultation_id
   LEFT JOIN public.orders remake ON remake.shop_id=p_shop AND remake.id=r.remake_order_id
   LEFT JOIN public.handoffs h ON h.shop_id=p_shop AND h.id=r.handoff_id
   LEFT JOIN LATERAL (
