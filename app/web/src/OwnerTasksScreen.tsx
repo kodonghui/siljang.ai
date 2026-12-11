@@ -4,6 +4,8 @@ import type { ApiFailure } from "./api";
 import { formatKoreanDateTime, formatSeoulTime } from "./format-date";
 import { appendReviewRows } from "./operator-shops-query";
 import type { OwnerBanner } from "./owner";
+import { refundDecisionHref } from "./owner-refund-path";
+import { openRefundTargets } from "./owner-refunds-api";
 import {
   confirmLedgerTask,
   fetchOwnerTasks,
@@ -85,6 +87,7 @@ export function OwnerTasksScreen(props: OwnerTasksProps) {
     confirmation.reset();
   }, [confirmation.state, confirmation.reset]);
   const request = useRef<AbortController | null>(null);
+  const refundNavigation = useRef<AbortController | null>(null);
   const status = useRef<HTMLParagraphElement>(null);
   const focusOrigin = useRef<Element | null>(null);
   const pendingFocus = useRef(false);
@@ -149,6 +152,8 @@ export function OwnerTasksScreen(props: OwnerTasksProps) {
     return () => {
       request.current?.abort();
       request.current = null;
+      refundNavigation.current?.abort();
+      refundNavigation.current = null;
       pendingFocus.current = false;
     };
   }, [read, query, revision, blocked]);
@@ -179,6 +184,7 @@ export function OwnerTasksScreen(props: OwnerTasksProps) {
   }, [props.tabFocusRequest, busy, query?.status, queueTabFocus]);
   function selectTab(target: "open" | "closed") {
     if (busy) return;
+    refundNavigation.current?.abort();
     const href = ownerTasksHref({ status: target, limit: query?.limit ?? 20, cursor: null });
     if (props.onTabNavigate) props.onTabNavigate(href, { target, origin: document.activeElement });
     else {
@@ -188,7 +194,34 @@ export function OwnerTasksScreen(props: OwnerTasksProps) {
   }
   const navigate: Navigate = (href, event) => {
     event.preventDefault();
-    if (!busy) props.onNavigate(href);
+    if (busy) return;
+    refundNavigation.current?.abort();
+    const refundOrder = /^\/owner\/orders\/([^/]+)\/refund-decision\?/.exec(href)?.[1];
+    // 목록에서 아직 읽지 않은 페이지에 같은 원인의 업무가 있을 수도 있다.
+    if (refundOrder && (current?.nextCursor || query?.cursor)) {
+      const controller = new AbortController();
+      refundNavigation.current = controller;
+      const active = () => !controller.signal.aborted && !blockedNow.current;
+      void openRefundTargets(refundOrder, props.shopId, controller.signal)
+        .then((result) => {
+          if (!active()) return;
+          if (!result.ok && result.status === 401) callbacks.current.onSessionExpired();
+          else
+            callbacks.current.onNavigate(
+              result.ok && result.data.some((t) => refundDecisionHref(refundOrder, t) === href)
+                ? href
+                : `/owner/orders/${refundOrder}`,
+            );
+        })
+        .catch(() => {
+          if (active()) callbacks.current.onNavigate(`/owner/orders/${refundOrder}`);
+        })
+        .finally(() => {
+          if (refundNavigation.current === controller) refundNavigation.current = null;
+        });
+      return;
+    }
+    props.onNavigate(href);
   };
   const refresh = () => setRevision((old) => old + 1);
   const firstHref = query ? ownerTasksHref({ ...query, cursor: null }) : "/owner";

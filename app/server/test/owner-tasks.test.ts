@@ -167,6 +167,40 @@ describeDb("사장님 할 일 목록 API-040(TASK-072)", () => {
       );
       return id;
     };
+    // 같은 가게의 다른 주문 참조도 이 업무의 환불 대상으로 보이지 않는다.
+    const unrelatedOrder = newUuid(),
+      unrelatedPayment = newUuid(),
+      unrelatedDraft = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO order_drafts(id,shop_id,consultation_id,status,revision,price_list_id,pickup_day,pickup_time,
+        size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,customer_name,customer_phone,order_kind)
+        SELECT $2,shop_id,consultation_id,status,revision,price_list_id,pickup_day,pickup_time,size_option_id,flavor_option_id,
+        allergy_consent,allergy_consent_version,allergy_consent_at,customer_name,customer_phone,order_kind FROM order_drafts WHERE id=$1`,
+        [shop.draftId, unrelatedDraft],
+      );
+      await tx.query(
+        `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,draft_id,kind,status,version,price_list_id,
+        operating_rules_id,details_confirmed_at,terms_consented_at,pickup_at,pickup_day,amount)
+        SELECT $2,shop_id,'ALT1234',customer_id,consultation_id,$3,kind,status,version,price_list_id,operating_rules_id,
+        details_confirmed_at,terms_consented_at,pickup_at,pickup_day,amount FROM orders WHERE id=$1`,
+        [shop.orderId, unrelatedOrder, unrelatedDraft],
+      );
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,price_list_id,pickup_at,size_option_id,flavor_option_id,
+        allergy_consent,allergy_consent_version,allergy_consent_at,amount)
+        SELECT shop_id,$2,version,source,price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,
+        allergy_consent_version,allergy_consent_at,amount FROM order_details WHERE order_id=$1`,
+        [shop.orderId, unrelatedOrder],
+      );
+      await tx.query(
+        `INSERT INTO payment_requests(id,shop_id,order_id,kind,event_key,status,amount,payment_account_id,issued_at,delivered_at,due_at,due_cap_at)
+        SELECT $2,shop_id,$3,kind,$4,status,amount,payment_account_id,issued_at,delivered_at,due_at,due_cap_at
+        FROM payment_requests WHERE id=$1`,
+        [shop.paymentRequestId, unrelatedPayment, unrelatedOrder, `pay:${unrelatedOrder}:first`],
+      );
+    });
+    const unrelated = await insert(shop, "over_received", unrelatedPayment);
     const otherTask = await insert(other, "over_received", other.paymentRequestId);
     const valid = await insert(shop, "over_received", shop.paymentRequestId);
     const validAgain = await insert(shop, "over_received", shop.paymentRequestId);
@@ -195,6 +229,8 @@ describeDb("사장님 할 일 목록 API-040(TASK-072)", () => {
       }),
     );
     expect(body.items).toContainEqual(expect.objectContaining({ taskId: invalid, refundTarget: null }));
+    expect(body.items).toContainEqual(expect.objectContaining({ taskId: unrelated, refundTarget: null }));
+    expect(JSON.stringify(body)).not.toContain(unrelatedPayment);
     for (const secret of [otherTask, other.paymentRequestId, other.orderId, "합성 비공개 사유"])
       expect(JSON.stringify(body)).not.toContain(secret);
   });

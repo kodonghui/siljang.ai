@@ -22,6 +22,7 @@ interface TaskRow {
   payment_request_id: string | null;
   refund_id: string | null;
   linked_order_id: string | null;
+  remake_of_order_id: string | null;
   order_no: string | null;
   customer_id: string | null;
   refund_cause: string | null;
@@ -124,6 +125,8 @@ function refundTarget(row: TaskRow) {
   )
     return null;
   const cause = row.refund_cause;
+  // 재제작 경로는 그 주문의 취소 환불만 결정할 수 있다(API-050).
+  if (row.remake_of_order_id !== null && cause !== "customer_cancel" && cause !== "shop_cancel") return null;
   const paymentRequestId = row.target_payment_id,
     changeRequestId = row.target_change_id;
   if (cause === "change_reduced") {
@@ -176,7 +179,7 @@ export async function listOwnerTasks(r: AccessRequest): Promise<Response> {
     const rows = (
       await db.run<TaskRow>(
         `SELECT t.id,t.kind,t.event_key,t.wait_status,t.wait_due_at,t.opened_at,t.closed_at,t.order_id,t.handoff_id,
-       t.change_request_id,t.issue_report_id,t.payment_request_id,t.refund_id,o.id AS linked_order_id,o.order_no,
+       t.change_request_id,t.issue_report_id,t.payment_request_id,t.refund_id,o.id AS linked_order_id,o.remake_of_order_id,o.order_no,
        coalesce(o.customer_id,c.customer_id) AS customer_id,
        CASE WHEN t.kind='refund_decision' THEN t.detail->>'cause' END AS refund_cause,
        CASE WHEN pr.order_id=coalesce(o.remake_of_order_id,o.id) THEN pr.id END AS target_payment_id,

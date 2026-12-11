@@ -737,6 +737,12 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     expect(
       await expectProblem(await call(`orders/${remake}/refunds`, { ...input, amount: 45000 }), "already_decided"),
     ).toMatchObject({ refundId: saved.refund.refundId });
+    const invalidTask = await task("over_received", remake, shop.paymentRequestId);
+    const tasks = await call("tasks?status=open");
+    expect(tasks.status).toBe(200);
+    expect(await tasks.json()).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ taskId: invalidTask, refundTarget: null })]),
+    });
   });
   it("이전 결제 안내의 환불을 보는 동안 현재 결제 안내의 금액 불일치가 생기면 이전 주문 revision을 막는다", async () => {
     // 0075가 실제 허용하는 superseded 안내의 입금과 0072의 새 안내 불일치가 같은 주문에 겹친다.
