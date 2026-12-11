@@ -284,10 +284,20 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
     expect(dayResponse.status, JSON.stringify(dayList)).toBe(200);
     const listRevision = dayList.items[0]?.production.revision;
     if (!listRevision) throw new Error("제작 목록의 합성 주문 없음");
+    const listMissed = async () => {
+      const response = await request("orders?status=no_pickup");
+      const data = (await response.json()) as { items: { orderId: string; pickupDay: string; status: string }[] };
+      expect(response.status).toBe(200);
+      return data.items;
+    };
+    expect(await listMissed()).toEqual([]);
     const missed = await result(await command("no-pickup", listRevision));
     expect(missed.status).toBe("no_pickup");
     expect(missed.production.noPickupAt).toBeTypeOf("string");
     expect(missed.production.handedOverAt).toBeNull();
+    expect(await listMissed()).toEqual([
+      expect.objectContaining({ orderId: shop.orderId, pickupDay, status: "no_pickup" }),
+    ]);
     const readFinished = async () =>
       (await isolated.db.query<{ finished_at: Date }>("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId]))
         .rows[0]?.finished_at;
@@ -306,6 +316,7 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
     expect(received.status).toBe("received");
     expect(received.production).toMatchObject({ noPickupAt: missed.production.noPickupAt, handoverKind: "pickup" });
     expect(received.production.handedOverAt).toBeTypeOf("string");
+    expect(await listMissed()).toEqual([]);
     await result(await command("handover", missed.revision), "unchanged");
     await expectProblem(
       await request(path("handover"), { baseRevision: missed.revision, kind: "courier" }),

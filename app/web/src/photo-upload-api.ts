@@ -11,11 +11,17 @@ export async function uploadPhoto<P extends PhotoPurpose>(
   purpose: P,
   file: File,
   signal?: AbortSignal,
+  expectedShopId?: string,
 ): Promise<ApiResult<UploadedPhoto<P>>> {
   const body = new FormData();
   body.set("purpose", purpose);
   body.set("file", file);
-  const result = await request<unknown>("/owner/uploads", { method: "POST", body, ...(signal ? { signal } : {}) });
+  const result = await request<unknown>("/owner/uploads", {
+    method: "POST",
+    body,
+    ...(signal ? { signal } : {}),
+    ...(expectedShopId ? { expectedShopId } : {}),
+  });
   if (!result.ok) return result;
   const value = result.data;
   if (

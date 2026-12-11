@@ -13,6 +13,7 @@ import {
   todayCalendarDate,
 } from "./calendar-form";
 import { formatKoreanDate as dayLabel, formatSeoulTime } from "./format-date";
+import { PICKUP_PATH, PRODUCTION_PATH, workDayHref } from "./owner-work-day";
 import { classify, ERROR_CODES, type FieldError } from "./problems";
 import type { ShopLicenseProps } from "./ShopLicense";
 import {
@@ -452,6 +453,23 @@ export function CalendarScreen(props: ShopLicenseProps) {
                       >
                         선택한 날짜는 지금 보는 기간 밖이에요. 그 날짜의 달로 돌아가 주세요.
                       </Banner>
+                    ) : null}
+                    {base && !navigationLocked ? (
+                      <div className="ui-actions">
+                        {([PRODUCTION_PATH, PICKUP_PATH] as const).map((path) => {
+                          const href = workDayHref(path, base.day);
+                          return (
+                            <a
+                              key={path}
+                              href={href}
+                              className="ui-button ui-button--secondary"
+                              onClick={(e) => go(href, e)}
+                            >
+                              {path === PRODUCTION_PATH ? "제작 목록 보기" : "픽업 목록 보기"}
+                            </a>
+                          );
+                        })}
+                      </div>
                     ) : null}
                     <form aria-label="그날 설정" noValidate onSubmit={submit}>
                       {past ? <p>지난 날짜는 보기만 할 수 있어요</p> : null}
