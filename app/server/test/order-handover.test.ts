@@ -565,11 +565,10 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
       `SELECT p.proname,has_function_privilege($1,p.oid,'EXECUTE') AS runtime_can_execute,
         EXISTS(SELECT 1 FROM aclexplode(p.proacl) WHERE grantee=0 AND privilege_type='EXECUTE') AS public_can_execute
        FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'
-         AND p.proname IN ('record_order_disposition','bump_order_revision_for_production_marks') ORDER BY p.proname`,
+         AND p.proname='record_order_disposition'`,
       [role],
     );
     expect(acl.rows).toEqual([
-      { proname: "bump_order_revision_for_production_marks", runtime_can_execute: false, public_can_execute: false },
       { proname: "record_order_disposition", runtime_can_execute: true, public_can_execute: false },
     ]);
   });
@@ -594,6 +593,7 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
     await paid(new Date(Date.now() + 4 * 86400_000));
     const change = await requestedChange();
     await expectProblem(await handover((await detail()).revision), "invalid_state");
+    await expectProblem(await handover("stale"), "invalid_state");
     await pickupToday();
     await result(await command("handover", (await detail()).production.revision));
     expect((await isolated.db.query("SELECT status FROM change_requests WHERE id=$1", [change])).rows).toEqual([

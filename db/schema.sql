@@ -7558,6 +7558,8 @@ BEGIN
     production_started_at=CASE WHEN p_mark='production_started' THEN new_mark_at ELSE p.production_started_at END,
     completed_at=CASE WHEN p_mark='completed' THEN new_mark_at ELSE p.completed_at END
     WHERE p.shop_id=p_shop AND p.id=prod.id;
+  -- 주문을 먼저 잠근 이 명령 안에서만 상세의 주문 revision도 올린다.
+  UPDATE public.orders SET lock_version=lock_version+1 WHERE shop_id=p_shop AND id=p_order;
   RETURN 'done';
 END
 $production_mark$;
@@ -7668,19 +7670,8 @@ BEGIN
     IF ord.status<>'no_pickup' THEN RETURN 'invalid_state'; END IF;
     IF prod.discarded_at IS NOT NULL THEN RETURN 'unchanged'; END IF;
   END IF;
-  IF p_revision<>(CASE WHEN position('.' IN p_revision)>0 THEN prod.revision ELSE ord.lock_version::text END) THEN
-    RETURN 'version_conflict';
-  END IF;
-  SELECT time_zone INTO STRICT zone FROM public.shops WHERE id=p_shop AND owner_id=p_owner;
-
-  IF p_action='discard' THEN
-    UPDATE public.productions SET discarded_at=changed_at WHERE shop_id=p_shop AND id=prod.id;
-    UPDATE public.orders SET lock_version=lock_version+1,updated_at=changed_at WHERE shop_id=p_shop AND id=p_order;
-    RETURN 'done';
-  END IF;
-
   -- 유효한 변경이나 입금 대조는 사장님이 먼저 끝낸다. 이미 지난 요청은 기존 업무 함수로만 닫는다.
-  IF EXISTS (
+  IF p_action<>'discard' AND EXISTS (
     SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND (
       (c.status='requested' AND (
         (public.owner_change_wait_deadline(p_shop,c.id)<=changed_at) IS NOT TRUE OR c.created_at>changed_at
@@ -7691,6 +7682,16 @@ BEGIN
       ))
     )
   ) THEN RETURN 'invalid_state'; END IF;
+  IF p_revision<>(CASE WHEN position('.' IN p_revision)>0 THEN prod.revision ELSE ord.lock_version::text END) THEN
+    RETURN 'version_conflict';
+  END IF;
+  SELECT time_zone INTO zone FROM public.shops WHERE id=p_shop AND owner_id=p_owner;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  IF p_action='discard' THEN
+    UPDATE public.productions SET discarded_at=changed_at WHERE shop_id=p_shop AND id=prod.id;
+    UPDATE public.orders SET lock_version=lock_version+1,updated_at=changed_at WHERE shop_id=p_shop AND id=p_order;
+    RETURN 'done';
+  END IF;
   IF p_action='handover' AND (changed_at AT TIME ZONE zone)::date<(ord.pickup_at AT TIME ZONE zone)::date
     AND NOT p_confirmed THEN RETURN 'confirmation_required'; END IF;
   FOR change_row IN SELECT id,status FROM public.change_requests
@@ -7752,37 +7753,17 @@ WHEN SQLSTATE 'P0085' THEN
 END
 $disposition$;
 
--- 상세 화면의 주문 revision으로도 제작 표시·되돌리기와 같은 변경을 감지한다.
--- 0084의 제작 명령은 제작을 쓰기 전에 이미 주문을 잠근다.
-CREATE FUNCTION public.bump_order_revision_for_production_marks()
-RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $bump$
-BEGIN
-  UPDATE public.orders SET lock_version=lock_version+1 WHERE shop_id=NEW.shop_id AND id=NEW.order_id;
-  RETURN NEW;
-END
-$bump$;
-
-CREATE TRIGGER production_marks_order_revision
-  AFTER UPDATE OF custom_material_ordered_at,production_started_at,completed_at ON public.productions
-  FOR EACH ROW WHEN (
-    (OLD.custom_material_ordered_at,OLD.production_started_at,OLD.completed_at)
-      IS DISTINCT FROM (NEW.custom_material_ordered_at,NEW.production_started_at,NEW.completed_at)
-  ) EXECUTE FUNCTION public.bump_order_revision_for_production_marks();
-
-REVOKE ALL ON FUNCTION public.record_order_disposition(uuid,uuid,uuid,text,text,text,boolean),
-  public.bump_order_revision_for_production_marks() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.record_order_disposition(uuid,uuid,uuid,text,text,text,boolean) FROM PUBLIC;
 DO $disposition_acl$
 DECLARE denied name;
 DECLARE command_signature constant text := 'public.record_order_disposition(uuid,uuid,uuid,text,text,text,boolean)';
-DECLARE trigger_signature constant text := 'public.bump_order_revision_for_production_marks()';
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO siljang_runtime',command_signature);
   END IF;
   FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
-    EXECUTE format('REVOKE ALL ON FUNCTION %s,%s FROM %I',command_signature,trigger_signature,denied);
-    IF pg_catalog.has_function_privilege(denied,command_signature,'EXECUTE')
-      OR pg_catalog.has_function_privilege(denied,trigger_signature,'EXECUTE') THEN
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',command_signature,denied);
+    IF pg_catalog.has_function_privilege(denied,command_signature,'EXECUTE') THEN
       RAISE EXCEPTION '0085: 인도 함수의 공개 역할 실행 권한 상속';
     END IF;
   END LOOP;
