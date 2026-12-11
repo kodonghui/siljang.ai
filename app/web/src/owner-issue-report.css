@@ -2,6 +2,7 @@
   overflow-wrap: anywhere;
 }
 .issue-description {
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 .issue-description--collapsed {
@@ -66,22 +67,39 @@
   gap: var(--space-sm);
   padding-inline: var(--space-sm);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-line-control);
+  border: var(--border-width-hairline) solid var(--color-line-control);
   cursor: pointer;
 }
 .issue-choices label:has(input:checked) {
   background: var(--color-accent-soft);
 }
 .issue-textarea {
+  flex: none;
+  min-block-size: var(--size-control);
+  margin: 0;
+  padding: var(--space-sm);
   resize: vertical;
-  border: 1px solid var(--color-line-control);
+  border: var(--border-width-hairline) solid var(--color-line-control);
   border-radius: var(--radius-sm);
 }
+.issue-textarea:focus-visible {
+  outline: var(--border-width-strong) solid var(--color-accent);
+}
+.issue-textarea[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+.owner-issue .issue-compensation {
+  padding-block-end: calc(var(--size-control) + var(--space-xl) + env(safe-area-inset-bottom));
+}
+.issue-compensation :is(input, textarea, button) {
+  scroll-margin-block-end: calc(var(--size-control) + var(--space-xl) + env(safe-area-inset-bottom));
+}
 .issue-actions {
-  position: sticky;
+  position: fixed;
+  inset-inline: 0;
   inset-block-end: 0;
   z-index: 1;
-  padding-block: var(--space-sm);
+  padding: var(--space-sm) var(--space-lg) calc(var(--space-sm) + env(safe-area-inset-bottom));
   background: var(--color-surface);
 }
 .issue-actions > button {
@@ -92,8 +110,15 @@
     flex-direction: row;
     flex-wrap: wrap;
   }
+  .owner-issue .issue-compensation {
+    padding-block-end: var(--space-md);
+  }
+  .issue-compensation :is(input, textarea, button) {
+    scroll-margin-block-end: 0;
+  }
   .issue-actions {
     position: static;
+    padding: var(--space-sm) 0 0;
   }
   .issue-actions > button {
     inline-size: auto;

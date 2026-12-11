@@ -334,13 +334,16 @@ export type HandoverInput = { baseRevision: string; kind: "pickup" | "courier"; 
 export type IssueReport = {
   issueReportId: string;
   order: OrderRef;
+  originalOrder: OrderRef | null;
   orderVersion: number;
   paidAmount: number;
+  refundableAmount: number;
   late: boolean;
   status: "reported" | "decided" | "closed";
   description: string | null;
   healthConcern: boolean;
   photos: { url: string }[];
+  firstReport: { issueReportId: string; status: "reported" | "decided" | "closed" } | null;
   followUps: { issueReportId: string; reportedAt: string }[];
   problemKind: "spoiled" | "foreign_matter" | "other" | null;
   compensation: "remake" | "partial_refund" | "full_refund" | "other_compensation" | "none" | null;

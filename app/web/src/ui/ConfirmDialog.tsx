@@ -53,6 +53,7 @@ export function ConfirmDialog({
     if (open && !dialog.open) {
       returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       dialog.showModal();
+      dialog.querySelector<HTMLButtonElement>("[data-dialog-back]")?.focus();
     } else if (!open && dialog.open) {
       closingByUs.current = true;
       dialog.close();
@@ -95,7 +96,7 @@ export function ConfirmDialog({
         {children}
       </div>
       <div className="ui-dialog__actions">
-        <Button kind="secondary" onClick={onCancel}>
+        <Button kind="secondary" data-dialog-back onClick={onCancel}>
           {BACK_LABEL}
         </Button>
         <Button kind="primary" disabled={confirmDisabled} onClick={onConfirm}>

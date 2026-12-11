@@ -8,7 +8,6 @@ import type {
   HandoffAnswerInput,
   IssueFromHandoffInput,
   IssueReport,
-  OrderRef,
 } from "./owner-order-types";
 import { uuid } from "./owner-orders-api";
 import { parseProblem } from "./problems";
@@ -18,11 +17,6 @@ export const issueReportHref = (id: string) => `/owner/issue-reports/${id}`;
 export const handoffHref = (id: string) => `/owner/handoffs/${id}`;
 
 export const ISSUE_STATUS = { reported: "신고됨", decided: "보상 결정", closed: "닫힘" } as const;
-export type OwnerIssueReport = IssueReport & {
-  refundableAmount: number;
-  originalOrder: OrderRef | null;
-  firstReport: { issueReportId: string; status: IssueReport["status"] } | null;
-};
 
 const missing = {
   ok: false,
@@ -37,35 +31,16 @@ function signedPhoto({ url }: { url: string }) {
   return /^[1-9][0-9]{0,11}$/.test(query.get("exp") ?? "") && /^[0-9a-f]{32,64}$/.test(query.get("sig") ?? "");
 }
 
-function verifiedReport(raw: unknown, id: string): OwnerIssueReport | null {
+function verifiedReport(raw: unknown, id: string): IssueReport | null {
   const data = sanitize(raw, schemas.IssueReport as Schema, schemas);
-  if (!isApiObject(data) || data.issueReportId !== id || !isApiObject(raw)) return null;
+  if (!isApiObject(data) || data.issueReportId !== id) return null;
   const report = data as IssueReport;
-  const { refundableAmount, firstReport } = raw;
-  const originalOrder =
-    raw.originalOrder === null ? null : sanitize(raw.originalOrder, schemas.OrderRef as Schema, schemas);
-  if (
-    !isApiInteger(refundableAmount, Number.MAX_SAFE_INTEGER) ||
-    (originalOrder !== null && (!isApiObject(originalOrder) || originalOrder.orderId === report.order.orderId)) ||
-    (firstReport !== null &&
-      (!isApiObject(firstReport) ||
-        typeof firstReport.issueReportId !== "string" ||
-        !uuid(firstReport.issueReportId) ||
-        firstReport.issueReportId === id ||
-        typeof firstReport.status !== "string" ||
-        !Object.hasOwn(ISSUE_STATUS, firstReport.status))) ||
-    !report.photos.every(signedPhoto)
-  )
-    return null;
-  return {
-    ...report,
-    refundableAmount,
-    originalOrder: originalOrder as OrderRef | null,
-    firstReport:
-      firstReport === null
-        ? null
-        : { issueReportId: firstReport.issueReportId as string, status: firstReport.status as IssueReport["status"] },
-  };
+  return isApiInteger(report.refundableAmount, Number.MAX_SAFE_INTEGER) &&
+    report.originalOrder?.orderId !== report.order.orderId &&
+    report.firstReport?.issueReportId !== id &&
+    report.photos.every(signedPhoto)
+    ? report
+    : null;
 }
 
 function verifiedHandoff(raw: unknown, id: string): Handoff | null {
@@ -101,7 +76,7 @@ export async function decideIssueReport(
   orderId: string,
   input: CompensationInput,
   key: string,
-): Promise<ApiResult<OwnerIssueReport>> {
+): Promise<ApiResult<IssueReport>> {
   const result = await request<unknown>(`${issueReportHref(id)}/compensation`, {
     method: "POST",
     body: input,

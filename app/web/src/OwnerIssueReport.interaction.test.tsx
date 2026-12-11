@@ -119,3 +119,15 @@ it("받은 주문의 에스컬레이션 건에 설명을 고칠 확인 창을 �
   );
   expect(screen.getByLabelText("답")).toBeTruthy();
 });
+
+it("인도 전 주문에는 문제 신고 전환을 표시하지 않는다", async () => {
+  const handoff = example(handoffPath, "other_user_reported");
+  const order = example("/owner/orders/{orderId}", "confirmed");
+  open(`/owner/handoffs/${handoff.handoffId}`, (path) =>
+    path.includes("handoffs")
+      ? json({ ...handoff, issueReport: null })
+      : json({ ...order, orderId: handoff.order.orderId, status: "confirmed", paymentRequests: [] }),
+  );
+  await screen.findByLabelText("답");
+  expect(screen.queryByRole("button", { name: "이 주문의 문제 신고로 남기기" })).toBeNull();
+});

@@ -88,7 +88,7 @@ export function IssueLoading({ title, photo = false }: { title: string; photo?: 
       <section className="order-section">
         <h2>{title}</h2>
         {photo ? <div className="issue-photo-placeholder" aria-hidden="true" /> : null}
-        <Skeleton label={`${title}을 불러오고 있어요`} />
+        <Skeleton label={`${title}${photo ? "를" : "을"} 불러오고 있어요`} />
       </section>
       <section className="order-section">
         <Skeleton rows={5} />

@@ -790,6 +790,22 @@
         "minLength": 1,
         "type": ["string", "null"]
       },
+      "firstReport": {
+        "additionalProperties": false,
+        "description": "같은 주문의 첫 신고에 연결된 경우 첫 신고와 현재 상태. 연결되지 않았으면 null",
+        "properties": {
+          "issueReportId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "enum": ["reported", "decided", "closed"],
+            "type": "string"
+          }
+        },
+        "required": ["issueReportId", "status"],
+        "type": ["object", "null"]
+      },
       "followUps": {
         "description": "같은 주문의 뒤 신고(연결)",
         "items": {
@@ -853,6 +869,17 @@
         "minimum": 1,
         "type": "integer"
       },
+      "originalOrder": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OrderRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "재제작 주문에 들어온 신고의 원래 주문. 그 밖에는 null"
+      },
       "otherCompensationAmount": {
         "description": "그 밖의 보상의 금액(사장님이 넣었을 때만). 환불·장부 쓰기가 아닌 기록(REQ-249)",
         "maximum": 100000000,
@@ -904,6 +931,11 @@
           }
         ]
       },
+      "refundableAmount": {
+        "description": "원래 주문의 받은 금액에서 이미 기록된 환불 합계를 뺀 금액(원). 음수면 0",
+        "minimum": 0,
+        "type": "integer"
+      },
       "remakeOrder": {
         "anyOf": [
           {
@@ -939,13 +971,16 @@
     "required": [
       "issueReportId",
       "order",
+      "originalOrder",
       "orderVersion",
       "paidAmount",
+      "refundableAmount",
       "late",
       "status",
       "description",
       "healthConcern",
       "photos",
+      "firstReport",
       "followUps",
       "problemKind",
       "compensation",

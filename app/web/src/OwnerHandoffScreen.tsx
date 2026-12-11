@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { CONNECTION_FAILED } from "./api";
 import { IssueLoading, IssuePhotos, IssueTextField, OwnerIssueLink } from "./OwnerIssueParts";
 import { InfoRows, time } from "./OwnerOrderParts";
 import {
@@ -47,6 +48,8 @@ type Props = Omit<OwnerOrderProps, "orderId"> & { handoffId?: string };
 export function OwnerHandoffScreen(props: Props) {
   const id = props.handoffId ?? "";
   const blocked = Boolean(props.sessionChecking || props.sessionFailed || props.logoutPending);
+  const sessionBlocked = useRef(blocked);
+  sessionBlocked.current = blocked;
   const [openingRevision, setOpeningRevision] = useState<string | null>(null);
   const [description, setDescription] = useState<string | null>(null);
   const [text, setText] = useState("");
@@ -60,12 +63,19 @@ export function OwnerHandoffScreen(props: Props) {
   });
   const base = read.result?.response.ok ? read.result.response.data : null;
   const report = useCommand(
-    (input: IssueFromHandoffInput, key) => reportHandoffIssue(id, props.shopId, base?.order?.orderId ?? "", input, key),
+    (input: IssueFromHandoffInput, key) =>
+      sessionBlocked.current || !base?.order
+        ? Promise.resolve(CONNECTION_FAILED)
+        : reportHandoffIssue(id, props.shopId, base.order.orderId, input, key),
     { singleInProgressRetry: true },
   );
-  const answer = useCommand((input: HandoffAnswerInput, key) => answerHandoff(id, props.shopId, input, key), {
-    singleInProgressRetry: true,
-  });
+  const answer = useCommand(
+    (input: HandoffAnswerInput, key) =>
+      sessionBlocked.current ? Promise.resolve(CONNECTION_FAILED) : answerHandoff(id, props.shopId, input, key),
+    {
+      singleInProgressRetry: true,
+    },
+  );
   const reportResult = report.state.kind === "done" ? report.state.data : null;
   const answerResult = answer.state.kind === "done" ? answer.state.data : null;
   const handoff = answerResult?.handoff ?? reportResult?.handoff ?? base;
@@ -207,8 +217,9 @@ export function OwnerHandoffScreen(props: Props) {
               </Banner>
             ) : null}
             {!openDialog ? reportStatus : null}
+            {report.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
             <section className="order-section">
-              <h2>에스컬레이션 건</h2>
+              <h2>받은 질문</h2>
               <InfoRows
                 rows={[
                   ["사유", REASONS[handoff.reason]],
@@ -222,7 +233,12 @@ export function OwnerHandoffScreen(props: Props) {
                 >{`주문 ${handoff.order.orderNo}`}</OwnerIssueLink>
               ) : null}
               {canReport ? (
-                <Button kind="secondary" onClick={prepare} busy={report.busy} disabled={busy || uncertain}>
+                <Button
+                  kind="secondary"
+                  onClick={prepare}
+                  busy={report.busy}
+                  disabled={(busy && !report.busy) || uncertain}
+                >
                   {REPORT_ACTION}
                 </Button>
               ) : null}
@@ -259,6 +275,7 @@ export function OwnerHandoffScreen(props: Props) {
                         key={line.photos[0]?.url ?? ""}
                         photos={line.photos}
                         refresh={() => {
+                          if (busy || uncertain) return;
                           resetReport();
                           resetAnswer();
                           refresh();
@@ -280,7 +297,7 @@ export function OwnerHandoffScreen(props: Props) {
             </section>
             {handoff.answerText || answerEnabled ? (
               <section className="order-section">
-                <h2>답</h2>
+                {!answerEnabled ? <h2>답</h2> : null}
                 <CommandStatus
                   state={answer.state}
                   fields={ANSWER_FIELDS}

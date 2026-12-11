@@ -1,4 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
+import { CONNECTION_FAILED } from "./api";
 import { withConfirm } from "./command";
 import { IssueLoading, IssuePhotos, IssueTextField, OwnerIssueLink } from "./OwnerIssueParts";
 import { InfoRows, OrderContent, time } from "./OwnerOrderParts";
@@ -9,10 +11,9 @@ import {
   handoffHref,
   ISSUE_STATUS,
   issueReportHref,
-  type OwnerIssueReport,
 } from "./owner-issue-report-api";
 import { fetchOwnerOrder } from "./owner-order-detail-api";
-import type { CompensationInput } from "./owner-order-types";
+import type { CompensationInput, IssueReport } from "./owner-order-types";
 import { money, orderHref } from "./owner-orders-api";
 import { refundSendHref } from "./owner-refund-path";
 import { fetchWorkTimeZone } from "./owner-work-day-api";
@@ -130,7 +131,7 @@ function ReportContent({
   locked,
   refresh,
 }: {
-  report: OwnerIssueReport;
+  report: IssueReport;
   props: Props;
   locked: boolean;
   refresh: () => void;
@@ -213,7 +214,7 @@ function ReportContent({
   );
 }
 
-function ReportResult({ report }: { report: OwnerIssueReport }) {
+function ReportResult({ report }: { report: IssueReport }) {
   return (
     <section className="order-section">
       <h2>{report.compensation ? DONE[report.compensation] : "보상 결과"}</h2>
@@ -242,8 +243,11 @@ function ReportResult({ report }: { report: OwnerIssueReport }) {
 }
 
 export function OwnerIssueReportScreen(props: Props) {
+  const navigate = useNavigate();
   const id = props.issueReportId ?? "";
   const blocked = Boolean(props.sessionChecking || props.sessionFailed || props.logoutPending);
+  const sessionBlocked = useRef(blocked);
+  sessionBlocked.current = blocked;
   const [kind, setKind] = useState<CompensationInput["problemKind"] | "">("");
   const [compensation, setCompensation] = useState<CompensationInput["compensation"] | "">("");
   const [amount, setAmount] = useState("");
@@ -268,7 +272,10 @@ export function OwnerIssueReportScreen(props: Props) {
   const response = read.result?.response;
   const loaded = response?.ok ? response.data : null;
   const command = useCommand(
-    (input: CompensationInput, key) => decideIssueReport(id, props.shopId, loaded?.order.orderId ?? "", input, key),
+    (input: CompensationInput, key) =>
+      sessionBlocked.current || !loaded
+        ? Promise.resolve(CONNECTION_FAILED)
+        : decideIssueReport(id, props.shopId, loaded.order.orderId, input, key),
     { singleInProgressRetry: true },
   );
   const { state, reset } = command;
@@ -299,8 +306,10 @@ export function OwnerIssueReportScreen(props: Props) {
   }, [failure, blocked, onSessionExpired, onRegisterShop, refresh, reset, submitted]);
   useEffect(() => {
     if (blocked || state.kind !== "done" || !state.data.refund) return;
-    onNavigate(refundSendHref(state.data.refund.refundId));
-  }, [blocked, state, onNavigate]);
+    navigate(refundSendHref(state.data.refund.refundId), {
+      state: { compensationRefundId: state.data.refund.refundId },
+    });
+  }, [blocked, state, navigate]);
 
   const report = state.kind === "done" ? state.data : loaded;
   const readFailed = read.failure
@@ -309,8 +318,8 @@ export function OwnerIssueReportScreen(props: Props) {
   const fatal = readFailed ?? (failure?.status === 404 || failure?.status === 401 ? failure : null);
   const timeZone = zoneRead.result?.response.ok ? zoneRead.result.response.data : null;
   const pickupAt = timeZone ? issuePickupAt(pickup, timeZone) : null;
-  const validPickup =
-    pickupAt && Date.parse(pickupAt) > Date.now() && Date.parse(pickupAt) <= Date.now() + 60 * 86_400_000;
+  const now = Date.now() + (response?.ok ? (response.clockOffsetMs ?? 0) : 0);
+  const validPickup = pickupAt && Date.parse(pickupAt) > now && Date.parse(pickupAt) <= now + 60 * 86_400_000;
   const limit = report?.refundableAmount ?? 0;
   const valid = Boolean(
     kind &&
@@ -390,8 +399,10 @@ export function OwnerIssueReportScreen(props: Props) {
       disabled={locked || retryOnly}
       note={Number(value) > max && !errors.has(pointer) ? `${money(max)}까지 입력할 수 있어요` : undefined}
       onChange={(event) => {
+        const next = event.currentTarget.value;
+        if (!/^\d*$/.test(next)) return;
         edit();
-        update(event.currentTarget.value.replace(/[^0-9]/g, ""));
+        update(next);
       }}
     />
   );
@@ -486,7 +497,7 @@ export function OwnerIssueReportScreen(props: Props) {
             ) : report.status !== "reported" ? (
               <ReportResult report={report} />
             ) : null}
-            {status}
+            {!reasonOpen ? status : null}
             {canEdit ? (
               <section className="order-section issue-compensation">
                 <h2>보상</h2>
@@ -575,7 +586,13 @@ export function OwnerIssueReportScreen(props: Props) {
                   />
                 ) : null}
                 <div className="issue-actions">
-                  <Button onClick={prepare} busy={command.busy} disabled={locked || !valid || retryOnly}>
+                  {command.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
+                  <Button
+                    onClick={prepare}
+                    busy={command.busy}
+                    kind="primary"
+                    disabled={(locked && !command.busy) || !valid || retryOnly}
+                  >
                     보상 정하기
                   </Button>
                 </div>
@@ -590,7 +607,11 @@ export function OwnerIssueReportScreen(props: Props) {
           review
             ? review.input.compensation === "none"
               ? "보상 없이 닫을까요?"
-              : `${COMPENSATIONS[review.input.compensation]}으로 정할까요?`
+              : review.input.compensation === "other_compensation"
+                ? "그 밖의 보상으로 남길까요?"
+                : review.input.compensation === "remake"
+                  ? "재제작으로 정할까요?"
+                  : `${COMPENSATIONS[review.input.compensation]}로 정할까요?`
             : "보상 정하기"
         }
         confirmLabel="보상 정하기"
@@ -617,8 +638,10 @@ export function OwnerIssueReportScreen(props: Props) {
         onCancel={() => {
           command.reset();
           setReasonReview(null);
+          setReason("");
         }}
       >
+        {reasonOpen && failure?.outcome === "field" ? status : null}
         {confirmation?.confirm.map(({ kind, day }) => (
           <p key={`${kind}/${day ?? ""}`}>{CONFIRM_COPY[kind]}</p>
         ))}
