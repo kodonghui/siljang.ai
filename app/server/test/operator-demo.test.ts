@@ -606,6 +606,15 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         ).rowCount,
       ).toBe(1);
       expect((await ok(await post("job", { job: "payment_due" }))).result).toEqual({ job: "payment_due", changed: 0 });
+      expect(
+        (
+          await isolated.db.query(
+            `SELECT a.id FROM owner_alerts a JOIN owner_tasks t ON t.shop_id=a.shop_id AND t.id=a.owner_task_id
+             WHERE t.shop_id=$1 AND t.payment_request_id=$2 AND t.kind='payment_overdue' AND a.kind='new_task'`,
+            [DEMO_SHOP_ID, deposit.paymentRequestId],
+          )
+        ).rowCount,
+      ).toBe(1);
       expect((await ok(await post("job", { job: "day_before_notice" }))).result).toMatchObject({ changed: 1 });
       expect((await ok(await post("job", { job: "day_before_notice" }))).result).toMatchObject({ changed: 0 });
       for (const table of ["ledger_rows", "ledger_writes", "refunds", "kept_records"]) {

@@ -180,6 +180,9 @@ describeDb("TASK-098 결제 기한 지남", () => {
     expect(await state()).toMatchObject(expired);
     await Promise.all([run(new Date(+now + 1000)), run(new Date(+now + 1000))]);
     expect(await state()).toMatchObject(cancelled);
+    expect((await isolated.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { finished_at: new Date(+now + 1000) },
+    ]);
     const writes = (
       await isolated.db.query(
         "SELECT w.event_key,w.event_kind,w.status,w.attempts FROM ledger_writes w JOIN ledger_rows l ON l.id=w.ledger_row_id WHERE l.order_id=$1",
@@ -506,5 +509,29 @@ describeDb("TASK-098 결제 기한 지남", () => {
     }
     await run();
     expect(await state()).toMatchObject(expired);
+  });
+
+  it("다른 열린 할 일이 있으면 취소해도 개인정보 보존 기산 시각을 앞당기지 않는다(A22)", async () => {
+    await run();
+    const task = newUuid();
+    await isolated.db.query(
+      "INSERT INTO owner_tasks(id,shop_id,kind,event_key,order_id,payment_request_id,opened_at) VALUES($1,$2,'arrival_check',$3,$4,$5,$6)",
+      [
+        task,
+        shop.shopId,
+        eventKeys.task("arrival_check", shop.paymentRequestId),
+        shop.orderId,
+        shop.paymentRequestId,
+        now,
+      ],
+    );
+    await success(await call());
+    expect(await state()).toMatchObject(cancelled);
+    expect((await isolated.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { finished_at: null },
+    ]);
+    expect((await isolated.db.query("SELECT closed_at FROM owner_tasks WHERE id=$1", [task])).rows).toEqual([
+      { closed_at: null },
+    ]);
   });
 });
