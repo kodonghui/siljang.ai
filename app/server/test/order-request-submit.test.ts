@@ -564,4 +564,39 @@ describeDb("TASK-083/084 실제 주문 요청", () => {
       { limit_used_order_id: null },
     ]);
   });
+  it("마감일 추가 수락은 해당 상담의 한 주문에만 쓰이고 둘째 주문은 day_full", async () => {
+    await isolated.db.query("UPDATE shops SET awaiting_payment_limit=0 WHERE id=$1", [shop.shopId]);
+    const day = (
+      await isolated.db.query<{ day: string }>("SELECT pickup_day::text AS day FROM order_drafts WHERE id=$1", [
+        draft.draftId,
+      ])
+    ).rows[0]?.day;
+    const id = newUuid();
+    await isolated.db.query("INSERT INTO calendar_days(shop_id,day,manually_closed_at) VALUES($1,$2,$3)", [
+      shop.shopId,
+      day,
+      now,
+    ]);
+    await isolated.db.query(
+      "INSERT INTO handoffs(id,shop_id,consultation_id,source_message_id,reason,status,answer_text,answered_at,requested_day,day_decision,day_accept_expires_at,created_at) VALUES($1,$2,$3,$4,'closed_day','answered','합성 수락',$5,$6,'accepted',$5::timestamptz+interval '24 hours',$5)",
+      [id, shop.shopId, shop.consultationId, shop.messageId, now, day],
+    );
+    expect((await apiPress((await show()).cardKey)).outcome).toBe("order_requested");
+    const used = (await isolated.db.query("SELECT day_used_order_id FROM handoffs WHERE id=$1", [id])).rows;
+    expect(used[0]?.day_used_order_id).toBeTruthy();
+    draft = await freshDraft(shop);
+    expect((await apiPress((await show()).cardKey)).outcome).toBe("day_full");
+    expect((await saved()).rowCount).toBe(0);
+    expect((await isolated.db.query("SELECT day_used_order_id FROM handoffs WHERE id=$1", [id])).rows).toEqual(used);
+  });
+  it("다른 열린 에스컬레이션이 있으면 실제 주문 뒤에도 사장님 답 기다림", async () => {
+    await isolated.db.query(
+      "INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason,created_at) VALUES($1,$2,$3,'cannot_answer',$4)",
+      [shop.shopId, shop.consultationId, shop.messageId, now],
+    );
+    expect((await apiPress((await show()).cardKey)).outcome).toBe("order_requested");
+    expect(
+      (await isolated.db.query("SELECT status FROM consultations WHERE id=$1", [shop.consultationId])).rows,
+    ).toEqual([{ status: "awaiting_owner" }]);
+  });
 });

@@ -280,3 +280,16 @@ test("인계 조회와 사장님 답변은 같은 건 ID로 이어지며 미전�
   const answerStep = scenario("unknown-question").steps[2];
   assert.equal(evaluateResponse(answerStep, { result: { handoff: { ...detail, status: "answered" }, delivery: "sent", simulated: true }, outbound: [] }).pass, false);
 });
+
+
+test("주문 요청 시연은 실제 새 결제 기다림 주문 하나와 최초 결과를 요구한다",()=>{
+  const step=scenario("order-summary-confirm").steps.find(s=>s.body?.action==="order_confirm");
+  const context={initialOrders:["DEMO0001"]};
+  const original={orderNo:"DEMO0001",status:"awaiting_payment",paymentStatus:"open"};
+  const newOrder={orderNo:"ABCD1234",status:"awaiting_payment",paymentStatus:"open"};
+  const state={result:{outcome:"order_requested"},orders:[original,newOrder],outbound:[{body:"결제가 확인되면 확정돼요",channelAdd:true}]};
+  assert.equal(evaluateResponse(step,state,context).pass,true);
+  assert.equal(evaluateResponse(step,{...state,orders:[original]},context).pass,false);
+  assert.equal(evaluateResponse(step,{...state,orders:[original,{...newOrder,status:"confirmed"}]},context).pass,false);
+  assert.equal(evaluateResponse(step,{...state,orders:[original,newOrder,{...newOrder,orderNo:"ABCD1235"}]},context).pass,false);
+});

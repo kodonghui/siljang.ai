@@ -142,7 +142,7 @@ export interface ConfirmCardCommandInput extends Identity {
   readonly orderId: string | null;
   readonly draftId: string | null;
 }
-/** 실행기는 지금 주문 상태와 잠금 번호를 다시 확인하고 조건에 맞는 쓰기만 합니다. 실패하면 사용 표시까지 함께 취소합니다. 외부 발신은 하지 않습니다. 주문 요청의 order_id 연결 권한·시험은 실제 실행기를 등록하는 TASK-083에서 추가합니다. */
+/** 실행기는 지금 주문 상태와 잠금 번호를 다시 확인하고 조건에 맞는 쓰기만 합니다. 실패하면 사용 표시까지 함께 취소합니다. 외부 발신은 하지 않습니다. */
 export type ConfirmCardCommand = (db: ShopDb, input: ConfirmCardCommandInput) => Promise<ConfirmCardCommandResult>;
 interface Source {
   cancel?: CancelCardSource;
@@ -902,7 +902,13 @@ async function orderPressSource(tx: ShopDb, input: PressConfirmCard, card: CardR
       [input.consultationId, input.receiptKey, input.now],
     )
   ).rows[0];
-  if (row) return row.id;
+  if (row) {
+    await tx.run(
+      "UPDATE consultations SET last_customer_message_at=greatest(last_customer_message_at,$3::timestamptz) WHERE shop_id=$1 AND id=$2",
+      [input.consultationId, input.now],
+    );
+    return row.id;
+  }
   return (
     await tx.found<{ id: string }>(
       "SELECT id FROM messages WHERE shop_id=$1 AND consultation_id=$2 AND kakao_message_id=$3 AND direction='inbound' AND kind='card'",

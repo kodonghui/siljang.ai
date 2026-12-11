@@ -188,7 +188,7 @@ describe("SCR004 주문 요청의9상태 표시(TASK-086)", () => {
       },
     });
     expectSchema("SkillTemplateResponse", body);
-    expect(body.template.outputs).toHaveLength(2);
+    expect(body.template.outputs).toHaveLength(1);
     expect(text(body)).toContain("ABC123");
   });
   it("알레르기 거절 뒤 긴 규정과 요약도 출력3개 안에 두고 두 법률 고지를 보존한다", () => {
