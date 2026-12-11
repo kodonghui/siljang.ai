@@ -101,7 +101,14 @@ try {
           if (state === "loading") await gate;
           if (state === "permission") return finish(route, 401, "unauthenticated");
           if (state === "error") return finish(route, 404, "not_found");
-          return route.fulfill({ json: state === "stale" ? writes.cancelled.value.order : order });
+          return route.fulfill({
+            json:
+              state === "stale"
+                ? writes.cancelled.value.order
+                : state === "done" && posts.length
+                  ? writes.waited.value.order
+                  : order,
+          });
         });
         await page.goto(`${base}${path.slice(1)}`);
         if (state === "permission") {
@@ -204,7 +211,11 @@ try {
           if (posts.length !== 1) throw new Error("확인 취소에 POST 발생");
           await page.waitForFunction(() => document.activeElement?.textContent === "결제 기한 연장");
         }
-        if (state === "done") await page.waitForURL(`**/owner/orders/${order.orderId}`);
+        if (state === "done") {
+          await page.waitForURL(`**/owner/orders/${order.orderId}`);
+          await page.getByRole("heading", { name: "주문 상세" }).waitFor();
+          await page.getByText("결제 기다림", { exact: true }).first().waitFor();
+        }
       } catch (error) {
         failures++;
         console.error(JSON.stringify({ screen: "SCR-023", state, width, error: String(error) }));
