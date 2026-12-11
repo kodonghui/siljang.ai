@@ -118,7 +118,7 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
         }
         voidReason = eligibility.ok ? eligibility.data : "제작 상태를 확인하지 못했어요. 다시 불러와 주세요";
       }
-      if (p.status === "closed") {
+      if (p.status === "closed" || (p.status === "expired" && p.kind !== "difference")) {
         const task = await hasArrivalTask(p, props.shopId, controller.signal);
         if (stale()) return;
         if (!task.ok && task.status === 401) {
@@ -181,8 +181,8 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
     if (state.kind === "done") viewedRevision.current = state.data.paymentRequest.revision;
   }, [state]);
   useEffect(() => {
-    if (opening) form.current?.querySelector<HTMLElement>("input,textarea,select")?.focus();
-  }, [opening]);
+    if (opening && !loading && !blocked) form.current?.querySelector<HTMLElement>("input,textarea,select")?.focus();
+  }, [opening, loading, blocked]);
   const done = state.kind === "done" ? state.data : null;
   const p = (changed ? seen?.p : done?.paymentRequest) ?? seen?.p;
   useEffect(() => {
@@ -190,11 +190,12 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
       !blocked &&
       !loading &&
       sent?.result === "not_received" &&
+      seen?.p.status === "claimed" &&
       done?.paymentRequest.status === "expired" &&
       done.paymentRequest.kind !== "difference"
     )
       live.current.props.onNavigate(overdueHref(done.paymentRequest));
-  }, [blocked, loading, sent, done]);
+  }, [blocked, loading, sent, done, seen]);
   const busy = blocked || loading || command.busy || command.blocked;
   const safeToEdit =
     !busy &&
@@ -219,10 +220,10 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
             ? ["resolved"]
             : p.status === "paid"
               ? [...(capacity > 0 ? ["arrived" as const] : []), ...(seen?.voidReason === null ? ["void" as const] : [])]
-              : p.status === "closed"
+              : p.status === "closed" || (p.status === "expired" && (seen?.arrivalTask || p.arrivedAmount !== null))
                 ? [
                     ...(capacity > 0 ? ["arrived" as const] : []),
-                    ...(seen?.arrivalTask ? ["not_received" as const] : []),
+                    ...(seen?.arrivalTask && p.arrivedAmount === null ? ["not_received" as const] : []),
                   ]
                 : [];
   const byField = fieldErrorsFor(commandFailure?.fieldErrors ?? [], fields).byField;
@@ -235,7 +236,14 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
       if (action === "mismatch" && numeric === p.amount) return "안내 금액과 다른 금액을 넣어 주세요";
     }
     if (action === "void" && (!reason.trim() || [...reason].length > 200)) return "사유를 1~200자로 넣어 주세요";
-    if (action === "resolved" && !resolution) return "대조 완료 사유를 골라 주세요";
+    if (
+      action === "resolved" &&
+      (!resolution ||
+        (resolution === "shortfall_paid"
+          ? (p.mismatchAmount ?? p.amount) >= p.amount
+          : (p.mismatchAmount ?? p.amount) <= p.amount))
+    )
+      return "들어온 금액에 맞는 대조 완료 사유를 골라 주세요";
     return undefined;
   };
   function edit() {
@@ -349,7 +357,7 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
         {show ? (
           <>
             {commandFailure?.code === "slot_released" ||
-            p.status === "expired" ||
+            (p.status === "expired" && !seen?.arrivalTask && p.arrivedAmount === null) ||
             (p.status === "claimed" && p.expiredAt) ? (
               <Banner tone="warning" actions={link(overdueHref(p), "결제 기한 지난 주문")}>
                 {p.status === "expired" || p.expiredAt
@@ -429,14 +437,14 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
                   kind="secondary"
                   onClick={() => {
                     resetDecision();
-                    setOpening(null);
+                    setOpening(p.status === "mismatch" ? "resolved" : null);
                     setAmount("");
                     setReason("");
                     setResolution(undefined);
                     void read();
                   }}
                 >
-                  {p.status === "mismatch" ? "대조 완료로 계속" : "다시 대조하기"}
+                  {p.status === "mismatch" ? "대조 완료" : "다시 대조하기"}
                 </Button>
               </div>
             ) : (
@@ -555,8 +563,12 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
                             }}
                           >
                             <option value="">골라 주세요</option>
-                            <option value="shortfall_paid">모자란 금액이 마저 들어옴</option>
-                            <option value="excess_returned">더 들어온 금액을 반환함</option>
+                            <option value="shortfall_paid" disabled={(p.mismatchAmount ?? p.amount) >= p.amount}>
+                              모자란 금액이 마저 들어옴
+                            </option>
+                            <option value="excess_returned" disabled={(p.mismatchAmount ?? p.amount) <= p.amount}>
+                              더 들어온 금액을 반환함
+                            </option>
                           </select>
                         )}
                       </Field>
@@ -577,7 +589,11 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
                     ? "결제 확인을 취소할까요?"
                     : notice.result === "arrived"
                       ? "들어온 입금을 남길까요?"
-                      : `${labels[notice.result]}으로 남길까요?`
+                      : notice.result === "resolved"
+                        ? "대조 완료로 남길까요?"
+                        : notice.result === "mismatch"
+                          ? "금액 불일치로 남길까요?"
+                          : `${labels[notice.result]}으로 남길까요?`
                   : "확인해 주세요"
               }
               confirmLabel={notice ? confirms[notice.result] : "남기기"}

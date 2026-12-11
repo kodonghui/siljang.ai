@@ -170,7 +170,11 @@ export async function hasArrivalTask(p: PaymentRequest, shopId: string, signal: 
     if (!result.ok) return result;
     if (
       result.data.items.some(
-        (t) => t.kind === "arrival_check" && t.subject?.id === p.paymentRequestId && t.closedAt === null,
+        (t) =>
+          t.kind === "arrival_check" &&
+          t.subject?.id === p.paymentRequestId &&
+          t.order?.orderId === p.order.orderId &&
+          t.closedAt === null,
       )
     )
       return { ...result, data: true };

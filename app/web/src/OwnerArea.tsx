@@ -108,11 +108,8 @@ export function OwnerArea() {
         ? { Screen: ConsultationMessagesScreen }
         : (historyRoute ?? shopRoute);
   const isConsultation = consultationRoute !== null;
-  const isOrders =
-    shopPath === "/owner/orders" ||
-    orderRoute !== null ||
-    shopPath === "/owner/payment-requests" ||
-    paymentRoute !== null;
+  const isPayments = shopPath === "/owner/payment-requests" || paymentRoute !== null;
+  const isOrders = shopPath === "/owner/orders" || orderRoute !== null || isPayments;
   const history = historyRoute !== null;
   const [revision, setRevision] = useState(0);
   const visit = useMemo(() => ({ key: location.key, revision }), [location.key, revision]);
@@ -242,7 +239,7 @@ export function OwnerArea() {
     const ShopScreen = screenRoute.Screen;
     const identityKey = ownerIdentityKey(candidate);
     if (session !== null && !session.ok && session.status === 401)
-      return <Navigate to={OWNER_LOGIN} replace state={{ returnTo: requested }} />;
+      return <Navigate to={OWNER_LOGIN} replace state={{ returnTo: requested, paymentSessionExpired: isPayments }} />;
     return (
       <>
         {session !== null && !session.ok ? (
@@ -290,9 +287,13 @@ export function OwnerArea() {
               const withoutCursor = pathWithoutCursor(location.search, location.pathname);
               if (withoutCursor !== null) navigate(withoutCursor, { replace: true });
               else setRevision((value) => value + 1);
-            } else navigate(OWNER_LOGIN, { replace: true, state: { returnTo: requested } });
+            } else
+              navigate(OWNER_LOGIN, {
+                replace: true,
+                state: { returnTo: requested, paymentSessionExpired: isPayments },
+              });
           }}
-          onRegisterShop={() => navigate(OWNER_REGISTER, { replace: true })}
+          onRegisterShop={() => navigate(OWNER_REGISTER, { replace: true, state: { paymentShopMissing: isPayments } })}
           onLogout={() => void logOut()}
           logoutPending={logout === "pending"}
           logoutFailure={
@@ -315,6 +316,7 @@ export function OwnerArea() {
             onRetry={() => setRevision((r) => r + 1)}
           />
         ) : null}
+        {location.state?.paymentShopMissing === true ? <p role="status">가게를 먼저 등록해 주세요</p> : null}
         <ShopRegistration
           key={candidate.owner.ownerId}
           ownerId={candidate.owner.ownerId}
@@ -322,7 +324,9 @@ export function OwnerArea() {
             setRegistrationNotice(true);
             navigate(OWNER_HOME, { replace: true, state: null });
           }}
-          onSessionExpired={() => navigate(OWNER_LOGIN, { replace: true, state: { returnTo: requested } })}
+          onSessionExpired={() =>
+            navigate(OWNER_LOGIN, { replace: true, state: { returnTo: requested, paymentSessionExpired: isPayments } })
+          }
           onHome={() => navigate(OWNER_HOME, { replace: true })}
           onLogout={() => void logOut()}
           logoutFailed={logout === "failed"}
@@ -341,7 +345,8 @@ export function OwnerArea() {
       </main>
     );
   if (!session.ok) {
-    if (session.status === 401) return <Navigate to={OWNER_LOGIN} replace state={{ returnTo: requested }} />;
+    if (session.status === 401)
+      return <Navigate to={OWNER_LOGIN} replace state={{ returnTo: requested, paymentSessionExpired: isPayments }} />;
     return (
       <main>
         <LoadFailure
@@ -363,7 +368,10 @@ export function OwnerArea() {
     );
   }
   const destination = ownerDestination(session.data, requested);
-  if (destination !== requested) return <Navigate to={destination} replace />;
+  if (destination !== requested)
+    return (
+      <Navigate to={destination} replace state={{ paymentShopMissing: isPayments && destination === OWNER_REGISTER }} />
+    );
   return (
     <main>
       <h1>수제케이크 주문제작</h1>

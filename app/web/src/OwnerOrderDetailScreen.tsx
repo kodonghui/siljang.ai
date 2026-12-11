@@ -56,7 +56,17 @@ function DetailSection({
   );
 }
 
-function DetailSections({ order, at, read }: { order: Order; at: number; read: () => void }) {
+function DetailSections({
+  order,
+  at,
+  read,
+  go,
+}: {
+  order: Order;
+  at: number;
+  read: () => void;
+  go: (href: string) => void;
+}) {
   const [version, setVersion] = useState(order.version);
   const [history, setHistory] = useState(false);
   const [tab, setTab] = useState(0);
@@ -172,7 +182,14 @@ function DetailSections({ order, at, read }: { order: Order; at: number; read: (
                   ["결제 기한 상한", time(p.dueCapAt)],
                 ]}
               />
-              <a className="order-link" href={`/owner/payment-requests/${p.paymentRequestId}`}>
+              <a
+                className="order-link"
+                href={`/owner/payment-requests/${p.paymentRequestId}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  go(`/owner/payment-requests/${p.paymentRequestId}`);
+                }}
+              >
                 입금 대조
               </a>
             </div>
@@ -346,7 +363,7 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
               ) : null}
               <Button onClick={() => go(`/owner/consultations/${o.consultationId}`)}>상담 대화 보기</Button>
             </div>
-            <DetailSections key={o.revision} order={o} at={read.at} read={() => void read.read()} />
+            <DetailSections key={o.revision} order={o} at={read.at} read={() => void read.read()} go={go} />
           </>
         ) : null}
         {props.logoutFailure ? <LoadFailure failure={props.logoutFailure} onRetry={props.onLogout} /> : null}
