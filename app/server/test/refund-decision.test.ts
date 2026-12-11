@@ -1257,8 +1257,21 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     expect(refundAccountAttempt("계좌로 35,000원 입금했어요", true)).toBe(false);
     expect(refundAccountAttempt("국민 [계좌번호1]에서 송금할게요", true)).toBe(false);
     expect(refundAccountAttempt("국민 [계좌번호1]에서 결제했어요", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 입금할게요", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 결제 완료", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 송금하겠습니다", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 입금해 드렸어요", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 입금해 드릴게요", true)).toBe(false);
     expect(refundAccountAttempt("환불 계좌 국민 [계좌번호1]로 입금해 주세요", true)).toBe(true);
   });
+  it.each(["입금해 주세요", "송금해 주세요", "입금 부탁드려요", "입금해주시면 돼요", "입금해줘"])(
+    "TASK-125 가게에 해 달라는 %s: 환불 대기 중에만 계좌 입력으로 분류한다",
+    (request) => {
+      const text = `국민 [계좌번호1] 합성손님, 여기로 ${request}`;
+      expect(refundAccountAttempt(text, true)).toBe(true);
+      expect(refundAccountAttempt(text, false)).toBe(false);
+    },
+  );
   it("TASK-125 지금 글의 실제 계좌 한 개와 은행·예금주가 없으면 재질문하고 과거·직접 친 표시자는 사용하지 않는다", async () => {
     const f = await makeRefund();
     const cases: readonly [string, AiTurnOutput][] = [
