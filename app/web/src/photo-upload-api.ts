@@ -1,7 +1,7 @@
 /** API007의 사진 용도·응답·전송을 한 곳에서 검증한다. */
 import { type ApiResult, request } from "./api";
 import { INVALID_API_RESPONSE, isApiObject } from "./api-response";
-export type PhotoPurpose = "license_photo" | "design_image";
+export type PhotoPurpose = "license_photo" | "design_image" | "completion_photo";
 export interface UploadedPhoto<P extends PhotoPurpose> {
   readonly uploadId: string;
   readonly purpose: P;

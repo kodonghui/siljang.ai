@@ -40,7 +40,7 @@ def ts(value):
         return f"({ts(value['items'])})[]"
     return {"string":"string", "integer":"number", "number":"number", "boolean":"boolean","null":"null"}[kind]
 
-for name in ("Order", "OrderCommandResult", "PaymentRequestList", "ReconciliationInput", "ReconciliationResult", "RefundPreview", "RefundInput", "Refund", "RefundResult", "RefundSentInput", "ChangeDecisionInput", "ChangeDecisionResult"):
+for name in ("Order", "OrderCommandResult", "PaymentRequestList", "ReconciliationInput", "ReconciliationResult", "RefundPreview", "RefundInput", "Refund", "RefundResult", "RefundSentInput", "ChangeDecisionInput", "ChangeDecisionResult", "ProductionDay", "ProductionResult", "ProductionMarkInput", "HandoverInput"):
     add(name)
 out = root / "app/web/src"
 schema = out / "owner-order-schemas.json"

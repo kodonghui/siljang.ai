@@ -6,7 +6,7 @@ import { money, uuid } from "./owner-orders-api";
 import { parseProblem } from "./problems";
 import { type Schema, sanitize } from "./schema-response";
 
-function photoUrl(value: string) {
+export function photoUrl(value: string) {
   try {
     const url = new URL(value);
     return (

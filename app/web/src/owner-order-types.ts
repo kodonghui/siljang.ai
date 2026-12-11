@@ -295,3 +295,39 @@ export type ChangeDecisionResult = {
   order: Order;
   paymentRequest: PaymentRequest | null;
 };
+export type ProductionDay = {
+  day: string;
+  items: {
+    order: OrderRef;
+    status: "confirmed" | "received" | "no_pickup";
+    pickupAt: string;
+    courierPickup: boolean;
+    isRemake: boolean;
+    summary: {
+      size: string | null;
+      flavor: string | null;
+      designOption: string | null;
+      design: string | null;
+      lettering: string | null;
+      colors: string | null;
+      designNotes: string | null;
+      extras: string[];
+      allergyAnswer: string | null;
+      allergyConsent: "agreed" | "declined" | "not_required";
+      excludedIngredients: string | null;
+      referencePhotoCount: number;
+    };
+    production: Production;
+  }[];
+};
+export type ProductionResult = {
+  outcome: "done" | "unchanged";
+  production: Production;
+  completionPhotoNotice: "sent" | "deferred" | "not_sent" | null;
+};
+export type ProductionMarkInput = {
+  baseRevision: string;
+  mark: "custom_material_ordered" | "production_started" | "completed";
+  photoUploadIds?: string[];
+};
+export type HandoverInput = { baseRevision: string; kind: "pickup" | "courier"; confirm?: "not_pickup_day"[] };
