@@ -1,4 +1,5 @@
 /** 운영자 시연에서만 합성 손님·카드·인계의 현재 상태를 관찰한다. */
+import { prepareConfirmCardInTransaction } from "./confirm-card-store";
 import { DEMO_CHANNEL_ID, DEMO_OWNER_ID, DEMO_SHOP_ID } from "./demo-config";
 import { eventKeys } from "./event-keys";
 import { deferredKakaoBatch, deferredKakaoTexts, markDeferredKakaoMessages } from "./kakao-deferred";
@@ -199,7 +200,9 @@ export async function demoPresentation(db: ShopDb, outputs: readonly KakaoMessag
           ? "orderer_info"
           : card.title === "주문 요청 확인"
             ? "order_request"
-            : "card";
+            : card.title === "결제 확인 요청" || card.title === "입금자 이름"
+              ? "payment_claim"
+              : "card";
     const key = card.buttons.flatMap((button) =>
       "extra" in button && button.extra && "cardKey" in button.extra ? [button.extra.cardKey] : [],
     )[0];
@@ -208,7 +211,11 @@ export async function demoPresentation(db: ShopDb, outputs: readonly KakaoMessag
     const body =
       kind === "order_request"
         ? maskOrderSummaryObservation(card.description, source)
-        : demoMaskedText(card.description);
+        : kind === "payment_claim"
+          ? demoMaskedText(
+              card.description.replace(/\n입금자 [\s\S]*\(주문자 이름\)(?=\n)/, "\n입금자 [MASKED](주문자 이름)"),
+            )
+          : demoMaskedText(card.description);
     const buttons = card.buttons.map((button) => ({ label: demoMaskedText(button.label), action: button.action }));
     masked.push({ textCard: { title, description: body, buttons } });
     outbound.push({
@@ -271,6 +278,10 @@ const ACTIONS = [
   "orderer_submit",
   "order_confirm",
   "order_cancel",
+  "payment_claim_show",
+  "payment_claim_confirm",
+  "payment_claim_depositor",
+  "payment_claim_decline",
 ] as const;
 type CardAction = (typeof ACTIONS)[number];
 export interface DemoCardInput {
@@ -283,6 +294,7 @@ export interface DemoCardInput {
     readonly allergyAnswer?: string;
     readonly customerName?: string;
     readonly customerPhone?: string;
+    readonly depositorName?: string;
   };
   readonly allergyConsentRequired?: boolean;
   readonly limitFixture?: true;
@@ -303,7 +315,8 @@ export function demoCardInput(body: Record<string, unknown>): DemoCardInput {
     !(latest === true && cardKey === undefined)
   )
     throw fieldError("/cardKey", "bad_format");
-  if (action === "quote_accept" && latest !== true) throw fieldError("/latest", "required");
+  if ((action === "quote_accept" || action === "payment_claim_show") && latest !== true)
+    throw fieldError("/latest", "required");
   if (allergyConsentRequired !== undefined && typeof allergyConsentRequired !== "boolean")
     throw fieldError("/allergyConsentRequired", "bad_format");
   if (limitFixture !== undefined && (limitFixture !== true || action !== "order_confirm"))
@@ -316,7 +329,9 @@ export function demoCardInput(body: Record<string, unknown>): DemoCardInput {
         ? ["allergyAnswer"]
         : action === "orderer_submit"
           ? ["customerName", "customerPhone"]
-          : [];
+          : action === "payment_claim_depositor"
+            ? ["depositorName"]
+            : [];
     for (const [k, v] of Object.entries(fields)) {
       if (!allowed.includes(k) || typeof v !== "string" || [...v].length > 210 || v.includes("\0"))
         throw fieldError("/fields", "not_allowed");
@@ -337,6 +352,31 @@ export function demoCardInput(body: Record<string, unknown>): DemoCardInput {
   };
 }
 
+/** 모델 없이 합성 손님의 현재 상담에 주문 하나가 있을 때만 실제 표시 모듈을 실행한다. */
+export async function demoShowPaymentClaim(db: ShopDb, input: DemoCardInput, now: Date) {
+  const guest = await demoGuest(db, input.guest);
+  if (guest.consultation_id === null) throw new ApiError("not_found");
+  const orders = await db.run<{ id: string }>(
+    `SELECT id FROM orders WHERE shop_id=$1 AND customer_id=$2 AND consultation_id=$3
+      AND personal_data_purged_at IS NULL ORDER BY id LIMIT 2`,
+    [guest.id, guest.consultation_id],
+  );
+  const order = orders.rows[0];
+  if (orders.rows.length !== 1 || !order) throw new ApiError("not_found");
+  const prepared = await prepareConfirmCardInTransaction(db, {
+    kind: "payment_claim",
+    customerId: guest.id,
+    consultationId: guest.consultation_id,
+    orderId: order.id,
+    now,
+  });
+  const outputs = kakaoMessageOutputs(["unavailable" in prepared ? prepared.text : prepared]);
+  return {
+    outcome: "unavailable" in prepared ? "not_allowed_now" : "card_shown",
+    outbound: (await demoPresentation(db, outputs)).outbound,
+  };
+}
+
 /** 다른 합성 손님의 카드도 명시 키로 전용 처리기에 보낼 수 있다. 외부 가게/손님 키는 선택하지 않는다. */
 export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
   const guest = await demoGuest(db, input.guest);
@@ -344,7 +384,9 @@ export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
     ? "allergy_info"
     : input.action === "orderer_submit"
       ? "orderer_info"
-      : "order_request";
+      : input.action.startsWith("payment_claim_")
+        ? "payment_claim"
+        : "order_request";
   const row = (
     await db.run<{ card_key: string }>(
       `SELECT c.card_key FROM confirm_cards c JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
@@ -355,8 +397,13 @@ export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
     )
   ).rows[0];
   if (!row) throw new ApiError("not_found");
-  const channel = await db.found<{ card_block_id: string; allergy_block_id: string; orderer_block_id: string }>(
-    "SELECT card_block_id,allergy_block_id,orderer_block_id FROM kakao_channels WHERE shop_id=$1 AND id=$2 AND status='linked'",
+  const channel = await db.found<{
+    card_block_id: string;
+    allergy_block_id: string;
+    orderer_block_id: string;
+    depositor_block_id: string;
+  }>(
+    "SELECT card_block_id,allergy_block_id,orderer_block_id,depositor_block_id FROM kakao_channels WHERE shop_id=$1 AND id=$2 AND status='linked'",
     [DEMO_CHANNEL_ID],
   );
   const blockId =
@@ -364,7 +411,9 @@ export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
       ? channel.allergy_block_id
       : input.action === "orderer_submit"
         ? channel.orderer_block_id
-        : channel.card_block_id;
+        : input.action === "payment_claim_depositor"
+          ? channel.depositor_block_id
+          : channel.card_block_id;
   return {
     blockId,
     cardKey: row.card_key,
@@ -373,6 +422,7 @@ export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
       ...(input.fields?.allergyAnswer === undefined ? {} : { allergy_answer: input.fields.allergyAnswer }),
       ...(input.fields?.customerName === undefined ? {} : { customer_name: input.fields.customerName }),
       ...(input.fields?.customerPhone === undefined ? {} : { customer_phone: input.fields.customerPhone }),
+      ...(input.fields?.depositorName === undefined ? {} : { depositor_name: input.fields.depositorName }),
     },
     customerId: guest.id,
     isFriend: guest.channel_friend,

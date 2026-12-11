@@ -11,7 +11,7 @@ import { isolatedTestDb } from "./support/isolated-db";
 const noon = new Date("2026-11-21T03:00:00Z");
 const event = (now: Date) => ({ scheduledTime: now.getTime(), cron: "* * * * *" });
 const waitFailures = (fields: { errorName: string; dbCode?: string }) => [
-  ...Array.from({ length: 2 }, () => ({ level: "error", event: "job_find_failed", job: "owner_wait", ...fields })),
+  ...Array.from({ length: 3 }, () => ({ level: "error", event: "job_find_failed", job: "owner_wait", ...fields })),
   { level: "warn", event: "job_run", job: "owner_wait", count: 0 },
 ];
 // 세 활성 상담 상태를 찾다가 실패해도 원문 없이 같은 오류 분류만 남긴다.
@@ -47,7 +47,7 @@ describe("기본 Cron의 매분 연결 확인", () => {
     const logs = collectLogs();
     const result = await runScheduled(event(noon), { APP_ENV: "development" }, { logSink: logs.sink });
     expect(result?.jobs.purge?.failed).toBe(1);
-    expect(result?.jobs.owner_wait?.failed).toBe(2);
+    expect(result?.jobs.owner_wait?.failed).toBe(3);
     expect(result?.jobs.consultation_idle?.failed).toBe(3);
     expect(result?.jobs.day_before_notice?.failed).toBe(1);
     expect(result?.jobs.ledger_write?.failed).toBe(2);
@@ -82,7 +82,7 @@ describe("기본 Cron의 매분 연결 확인", () => {
     const env = testEnv({ DATABASE_URL: "postgresql://fixture@db.example/fixture" });
     const result = await runScheduled(event(noon), env, { connect: () => db, logSink: logs.sink });
     expect(result?.jobs.purge?.failed).toBe(1);
-    expect(result?.jobs.owner_wait?.failed).toBe(2);
+    expect(result?.jobs.owner_wait?.failed).toBe(3);
     expect(result?.jobs.consultation_idle?.failed).toBe(3);
     expect(result?.jobs.day_before_notice?.failed).toBe(1);
     expect(result?.jobs.ledger_write?.failed).toBe(2);
@@ -139,7 +139,7 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
         } else if (sql.includes("FROM notifications t")) {
           expect(sql).toMatch(/^SELECT t\.shop_id, t\.id,/);
           noticeReads += 1;
-        } else if (sql === DUE_SOURCES.owner_task_wait.find) {
+        } else if (sql === DUE_SOURCES.owner_task_wait.find || sql === DUE_SOURCES.payment_claim_cap.find) {
           ownerWaitReads += 1;
         } else if (sql === DUE_SOURCES.handoff_open.find) {
           handoffCutoffs.push(params?.[0]);
@@ -183,7 +183,7 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
       }
       expect(reads).toBe(3);
       expect(callbackReads).toBe(3);
-      expect(ownerWaitReads).toBe(3);
+      expect(ownerWaitReads).toBe(6);
       expect(handoffCutoffs).toEqual(
         ["2026-11-21T17:59:59Z", "2026-11-21T21:00:00Z", noon.toISOString()].map(
           (time) => new Date(new Date(time).getTime() - HANDOFF_WAIT_MS),

@@ -110,7 +110,7 @@ describe("서버 안의 일 등록부(06 10절과 견줌)", () => {
       {
         name: "owner_wait",
         every: "minute",
-        sources: ["owner_task_wait", "handoff_open"],
+        sources: ["owner_task_wait", "handoff_open", "payment_claim_cap"],
         handler: { mode: "transaction" },
       },
       {

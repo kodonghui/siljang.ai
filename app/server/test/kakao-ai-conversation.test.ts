@@ -6,7 +6,7 @@ import * as conversation from "../src/ai-conversation";
 import { type AiModel, createAiModel } from "../src/ai-model";
 import type { AiTurnOutput } from "../src/ai-turn-output";
 import { createApp } from "../src/app";
-import { pressConfirmCard, readConfirmCardDelivery } from "../src/confirm-card-store";
+import { readConfirmCardDelivery } from "../src/confirm-card-store";
 import { createPaymentRequestNotice } from "../src/customer-notice-store";
 import { FieldCryptoError, fieldCrypto } from "../src/field-crypto";
 import { createHandoffTask } from "../src/handoff-task";
@@ -3768,26 +3768,48 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const same = required(replay.card);
     expect(same.cardKey).toBe(card.buttons[0]?.extra.cardKey);
     expect(JSON.stringify(kakaoMessageOutputs([same]))).toContain("결제 기한 2026-11-23 22:00");
-    const execute = vi.fn(async () => ({
-      outcome: "payment_claimed",
-      text: "사장님께 알렸어요. 확인되면 알려 드릴게요",
-    }));
+    const cardLogs: string[] = [];
+    const response = await createApp({
+      connect: () => isolated.connect(),
+      services: { now: () => new Date(NOW.getTime() + 2000) },
+      logSink: (line) => cardLogs.push(line),
+    }).request(
+      "/api/kakao/skills/card",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+        body: JSON.stringify({
+          bot: { id: shop.botId },
+          userRequest: {
+            utterance: "합성 입금",
+            block: { id: "depositor" },
+            user: { id: shop.userKey, type: "botUserKey" },
+          },
+          action: {
+            id: "synthetic-depositor",
+            params: { depositor_name: "합성 입금확인자" },
+            clientExtra: { cardKey: same.cardKey, choice: "confirm" },
+          },
+        }),
+      },
+      env,
+    );
+    expect(response.headers.get("Siljang-Outcome")).toBe("payment_claimed");
     expect(
       (
-        await pressConfirmCard(
-          scope,
-          {
-            customerId: shop.customerId,
-            consultationId: shop.consultationId,
-            cardKey: same.cardKey,
-            choice: "confirm",
-            now: new Date(NOW.getTime() + 2000),
-          },
-          execute,
-        )
-      ).outcome,
-    ).toBe("payment_claimed");
-    expect(execute).toHaveBeenCalledOnce();
+        await isolated.db.query("SELECT status,depositor_name,paid_at FROM payment_requests WHERE id=$1", [
+          shop.paymentRequestId,
+        ])
+      ).rows,
+    ).toEqual([{ status: "claimed", depositor_name: "합성 입금확인자", paid_at: null }]);
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect(JSON.stringify(cardLogs)).not.toContain("합성 입금확인자");
+    now = new Date(NOW.getTime() + 3000);
+    const following = model();
+    await send(shop.userKey, "사장님 확인을 기다리고 있어요");
+    await consume(required(jobs[1]), following);
+    expect(following.call).toHaveBeenCalledOnce();
+    expect(JSON.stringify(following.call.mock.calls[0]?.[0].messages)).not.toContain("합성 입금확인자");
   });
   async function withQuote(mode = "valid") {
     const ai = model();

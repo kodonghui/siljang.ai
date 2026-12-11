@@ -34315,10 +34315,19 @@ components:
           - orderer_submit
           - order_confirm
           - order_cancel
+          - payment_claim_show
+          - payment_claim_confirm
+          - payment_claim_depositor
+          - payment_claim_decline
         fields:
           type: object
           properties:
             allergyAnswer:
+              type: string
+              minLength: 0
+              maxLength: 210
+              pattern: ^[^\u0000]*$
+            depositorName:
               type: string
               minLength: 0
               maxLength: 210
@@ -34348,7 +34357,10 @@ components:
       - if:
           properties:
             action:
-              const: quote_accept
+              type: string
+              enum:
+              - quote_accept
+              - payment_claim_show
         then:
           required:
           - latest
@@ -34399,11 +34411,27 @@ components:
                     pattern: ^(?:1234|010-0000-000[0-9]|0100000000[0-9])$
                 additionalProperties: false
           else:
-            properties:
-              fields:
-                type: object
-                properties: {}
-                additionalProperties: false
+            if:
+              properties:
+                action:
+                  const: payment_claim_depositor
+            then:
+              properties:
+                fields:
+                  type: object
+                  properties:
+                    depositorName:
+                      type: string
+                      minLength: 0
+                      maxLength: 210
+                      pattern: ^[^\u0000]*$
+                  additionalProperties: false
+            else:
+              properties:
+                fields:
+                  type: object
+                  properties: {}
+                  additionalProperties: false
     OperatorDemoCardActionState:
       type: object
       required:
@@ -35273,7 +35301,7 @@ components:
           operationId: pressOperatorDemoCard
           summary: 합성 손님의 확인 카드와 전용 입력
           description: |-
-            스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 기존 실제 AI 상담을 사용한다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.
+            스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 기존 실제 AI 상담을 사용한다. 결제 확인 카드 표시는 현재 상담의 합성 주문 하나로 모델 없이 준비하며 버튼과 입금자 입력은 기존 카드 처리기로 넘긴다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.
 
             SPEC: SPEC-071, SPEC-072, SPEC-075, SPEC-028
           tags:

@@ -12,11 +12,11 @@ export const OWNER_WAIT_CLOSURE_SOURCES = {
 export type OwnerWaitClosureKind = keyof typeof OWNER_WAIT_CLOSURE_SOURCES;
 
 /** TASK-075: 실제 응답 API가 연결된 대상만 닫는다.
- * 맞춤 주문(API-046/TASK-092), 변경 요청(API-062·063/TASK-117),
- * 결제 확인(API-059/TASK-094·095 및 기한 지남 API-047/TASK-098)은
+ * 맞춤 주문(API-046/TASK-092), 변경 요청(API-062·063/TASK-117)은
  * 응답·경합·할 일 연결을 확인할 때까지 지연 안내만 유지한다.
+ * 일반 결제 확인 요청은 TASK-094의 상한 처리와 연결한다(차액 제외).
  */
-export const OWNER_WAIT_CLOSURE_KINDS: readonly OwnerWaitClosureKind[] = ["handoff"];
+export const OWNER_WAIT_CLOSURE_KINDS: readonly OwnerWaitClosureKind[] = ["handoff", "payment_claim"];
 
 function ownerWaitBeforeClosureSql(at: string): string {
   const enabled = OWNER_WAIT_CLOSURE_KINDS.map((kind) => `wait_task.kind='${kind}'`).join(" OR ") || "false";
@@ -47,7 +47,7 @@ export const OWNER_WAIT_ACTIVE_SQL = `CASE wait_task.kind
   WHEN 'custom_order' THEN wait_order.kind='custom' AND wait_order.status='requested'
   WHEN 'change_request' THEN wait_change.status='requested' AND wait_order.status='confirmed'
   WHEN 'issue_report' THEN wait_issue.status='reported' AND wait_issue.reported_by='orderer'
-  WHEN 'payment_claim' THEN wait_payment.status='claimed' AND (CASE WHEN wait_payment.kind='difference' THEN wait_order.status='confirmed' ELSE wait_order.status='awaiting_payment' END)
+  WHEN 'payment_claim' THEN wait_payment.status='claimed' AND (CASE WHEN wait_payment.kind='difference' THEN wait_order.status='confirmed' ELSE wait_order.status IN ('awaiting_payment','payment_overdue') END)
   WHEN 'payment_mismatch' THEN wait_payment.status='mismatch'
   WHEN 'refund_decision' THEN wait_order.id IS NOT NULL
   ELSE false END`;

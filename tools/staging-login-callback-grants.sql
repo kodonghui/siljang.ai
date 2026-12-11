@@ -354,3 +354,6 @@ GRANT UPDATE (accepted_at,accepted_version,rejected_at,reject_reason,amount,vers
 GRANT SELECT (price_list_id,allergy_consent_version,allergy_consent_at), INSERT (amount_change_reason) ON order_details TO :"runtime_role";
 GRANT INSERT (requested_amount,needs_amount_confirm) ON payment_requests TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.close_answered_custom_order_tasks(uuid,uuid,timestamptz) TO :"runtime_role";
+
+-- TASK-094: 결제 확인 요청의 시각·카드·입금자 이름만 추가로 기록한다.
+GRANT UPDATE (claimed_at,claim_card_id,depositor_name) ON payment_requests TO :"runtime_role";
