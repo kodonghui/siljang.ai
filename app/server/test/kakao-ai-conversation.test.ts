@@ -407,6 +407,42 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ]);
   });
 
+  it.each([
+    "내가 가족에게 사준 케이크 주문 취소해 주세요",
+    "내가 친구한테 사준 케이크 주문 취소해 주세요",
+    "내가 지인께 선물한 케이크 주문 취소해 주세요",
+    "친구 사준 케이크 주문 취소해 주세요",
+  ])("본인이 선물했거나 주문 주체가 모호하면 원래 취소 카드를 보인다: %s", async (utterance) => {
+    await send(shop.userKey, utterance, true);
+    const job = required(jobs[0]);
+    const callback = await consume(job, consultationModel({ reply: "확인할게요", card: { kind: "cancel" } }));
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("주문 취소하기");
+    expect(
+      (await isolated.db.query("SELECT id FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toHaveLength(0);
+    expect(
+      (await isolated.db.query("SELECT order_id,kind,used_at FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ order_id: shop.orderId, kind: "cancel", used_at: null }]);
+  });
+
+  it.each([
+    "친구가 사준 케이크 주문 취소해 주세요",
+    "친구한테 받은 케이크 주문 취소해 주세요",
+    "선물로 받은 케이크 주문 취소해 주세요",
+  ])("다른 사람에게서 받은 주문이라는 명시적 사정만 이관한다: %s", async (utterance) => {
+    await send(newUuid(), utterance, true);
+    const job = required(jobs[0]);
+    const callback = await consume(job, consultationModel({ reply: "확인할게요", card: { kind: "cancel" } }));
+    expect(String(required(callback.mock.calls[0])[1]?.body)).not.toContain("주문 취소하기");
+    expect(
+      (await isolated.db.query("SELECT reason,order_id FROM handoffs WHERE source_message_id=$1", [job.messageId]))
+        .rows,
+    ).toEqual([{ reason: "other_user", order_id: null }]);
+    expect((await isolated.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows).toHaveLength(
+      0,
+    );
+  });
+
   it("다른 사람이 주문한 사정을 말할 때에만 기존 other_user 이관을 쓴다", async () => {
     const number = required(
       (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
