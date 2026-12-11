@@ -427,3 +427,6 @@ GRANT EXECUTE ON FUNCTION public.expire_difference_payment(uuid,uuid,timestamptz
 GRANT EXECUTE ON FUNCTION public.production_revision(xid,integer),
   public.change_production_mark(uuid,uuid,uuid,text,text,boolean),
   public.clear_demo_with_production_undos(uuid,timestamptz) TO :"runtime_role";
+
+-- TASK-136·137: 인도·미수령·폐기의 제한 명령.
+GRANT EXECUTE ON FUNCTION public.record_order_disposition(uuid,uuid,uuid,text,text,text,boolean) TO :"runtime_role";
