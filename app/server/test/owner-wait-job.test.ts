@@ -4,7 +4,7 @@ import { eventKeys } from "../src/event-keys";
 import { createHandoffTask } from "../src/handoff-task";
 import { runDueJobs } from "../src/job-runner";
 import { JOB_HANDLERS, ownerWaitJobHandler, runnableJobs } from "../src/jobs";
-import { deferredKakaoBatch } from "../src/kakao-deferred";
+import { deferredKakaoBatch, markDeferredKakaoMessages } from "../src/kakao-deferred";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { describeDb, newUuid, testDb } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
@@ -48,15 +48,21 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
 
   const scope = () => shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "owner_wait" }), isolated.db);
 
-  async function run(now: Date, idle = false) {
+  async function run(now: Date, idle = false, allClosures = false) {
     const connection = isolated.connect();
     const errors: unknown[] = [];
     await connection.query(`SET ROLE "${role}"`);
     const summary = await runDueJobs({
       db: connection,
-      jobs: runnableJobs(undefined, { ...JOB_HANDLERS, owner_wait: ownerWaitJobHandler(true) }).filter(
-        (job) => job.name === "owner_wait" || (idle && job.name === "consultation_idle"),
-      ),
+      jobs: runnableJobs(
+        undefined,
+        allClosures
+          ? {
+              ...JOB_HANDLERS,
+              owner_wait: ownerWaitJobHandler(["handoff", "custom_order", "change_request", "payment_claim"]),
+            }
+          : JOB_HANDLERS,
+      ).filter((job) => job.name === "owner_wait" || (idle && job.name === "consultation_idle")),
       now,
       log: (level, fields) => {
         if (level === "warn" || level === "error") errors.push(fields);
@@ -122,6 +128,18 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     const roleDb = isolated.connect();
     try {
       await roleDb.query(`SET ROLE "${role}"`);
+      expect(
+        (
+          await roleDb.query(
+            `SELECT NOT EXISTS (
+          SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f',p.proowner))) acl
+          LEFT JOIN pg_roles r ON r.oid=acl.grantee
+          WHERE p.oid='public.close_owner_wait_tasks(uuid,text,uuid,timestamptz)'::regprocedure
+          AND (acl.grantee=0 OR r.rolname IN ('anon','authenticated','service_role'))
+        ) AS restricted`,
+          )
+        ).rows,
+      ).toEqual([{ restricted: true }]);
       await expect(roleDb.query("UPDATE owner_tasks SET closed_at=$2 WHERE id=$1", [task, WEEK])).rejects.toMatchObject(
         { code: "42501" },
       );
@@ -154,15 +172,95 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     }
   });
 
-  it("기본 등록부는 기한 닫힘 실행을 모두 제외하고 지연 안내만 남긴다", async () => {
+  it("기본 등록부는 답변 API가 연결된 에스컬레이션만 마감에 닫는다", async () => {
     const { id, task } = await openHandoff();
     const jobs = runnableJobs().filter((job) => job.name === "owner_wait");
     await runDueJobs({ db: isolated.db, jobs, now: WEEK, log: () => {} });
+    expect(await taskState(task)).toMatchObject({ wait_status: "closed_no_answer", closed_at: WEEK });
+    expect((await isolated.db.query("SELECT status FROM handoffs WHERE id=$1", [id])).rows[0]?.status).toBe(
+      "closed_no_answer",
+    );
+    expect(await notices()).toEqual([expect.objectContaining({ kind: "no_answer_closed" })]);
+    expect(await alerts()).toEqual([]);
+    expect(jobs[0]?.sources).toEqual(["owner_task_wait", "handoff_open"]);
+  });
+
+  it("기한이 지난 옛 인계 53건을 기본 실행기에서 한 번에 최대 50건씩 닫고 안내도 건마다 한 번만 남긴다", async () => {
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked,created_at)
+         SELECT id,$1,$2,'inbound','customer','text',id::text,'합성 질문',$3
+         FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,53)) seeds`,
+        [shop.shopId, shop.consultationId, EVENING],
+      );
+      await tx.query(
+        `INSERT INTO handoffs(shop_id,consultation_id,source_message_id,reason,requested_day,created_at)
+         SELECT $1,$2,id,'closed_day',DATE '2026-12-01'+row_number() OVER (ORDER BY id)::int,$3
+         FROM messages WHERE shop_id=$1 AND body_masked='합성 질문' AND created_at=$3`,
+        [shop.shopId, shop.consultationId, EVENING],
+      );
+      await tx.query(
+        `INSERT INTO owner_tasks(shop_id,kind,event_key,handoff_id,wait_status,wait_due_at,opened_at)
+         SELECT shop_id,'handoff','task:handoff:'||id::text,id,'waiting',$2,$3
+         FROM handoffs WHERE shop_id=$1`,
+        [shop.shopId, LATE, EVENING],
+      );
+    });
+    const jobs = runnableJobs().filter((job) => job.name === "owner_wait");
+    const runtime = isolated.connect();
+    try {
+      await runtime.query(`SET ROLE "${role}"`);
+      const closed = async () =>
+        (
+          await isolated.db.query(
+            "SELECT count(*)::int AS n FROM handoffs WHERE shop_id=$1 AND status='closed_no_answer'",
+            [shop.shopId],
+          )
+        ).rows[0]?.n;
+      for (const [index, count] of [50, 53, 53].entries()) {
+        const result = await runDueJobs({
+          db: runtime,
+          jobs,
+          now: new Date(WEEK.getTime() + index * 60000),
+          log: () => {},
+          clock: () => 0,
+        });
+        expect(result.jobs.owner_wait?.failed).toBe(0);
+        expect(result.jobs.owner_wait?.done).toBe(index === 0 ? 50 : index === 1 ? 3 : 0);
+        expect(await closed()).toBe(count);
+        expect(await notices()).toHaveLength(count);
+      }
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT count(DISTINCT event_key)::int AS n FROM notifications WHERE shop_id=$1 AND kind='no_answer_closed'",
+            [shop.shopId],
+          )
+        ).rows,
+      ).toEqual([{ n: 53 }]);
+      expect(await alerts()).toEqual([]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it("기본 실행기에서 응답 경로가 없는 맞춤 주문은 마감 후에도 지연 안내를 유지한다", async () => {
+    await setPickup(true);
+    const task = newUuid();
+    await isolated.db.query(
+      "INSERT INTO owner_tasks(id,shop_id,kind,event_key,order_id,wait_status,wait_due_at,opened_at) VALUES($1,$2,'custom_order',$3,$4,'waiting',$5,$6)",
+      [task, shop.shopId, eventKeys.task("custom_order", shop.orderId), shop.orderId, CUTOFF, EVENING],
+    );
+    await run(CUTOFF);
     expect(await taskState(task)).toMatchObject({ wait_status: "late", closed_at: null });
-    expect((await isolated.db.query("SELECT status FROM handoffs WHERE id=$1", [id])).rows[0]?.status).toBe("open");
-    expect(await notices()).toEqual([expect.objectContaining({ kind: "delay_notice" })]);
-    expect(await alerts()).toHaveLength(1);
-    expect(jobs[0]?.sources).toEqual(["owner_task_wait"]);
+    expect((await isolated.db.query("SELECT status FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { status: "requested" },
+    ]);
+    expect(
+      (await scope().transaction((tx) => deferredKakaoBatch(tx, shop.customerId, { now: CUTOFF }))).messages.map(
+        (m) => m.text,
+      ),
+    ).toEqual([expect.stringContaining("사장님")]);
   });
 
   it("#1 답하는 시간을 다음 날에 이어 세고 설정 변경 전의 값을 사용한다", async () => {
@@ -331,10 +429,10 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
       "INSERT INTO owner_tasks(id,shop_id,kind,event_key,order_id,wait_status,wait_due_at,opened_at) VALUES($1,$2,'custom_order',$3,$4,'waiting',$5,$6)",
       [id, shop.shopId, eventKeys.task("custom_order", shop.orderId), shop.orderId, PICKUP, EVENING],
     );
-    await run(before(CUTOFF));
+    await run(before(CUTOFF), false, true);
     expect(await notices()).toEqual([]);
-    await run(CUTOFF);
-    await run(PICKUP);
+    await run(CUTOFF, false, true);
+    await run(PICKUP, false, true);
     expect(
       (await isolated.db.query("SELECT status,cancel_kind,accepted_at FROM orders WHERE id=$1", [shop.orderId]))
         .rows[0],
@@ -342,18 +440,21 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     expect(await taskState(id)).toMatchObject({ wait_status: "closed_no_answer", closed_at: CUTOFF });
     expect(await notices()).toEqual([expect.objectContaining({ kind: "no_answer_closed", status: "deferred" })]);
     expect(await alerts()).toEqual([]);
+    expect(
+      (await isolated.db.query("SELECT count(*)::int AS n FROM slot_holds WHERE order_id=$1", [shop.orderId])).rows,
+    ).toEqual([{ n: 0 }]);
   });
 
   it("주문 마감 이후 남긴 요청은 픽업 시각에 닫는다", async () => {
     const requested = new Date(CUTOFF.getTime() + 60000);
     await setPickup(true, requested);
-    await run(before(PICKUP));
+    await run(before(PICKUP), false, true);
     expect(await notices()).toEqual([]);
-    await run(PICKUP);
+    await run(PICKUP, false, true);
     expect(await notices()).toEqual([expect.objectContaining({ kind: "no_answer_closed", created_at: PICKUP })]);
   });
 
-  it("변경 마감과 지연 시각이 같으면 닫힘만 안내하고 주문의 자리와 금액을 보존한다", async () => {
+  it.each([false, true])("변경 마감: 후속 경로 활성화=%s, 원래 자리와 금액 보존", async (allClosures) => {
     await setPickup(false);
     const deadline = new Date(PICKUP.getTime() - 48 * 3600000);
     const change = newUuid(),
@@ -374,6 +475,14 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
         EVENING,
         paid,
       ]);
+      await tx.query("INSERT INTO calendar_days(shop_id,day) SELECT shop_id,pickup_day FROM orders WHERE id=$1", [
+        shop.orderId,
+      ]);
+      await tx.query(
+        `INSERT INTO slot_holds(shop_id,day,order_id,payment_request_id,hold_key,status,fixed_at)
+         SELECT shop_id,pickup_day,id,$2,$3,'fixed',$4 FROM orders WHERE id=$1`,
+        [shop.orderId, shop.paymentRequestId, eventKeys.hold(shop.orderId, shop.paymentRequestId), EVENING],
+      );
       await tx.query(
         "INSERT INTO confirm_cards(id,shop_id,consultation_id,customer_id,card_key,kind,order_id,order_version,payload,created_at,expires_at) VALUES($1,$2,$3,$4,$5,'change_request',$6,1,'{}',$7,$8)",
         [
@@ -397,19 +506,34 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
         [task, shop.shopId, eventKeys.task("change_request", change), change, deadline, EVENING],
       );
     });
-    await run(before(deadline));
+    const slots = () => isolated.db.query("SELECT * FROM slot_holds WHERE order_id=$1", [shop.orderId]);
+    const originalSlots = (await slots()).rows;
+    expect(originalSlots).toHaveLength(1);
+    await run(before(deadline), false, allClosures);
     expect(await notices()).toEqual([]);
-    await run(deadline);
+    await run(deadline, false, allClosures);
+    await run(new Date(deadline.getTime() + 60000), false, allClosures);
+    expect((await slots()).rows).toEqual(originalSlots);
     expect(
       (await isolated.db.query("SELECT status,amount,pickup_at FROM orders WHERE id=$1", [shop.orderId])).rows[0],
     ).toEqual({ status: "confirmed", amount: 35000, pickup_at: PICKUP });
     expect(
       (await isolated.db.query("SELECT status,closed_at,decided_at FROM change_requests WHERE id=$1", [change]))
         .rows[0],
-    ).toEqual({ status: "closed_no_answer", closed_at: deadline, decided_at: null });
-    expect(await taskState(task)).toMatchObject({ wait_status: "closed_no_answer" });
-    expect(await notices()).toEqual([expect.objectContaining({ kind: "no_answer_closed" })]);
-    expect(await alerts()).toEqual([]);
+    ).toEqual({
+      status: allClosures ? "closed_no_answer" : "requested",
+      closed_at: allClosures ? deadline : null,
+      decided_at: null,
+    });
+    expect(await taskState(task)).toMatchObject({ wait_status: allClosures ? "closed_no_answer" : "late" });
+    expect(await notices()).toEqual([
+      expect.objectContaining({ kind: allClosures ? "no_answer_closed" : "delay_notice" }),
+    ]);
+    expect(await alerts()).toHaveLength(allClosures ? 0 : 1);
+    if (!allClosures)
+      expect(
+        (await scope().transaction((tx) => deferredKakaoBatch(tx, shop.customerId, { now: deadline }))).messages,
+      ).toHaveLength(1);
   });
 
   it("#4 7일째 에스컬레이션을 닫고 문의 끊김 이후에 닫힘 안내만 전한다", async () => {
@@ -432,14 +556,21 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     });
     expect(await taskState(task)).toMatchObject({ wait_status: "closed_no_answer", closed_at: WEEK });
     expect(await notices()).toContainEqual(expect.objectContaining({ kind: "no_answer_closed" }));
-    const messages = await scope().transaction((tx) => deferredKakaoBatch(tx, shop.customerId, { now: WEEK }));
-    expect(messages.messages.map((message) => message.text)).toEqual([expect.stringContaining("다시 물어봐")]);
+    const messages = await scope().transaction(async (tx) => {
+      const batch = await deferredKakaoBatch(tx, shop.customerId, { now: WEEK });
+      await markDeferredKakaoMessages(tx, shop.customerId, batch.messages, WEEK);
+      return batch.messages;
+    });
+    expect(messages.map((message) => message.text)).toEqual([expect.stringContaining("다시 물어봐")]);
+    expect(
+      (await scope().transaction((tx) => deferredKakaoBatch(tx, shop.customerId, { now: WEEK }))).messages,
+    ).toEqual([]);
     expect(
       (await isolated.db.query("SELECT status FROM consultations WHERE id=$1", [shop.consultationId])).rows[0]?.status,
     ).toBe("ended");
   });
 
-  it("#5 및 A28 결제 확인 요청을 다시 알리고 상한에서만 기한 지남으로 바꾼다", async () => {
+  it.each([false, true])("#5 및 A28 결제 확인 요청, 후속 경로 활성화=%s", async (allClosures) => {
     await isolated.db.query(
       "UPDATE payment_requests SET status='claimed',issued_at=$2,delivered_at=$3,claimed_at=$3,due_at=$4,due_cap_at=$5 WHERE id=$1",
       [shop.paymentRequestId, new Date(EVENING.getTime() - 60000), EVENING, LATE, CUTOFF],
@@ -458,27 +589,33 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
       "INSERT INTO owner_tasks(id,shop_id,kind,event_key,payment_request_id,wait_status,wait_due_at,opened_at) VALUES($1,$2,'payment_claim',$3,$4,'waiting',$5,$6)",
       [task, shop.shopId, eventKeys.task("payment_claim", shop.paymentRequestId), shop.paymentRequestId, LATE, EVENING],
     );
-    await run(LATE);
-    await run(before(CUTOFF));
+    await run(LATE, false, allClosures);
+    await run(before(CUTOFF), false, allClosures);
     expect(await taskState(task)).toMatchObject({ wait_status: "late", closed_at: null });
     expect(await notices()).toEqual([expect.objectContaining({ kind: "delay_notice" })]);
     expect(await alerts()).toHaveLength(1);
-    await run(CUTOFF);
+    await run(CUTOFF, false, allClosures);
+    await run(new Date(CUTOFF.getTime() + 60000), false, allClosures);
     expect(
       (await isolated.db.query("SELECT status,expired_at FROM payment_requests WHERE id=$1", [shop.paymentRequestId]))
         .rows[0],
-    ).toEqual({ status: "expired", expired_at: CUTOFF });
-    expect(await taskState(task)).toMatchObject({ wait_status: "closed_no_answer", closed_at: CUTOFF });
+    ).toEqual({ status: allClosures ? "expired" : "claimed", expired_at: allClosures ? CUTOFF : null });
+    expect(await taskState(task)).toMatchObject({
+      wait_status: allClosures ? "closed_no_answer" : "late",
+      closed_at: allClosures ? CUTOFF : null,
+    });
+    expect(await notices()).toHaveLength(1);
+    expect(await alerts()).toHaveLength(1);
     expect((await isolated.db.query("SELECT status FROM orders WHERE id=$1", [shop.orderId])).rows[0]?.status).toBe(
-      "payment_overdue",
+      allClosures ? "payment_overdue" : "awaiting_payment",
     );
     expect(
       (await isolated.db.query("SELECT status,release_reason FROM slot_holds WHERE order_id=$1", [shop.orderId]))
         .rows[0],
-    ).toEqual({ status: "released", release_reason: "payment_overdue" });
+    ).toEqual({ status: allClosures ? "released" : "held", release_reason: allClosures ? "payment_overdue" : null });
     expect(
       (await scope().transaction((tx) => deferredKakaoBatch(tx, shop.customerId, { now: CUTOFF }))).messages,
-    ).toEqual([]);
+    ).toHaveLength(allClosures ? 0 : 1);
   });
 
   it("사장님이 먼저 답하면 같은 시각에도 지연이나 닫힘 안내를 만들지 않는다", async () => {
