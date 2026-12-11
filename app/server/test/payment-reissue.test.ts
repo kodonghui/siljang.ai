@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { sealAccountNumber } from "../src/account-number";
 import { createApp } from "../src/app";
 import { shiftDate } from "../src/calendar-input";
 import { showConfirmCard } from "../src/confirm-card-store";
+import { customerNoticeContents } from "../src/customer-notice-content";
 import { recordPaymentNoticeDelivery } from "../src/customer-notice-store";
 import { pgConnector } from "../src/db";
 import { eventKeys } from "../src/event-keys";
@@ -89,7 +91,7 @@ describeDb("TASK-099 결제 기한 연장", () => {
     body: unknown = { baseRevision: "2", decision: "wait" },
     key = newRequestKey(),
     id = shop.orderId,
-    opts: { login?: boolean; failLog?: boolean; at?: Date } = {},
+    opts: { login?: boolean; failLog?: boolean; at?: Date; sendEnabled?: boolean } = {},
   ) {
     const app = createApp({
       connect: opts.failLog ? failingAccessInsert(connect) : connect,
@@ -99,7 +101,7 @@ describeDb("TASK-099 결제 기한 연장", () => {
           return createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId });
         },
       },
-      services: { now: () => opts.at ?? now, fieldCrypto: fc },
+      services: { now: () => opts.at ?? now, fieldCrypto: fc, customerNoticeSendEnabled: opts.sendEnabled ?? false },
       logSink: () => {},
     });
     return app.request(
@@ -261,6 +263,7 @@ describeDb("TASK-099 결제 기한 연장", () => {
     const repeated = await call(undefined, key);
     expect(repeated.headers.get("Idempotency-Replayed")).toBe("true");
     expect(await success(repeated)).toEqual(response);
+    await expectProblem(await call({ baseRevision: "3", decision: "cancel" }, key), "idempotency_key_reused");
     await expectProblem(await call(), "version_conflict");
     expect(await snapshot()).toEqual(state);
   });
@@ -323,6 +326,15 @@ describeDb("TASK-099 결제 기한 연장", () => {
       ),
     );
     expect(required.confirm).toHaveLength(3);
+    const cutoffOnly = await expectProblem(
+      await call({ baseRevision: "2", decision: "wait", confirm: ["past_cutoff"] }),
+      "confirmation_required",
+    );
+    expect(cutoffOnly.confirm).toEqual([
+      expect.objectContaining({ kind: "closed_day" }),
+      expect.objectContaining({ kind: "overbooking" }),
+    ]);
+    expect(await snapshot()).toEqual(before);
     const remaining = await expectProblem(
       await call({ baseRevision: "2", decision: "wait", confirm: ["past_cutoff", "closed_day"] }),
       "confirmation_required",
@@ -333,6 +345,28 @@ describeDb("TASK-099 결제 기한 연장", () => {
       await call({ baseRevision: "2", decision: "wait", confirm: ["past_cutoff", "closed_day", "overbooking"] }),
     );
     expect((await snapshot()).holds[1]).toMatchObject({ status: "held", overbooked: true });
+  });
+
+  it("SPEC-038 #2·#4: 실제 남은 자리 0인 날은 추가 수락 확인 없이는 연장하지 않는다", async () => {
+    const other = await sibling();
+    await run();
+    await isolated.db.query(
+      "INSERT INTO slot_holds(shop_id,day,order_id,payment_request_id,hold_key,status) SELECT shop_id,pickup_day,id,$2,$3,'held' FROM orders WHERE id=$1",
+      [other.orderId, other.paymentRequestId, eventKeys.hold(other.orderId, other.paymentRequestId)],
+    );
+    const before = await snapshot();
+    const result = await expectProblem(await call(), "confirmation_required");
+    expect(result.confirm).toEqual([expect.objectContaining({ kind: "overbooking" })]);
+    expect(await snapshot()).toEqual(before);
+    await success(await call({ baseRevision: "2", decision: "wait", confirm: ["overbooking"] }));
+    expect((await snapshot()).holds[1]).toMatchObject({ status: "held", overbooked: true });
+    expect(
+      (
+        await isolated.db.query("SELECT count(*)::int AS n FROM slot_holds WHERE shop_id=$1 AND status='held'", [
+          shop.shopId,
+        ])
+      ).rows,
+    ).toEqual([{ n: 2 }]);
   });
 
   it("마지막 자리 경쟁: 연장과 다른 주문의 자리 잡기 중 하나만 추가 확인 없이 성공한다", async () => {
@@ -464,16 +498,29 @@ describeDb("TASK-099 결제 기한 연장", () => {
       });
       await run();
       const account = newUuid();
+      const syntheticNumber = "123456789012";
+      const sealed = await sealAccountNumber(fc, syntheticNumber, "payment_accounts.account_number", shop.shopId);
       await isolated.db.transaction(async (tx) => {
         await tx.query("UPDATE payment_accounts SET retired_at=$2 WHERE id=$1", [shop.paymentAccountId, now]);
         await tx.query(
-          "INSERT INTO payment_accounts (id,shop_id,bank_name,account_number_enc,account_last4,holder_name,card_payment_url) VALUES($1,$2,'시험은행','v1:TESTnonce000000000000ciphertext0001tag16','9012','시험사장','https://pay.example/new')",
-          [account, shop.shopId],
+          "INSERT INTO payment_accounts (id,shop_id,bank_name,account_number_enc,account_last4,holder_name,card_payment_url) VALUES($1,$2,'시험은행',$3,$4,'시험사장','https://pay.example/new')",
+          [account, shop.shopId, sealed.enc, sealed.last4],
         );
       });
-      const response = await success(await call());
+      await linkTestChannel(isolated.db, shop.channelId);
+      await isolated.db.query("UPDATE customers SET channel_friend=true WHERE id=$1", [shop.customerId]);
+      await isolated.db.query("UPDATE kakao_channels SET event_status='ready',event_checked_at=$2 WHERE id=$1", [
+        shop.channelId,
+        now,
+      ]);
+      const response = await success(await call(undefined, newRequestKey(), shop.orderId, { sendEnabled: true }));
       expect(response).toMatchObject({ paymentRequest: { amount: 35000, needsAmountConfirm: unconfirmed } });
       const state = await snapshot();
+      const payment = state.payments[1];
+      if (!payment) throw new Error("reissued payment missing");
+      expect(state.notices).toEqual([
+        { event_key: eventKeys.notice(payment.id, "payment_request"), kind: "payment_request", status: "pending" },
+      ]);
       expect(state.payments[1]).toMatchObject({
         amount: 35000,
         requested_amount: 25000,
@@ -482,6 +529,56 @@ describeDb("TASK-099 결제 기한 연장", () => {
         payment_account_id: account,
         delivered_at: null,
       });
+      const db = connect();
+      try {
+        const contents = await shopRequestDb(
+          createShopScope(shop.shopId, { kind: "job", job: "task099_notice" }),
+          db,
+        ).transaction(async (tx) => {
+          const notice = await tx.found<{ id: string; body: string }>(
+            "SELECT id,body FROM notifications WHERE shop_id=$1 AND event_key=$2",
+            [eventKeys.notice(payment.id, "payment_request")],
+          );
+          return customerNoticeContents(
+            tx,
+            { id: notice.id, customerId: shop.customerId, kind: "payment_request", body: notice.body },
+            now,
+            () => {
+              if (unconfirmed) throw new Error("must not decrypt account before amount confirm");
+              return fc;
+            },
+          );
+        });
+        if (unconfirmed) {
+          expect(contents).toEqual([
+            expect.objectContaining({
+              kind: "payment_notice",
+              view: expect.objectContaining({
+                state: "amount-confirm",
+                amount: 35000,
+                requestedQuote: expect.objectContaining({ amount: 25000 }),
+              }),
+            }),
+          ]);
+          expect(JSON.stringify(contents)).not.toContain(syntheticNumber);
+          expect(JSON.stringify(contents)).not.toContain("https://pay.example/new");
+        } else {
+          expect(contents).toEqual([
+            expect.objectContaining({
+              kind: "payment_notice",
+              view: expect.objectContaining({
+                state: "normal",
+                kind: "reissue",
+                amount: 35000,
+                account: expect.objectContaining({ number: syntheticNumber }),
+                cardPaymentUrl: "https://pay.example/new",
+              }),
+            }),
+          ]);
+        }
+      } finally {
+        await db.close();
+      }
     },
   );
 
@@ -617,6 +714,15 @@ describeDb("TASK-099 결제 기한 연장", () => {
     const payment = (await snapshot()).payments[1];
     if (!payment) throw new Error("reissued payment missing");
     const valid = [shop.shopId, shop.orderId, shop.paymentRequestId, payment.id, now];
+    const other = await createShop(isolated.db, "합성 다른 가게");
+    const root = await sibling();
+    const {
+      rows: [task],
+    } = await isolated.db.query<{ id: string }>(
+      "SELECT id FROM owner_tasks WHERE payment_request_id=$1 AND kind='payment_overdue'",
+      [shop.paymentRequestId],
+    );
+    if (!task) throw new Error("overdue task missing");
     // 성공 직후와 동일한 상태에서 할 일만 열어 둔 합성 트랜잭션으로 각 조건을 검사하고 되돌린다.
     await isolated.db.transaction(async (tx) => {
       await tx.query("UPDATE owner_tasks SET closed_at=NULL WHERE payment_request_id=$1 AND kind='payment_overdue'", [
@@ -633,10 +739,7 @@ describeDb("TASK-099 결제 기한 연장", () => {
           );
           expect(result.rows).toEqual([{ allowed: false }]);
           await tx.query("RESET ROLE");
-          const state = await tx.query(
-            "SELECT closed_at FROM owner_tasks WHERE payment_request_id=$1 AND kind='payment_overdue'",
-            [shop.paymentRequestId],
-          );
+          const state = await tx.query("SELECT closed_at FROM owner_tasks WHERE id=$1", [task.id]);
           expect(state.rows).toEqual([{ closed_at: null }]);
         } finally {
           await tx.query("ROLLBACK TO SAVEPOINT reissue_guard");
@@ -653,12 +756,26 @@ describeDb("TASK-099 결제 기한 연장", () => {
         bad[i] = newUuid();
         await denied(bad);
       }
+      await denied([other.shopId, shop.orderId, shop.paymentRequestId, payment.id, now]);
+      await denied([shop.shopId, other.orderId, shop.paymentRequestId, payment.id, now]);
+      await denied([shop.shopId, shop.orderId, other.paymentRequestId, payment.id, now]);
       await denied([shop.shopId, shop.orderId, shop.paymentRequestId, shop.paymentRequestId, now]);
       await denied([...valid.slice(0, 4), "infinity"]);
       await denied([...valid.slice(0, 4), new Date(+now + 300000)]);
       await denied(valid, "UPDATE orders SET status='payment_overdue' WHERE id=$1", [shop.orderId]);
       await denied(valid, "UPDATE orders SET updated_at=updated_at-interval '1 second' WHERE id=$1", [shop.orderId]);
       await denied(valid, "UPDATE orders SET pickup_at=$2 WHERE id=$1", [shop.orderId, now]);
+      await denied(
+        valid,
+        `WITH paid AS (INSERT INTO payments(shop_id,order_id,payment_request_id,amount,confirmed_at)
+         VALUES($1,$2,$3,35000,$4) RETURNING id)
+         UPDATE orders SET confirmed_at=$4,confirmed_payment_id=paid.id FROM paid WHERE orders.id=$2`,
+        [shop.shopId, shop.orderId, shop.paymentRequestId, now],
+      );
+      await denied(valid, "UPDATE orders SET remake_of_order_id=$2,draft_id=NULL,amount=0 WHERE id=$1", [
+        shop.orderId,
+        root.orderId,
+      ]);
       await denied(
         valid,
         "UPDATE orders SET status='cancelled',cancel_kind='no_payment',cancelled_at=$2,finished_at=$2,personal_data_purged_at=$2 WHERE id=$1",
@@ -673,6 +790,18 @@ describeDb("TASK-099 결제 기한 연장", () => {
         shop.paymentRequestId,
         new Date(+now + 1000),
       ]);
+      await denied(
+        valid,
+        `WITH card AS (
+        INSERT INTO confirm_cards(shop_id,consultation_id,customer_id,card_key,kind,order_id,order_version,payload,created_at,expires_at)
+          VALUES($1,$2,$3,$4,'change_request',$5,1,'{}',$6,$6::timestamptz+interval '1 minute') RETURNING id
+        ), change AS (
+          INSERT INTO change_requests(shop_id,order_id,card_id,base_version,changes,status)
+          SELECT $1,$5,card.id,1,'{}','closed_no_difference' FROM card RETURNING id
+        ) UPDATE payment_requests SET kind='difference',change_request_id=change.id,needs_amount_confirm=true,amount_confirmed_at=delivered_at
+        FROM change WHERE payment_requests.id=$7`,
+        [shop.shopId, shop.consultationId, shop.customerId, newRequestKey(), shop.orderId, now, shop.paymentRequestId],
+      );
       await denied(valid, "UPDATE payment_requests SET kind='first' WHERE id=$1", [payment.id]);
       await denied(
         valid,
@@ -711,6 +840,14 @@ describeDb("TASK-099 결제 기한 연장", () => {
         shop.paymentRequestId,
         new Date(+now + 1000),
       ]);
+      await denied(
+        valid,
+        "UPDATE owner_tasks SET kind='payment_claim',wait_status='waiting',wait_due_at=$2 WHERE id=$1",
+        [task.id, new Date(+now + 1000)],
+      );
+      await denied(valid, "UPDATE owner_tasks SET order_id=$2 WHERE id=$1", [task.id, root.orderId]);
+      await denied(valid, "UPDATE owner_tasks SET payment_request_id=$2 WHERE id=$1", [task.id, payment.id]);
+      // due_at > issued_at의 CHECK와 새 안내 issued_at=p_at·due_at=due_cap_at를 함께 만족하면 due_at<=p_at은 불가능하다.
       await tx.query(`SET LOCAL ROLE "${role}"`);
       expect(
         (await tx.query("SELECT public.close_reissued_payment_overdue_task($1,$2,$3,$4,$5) AS allowed", valid)).rows,

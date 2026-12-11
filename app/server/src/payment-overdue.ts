@@ -1,4 +1,4 @@
-/** TASK-098 / SPEC-037: 실행기와 시연의 공통 업무 트랜잭션. */
+/** TASK-098·099 / SPEC-037·038: 기한 처리와 사장님 결정의 공통 업무 트랜잭션. */
 import { lockCalendarDate, type ReissueConfirmation, reissueConfirmationsAfterLock } from "./calendar";
 import { createPaymentRequestNotice } from "./customer-notice-store";
 import { eventKeys, insertOnce } from "./event-keys";
