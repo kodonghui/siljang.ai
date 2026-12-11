@@ -279,6 +279,133 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     expect(await state()).toEqual(before);
     await success(await decide("received", "1", key));
   });
+  function voidPayment(revision = "2", key = newRequestKey(), opts = {}, reason = "합성 정정 사유") {
+    return request(
+      `/${shop.paymentRequestId}/reconciliation`,
+      { baseRevision: revision, result: "void", voidReason: reason },
+      key,
+      opts,
+    );
+  }
+  async function voidEffects() {
+    return (
+      await isolated.db.query(
+        `SELECT
+      (SELECT count(*)::int FROM payments v WHERE v.order_id=$1 AND v.voided_at IS NOT NULL) AS voids,
+      (SELECT count(*)::int FROM notifications n WHERE n.order_id=$1 AND n.kind='payment_corrected') AS corrections,
+      (SELECT count(*)::int FROM ledger_writes w JOIN ledger_rows l ON l.id=w.ledger_row_id WHERE l.order_id=$1 AND w.event_kind='payment_voided') AS void_writes`,
+        [shop.orderId],
+      )
+    ).rows[0];
+  }
+  it("SPEC-070 #1/A17: 결제 확인 취소는 자리·제작·주문·금액을 원복하고 정정 기록을 한 번 남긴다", async () => {
+    await claimed();
+    const confirmed = await success<{ payment: { paymentId: string } }>(await decide());
+    const key = newRequestKey();
+    const body = await success(await voidPayment("2", key));
+    expect(body).toMatchObject({
+      outcome: "done",
+      paymentRequest: { status: "open", arrivedAmount: null, arrivedAt: null, paidAt: null, mismatchAmount: null },
+      payment: { paymentId: confirmed.payment.paymentId, voidReason: "합성 정정 사유", voidedAt: expect.any(String) },
+      order: { status: "awaiting_payment" },
+    });
+    expect(await state()).toMatchObject({
+      status: "awaiting_payment",
+      lock_version: 3,
+      confirmed_payment_id: null,
+      payment_status: "open",
+      version: 3,
+      arrived_amount: null,
+      hold_status: "held",
+      payments: 0,
+      productions: 0,
+      notices: 1,
+      writes: 1,
+      answered: 1,
+    });
+    expect(await voidEffects()).toEqual({ voids: 1, corrections: 1, void_writes: 1 });
+    const notices = (
+      await isolated.db.query(
+        "SELECT event_key,status,body FROM notifications WHERE order_id=$1 AND kind IN ('order_confirmed','payment_corrected') ORDER BY kind",
+        [shop.orderId],
+      )
+    ).rows;
+    expect(notices).toMatchObject([
+      { event_key: eventKeys.notice(confirmed.payment.paymentId, "order_confirmed"), status: "dropped" },
+      {
+        event_key: eventKeys.notice(confirmed.payment.paymentId, "payment_corrected"),
+        status: "deferred",
+        body: "결제 확인을 잘못 남겨 바로잡았어요. 이미 보내셨다면 알려 주세요",
+      },
+    ]);
+    expect(JSON.stringify(notices) + JSON.stringify(logs)).not.toContain("합성 정정 사유");
+    expect(await success(await voidPayment("2", key))).toMatchObject({ outcome: "done" });
+    expect(await success(await voidPayment("2"))).toMatchObject({ outcome: "unchanged" });
+    await expectProblem(await voidPayment("1"), "version_conflict");
+    const next = await success<{ payment: { paymentId: string } }>(await decide("received", "3"));
+    expect(next.payment.paymentId).not.toBe(confirmed.payment.paymentId);
+    expect(await state()).toMatchObject({
+      status: "confirmed",
+      payment_status: "paid",
+      version: 4,
+      payments: 1,
+      productions: 1,
+      notices: 2,
+      writes: 2,
+      answered: 1,
+    });
+    await expectProblem(await voidPayment("2"), "version_conflict");
+    expect(await voidEffects()).toEqual({ voids: 1, corrections: 1, void_writes: 1 });
+  });
+  it.each(["custom_material_ordered_at", "production_started_at", "completed_at"])(
+    "SPEC-070 #2: 제작 행 %s 표시 뒤에는 409",
+    async (column) => {
+      await success(await decide());
+      await isolated.db.query(`UPDATE productions SET ${column}=$2 WHERE order_id=$1`, [shop.orderId, now]);
+      const before = await state();
+      await expectProblem(await voidPayment(), "invalid_state");
+      expect(await state()).toEqual(before);
+      expect(await voidEffects()).toEqual({ voids: 0, corrections: 0, void_writes: 0 });
+    },
+  );
+  it("확인 취소: 접속기록 실패 롤백, 인증/대상/사유 오류와 기한 경과", async () => {
+    await success(await decide());
+    const before = await state();
+    await expectProblem(await voidPayment("2", newRequestKey(), { failLog: true }), "internal");
+    await expectProblem(await voidPayment("2", newRequestKey(), { login: false }), "unauthenticated");
+    await expectProblem(
+      await request(`/${newUuid()}/reconciliation`, { baseRevision: "2", result: "void", voidReason: "합성" }),
+      "not_found",
+    );
+    for (const reason of ["", "가".repeat(201), "합성\0사유"])
+      await expectProblem(await voidPayment("2", newRequestKey(), {}, reason), "validation_failed");
+    expect(await state()).toEqual(before);
+    expect(await voidEffects()).toEqual({ voids: 0, corrections: 0, void_writes: 0 });
+    expect(await success(await voidPayment("2", newRequestKey(), { at: new Date(+now + 60000) }))).toMatchObject({
+      order: { status: "awaiting_payment" },
+    });
+    await expire(new Date(+now + 60000));
+    expect(await state()).toMatchObject({
+      status: "payment_overdue",
+      payment_status: "expired",
+      hold_status: "released",
+      overdue: 1,
+    });
+  });
+  it("확인 취소 동시 요청은 같은 키와 다른 키 모두 정정/장부 한 건만 남긴다", async () => {
+    await success(await decide());
+    const key = newRequestKey();
+    const results = await Promise.all([voidPayment("2", key), voidPayment("2", key), voidPayment("2")]);
+    for (const response of results) await success(response);
+    expect(await voidEffects()).toEqual({ voids: 1, corrections: 1, void_writes: 1 });
+  });
+  it("확인 취소와 들어옴이 경합하면 원래 결제와 정정 중 하나만 바뀐다", async () => {
+    await success(await decide());
+    const [cancel, incoming] = await Promise.all([voidPayment(), arrived(1000, "2")]);
+    expect([cancel.status, incoming.status].sort()).toEqual([200, 409]);
+    if (cancel.status === 200) expect(await voidEffects()).toEqual({ voids: 1, corrections: 1, void_writes: 1 });
+    else expect(await state()).toMatchObject({ status: "confirmed", arrived_amount: 36000, payments: 1 });
+  });
   function decideId(id: string, result: string, revision: string, key = newRequestKey(), at = now) {
     return request(`/${id}/reconciliation`, { baseRevision: revision, result }, key, { at });
   }
