@@ -7,6 +7,7 @@ import {
 } from "./customer-notice-store";
 import { eventKeys } from "./event-keys";
 import { ownerWaitDue } from "./owner-wait";
+import { readLatestPaymentVoid } from "./payment-claim-cycle";
 import { expirePaymentInTransaction } from "./payment-overdue";
 import { createPaymentReconciliationTask, ensurePaymentOverdueTask } from "./payment-owner-tasks";
 import { ApiError, fieldError } from "./problem";
@@ -97,7 +98,9 @@ async function dropObsoleteNotices(db: ShopDb, orderId: string) {
     WHERE n.shop_id=$1 AND n.order_id=$2 AND n.sent_at IS NULL AND n.status IN ('pending','retrying','deferred')
     AND (n.kind='payment_request' OR (n.kind='payment_mismatch' AND EXISTS (
       SELECT 1 FROM payment_requests obsolete_p WHERE obsolete_p.shop_id=$1 AND obsolete_p.order_id=$2 AND obsolete_p.status<>'mismatch'
-      AND n.event_key='notice:'||obsolete_p.id::text||':payment_mismatch')) OR (n.kind='delay_notice' AND EXISTS (
+      AND (n.event_key='notice:'||obsolete_p.id::text||':payment_mismatch' OR EXISTS (
+        SELECT 1 FROM payments old WHERE old.shop_id=$1 AND old.order_id=obsolete_p.order_id AND old.payment_request_id=obsolete_p.id
+          AND old.voided_at IS NOT NULL AND n.event_key='notice:'||old.id::text||':payment_mismatch')))) OR (n.kind='delay_notice' AND EXISTS (
       SELECT 1 FROM owner_tasks t JOIN payment_requests p ON p.shop_id=$1 AND p.id=t.payment_request_id
       WHERE t.shop_id=$1 AND p.order_id=$2 AND (t.order_id=$2 OR t.order_id IS NULL) AND t.kind IN ('payment_claim','payment_mismatch')
       AND t.closed_at IS NOT NULL AND n.event_key='notice:'||t.id::text||':delay_notice')))`,
@@ -276,9 +279,10 @@ export async function reconcilePaymentInTransaction(
         [order.id, id, payment.version, now, input.mismatchAmount],
       );
       if (!result.allowed) throw new Error("locked payment mismatch rejected");
-      await createPaymentReconciliationTask(db, "payment_mismatch", order.id, id, now);
+      const eventTargetId = (await readLatestPaymentVoid(db, order.id, id))?.id ?? id;
+      await createPaymentReconciliationTask(db, "payment_mismatch", order.id, id, now, eventTargetId);
       await dropObsoleteNotices(db, order.id);
-      if (!(await createPaymentMismatchNotice(db, id, now, { sendEnabled })))
+      if (!(await createPaymentMismatchNotice(db, id, now, { sendEnabled, eventTargetId })))
         throw new Error("mismatch notice unavailable");
       return done(null);
     }

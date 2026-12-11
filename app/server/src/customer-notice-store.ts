@@ -194,7 +194,7 @@ export async function createPaymentMismatchNotice(
   db: ShopDb,
   paymentRequestId: string,
   now: Date,
-  options: { readonly sendEnabled?: boolean } = {},
+  options: { readonly sendEnabled?: boolean; readonly eventTargetId?: string } = {},
 ): Promise<Once | null> {
   const source = (
     await db.run<{
@@ -228,7 +228,7 @@ export async function createPaymentMismatchNotice(
      VALUES ($1, $2, $3,$4,$5,'payment_mismatch','payment_mismatch:v1',$6,$7,$8,$9)
      ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
     [
-      eventKeys.notice(paymentRequestId, "payment_mismatch"),
+      eventKeys.notice(options.eventTargetId ?? paymentRequestId, "payment_mismatch"),
       source.customer_id,
       source.consultation_id,
       source.order_id,

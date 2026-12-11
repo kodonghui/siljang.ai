@@ -2,6 +2,7 @@
 import { customerNoticeContents } from "./customer-notice-content";
 import type { KakaoPaymentClaimCard } from "./kakao-payment-claim-message";
 import type { KakaoPaymentAmountView } from "./kakao-payment-message";
+import { paymentClaimCycle, readLatestPaymentVoid } from "./payment-claim-cycle";
 import type { ShopDb } from "./shop-scope";
 
 export interface PaymentClaimBinding {
@@ -79,7 +80,8 @@ export async function readPaymentClaimSource(
   if (row.kind === "difference" && row.change_status?.startsWith("closed"))
     return { available: false, text: "지금은 할 수 없어요: 변경 요청이 닫혀 차액 결제를 요청할 수 없어요" };
   if (row.status === "paid") return { available: false, text: "지금은 할 수 없어요: 이미 결제가 확인됐어요" };
-  if (row.claim_rejected_at !== null) return { available: false, text: rejectedClaimText(row.contact_phone) };
+  const cycle = paymentClaimCycle(row, await readLatestPaymentVoid(db, input.orderId, row.id), input.now);
+  if (cycle === "rejected") return { available: false, text: rejectedClaimText(row.contact_phone) };
   if (
     row.status === "closed" ||
     (row.kind === "difference"
@@ -88,7 +90,7 @@ export async function readPaymentClaimSource(
   )
     return { available: false, text: "지금은 할 수 없어요: 열린 결제 안내가 없어요" };
   if (input.now !== undefined && row.due_cap_at <= input.now) return { available: false, text: CLAIM_CAP_PASSED };
-  if (row.claimed_at !== null || row.status === "claimed")
+  if (cycle === "already")
     return { available: false, text: "지금은 할 수 없어요: 이미 결제 확인을 요청했어요. 이미 사장님께 알렸어요" };
   if (row.kind === "difference" && (row.status !== "open" || row.change_status !== "awaiting_difference"))
     return { available: false, text: "지금은 할 수 없어요: 차액 결제를 기다리는 변경 요청이 없어요" };
