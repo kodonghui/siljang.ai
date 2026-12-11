@@ -417,6 +417,43 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([{ reason: "ai_failure" }]);
   });
 
+  it("받기 전 문제는 AI가 카드를 제안해도 에스컬레이션 건으로 남긴다 (SPEC-056)", async () => {
+    const paid = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE payment_requests SET status='paid',paid_at=$2,arrived_at=$2,arrived_amount=amount WHERE id=$1",
+        [shop.paymentRequestId, NOW],
+      );
+      await tx.query(
+        "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,$5)",
+        [paid, shop.shopId, shop.orderId, shop.paymentRequestId, NOW],
+      );
+      await tx.query("UPDATE orders SET status='confirmed',confirmed_at=$2,confirmed_payment_id=$3 WHERE id=$1", [
+        shop.orderId,
+        NOW,
+        paid,
+      ]);
+    });
+    const orderNo = required(
+      (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0],
+    ).order_no;
+    const response = await send(shop.userKey, `주문번호 ${orderNo} 사진이랑 문구가 달라요`, true);
+    expect(response.status).toBe(200);
+    const callback = await consume(
+      required(jobs[0]),
+      consultationModel({
+        reply: "사장님 책임이에요. 전액 환불해 드릴게요.",
+        card: { kind: "issue_report", order_no: orderNo },
+      }),
+    );
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("사장님 확인");
+    expect((await isolated.db.query("SELECT reason FROM handoffs WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+      { reason: "pre_receipt_issue" },
+    ]);
+    expect((await isolated.db.query("SELECT id FROM issue_reports WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(0);
+  });
+
   it("선물 받은 다른 손님 주문의 사정은 일반 건과 별도 인계하고 주문을 손님에게 숨긴다", async () => {
     const order = (
       await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId])

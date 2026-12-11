@@ -96,6 +96,29 @@ describeDb("신고 카드의 실제 저장 첫 결과와 재전달(TASK-147)", (
       sourceMessageId: shop.messageId,
       now: NOW,
     });
+  it("모은 신고를 실제 접수하고 같은 카드를 반복해도 한 건만 남긴다", async () => {
+    const card = await prepare();
+    const input = {
+      customerId: shop.customerId,
+      consultationId: shop.consultationId,
+      cardKey: card.cardKey,
+      choice: "confirm" as const,
+      now: NOW,
+    };
+    expect((await pressConfirmCard(scoped(), input)).outcome).toBe("issue_reported");
+    const replay = await pressConfirmCard(scoped(), input);
+    expect(replay.firstResult?.outcome).toBe("issue_reported");
+    expect((await isolated.db.query("SELECT late FROM issue_reports WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+      { late: false },
+    ]);
+    expect((await isolated.db.query("SELECT kind FROM owner_tasks WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+      { kind: "issue_report" },
+    ]);
+    expect((await isolated.db.query("SELECT kind FROM owner_alerts WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+      { kind: "issue_report" },
+    ]);
+  });
+
   it("30분 경계에서는 지금 값의 새 카드만 보내고 명령을 실행하지 않는다", async () => {
     const card = await prepare(),
       at = new Date(NOW.getTime() + 30 * 60000);
