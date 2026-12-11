@@ -265,10 +265,6 @@ describeDb("TASK-098 결제 기한 지남", () => {
       "validation_failed",
     );
     const key = newRequestKey();
-    await expectProblem(
-      await call({ baseRevision: "2", decision: "wait", confirm: ["past_cutoff"] }, key),
-      "invalid_state",
-    );
     await expectProblem(await call(undefined, key, shop.orderId, { failLog: true }), "internal");
     expect(await state()).toMatchObject(expired);
     expect(await success(await call(undefined, key))).toMatchObject({ order: { status: "cancelled" } });

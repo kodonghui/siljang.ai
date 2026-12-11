@@ -2,9 +2,12 @@
 import { requireJson } from "./body";
 import { readOwnerOrder } from "./owner-order-detail";
 import { ownerOrderScope } from "./owner-order-list";
-import { cancelOverdueOrderInTransaction, type OverdueDecision } from "./payment-overdue";
+import {
+  cancelOverdueOrderInTransaction,
+  type OverdueDecision,
+  reissueOverdueOrderInTransaction,
+} from "./payment-overdue";
 import { ApiError, fieldError } from "./problem";
-import { readRequestKey } from "./request-key";
 import type { AccessRequest } from "./routes";
 import type { ShopDb } from "./shop-scope";
 
@@ -33,32 +36,43 @@ export async function decideOwnerOverdueOrder(r: AccessRequest): Promise<Respons
   requireJson(r.req.raw);
   const raw = await r.body(),
     input = parseOverdueDecision(raw);
-  if (input.decision === "wait") {
-    // TASK-099 전에는 임시 409를 요청 키의 최종 결과로 기록하지 않는다.
-    readRequestKey(r.req.raw.headers);
-    return r.read(async (tx) => {
-      await cancelOverdueOrderInTransaction(tx, id, r.services.now(), { ownerId: owner, input });
-      throw new ApiError("invalid_state");
-    });
-  }
-  const display = async (db: ShopDb) => {
+  const display = async (db: ShopDb, paymentId: string | null) => {
     const result = await readOwnerOrder(db, id, owner, r);
-    return { body: { outcome: "done", order: result.body, paymentRequest: null }, subjects: result.subjects };
+    const paymentRequest =
+      paymentId === null
+        ? null
+        : result.body.paymentRequests.find((x) => (x as Record<string, unknown>).paymentRequestId === paymentId);
+    if (paymentRequest === undefined) throw new ApiError("internal");
+    return { body: { outcome: "done", order: result.body, paymentRequest }, subjects: result.subjects };
   };
   return r.command({
     pathIds: [id],
     body: raw,
     async execute(tx) {
-      await cancelOverdueOrderInTransaction(tx, id, r.services.now(), { ownerId: owner, input });
-      const result = await display(tx);
+      const choice = { ownerId: owner, input };
+      let paymentId: string | null = null;
+      if (input.decision === "wait")
+        paymentId = await reissueOverdueOrderInTransaction(
+          tx,
+          id,
+          r.services.now(),
+          choice,
+          r.services.customerNoticeSendEnabled,
+        );
+      else await cancelOverdueOrderInTransaction(tx, id, r.services.now(), choice);
+      const result = await display(tx, paymentId);
       return {
-        result: { status: 200, code: "done", ref: { orderId: id, paymentRequestId: null }, body: result.body },
+        result: { status: 200, code: "done", ref: { orderId: id, paymentRequestId: paymentId }, body: result.body },
         access: { action: "change", subjects: result.subjects },
       };
     },
     async render(tx, stored) {
-      if (stored.ref.orderId !== id || stored.ref.paymentRequestId !== null) throw new ApiError("internal");
-      const result = await display(tx);
+      if (
+        stored.ref.orderId !== id ||
+        (stored.ref.paymentRequestId !== null && typeof stored.ref.paymentRequestId !== "string")
+      )
+        throw new ApiError("internal");
+      const result = await display(tx, stored.ref.paymentRequestId);
       return { body: result.body, access: { action: "read", subjects: result.subjects } };
     },
   });
