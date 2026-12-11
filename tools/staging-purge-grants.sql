@@ -24,8 +24,8 @@ GRANT SELECT (id,shop_id,order_id,issue_keep_until,issue_purged_at,contract_keep
 GRANT SELECT (shop_id,draft_id,storage_key), DELETE ON reference_photos TO :"purge_role";
 GRANT SELECT (shop_id,issue_details_id,storage_key), DELETE ON issue_photos TO :"purge_role";
 GRANT SELECT (id,shop_id,order_id,depositor_name,version), UPDATE (depositor_name,version) ON payment_requests TO :"purge_role";
-GRANT SELECT (id,shop_id,order_id,refund_bank_name,refund_account_enc,refund_account_last4,refund_holder_name,refund_account_received_at),
-  UPDATE (refund_bank_name,refund_account_enc,refund_account_last4,refund_holder_name,refund_account_received_at) ON refunds TO :"purge_role";
+GRANT SELECT (id,shop_id,order_id,refund_bank_name,refund_account_enc,refund_account_last4,refund_holder_name),
+  UPDATE (refund_bank_name,refund_account_enc,refund_account_last4,refund_holder_name) ON refunds TO :"purge_role";
 GRANT SELECT (id,shop_id,order_id,changes,lock_version), UPDATE (changes,lock_version) ON change_requests TO :"purge_role";
 GRANT SELECT (id,shop_id,order_id,change_request_id,issue_report_id,payment_request_id,refund_id,detail), UPDATE (detail) ON owner_tasks TO :"purge_role";
 GRANT SELECT (shop_id,consultation_id,order_id), DELETE ON notifications TO :"purge_role";
@@ -41,3 +41,6 @@ GRANT EXECUTE ON FUNCTION public.find_settled_orders(timestamptz,integer,uuid[])
   public.finish_settled_order(uuid,uuid,timestamptz) TO :"purge_role";
 -- finished_at 복구 후 지연 제약 검사가 읽는 재제작 관계 ID만 추가한다.
 GRANT SELECT (remake_of_order_id) ON orders TO :"purge_role";
+
+-- TASK-125 (0080): 수신 시각도 계좌와 함께 삭제한다. 이전 이행 호환 권한 묶음에는 넣지 않는다.
+GRANT SELECT (refund_account_received_at), UPDATE (refund_account_received_at) ON refunds TO :"purge_role";
