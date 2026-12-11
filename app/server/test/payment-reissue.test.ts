@@ -778,6 +778,7 @@ describeDb("TASK-099 결제 기한 연장", () => {
       [shop.paymentRequestId],
     );
     if (!task) throw new Error("overdue task missing");
+    const taskId = task.id;
     // 성공 직후와 동일한 상태에서 할 일만 열어 둔 합성 트랜잭션으로 각 조건을 검사하고 되돌린다.
     await isolated.db.transaction(async (tx) => {
       await tx.query("UPDATE owner_tasks SET closed_at=NULL WHERE payment_request_id=$1 AND kind='payment_overdue'", [
@@ -794,7 +795,7 @@ describeDb("TASK-099 결제 기한 연장", () => {
           );
           expect(result.rows).toEqual([{ allowed: false }]);
           await tx.query("RESET ROLE");
-          const state = await tx.query("SELECT closed_at FROM owner_tasks WHERE id=$1", [task.id]);
+          const state = await tx.query("SELECT closed_at FROM owner_tasks WHERE id=$1", [taskId]);
           expect(state.rows).toEqual([{ closed_at: null }]);
         } finally {
           await tx.query("ROLLBACK TO SAVEPOINT reissue_guard");
@@ -898,10 +899,10 @@ describeDb("TASK-099 결제 기한 연장", () => {
       await denied(
         valid,
         "UPDATE owner_tasks SET kind='payment_claim',wait_status='waiting',wait_due_at=$2 WHERE id=$1",
-        [task.id, new Date(+now + 1000)],
+        [taskId, new Date(+now + 1000)],
       );
-      await denied(valid, "UPDATE owner_tasks SET order_id=$2 WHERE id=$1", [task.id, root.orderId]);
-      await denied(valid, "UPDATE owner_tasks SET payment_request_id=$2 WHERE id=$1", [task.id, payment.id]);
+      await denied(valid, "UPDATE owner_tasks SET order_id=$2 WHERE id=$1", [taskId, root.orderId]);
+      await denied(valid, "UPDATE owner_tasks SET payment_request_id=$2 WHERE id=$1", [taskId, payment.id]);
       // due_at > issued_at의 CHECK와 새 안내 issued_at=p_at·due_at=due_cap_at를 함께 만족하면 due_at<=p_at은 불가능하다.
       await tx.query(`SET LOCAL ROLE "${role}"`);
       expect(
