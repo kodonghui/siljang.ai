@@ -1,4 +1,4 @@
-/** 결제 안내마다 같은 업무와 초기 알림의 이벤트 키를 사용한다. */
+/** 결제 안내 또는 마지막 확인 취소마다 업무와 초기 알림의 이벤트 키를 사용한다. */
 import { eventKeys, insertOnce } from "./event-keys";
 import { ownerWaitDue } from "./owner-wait";
 import type { ShopDb } from "./shop-scope";

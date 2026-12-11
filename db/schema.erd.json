@@ -5389,7 +5389,7 @@
         "id": "03h7y0179cdtx0zvnvn4dolql",
         "tableId": "03h7y0179cdtx0zvnusbp9xrh",
         "name": "claimed_at",
-        "comment": "손님이 입금했다고 알려 결제 확인을 요청한 시각(REQ-224). 기한 전이면 결제 기한 상한까지 자리를 지킴(R14, REQ-223)",
+        "comment": "손님이 입금했다고 알려 마지막 결제 확인을 요청한 시각(REQ-224). 확인 취소 뒤 새 요청이면 교체함(DEC-34). 기한 전이면 결제 기한 상한까지 자리를 지킴(R14, REQ-223)",
         "dataType": "timestamptz",
         "options": 0
       },
@@ -5405,7 +5405,7 @@
         "id": "03h7y0179cdtx0zvnvpqmna42",
         "tableId": "03h7y0179cdtx0zvnusbp9xrh",
         "name": "claim_rejected_at",
-        "comment": "사장님이 '미입금'을 고른 시각. 확인 요청은 결제 안내마다 한 번이라 다시 받지 않음(SPEC-033)",
+        "comment": "사장님이 현재 요청에 '미입금'을 고른 시각. 나중의 결제 확인 취소 뒤 새 요청에서 비우고 닫힌 업무에 이전 거절 결과를 보존함(SPEC-033, DEC-34)",
         "dataType": "timestamptz",
         "options": 0
       },

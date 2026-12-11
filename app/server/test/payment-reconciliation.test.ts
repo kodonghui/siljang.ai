@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { sealAccountNumber } from "../src/account-number";
+import { prepareAiConfirmCard } from "../src/ai-confirm-card";
 import { createApp } from "../src/app";
 import { showConfirmCard } from "../src/confirm-card-store";
 import {
@@ -932,7 +933,14 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     expect((await skill("card", now, { cardKey: first.cardKey })).headers.get("Siljang-Outcome")).toBe(
       "payment_claimed",
     );
-    if (rejected) await success(await decide("not_received", "2", newRequestKey(), { at: new Date(+now + 1000) }));
+    if (rejected) {
+      await isolated.db.query("UPDATE owner_tasks SET detail=$2::jsonb WHERE order_id=$1 AND kind='payment_claim'", [
+        shop.orderId,
+        JSON.stringify({ cause: "synthetic_internal_marker" }),
+      ]);
+      await success(await decide("not_received", "2", newRequestKey(), { at: new Date(+now + 1000) }));
+      await expect(showClaim(new Date(+now + 1500))).rejects.toThrow("card source unavailable");
+    }
     const paid = await success<{ payment: { paymentId: string } }>(
       await decide("received", rejected ? "3" : "2", newRequestKey(), { at: new Date(+now + 2000) }),
     );
@@ -983,7 +991,11 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     const { first, voidId } = await firstClaimAndVoid(true);
     const old = await claimTasks();
     expect(old).toMatchObject([
-      { wait_status: "answered", closed_at: new Date(+now + 1000), detail: { result: "not_received" } },
+      {
+        wait_status: "answered",
+        closed_at: new Date(+now + 1000),
+        detail: { result: "not_received", cause: "synthetic_internal_marker" },
+      },
     ]);
     const at = new Date(+now + 4000),
       fresh = await showClaim(at);
@@ -996,7 +1008,307 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       { event_key: eventKeys.task("payment_claim", voidId), wait_status: "waiting", alerts: 1 },
     ]);
     const replay = await skill("card", at, { cardKey: first.cardKey });
-    expect(JSON.stringify(await replay.json())).not.toContain("not_received");
+    expect(JSON.stringify(await replay.json())).not.toMatch(/not_received|synthetic_internal_marker/);
+  });
+  async function aiClaim(at: Date) {
+    return scoped().transaction((tx) =>
+      prepareAiConfirmCard(
+        tx,
+        { kind: "payment_claim" },
+        {
+          customerId: shop.customerId,
+          consultationId: shop.consultationId,
+          sourceMessageId: shop.messageId,
+          now: at,
+        },
+        { kind: "none" },
+      ),
+    );
+  }
+  it("항목 539: AI 카드도 같은 조건, 취소 시각과 같은 시각 및 옛 미사용 카드는 제출 불가", async () => {
+    const unused = await showClaim(now);
+    await firstClaimAndVoid(true);
+    await expect(showClaim(new Date(+now + 3000))).rejects.toThrow("card source unavailable");
+    const at = new Date(+now + 4000);
+    const ai = await aiClaim(at);
+    expect(ai).toBeTruthy();
+    expect(JSON.stringify(ai)).not.toMatch(/not_received|synthetic_internal_marker/);
+    const old = await skill("card", at, { cardKey: unused.cardKey });
+    expect(old.headers.get("Siljang-Outcome")).toBe("card_stale");
+    expect(await claimTasks()).toHaveLength(1);
+    const fresh = await showClaim(at);
+    expect((await skill("card", at, { cardKey: fresh.cardKey })).headers.get("Siljang-Outcome")).toBe(
+      "payment_claimed",
+    );
+    const denied = await aiClaim(new Date(+at + 1));
+    expect(JSON.stringify(denied)).toContain("이미 사장님께 알렸어요");
+    expect(JSON.stringify(denied)).not.toMatch(/not_received|synthetic_internal_marker/);
+  });
+  it("항목 539: 서로 다른 카드와 이전 취소 반복이 경합해도 새 업무 하나, 두 번째 취소 뒤 다시 한 번", async () => {
+    const { voidId } = await firstClaimAndVoid();
+    const at = new Date(+now + 4000);
+    const a = await showClaim(at),
+      b = await showClaim(at);
+    expect(a.cardKey).not.toBe(b.cardKey);
+    const responses = await Promise.all([
+      skill("card", at, { cardKey: a.cardKey }),
+      skill("card", at, { cardKey: b.cardKey }),
+      voidPayment("3", newRequestKey(), { at }),
+    ]);
+    expect(responses.slice(0, 2).filter((r) => r.headers.get("Siljang-Outcome") === "payment_claimed")).toHaveLength(1);
+    expect([200, 409]).toContain(responses[2]?.status);
+    expect(await claimTasks()).toHaveLength(2);
+    const paid = await success<{ payment: { paymentId: string } }>(
+      await decide("received", "5", newRequestKey(), { at: new Date(+now + 5000) }),
+    );
+    await success(await voidPayment("6", newRequestKey(), { at: new Date(+now + 6000) }));
+    const next = new Date(+now + 7000),
+      fresh = await showClaim(next);
+    expect((await skill("card", next, { cardKey: fresh.cardKey })).headers.get("Siljang-Outcome")).toBe(
+      "payment_claimed",
+    );
+    expect(await claimTasks()).toMatchObject([
+      { event_key: eventKeys.task("payment_claim", shop.paymentRequestId), wait_status: "answered", alerts: 1 },
+      { event_key: eventKeys.task("payment_claim", voidId), wait_status: "answered", alerts: 1 },
+      { event_key: eventKeys.task("payment_claim", paid.payment.paymentId), wait_status: "waiting", alerts: 1 },
+    ]);
+    expect(await voidEffects()).toEqual({ voids: 2, corrections: 2, void_writes: 2 });
+  });
+  it("항목 539: 두 금액 불일치 업무와 안내는 다른 키, 대조 완료 뒤 새 안내도 닫힘", async () => {
+    await linkTestChannel(isolated.db, shop.channelId);
+    const card = await showClaim(now);
+    await skill("card", now, { cardKey: card.cardKey });
+    await success(await mismatch(30000, "2", newRequestKey(), { at: new Date(+now + 1000) }));
+    const paid = await success<{ payment: { paymentId: string } }>(
+      await resolve("shortfall_paid", "3", newRequestKey(), { at: new Date(+now + 2000) }),
+    );
+    await success(await voidPayment("4", newRequestKey(), { at: new Date(+now + 3000) }));
+    const at = new Date(+now + 4000),
+      fresh = await showClaim(at);
+    expect((await skill("card", at, { cardKey: fresh.cardKey })).headers.get("Siljang-Outcome")).toBe(
+      "payment_claimed",
+    );
+    await success(await mismatch(31000, "6", newRequestKey(), { at: new Date(+now + 5000) }));
+    const tasks = (await relatedTasks()).filter((t) => t.kind === "payment_mismatch");
+    expect(tasks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event_key: eventKeys.task("payment_mismatch", shop.paymentRequestId),
+          wait_status: "answered",
+        }),
+        expect.objectContaining({
+          event_key: eventKeys.task("payment_mismatch", paid.payment.paymentId),
+          wait_status: "waiting",
+        }),
+      ]),
+    );
+    expect(tasks).toHaveLength(2);
+    const notices = async () =>
+      (
+        await isolated.db.query(
+          "SELECT event_key,status FROM notifications WHERE order_id=$1 AND kind='payment_mismatch' ORDER BY created_at",
+          [shop.orderId],
+        )
+      ).rows;
+    expect(await notices()).toMatchObject([
+      { event_key: eventKeys.notice(shop.paymentRequestId, "payment_mismatch"), status: "dropped" },
+      { event_key: eventKeys.notice(paid.payment.paymentId, "payment_mismatch"), status: "deferred" },
+    ]);
+    await success(await resolve("shortfall_paid", "7", newRequestKey(), { at: new Date(+now + 6000) }));
+    expect((await notices()).map((n) => n.status)).toEqual(["dropped", "dropped"]);
+  });
+  it.each(["submit", "job", "race"])(
+    "항목 539: 기한 지남 (%s)에도 새 요청 한 번, 자리 되살리지 않음, 늦은 미입금",
+    async (mode) => {
+      await firstClaimAndVoid();
+      await isolated.db.query("UPDATE payment_requests SET due_at=$2 WHERE id=$1", [
+        shop.paymentRequestId,
+        new Date(+now + 4000),
+      ]);
+      const at = new Date(+now + 5000);
+      if (mode === "job") await expire(at);
+      const card = await showClaim(at);
+      const res =
+        mode === "race"
+          ? (await Promise.all([skill("card", at, { cardKey: card.cardKey }), expire(at)]))[0]
+          : await skill("card", at, { cardKey: card.cardKey });
+      if (["card_stale", "retry_needed"].includes(res.headers.get("Siljang-Outcome") ?? "")) {
+        const next = await showClaim(new Date(+at + 1));
+        expect((await skill("card", new Date(+at + 1), { cardKey: next.cardKey })).headers.get("Siljang-Outcome")).toBe(
+          "payment_claimed",
+        );
+      } else expect(res.headers.get("Siljang-Outcome")).toBe("payment_claimed");
+      expect(await state()).toMatchObject({
+        status: "payment_overdue",
+        payment_status: "claimed",
+        hold_status: "released",
+        overdue: 1,
+        version: 6,
+      });
+      await success(await decide("not_received", "6", newRequestKey(), { at: new Date(+at + 1000) }));
+      expect(await state()).toMatchObject({
+        status: "payment_overdue",
+        payment_status: "expired",
+        hold_status: "released",
+        overdue: 1,
+        version: 7,
+      });
+      expect(await claimTasks()).toMatchObject([
+        { wait_status: "answered" },
+        { wait_status: "answered", detail: { result: "not_received" } },
+      ]);
+      await expect(showClaim(new Date(+at + 2000))).rejects.toThrow("card source unavailable");
+    },
+  );
+  it.each(["wait", "cancel"] as const)(
+    "항목 539: 상한 만료 후 %s에서 새 요청을 이전 답으로 오해하지 않음",
+    async (decision) => {
+      await firstClaimAndVoid();
+      const at = new Date(+now + 4000),
+        fresh = await showClaim(at);
+      expect((await skill("card", at, { cardKey: fresh.cardKey })).headers.get("Siljang-Outcome")).toBe(
+        "payment_claimed",
+      );
+      const cap = new Date(+now + 90000);
+      await isolated.db.query("UPDATE payment_requests SET due_cap_at=$2 WHERE id=$1", [shop.paymentRequestId, cap]);
+      await waitAndDue(cap);
+      expect(await state()).toMatchObject({
+        status: "payment_overdue",
+        hold_status: "released",
+        overdue: 1,
+        payment_status: "expired",
+      });
+      await expect(showClaim(cap)).rejects.toThrow("card source unavailable");
+      const revision = String((await state())?.lock_version);
+      const result = await success(await overdueDecision(new Date(+cap + 1), decision, revision), "OrderCommandResult");
+      if (decision === "wait") {
+        expect(result).toMatchObject({
+          order: { status: "awaiting_payment" },
+          paymentRequest: { status: "claimed", kind: "reissue" },
+        });
+      } else {
+        expect(result).toMatchObject({ order: { status: "cancelled" } });
+        expect(await relatedTasks()).toEqual(
+          expect.arrayContaining([expect.objectContaining({ kind: "arrival_check", closed_at: null })]),
+        );
+      }
+    },
+  );
+  it("항목 539: 개인정보 삭제와 경합해도 활성 주문은 삭제하지 않으며 요청은 한 번", async () => {
+    await firstClaimAndVoid();
+    const at = new Date(+now + 4000),
+      card = await showClaim(at);
+    const purgeDb = roleConnection(isolated.connect(), purgeRole);
+    try {
+      const [claim, deleted] = await Promise.all([
+        skill("card", at, { cardKey: card.cardKey }),
+        shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), purgeDb).transaction((tx) =>
+          purgeOrder(tx, shop.orderId, new Date(+at + 31 * 86400000)),
+        ),
+      ]);
+      expect(deleted).toBe(0);
+      expect(claim.headers.get("Siljang-Outcome")).toBe("payment_claimed");
+      expect(await claimTasks()).toHaveLength(2);
+    } finally {
+      await purgeDb.close();
+    }
+  });
+  it("항목 539: 새 금액 실제 확인은 유지되어 취소 뒤 새 결제 확인 요청 가능", async () => {
+    const notice = await makeAmountNotice();
+    expect((await skill("event", now, { noticeId: notice })).headers.get("Siljang-Outcome")).toBe("notice_shown");
+    const row = (
+      await isolated.db.query<{ card_key: string }>(
+        "SELECT c.card_key FROM confirm_cards c JOIN payment_requests p ON p.amount_card_id=c.id WHERE p.id=$1",
+        [shop.paymentRequestId],
+      )
+    ).rows[0];
+    if (!row) throw new Error("synthetic amount card missing");
+    expect((await skill("card", now, { cardKey: row.card_key })).headers.get("Siljang-Outcome")).toBe(
+      "amount_confirmed",
+    );
+    const at = new Date(+now + 1000),
+      first = await showClaim(at);
+    expect((await skill("card", at, { cardKey: first.cardKey })).headers.get("Siljang-Outcome")).toBe(
+      "payment_claimed",
+    );
+    const rev = Number((await state())?.version);
+    await success(await decide("received", String(rev), newRequestKey(), { at: new Date(+now + 2000) }));
+    await success(await voidPayment(String(rev + 1), newRequestKey(), { at: new Date(+now + 3000) }));
+    const next = new Date(+now + 4000),
+      fresh = await showClaim(next);
+    expect((await skill("card", next, { cardKey: fresh.cardKey })).headers.get("Siljang-Outcome")).toBe(
+      "payment_claimed",
+    );
+    expect(await claimTasks()).toHaveLength(2);
+  });
+  it("항목 539: 제한 역할은 취소 경계·카드·안내·가게·revision이 틀리면 변경하지 않음", async () => {
+    const { voidId, first } = await firstClaimAndVoid(true);
+    const at = new Date(+now + 4000),
+      card = await showClaim(at);
+    const ids = (
+      await isolated.db.query<{ id: string; card_key: string }>(
+        "SELECT id,card_key FROM confirm_cards WHERE card_key IN ($1,$2)",
+        [first.cardKey, card.cardKey],
+      )
+    ).rows;
+    const fresh = ids.find((r) => r.card_key === card.cardKey),
+      old = ids.find((r) => r.card_key === first.cardKey);
+    if (!fresh || !old) throw new Error("synthetic cards missing");
+    const db = connect(),
+      before = await state(),
+      tasks = await claimTasks();
+    const args = [shop.shopId, shop.orderId, shop.paymentRequestId, 5, voidId, fresh.id, at, "합성 입금자", false];
+    try {
+      await expect(
+        db.query("UPDATE payment_requests SET claim_rejected_at=NULL WHERE id=$1", [shop.paymentRequestId]),
+      ).rejects.toMatchObject({ code: "42501" });
+      for (const [i, value] of [
+        [0, newUuid()],
+        [1, newUuid()],
+        [2, newUuid()],
+        [3, 4],
+        [4, newUuid()],
+        [5, old.id],
+        [6, new Date(+now + 3000)],
+        [7, ""],
+        [8, true],
+      ] as const) {
+        const bad = [...args];
+        bad[i] = value;
+        expect(
+          (await db.query("SELECT public.reclaim_payment_claim($1,$2,$3,$4,$5,$6,$7,$8,$9) AS allowed", bad)).rows,
+        ).toEqual([{ allowed: false }]);
+        expect(await state()).toEqual(before);
+        expect(await claimTasks()).toEqual(tasks);
+      }
+    } finally {
+      await db.close();
+    }
+    expect((await skill("card", at, { cardKey: card.cardKey })).headers.get("Siljang-Outcome")).toBe("payment_claimed");
+  });
+  it("항목 539: 실제 삭제된 합성 주문의 옛 새 카드는 확인 요청을 다시 만들지 않음", async () => {
+    await firstClaimAndVoid();
+    const at = new Date(+now + 4000),
+      card = await showClaim(at);
+    await expire(new Date(+now + 60001));
+    await success(
+      await overdueDecision(new Date(+now + 60002), "cancel", String((await state())?.lock_version)),
+      "OrderCommandResult",
+    );
+    const purgeDb = roleConnection(isolated.connect(), purgeRole);
+    try {
+      expect(
+        await shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), purgeDb).transaction((tx) =>
+          purgeOrder(tx, shop.orderId, new Date(+now + 32 * 86400000)),
+        ),
+      ).toBe(1);
+      expect(
+        (await skill("card", new Date(+now + 32 * 86400000), { cardKey: card.cardKey })).headers.get("Siljang-Outcome"),
+      ).not.toBe("payment_claimed");
+      expect(await claimTasks()).toHaveLength(1);
+    } finally {
+      await purgeDb.close();
+    }
   });
   function decideId(id: string, result: string, revision: string, key = newRequestKey(), at = now) {
     return request(`/${id}/reconciliation`, { baseRevision: revision, result }, key, { at });

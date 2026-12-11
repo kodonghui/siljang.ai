@@ -114,3 +114,7 @@ BEGIN
   RETURN true;
 END
 $reject_claim$;
+
+COMMENT ON COLUMN public.payment_requests.claimed_at IS '손님이 입금했다고 알려 마지막 결제 확인을 요청한 시각(REQ-224). 확인 취소 뒤 새 요청이면 교체함(DEC-34). 기한 전이면 결제 기한 상한까지 자리를 지킴(R14, REQ-223)';
+
+COMMENT ON COLUMN public.payment_requests.claim_rejected_at IS '사장님이 현재 요청에 ''미입금''을 고른 시각. 나중의 결제 확인 취소 뒤 새 요청에서 비우고 닫힌 업무에 이전 거절 결과를 보존함(SPEC-033, DEC-34)';
