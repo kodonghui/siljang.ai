@@ -187,6 +187,15 @@ try {
           else if (state === "stale") await page.getByRole("button", { name: "다시 불러오기" }).waitFor();
           else await page.getByRole("heading", { name: order.orderNo }).waitFor();
           await snap(page, `SCR-021#${state}`, width);
+          if (state === "normal" && width === 1280) {
+            for (const label of ["결제", "제작", "변경·신고·환불"]) {
+              const tab = page.getByRole("tab", { name: label, exact: true });
+              await tab.click();
+              assert.equal(await tab.getAttribute("aria-selected"), "true");
+              await page.getByRole("tabpanel", { name: label }).waitFor();
+              await snap(page, `SCR-021#normal/${label}`, width);
+            }
+          }
         } finally {
           release();
           await context.close();

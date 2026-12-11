@@ -116,6 +116,11 @@ export function QuoteSummary({ quote, day }: { quote: QuoteView | null; day: Ord
       ) : (
         <p>아직 없어요</p>
       )}
+      {quote ? (
+        <p>
+          가격표 버전 {quote.priceListVersion} · {time(quote.validUntil)}까지 유효
+        </p>
+      ) : null}
       <h3>그날 자리</h3>
       <InfoRows
         rows={[
