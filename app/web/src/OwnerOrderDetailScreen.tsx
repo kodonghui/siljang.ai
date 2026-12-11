@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { CONNECTION_FAILED } from "./api";
 import { InfoRows, OrderContent, OrderPhotos, orderStatusText, QuoteSummary, time } from "./OwnerOrderParts";
@@ -315,13 +315,17 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
     paused.current ? Promise.resolve(CONNECTION_FAILED) : cancelOrderByShop(id, props.shopId, input, key),
   );
   const state = command.state;
+  const acceptOrder = read.acceptOrder;
+  useLayoutEffect(() => {
+    if (state.kind === "done") acceptOrder(state.data.order);
+  }, [state, acceptOrder]);
   const failure = state.kind === "failed" ? state.failure : null;
   const done = state.kind === "done" && !read.blocked ? state.data : null;
   const busy = read.loading || command.busy || command.blocked;
   const o =
     read.blocked || read.loading || read.failure || failure?.outcome === "not_found" || failure?.outcome === "login"
       ? null
-      : (done?.order ?? read.order);
+      : read.order;
   const eligible = Boolean(o && ["requested", "awaiting_payment", "payment_overdue", "confirmed"].includes(o.status));
   const orderRevision = useRef(read.order?.revision);
   orderRevision.current = read.order?.revision;
