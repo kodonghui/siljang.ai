@@ -101,6 +101,7 @@ describe("서버 안의 일 등록부(06 10절과 견줌)", () => {
     expect(Object.keys(JOB_HANDLERS)).toEqual([
       "consultation_idle",
       "day_before_notice",
+      "difference_due",
       "owner_wait",
       "payment_due",
       "purge",
@@ -130,6 +131,12 @@ describe("서버 안의 일 등록부(06 10절과 견줌)", () => {
         name: "payment_due",
         every: "minute",
         sources: ["payment_due", "payment_overdue_pickup"],
+        handler: { mode: "transaction" },
+      },
+      {
+        name: "difference_due",
+        every: "minute",
+        sources: ["difference_due", "difference_claim_cap"],
         handler: { mode: "transaction" },
       },
       { name: "day_before_notice", every: "minute", sources: ["order_day_before"], handler: { mode: "transaction" } },

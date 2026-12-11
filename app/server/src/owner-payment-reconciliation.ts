@@ -1,5 +1,6 @@
 /** API-059: 검증과 요청 키, 공통 입금 대조 함수의 연결. */
 import { requireJson } from "./body";
+import { readOwnerChangeRequest } from "./owner-change-request";
 import { camel, readOwnerOrder } from "./owner-order-detail";
 import { ownerOrderScope } from "./owner-order-list";
 import { readOwnerPaymentRequest } from "./owner-payment-requests";
@@ -32,13 +33,17 @@ export async function reconcileOwnerPaymentRequest(r: AccessRequest): Promise<Re
       const { time_zone, ...other } = row;
       payment = camel(other, time_zone);
     }
+    const changeRequest =
+      ref.changeRequestId === undefined
+        ? null
+        : (await readOwnerChangeRequest(tx, ref.changeRequestId, owner, r.services.now())).body;
     return {
       body: {
         outcome: ref.outcome,
         paymentRequest: paymentRequest.body,
         payment,
         order: order.body,
-        changeRequest: null,
+        changeRequest,
       },
       subjects: order.subjects,
     };
@@ -62,15 +67,21 @@ export async function reconcileOwnerPaymentRequest(r: AccessRequest): Promise<Re
       };
     },
     async render(tx, stored) {
-      const { orderId, paymentId, outcome, paymentRequestId } = stored.ref;
+      const { orderId, paymentId, outcome, paymentRequestId, changeRequestId } = stored.ref;
       if (
         !isUuid(orderId) ||
         !(paymentId === null || isUuid(paymentId)) ||
         (outcome !== "done" && outcome !== "unchanged") ||
-        paymentRequestId !== id
+        paymentRequestId !== id ||
+        (changeRequestId !== undefined && !isUuid(changeRequestId))
       )
         throw new ApiError("internal");
-      const shown = await display(tx, { orderId, paymentId, outcome });
+      const shown = await display(tx, {
+        orderId,
+        paymentId,
+        outcome,
+        ...(isUuid(changeRequestId) ? { changeRequestId } : {}),
+      });
       return { body: shown.body, access: { action: "read", subjects: shown.subjects } };
     },
   });

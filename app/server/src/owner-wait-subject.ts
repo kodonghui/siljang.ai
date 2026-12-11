@@ -60,7 +60,7 @@ export const OWNER_WAIT_END_SQL = `CASE wait_task.kind
   WHEN 'handoff' THEN wait_handoff.created_at+interval '168 hours'
   WHEN 'custom_order' THEN ${CUSTOM_WAIT_END_SQL}
   WHEN 'change_request' THEN ${CHANGE_WAIT_END_SQL}
-  WHEN 'payment_claim' THEN CASE WHEN wait_payment.kind<>'difference' THEN wait_payment.due_cap_at END END`;
+  WHEN 'payment_claim' THEN wait_payment.due_cap_at END`;
 
 /** 끝난 업무나 삭제된 상담을 지연 처리 묶음에 넣지 않는다. */
 export function ownerWaitCanRunSql(at: "$1" | "$3"): string {

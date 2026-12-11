@@ -90,6 +90,8 @@ export async function readPaymentClaimSource(
   )
     return { available: false, text: "지금은 할 수 없어요: 열린 결제 안내가 없어요" };
   if (input.now !== undefined && row.due_cap_at <= input.now) return { available: false, text: CLAIM_CAP_PASSED };
+  if (row.kind === "difference" && row.status === "open" && input.now !== undefined && row.due_at <= input.now)
+    return { available: false, text: CLAIM_CAP_PASSED };
   if (cycle === "already")
     return { available: false, text: "지금은 할 수 없어요: 이미 결제 확인을 요청했어요. 이미 사장님께 알렸어요" };
   if (row.kind === "difference" && (row.status !== "open" || row.change_status !== "awaiting_difference"))

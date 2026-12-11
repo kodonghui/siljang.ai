@@ -417,3 +417,8 @@ GRANT EXECUTE ON FUNCTION public.owner_change_wait_deadline(uuid,uuid),
   public.close_owner_change_no_answer(uuid,uuid,timestamptz),
   public.decide_owner_change(uuid,uuid,uuid,text,timestamptz,text,integer,text,text[],timestamptz),
   public.pending_change_refund_amount(uuid,uuid,uuid) TO :"runtime_role";
+
+-- TASK-118/119/120: 차액 결제의 제한 명령. 내부 잠금·반영·닫힘은 열지 않는다.
+GRANT EXECUTE ON FUNCTION public.expire_difference_payment(uuid,uuid,timestamptz),
+  public.decline_difference_payment(uuid,uuid,uuid,uuid,timestamptz),
+  public.reconcile_difference_payment(uuid,uuid,uuid,integer,timestamptz,text,integer,text) TO :"runtime_role";
