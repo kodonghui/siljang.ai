@@ -146,19 +146,15 @@ export async function decideOwnerChangeRequest(r: AccessRequest): Promise<Respon
     body: raw,
     async execute(db) {
       const now = r.services.now();
+      // 권한 없는 ID에는 설정을 조회하지 않는다. 함수의 잠금 아래 동일한 소유·상태 조건을 다시 검사한다.
+      await db.found(
+        "SELECT c.id FROM change_requests c JOIN shops s ON s.id=$1 AND s.owner_id=$3 WHERE c.shop_id=$1 AND c.id=$2",
+        [id, owner],
+      );
+      const waitDue = input.delta !== null && input.delta < 0 ? await ownerWaitDue(db, now) : now;
       const { outcome } = await db.found<{ outcome: string }>(
         "SELECT public.decide_owner_change($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS outcome FROM shops WHERE id=$1",
-        [
-          id,
-          owner,
-          input.revision,
-          now,
-          input.decision,
-          input.delta,
-          input.reason,
-          input.confirm,
-          await ownerWaitDue(db, now),
-        ],
+        [id, owner, input.revision, now, input.decision, input.delta, input.reason, input.confirm, waitDue],
       );
       if (outcome === "closed_now") {
         const change = await readOwnerChangeRequest(db, id, owner, now);

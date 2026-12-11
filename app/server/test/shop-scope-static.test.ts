@@ -184,8 +184,8 @@ function allowedCrossShop(file: string, sql: string): boolean {
       const where = found?.[3] ?? "";
       const expected = customWait
         ? "t.status IN ('requested', 'payment_overdue') AND t.status = 'requested' AND t.kind = 'custom' AND t.accepted_at IS NULL AND t.remake_of_order_id IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN shops s ON s.id=o.shop_id JOIN business_calendars b ON b.shop_id=o.shop_id WHERE o.shop_id=t.shop_id AND o.id=t.id AND (CASE WHEN o.requested_at>=((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) THEN o.pickup_at ELSE ((o.pickup_day-b.order_cutoff_days+b.order_cutoff_time) AT TIME ZONE s.time_zone) END) <= $1)"
-        : "t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN operating_rules r ON r.shop_id=o.shop_id AND r.id=o.operating_rules_id WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND (o.pickup_at-make_interval(hours=>r.change_deadline_hours)) <= $1)";
-      return where === expected;
+        : "t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN orders root ON root.shop_id=o.shop_id AND root.id=coalesce(o.remake_of_order_id,o.id) JOIN operating_rules r ON r.shop_id=o.shop_id AND r.id=root.operating_rules_id JOIN order_details d ON d.shop_id=o.shop_id AND d.order_id=o.id AND d.version=t.base_version WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND (d.pickup_at-make_interval(hours=>r.change_deadline_hours)) <= $1)";
+      return where === expected && (!changeWait || scopeViolations(DUE_SOURCES.change_wait_end.claim).length === 0);
     }
     if (consultation || dayBefore) {
       const where = found[3] ?? "";

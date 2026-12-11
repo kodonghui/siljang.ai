@@ -301,6 +301,16 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
     request: (_own, target) => ({ url: `/owner/change-requests/${target.orderId}` }),
   },
   {
+    method: "POST",
+    path: "/owner/change-requests/:changeRequestId/decision",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({
+      url: `/owner/change-requests/${target.orderId}/decision`,
+      body: { baseRevision: "1", decision: "accept", amountDirection: "same" },
+    }),
+  },
+  {
     method: "GET",
     path: "/owner/payment-requests/:paymentRequestId",
     kind: "path",

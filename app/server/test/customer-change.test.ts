@@ -1216,4 +1216,31 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
       (await isolated.db.query("SELECT count(*)::int AS n FROM order_details WHERE order_id=$1", [shop.orderId])).rows,
     ).toEqual([{ n: 1 }]);
   });
+  it("실제 다른 가게의 변경 요청 ID도 없는 요청과 같은 404, 다른 가게 데이터 불변", async () => {
+    const id = await requestedChange(),
+      other = await createShop(isolated.db, "합성 다른 가게");
+    const app = createApp({
+      connect,
+      scopes: { owner: async () => createShopScope(other.shopId, { kind: "owner", ownerId: other.ownerId }) },
+      services: { now: () => clock },
+      logSink: () => {},
+    });
+    const send = (target: string) =>
+      app.request(
+        `/api/owner/change-requests/${target}/decision`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": newRequestKey(),
+            "CF-Connecting-IP": "203.0.113.24",
+          },
+          body: JSON.stringify({ baseRevision: "1", decision: "accept", amountDirection: "same" }),
+        },
+        testEnv(),
+      );
+    await expectProblem(await send(id), "not_found");
+    await expectProblem(await send(newUuid()), "not_found");
+    expect(await changes()).toMatchObject([{ status: "requested" }]);
+  });
 });

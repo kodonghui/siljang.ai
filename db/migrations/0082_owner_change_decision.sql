@@ -4,6 +4,25 @@ ALTER TABLE public.orders DROP CONSTRAINT orders_amount_paid_chk;
 ALTER TABLE public.orders ADD CONSTRAINT orders_amount_paid_chk CHECK
   (remake_of_order_id IS NOT NULL OR amount>=1 OR (version>1 AND confirmed_at IS NOT NULL));
 
+-- 일반 확정 주문을 직접 0원으로 수정할 수 없고, 연결된 반영 버전만 허용한다.
+CREATE FUNCTION public.orders_zero_change_check()
+RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $zero$
+BEGIN
+  IF NEW.amount=0 AND NEW.remake_of_order_id IS NULL AND NOT EXISTS (
+    SELECT 1 FROM public.order_details d JOIN public.change_requests c ON c.shop_id=d.shop_id AND c.id=d.change_request_id
+    WHERE d.shop_id=NEW.shop_id AND d.order_id=NEW.id AND d.version=NEW.version AND d.amount=0
+      AND d.source='change_request' AND c.order_id=NEW.id AND c.status='applied' AND c.applied_version=NEW.version
+      AND c.amount_delta<=0
+  ) THEN
+    RAISE EXCEPTION 'orders_amount_paid_chk: 반영된 변경 버전만 0원 가능'
+      USING ERRCODE='check_violation', CONSTRAINT='orders_amount_paid_chk';
+  END IF;
+  RETURN NEW;
+END
+$zero$;
+CREATE TRIGGER orders_zero_change BEFORE INSERT OR UPDATE OF amount,version ON public.orders
+  FOR EACH ROW EXECUTE FUNCTION public.orders_zero_change_check();
+
 -- 내부 함수. 먼저 변경 ID로 소속 주문을 찾고 0079/0081 순서를 따른다.
 CREATE FUNCTION public.lock_owner_change(p_shop uuid,p_change uuid)
 RETURNS uuid LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $lock$
@@ -193,10 +212,10 @@ BEGIN
       RETURNING id INTO detail_id;
     INSERT INTO public.order_detail_extras(shop_id,order_detail_id,price_list_id,option_id)
       SELECT p_shop,detail_id,d.price_list_id,x FROM unnest(extras) x;
-    UPDATE public.orders SET version=o.version+1,amount=o.amount+p_delta,pickup_at=pickup,pickup_day=day_new,
-      updated_at=p_at,lock_version=lock_version+1 WHERE shop_id=p_shop AND id=o.id;
     UPDATE public.change_requests SET status='applied',amount_delta=p_delta,decided_at=p_at,applied_at=p_at,
       applied_version=o.version+1,lock_version=lock_version+1 WHERE shop_id=p_shop AND id=p_change;
+    UPDATE public.orders SET version=o.version+1,amount=o.amount+p_delta,pickup_at=pickup,pickup_day=day_new,
+      updated_at=p_at,lock_version=lock_version+1 WHERE shop_id=p_shop AND id=o.id;
     UPDATE public.productions SET changed_after_start=true WHERE shop_id=p_shop AND order_id=o.id
       AND (custom_material_ordered_at IS NOT NULL OR production_started_at IS NOT NULL);
     IF p_delta<0 THEN
@@ -367,6 +386,7 @@ DO $acl$
 DECLARE fn text; denied name;
 BEGIN
   FOREACH fn IN ARRAY ARRAY[
+    'public.orders_zero_change_check()',
     'public.lock_owner_change(uuid,uuid)',
     'public.close_owner_change_no_answer(uuid,uuid,timestamptz)',
     'public.decide_owner_change(uuid,uuid,uuid,text,timestamptz,text,integer,text,text[],timestamptz)',
