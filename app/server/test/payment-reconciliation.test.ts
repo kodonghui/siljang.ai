@@ -1078,6 +1078,31 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     expect(await voidEffects()).toEqual({ voids: 2, corrections: 2, void_writes: 2 });
     await finishCurrentClaim(new Date(+next + 2));
   });
+  it("항목 539: 실제 두 번째 확인 취소와 첫 취소 뒤 카드가 경합하면 옛 카드는 새 요청을 만들지 않음", async () => {
+    await firstClaimAndVoid();
+    const old = await showClaim(new Date(+now + 4000));
+    const second = await success<{ payment: { paymentId: string } }>(
+      await decide("received", "4", newRequestKey(), { at: new Date(+now + 5000) }),
+    );
+    const at = new Date(+now + 6000);
+    const [cancel, oldPress] = await Promise.all([
+      voidPayment("5", newRequestKey(), { at }),
+      skill("card", at, { cardKey: old.cardKey }),
+    ]);
+    await success(cancel);
+    expect(oldPress.headers.get("Siljang-Outcome")).not.toBe("payment_claimed");
+    expect(await claimTasks()).toHaveLength(1);
+    const next = new Date(+at + 1),
+      card = await showClaim(next);
+    expect((await skill("card", next, { cardKey: card.cardKey })).headers.get("Siljang-Outcome")).toBe(
+      "payment_claimed",
+    );
+    expect(await claimTasks()).toMatchObject([
+      { wait_status: "answered" },
+      { event_key: eventKeys.task("payment_claim", second.payment.paymentId), alerts: 1, wait_status: "waiting" },
+    ]);
+    await finishCurrentClaim(new Date(+next + 1));
+  });
   it("항목 539: 두 금액 불일치 업무와 안내는 다른 키, 대조 완료 뒤 새 안내도 닫힘", async () => {
     await linkTestChannel(isolated.db, shop.channelId);
     const card = await showClaim(now);
@@ -1348,19 +1373,48 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       "OrderCommandResult",
     );
     const purgeDb = roleConnection(isolated.connect(), purgeRole);
+    const due = new Date(+now + 32 * 86400000);
+    const locked = latch(),
+      release = latch(),
+      cardAttempt = latch();
+    const purge = shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), purgeDb).transaction(
+      async (tx) => {
+        const deleted = await purgeOrder(tx, shop.orderId, due);
+        locked.release();
+        await release.ready;
+        return deleted;
+      },
+    );
+    let press: Promise<Response> | undefined;
     try {
-      expect(
-        await shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), purgeDb).transaction((tx) =>
-          purgeOrder(tx, shop.orderId, new Date(+now + 32 * 86400000)),
+      await Promise.race([
+        locked.ready,
+        purge.then(() => {
+          throw new Error("purge not locked");
+        }),
+      ]);
+      press = skill("card", due, {
+        cardKey: card.cardKey,
+        connector: gatedConnector(
+          "SELECT * FROM confirm_cards WHERE shop_id=$1 AND id=$2 FOR UPDATE",
+          cardAttempt.release,
         ),
-      ).toBe(1);
-      expect(
-        (await skill("card", new Date(+now + 32 * 86400000), { cardKey: card.cardKey })).headers.get("Siljang-Outcome"),
-      ).not.toBe("payment_claimed");
-      expect(await claimTasks()).toHaveLength(1);
+      });
+      // 삭제가 아직 커밋하지 않은 동안 옛 카드의 잠금 시도까지 시작시킨다.
+      await Promise.race([
+        cardAttempt.ready,
+        press.then(() => {
+          throw new Error("card did not reach lock");
+        }),
+      ]);
     } finally {
+      release.release();
+      await purge;
       await purgeDb.close();
     }
+    expect(await purge).toBe(1);
+    expect((await press)?.headers.get("Siljang-Outcome")).not.toBe("payment_claimed");
+    expect(await claimTasks()).toHaveLength(1);
   });
   // 같은 합성 DB에서 뒤 시험은 50일 뒤 실행기를 돌린다. 이 시험의 마지막 요청은 정상 접수로 답해 둔다.
   async function finishCurrentClaim(at: Date) {
@@ -1375,11 +1429,11 @@ describeDb("TASK-095·096·097 입금 대조", () => {
   async function skill(
     path: "event" | "card" | "message",
     at: Date,
-    opts: { cardKey?: string; choice?: string; noticeId?: string } = {},
+    opts: { cardKey?: string; choice?: string; noticeId?: string; connector?: DbConnector } = {},
   ) {
     const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
     return createApp({
-      connect,
+      connect: opts.connector ?? connect,
       services: { now: () => at, fieldCrypto: fc },
       logSink: (line) => logs.push(line),
     }).request(
