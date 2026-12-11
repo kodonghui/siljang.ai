@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { sealAccountNumber } from "../src/account-number";
 import { createApp } from "../src/app";
 import { showConfirmCard } from "../src/confirm-card-store";
@@ -8,10 +8,12 @@ import {
   createPaymentRequestNotice,
   recordPaymentNoticeDelivery,
 } from "../src/customer-notice-store";
+import { createCustomerNoticeHandler } from "../src/customer-notices";
 import { type DbConnector, pgConnector } from "../src/db";
 import { eventKeys } from "../src/event-keys";
 import { runDueJobs } from "../src/job-runner";
 import { runnableJobs } from "../src/jobs";
+import type { KakaoEvents } from "../src/kakao-event";
 import { kakaoMyOrderMessage } from "../src/kakao-my-order-message";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { readPaymentClaimSource, rejectedClaimText } from "../src/payment-claim-presentation";
@@ -511,7 +513,11 @@ describeDb("TASK-095·096·097 입금 대조", () => {
         ).rows[0];
       const original = await clock();
       const rev = Number((await state())?.version);
-      await success(await decide("received", String(rev), newRequestKey(), { at: new Date(+now + 1000) }));
+      await success(
+        await decide("received", String(rev), newRequestKey(), {
+          at: mode === "explicit" ? now : new Date(+now + 1000),
+        }),
+      );
       if (mode !== "explicit") expect(await clock()).not.toEqual(original);
       await success(await voidPayment(String(rev + 1), newRequestKey(), { at: new Date(+now + 2000) }));
       expect(await clock()).toEqual(original);
@@ -856,6 +862,70 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     await success(await arrived(1000, "4", newRequestKey(), shop.paymentRequestId, at));
     expect(await previewIncoming("paid_after_cancel")).toMatchObject({ calculatedAmount: 1000 });
     expect(await openRefundTasks()).toMatchObject([{ detail: { cause: "paid_after_cancel" } }]);
+  });
+  it("확인 취소: 이미 접수된 확정 안내는 모의 전달 결과를 기록하고 추가 발신하지 않는다", async () => {
+    await linkTestChannel(isolated.db, shop.channelId);
+    await isolated.db.query("UPDATE customers SET channel_friend=true WHERE id=$1", [shop.customerId]);
+    await isolated.db.query("UPDATE kakao_channels SET event_status='ready',event_checked_at=$2 WHERE id=$1", [
+      shop.channelId,
+      now,
+    ]);
+    await success(await decide());
+    const taskId = newUuid();
+    const old = (
+      await isolated.db.query<{ id: string }>(
+        "UPDATE notifications SET status='confirming',kakao_task_id=$2,requested_at=$3,attempts=1 WHERE order_id=$1 AND kind='order_confirmed' RETURNING id",
+        [shop.orderId, taskId, now],
+      )
+    ).rows[0];
+    if (!old) throw new Error("synthetic confirmation notice missing");
+    await success(await voidPayment());
+    expect((await isolated.db.query("SELECT status FROM notifications WHERE id=$1", [old.id])).rows).toEqual([
+      { status: "confirming" },
+    ]);
+    const at = new Date(+now + 60000);
+    const events = {
+      requestNotice: vi.fn<KakaoEvents["requestNotice"]>(async () => {
+        throw new Error("unexpected new synthetic send");
+      }),
+      checkDelivery: vi.fn<KakaoEvents["checkDelivery"]>(async () => ({ kind: "delivered" as const })),
+    };
+    const db = connect();
+    try {
+      await runDueJobs({
+        db,
+        now: at,
+        jobs: [
+          {
+            name: "customer_notice",
+            every: "minute",
+            sources: ["notification_send", "notification_check"],
+            handler: createCustomerNoticeHandler({ enabled: true, now: () => at, events: () => events }),
+          },
+        ],
+        log: () => {},
+        clock: () => 0,
+      });
+    } finally {
+      await db.close();
+    }
+    expect(events.requestNotice).not.toHaveBeenCalled();
+    expect(events.checkDelivery).toHaveBeenCalledWith(taskId, { type: "botUserKey", id: shop.userKey });
+    expect((await isolated.db.query("SELECT status,sent_at FROM notifications WHERE id=$1", [old.id])).rows).toEqual([
+      { status: "sent", sent_at: at },
+    ]);
+  });
+  it("확인 취소: 같은 시각의 두 번째 확정 취소도 마지막 취소 직전 revision만 반복 허용", async () => {
+    await success(await decide());
+    await success(await voidPayment());
+    await success(await decide("received", "3"));
+    const second = await success<{ payment: { paymentId: string } }>(await voidPayment("4"));
+    expect(await success(await voidPayment("4"))).toMatchObject({
+      outcome: "unchanged",
+      payment: { paymentId: second.payment.paymentId },
+    });
+    await expectProblem(await voidPayment("2"), "version_conflict");
+    expect(await voidEffects()).toEqual({ voids: 2, corrections: 2, void_writes: 2 });
   });
   function decideId(id: string, result: string, revision: string, key = newRequestKey(), at = now) {
     return request(`/${id}/reconciliation`, { baseRevision: revision, result }, key, { at });

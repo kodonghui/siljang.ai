@@ -825,7 +825,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       );
       const orderNotice = await isolated.db.query<{ id: string }>(
         `INSERT INTO notifications(shop_id,customer_id,consultation_id,order_id,kind,event_key,template_key,body,status,created_at)
-         SELECT $1,$2,$3,o.id,'order_confirmed','demo-review-order-notice','order_confirmed','합성 주문 안내','deferred',$4
+         SELECT $1,$2,$3,o.id,'order_confirmed','notice:'||o.id::text||':order_confirmed','order_confirmed','합성 주문 안내','deferred',$4
          FROM orders o WHERE o.shop_id=$1 AND o.customer_id=$2 AND o.status='confirmed' RETURNING id`,
         [DEMO_SHOP_ID, previous?.customer_id, previous?.id, now],
       );
