@@ -927,6 +927,77 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     await expectProblem(await voidPayment("2"), "version_conflict");
     expect(await voidEffects()).toEqual({ voids: 2, corrections: 2, void_writes: 2 });
   });
+  async function firstClaimAndVoid(rejected = false) {
+    const first = await showClaim(now);
+    expect((await skill("card", now, { cardKey: first.cardKey })).headers.get("Siljang-Outcome")).toBe(
+      "payment_claimed",
+    );
+    if (rejected) await success(await decide("not_received", "2", newRequestKey(), { at: new Date(+now + 1000) }));
+    const paid = await success<{ payment: { paymentId: string } }>(
+      await decide("received", rejected ? "3" : "2", newRequestKey(), { at: new Date(+now + 2000) }),
+    );
+    await success(await voidPayment(rejected ? "4" : "3", newRequestKey(), { at: new Date(+now + 3000) }));
+    return { first, voidId: paid.payment.paymentId };
+  }
+  async function claimTasks() {
+    return (
+      await isolated.db.query(
+        "SELECT t.id,t.event_key,t.opened_at,t.closed_at,t.wait_status,t.detail,(SELECT count(*)::int FROM owner_alerts a WHERE a.owner_task_id=t.id AND a.kind='new_task') AS alerts FROM owner_tasks t WHERE t.order_id=$1 AND t.kind='payment_claim' ORDER BY t.opened_at,t.id",
+        [shop.orderId],
+      )
+    ).rows;
+  }
+  it("항목 539: 확인 취소 후 새 카드는 다시 한 번만 요청하고 처음의 닫힌 업무는 보존", async () => {
+    const { first, voidId } = await firstClaimAndVoid();
+    const old = await claimTasks();
+    expect(old).toMatchObject([
+      { event_key: eventKeys.task("payment_claim", shop.paymentRequestId), wait_status: "answered", alerts: 1 },
+    ]);
+    const at = new Date(+now + 4000);
+    const fresh = await showClaim(at);
+    expect(fresh.cardKey).not.toBe(first.cardKey);
+    const oldReplay = await skill("card", at, { cardKey: first.cardKey });
+    expect(oldReplay.headers.get("Siljang-Outcome")).not.toBe("payment_claimed");
+    const [a, b] = await Promise.all([
+      skill("card", at, { cardKey: fresh.cardKey }),
+      skill("card", at, { cardKey: fresh.cardKey }),
+    ]);
+    expect([a.headers.get("Siljang-Outcome"), b.headers.get("Siljang-Outcome")].sort()).toEqual([
+      "card_used",
+      "payment_claimed",
+    ]);
+    const list = await claimTasks();
+    expect(list).toHaveLength(2);
+    expect(list[0]).toEqual(old[0]);
+    expect(list[1]).toMatchObject({
+      event_key: eventKeys.task("payment_claim", voidId),
+      wait_status: "waiting",
+      opened_at: at,
+      closed_at: null,
+      alerts: 1,
+    });
+    expect(await state()).toMatchObject({ payment_status: "claimed", version: 5, hold_status: "held", answered: 1 });
+    await expect(showClaim(new Date(+at + 1))).rejects.toThrow("card source unavailable");
+  });
+  it("항목 539: 미입금 뒤 실제 확인/취소에서도 거절 이력을 보존하고 다시 한 번 요청", async () => {
+    const { first, voidId } = await firstClaimAndVoid(true);
+    const old = await claimTasks();
+    expect(old).toMatchObject([
+      { wait_status: "answered", closed_at: new Date(+now + 1000), detail: { result: "not_received" } },
+    ]);
+    const at = new Date(+now + 4000),
+      fresh = await showClaim(at);
+    expect((await skill("card", at, { cardKey: fresh.cardKey })).headers.get("Siljang-Outcome")).toBe(
+      "payment_claimed",
+    );
+    expect(await state()).toMatchObject({ payment_status: "claimed", claim_rejected_at: null });
+    expect(await claimTasks()).toMatchObject([
+      old[0],
+      { event_key: eventKeys.task("payment_claim", voidId), wait_status: "waiting", alerts: 1 },
+    ]);
+    const replay = await skill("card", at, { cardKey: first.cardKey });
+    expect(JSON.stringify(await replay.json())).not.toContain("not_received");
+  });
   function decideId(id: string, result: string, revision: string, key = newRequestKey(), at = now) {
     return request(`/${id}/reconciliation`, { baseRevision: revision, result }, key, { at });
   }
