@@ -27,7 +27,7 @@ def add(name):
 def ts(value):
     if "$ref" in value:
         return value["$ref"].rsplit("/", 1)[-1]
-    if "anyOf" in value:
+    if "anyOf" in value and "type" not in value:
         return " | ".join(ts(child) for child in value["anyOf"])
     if "enum" in value:
         return " | ".join(json.dumps(child, ensure_ascii=False) for child in value["enum"])
@@ -40,7 +40,7 @@ def ts(value):
         return f"({ts(value['items'])})[]"
     return {"string":"string", "integer":"number", "number":"number", "boolean":"boolean","null":"null"}[kind]
 
-for name in ("Order", "OrderCommandResult", "PaymentRequestList", "ReconciliationInput", "ReconciliationResult", "RefundPreview", "RefundInput", "Refund", "RefundResult", "RefundSentInput", "ChangeDecisionInput", "ChangeDecisionResult", "ProductionDay", "ProductionResult", "ProductionMarkInput", "HandoverInput"):
+for name in ("Order", "OrderCommandResult", "PaymentRequestList", "ReconciliationInput", "ReconciliationResult", "RefundPreview", "RefundInput", "Refund", "RefundResult", "RefundSentInput", "ChangeDecisionInput", "ChangeDecisionResult", "ProductionDay", "ProductionResult", "ProductionMarkInput", "HandoverInput", "IssueReport", "CompensationInput", "Handoff", "HandoffAnswerInput", "IssueFromHandoffInput"):
     add(name)
 out = root / "app/web/src"
 schema = out / "owner-order-schemas.json"

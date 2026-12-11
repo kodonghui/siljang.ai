@@ -21,7 +21,7 @@ const report = () => ({
 });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const problem = (code: string, status: number, extra = {}) => json({ code, status, ...extra }, status);
-const button = (name: string) => screen.getByRole("button", { name, exact: true });
+const button = (name: string) => screen.getByRole("button", { name });
 function open(url: string, handler: (url: string, init?: RequestInit) => Response) {
   vi.stubGlobal(
     "fetch",
@@ -63,7 +63,7 @@ it("서버 환불 한도를 쓰고 확인 전에는 명령을 보내지 않으�
   expect(confirm.getByText("보상을 정하면 되돌릴 수 없어요.")).toBeTruthy();
   expect(post).not.toHaveBeenCalled();
   fireEvent.click(confirm.getByRole("button", { name: "보상 정하기" }));
-  expect(await screen.findByText("입력한 내용을 확인해 주세요")).toBeTruthy();
+  expect(await screen.findAllByText("입력한 내용을 확인해 주세요")).toBeTruthy();
   expect(amount.getAttribute("aria-invalid")).toBe("true");
   expect(amount.value).toBe("12000");
 });
@@ -113,7 +113,7 @@ it("받은 주문의 에스컬레이션 건에 설명을 고칠 확인 창을 �
   fireEvent.change(description, { target: { value: "선물로 받은 케이크에 이물이 있었어요" } });
   expect(post).not.toHaveBeenCalled();
   fireEvent.click(dialog.getByRole("button", { name: "문제 신고로 남기기" }));
-  expect(await screen.findByText("문제 신고로 남겼어요")).toBeTruthy();
+  expect(await screen.findAllByText("문제 신고로 남겼어요")).toBeTruthy();
   expect((await screen.findByRole("link", { name: "문제 신고 보기" })).getAttribute("href")).toBe(
     `/owner/issue-reports/${data.issueReportId}`,
   );

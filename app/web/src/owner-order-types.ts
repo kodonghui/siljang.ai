@@ -331,3 +331,104 @@ export type ProductionMarkInput = {
   photoUploadIds?: string[];
 };
 export type HandoverInput = { baseRevision: string; kind: "pickup" | "courier"; confirm?: "not_pickup_day"[] };
+export type IssueReport = {
+  issueReportId: string;
+  order: OrderRef;
+  orderVersion: number;
+  paidAmount: number;
+  late: boolean;
+  status: "reported" | "decided" | "closed";
+  description: string | null;
+  healthConcern: boolean;
+  photos: { url: string }[];
+  followUps: { issueReportId: string; reportedAt: string }[];
+  problemKind: "spoiled" | "foreign_matter" | "other" | null;
+  compensation: "remake" | "partial_refund" | "full_refund" | "other_compensation" | "none" | null;
+  noCompensationReason: string | null;
+  otherCompensationNote: string | null;
+  otherCompensationAmount: number | null;
+  decidedAt: string | null;
+  remakeOrder: OrderRef | null;
+  refund: RefundSummary | null;
+  closedAt: string | null;
+  reportedBy: "orderer" | "owner_from_handoff";
+  handoff: { handoffId: string; createdAt: string } | null;
+  reportedAt: string;
+  revision: string;
+};
+export type CompensationInput = {
+  baseRevision: string;
+  problemKind: "spoiled" | "foreign_matter" | "other";
+  compensation: "remake" | "partial_refund" | "full_refund" | "other_compensation" | "none";
+  remakePickupAt?: string;
+  refundAmount?: number;
+  noCompensationReason?: string;
+  otherCompensationNote?: string;
+  otherCompensationAmount?: number;
+  confirm?: ("closed_day" | "overbooking" | "no_compensation_standard")[];
+};
+export type Handoff = {
+  handoffId: string;
+  consultationId: string;
+  reason:
+    | "edibility"
+    | "cannot_answer"
+    | "closed_day"
+    | "legal_medical"
+    | "customer_request"
+    | "other_user"
+    | "pre_receipt_issue"
+    | "ai_failure"
+    | "ai_cost_limit"
+    | "callback_timeout"
+    | "masking_failed"
+    | "empty_answer"
+    | "clause_missing"
+    | "order_limit";
+  status: "open" | "answered" | "closed_no_answer";
+  requestedDay: string | null;
+  order: OrderRef | null;
+  customerLines: CustomerLine[];
+  customerChannelFriend: boolean;
+  answerText: string | null;
+  dayDecision: "accepted" | "declined" | null;
+  dayAcceptExpiresAt: string | null;
+  dayUsedOrder: OrderRef | null;
+  limitDecision: "accepted" | "declined" | null;
+  limitAcceptExpiresAt: string | null;
+  limitUsedOrder: OrderRef | null;
+  awaitingPaymentOrders: OrderRef[];
+  issueReport: IssueReportSummary | null;
+  answeredAt: string | null;
+  closedAt: string | null;
+  createdAt: string;
+  revision: string;
+};
+export type CustomerLine = {
+  at: string;
+  text: string | null;
+  photos: { url: string }[];
+  reason:
+    | "edibility"
+    | "cannot_answer"
+    | "closed_day"
+    | "legal_medical"
+    | "customer_request"
+    | "other_user"
+    | "pre_receipt_issue"
+    | "ai_failure"
+    | "ai_cost_limit"
+    | "callback_timeout"
+    | "masking_failed"
+    | "empty_answer"
+    | "clause_missing"
+    | "order_limit";
+  order: OrderRef | null;
+};
+export type HandoffAnswerInput = {
+  baseRevision: string;
+  text?: string;
+  dayDecision?: "accepted" | "declined";
+  limitDecision?: "accepted" | "declined";
+};
+export type IssueFromHandoffInput = { baseRevision: string; description: string };

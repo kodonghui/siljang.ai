@@ -3,6 +3,7 @@ import { useLocation } from "react-router";
 import { isCalendarDate } from "./calendar-date";
 import { InfoRows, OrderContent, OrderPhotos, orderStatusText, QuoteSummary, time } from "./OwnerOrderParts";
 import { changeRequestHref } from "./owner-change-request-api";
+import { issueReportHref } from "./owner-issue-report-api";
 import { awaitingAmount, quoteText } from "./owner-order-detail-api";
 import type { Order } from "./owner-order-types";
 import { money, ORDER_KIND, orderHref, PAYMENT_STATUS } from "./owner-orders-api";
@@ -277,6 +278,20 @@ function DetailSections({
                 ["상태", issue[p.status]],
                 ["신고 시각", time(p.reportedAt)],
                 ["기한 경과", p.late ? "예" : "아니요"],
+                [
+                  "상세",
+                  <a
+                    className="ui-button ui-button--secondary"
+                    key={p.issueReportId}
+                    href={issueReportHref(p.issueReportId)}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      go(issueReportHref(p.issueReportId));
+                    }}
+                  >
+                    문제 신고 보기
+                  </a>,
+                ],
               ]}
             />
           ))

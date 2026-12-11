@@ -1,0 +1,101 @@
+.owner-issue {
+  overflow-wrap: anywhere;
+}
+.issue-description {
+  white-space: pre-wrap;
+}
+.issue-description--collapsed {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+}
+.issue-photos {
+  display: flex;
+  gap: var(--space-sm);
+  overflow-x: auto;
+  max-inline-size: 100%;
+}
+.issue-photos img,
+.issue-photo-placeholder {
+  display: block;
+  flex: 0 0 auto;
+  inline-size: var(--size-thumb);
+  aspect-ratio: 1;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-soft);
+  object-fit: cover;
+}
+.issue-photo-placeholder {
+  display: grid;
+  place-items: center;
+}
+.issue-photo-placeholder button {
+  white-space: normal;
+}
+.issue-fields,
+.issue-choices {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+.issue-fields,
+.issue-list,
+.issue-linked {
+  display: grid;
+  gap: var(--space-sm);
+}
+.issue-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.issue-choices legend {
+  font-weight: var(--font-weight-bold);
+}
+.issue-choices > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+.issue-choices label {
+  display: flex;
+  align-items: center;
+  min-block-size: var(--size-target);
+  gap: var(--space-sm);
+  padding-inline: var(--space-sm);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-line-control);
+  cursor: pointer;
+}
+.issue-choices label:has(input:checked) {
+  background: var(--color-accent-soft);
+}
+.issue-textarea {
+  resize: vertical;
+  border: 1px solid var(--color-line-control);
+  border-radius: var(--radius-sm);
+}
+.issue-actions {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  padding-block: var(--space-sm);
+  background: var(--color-surface);
+}
+.issue-actions > button {
+  inline-size: 100%;
+}
+@media (min-width: 1260px) {
+  .issue-choices > div {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .issue-actions {
+    position: static;
+  }
+  .issue-actions > button {
+    inline-size: auto;
+  }
+}
