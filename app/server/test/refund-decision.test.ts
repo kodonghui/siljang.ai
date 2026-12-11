@@ -1136,7 +1136,7 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     now = new Date(+now + 31 * 86400000);
     const purgeDb = roleConnection(isolated.connect(), purgeRole);
     try {
-      const late = await customerSend(`국민 ${NEW_ACCOUNT} 합성손님`);
+      const late = await customerSend(`환불 계좌 국민 ${NEW_ACCOUNT} 합성손님`);
       const [purged, lateResult] = await Promise.all([
         purgeDb.transaction((tx) =>
           purgeOrder(shopDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), tx), shop.orderId, now),
@@ -1252,6 +1252,12 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     expect(refundAccountAttempt("카드로 결제했어요", true)).toBe(false);
     expect(refundAccountAttempt("국민은행", true)).toBe(true);
     expect(refundAccountAttempt("국민 12345678 합성손님", true)).toBe(true);
+    expect(refundAccountAttempt("국민 [계좌번호1] 합성손님", false)).toBe(false);
+    expect(refundAccountAttempt("환불 계좌 국민 [계좌번호1] 합성손님", false)).toBe(true);
+    expect(refundAccountAttempt("계좌로 35,000원 입금했어요", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 송금할게요", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 결제했어요", true)).toBe(false);
+    expect(refundAccountAttempt("환불 계좌 국민 [계좌번호1]로 입금해 주세요", true)).toBe(true);
   });
   it("TASK-125 지금 글의 실제 계좌 한 개와 은행·예금주가 없으면 재질문하고 과거·직접 친 표시자는 사용하지 않는다", async () => {
     const f = await makeRefund();
@@ -1339,7 +1345,7 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     ).rows[0]?.order_no;
     now = new Date(+now + 3000);
     const explicit = await customerConsume(
-      needJob((await customerSend(`주문 ${orderNo} 국민 ${ACCOUNT} 합성손님`, { user: otherUser })).job),
+      needJob((await customerSend(`주문 ${orderNo} 환불 계좌 국민 ${ACCOUNT} 합성손님`, { user: otherUser })).job),
     );
     expect(explicit.replies.join("")).toContain("환불받을 계좌를 남길 환불이 없어요");
     now = new Date(+now + 3000);
