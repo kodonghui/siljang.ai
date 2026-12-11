@@ -64,6 +64,12 @@ export const ERRORS = {
 
 /** API-046의 마감 오류는 요청 키 재전달에서도 같은 고정 설명을 쓴다. */
 export const CUSTOM_ORDER_NO_ANSWER_DETAIL = "답 없어 닫혔어요";
+export const CHANGE_DECISION_DETAILS = {
+  closed: CUSTOM_ORDER_NO_ANSWER_DETAIL,
+  increase: "금액을 올리는 변경은 아직 수락할 수 없어요",
+  pickup: "새 픽업 일시가 지났거나 예약 가능 기간 밖이에요",
+  option: "변경하려는 가격표 옵션이나 조합을 다시 확인해 주세요",
+} as const;
 
 export type ErrorCode = keyof typeof ERRORS;
 

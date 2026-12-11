@@ -23,6 +23,7 @@ import type { Queryable, RequestDb } from "./db";
 import { demoResetBlockDetail, demoResetBlockReason } from "./demo-config";
 import {
   ApiError,
+  CHANGE_DECISION_DETAILS,
   CUSTOM_ORDER_NO_ANSWER_DETAIL,
   ERRORS,
   type ErrorCode,
@@ -252,6 +253,11 @@ function isErrorCode(code: string): code is ErrorCode {
   return Object.hasOwn(ERRORS, code);
 }
 
+function changeDecisionReplayDetail(reason: unknown): string | undefined {
+  return typeof reason === "string" && Object.hasOwn(CHANGE_DECISION_DETAILS, reason)
+    ? CHANGE_DECISION_DETAILS[reason as keyof typeof CHANGE_DECISION_DETAILS]
+    : undefined;
+}
 function replayedResponse(c: Context<HonoEnv>, stored: StoredResult, body: unknown): Response {
   if (stored.status >= 400) {
     if (!isErrorCode(stored.code)) throw new TypeError("stored error code is not in the contract");
@@ -260,7 +266,9 @@ function replayedResponse(c: Context<HonoEnv>, stored: StoredResult, body: unkno
         ? demoResetBlockDetail(stored.ref.demoResetBlock)
         : stored.code === "invalid_state" && (stored.ref.customOrderNoAnswer === 1 || stored.ref.changeNoAnswer === 1)
           ? CUSTOM_ORDER_NO_ANSWER_DETAIL
-          : undefined;
+          : stored.code === "invalid_state"
+            ? changeDecisionReplayDetail(stored.ref.changeDecisionReason)
+            : undefined;
     return problemResponse(stored.code, c.get("traceId"), pathOf(c), detail === undefined ? {} : { detail }, {
       [REPLAYED_HEADER]: "true",
     });
@@ -305,6 +313,11 @@ export async function runCommand(c: Context<HonoEnv>, spec: CommandSpec): Promis
     const result = await db.transaction(async (tx) => {
       const r = await spec.execute(tx);
       if (!RESULT_CODE.test(r.code)) throw new TypeError("result code must be a short name");
+      if (
+        r.status === 409 &&
+        (spec.command !== "API-063" || r.kind !== "committed_problem" || r.ref.changeNoAnswer !== 1)
+      )
+        throw new TypeError("unexpected committed problem");
       await completeRequestKey(tx, id, token, { status: r.status, code: r.code, ref: r.ref });
       return r;
     });
@@ -319,7 +332,10 @@ export async function runCommand(c: Context<HonoEnv>, spec: CommandSpec): Promis
     if (err instanceof ApiError && !(err instanceof UnimplementedDecisionError) && isStoredError(err.code)) {
       // 롤백한 명령은 상태와 오류 코드만 남긴다. 시연 초기화·맞춤 주문 마감은 허용 목록의 고정 사유 코드만 보존한다.
       const demoResetBlock = err.code === "demo_reset_blocked" ? demoResetBlockReason(err.extras.detail) : undefined;
-      const changeNoAnswer = spec.command === "API-063" && err.code === "invalid_state" && err.extras.detail === CUSTOM_ORDER_NO_ANSWER_DETAIL;
+      const changeReason =
+        spec.command === "API-063" && err.code === "invalid_state"
+          ? Object.entries(CHANGE_DECISION_DETAILS).find(([, detail]) => detail === err.extras.detail)?.[0]
+          : undefined;
       const customOrderNoAnswer =
         spec.command === "API-046" &&
         err.code === "invalid_state" &&
@@ -329,7 +345,13 @@ export async function runCommand(c: Context<HonoEnv>, spec: CommandSpec): Promis
           status: ERRORS[err.code].status,
           code: err.code,
           ref:
-            demoResetBlock !== undefined ? { demoResetBlock } : customOrderNoAnswer ? { customOrderNoAnswer: 1 } : changeNoAnswer ? { changeNoAnswer: 1 } : {},
+            demoResetBlock !== undefined
+              ? { demoResetBlock }
+              : customOrderNoAnswer
+                ? { customOrderNoAnswer: 1 }
+                : changeReason !== undefined
+                  ? { changeDecisionReason: changeReason }
+                  : {},
         });
       } catch (e) {
         if (e instanceof LostClaimError) throw new ApiError("request_in_progress");

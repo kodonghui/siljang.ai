@@ -17,7 +17,8 @@ import { ownerWaitDue } from "../src/owner-wait";
 import { purgeOrder } from "../src/purge-order";
 import { Secret } from "../src/settings";
 import { createShopScope, type ShopDb, shopRequestDb } from "../src/shop-scope";
-import { expectSchema } from "./support/contract";
+import { failingAccessInsert } from "./support/access-log";
+import { expectProblem, expectSchema } from "./support/contract";
 import { describeDb, newRequestKey, newUuid, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
@@ -112,9 +113,9 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
       services: { now: () => clock },
       logSink: () => {},
     }).request(`/api/owner/change-requests/${id}`, { headers: { "CF-Connecting-IP": "203.0.113.24" } }, testEnv());
-  const ownerAction = (path: string, body: unknown, requestKey = newRequestKey()) =>
+  const ownerAction = (path: string, body: unknown, requestKey = newRequestKey(), failLog = false) =>
     createApp({
-      connect,
+      connect: failLog ? failingAccessInsert(connect) : connect,
       scopes: { owner: async () => createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }) },
       services: { now: () => clock, fieldCrypto: fc },
       logSink: () => {},
@@ -712,7 +713,7 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     expect((await call(keyRow.key)).headers.get("Siljang-Outcome")).toBe("change_requested");
     expect(await changes()).toMatchObject([{ changes: { pickupAt: new Date(+requested + 3600000).toISOString() } }]);
   });
-  async function requestedChange(proposal = { lettering: "합성 새 문구" }) {
+  async function requestedChange(proposal: Record<string, unknown> = { lettering: "합성 새 문구" }) {
     const card = await show(proposal);
     expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
     const row = (await changes()).find((c) => c.status === "requested");
@@ -728,34 +729,58 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expectSchema("ChangeDecisionResult", body);
-    expect(body).toMatchObject({ outcome: "done", changeRequest: { status: "applied", appliedVersion: 2 }, paymentRequest: null });
+    expect(body).toMatchObject({
+      outcome: "done",
+      changeRequest: { status: "applied", appliedVersion: 2 },
+      paymentRequest: null,
+    });
     const replay = await decide(id, { decision: "accept", amountDirection: "same" }, key);
     expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
     expect((await decide(id, { decision: "reject" })).status).toBe(409);
-    expect((await isolated.db.query("SELECT version,amount FROM orders WHERE id=$1", [shop.orderId])).rows)
-      .toEqual([{ version: 2, amount: 35000 }]);
-    expect((await isolated.db.query("SELECT kind FROM notifications WHERE shop_id=$1 AND kind='change_result'", [shop.shopId])).rows).toHaveLength(1);
+    expect((await isolated.db.query("SELECT version,amount FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { version: 2, amount: 35000 },
+    ]);
+    expect(
+      (
+        await isolated.db.query("SELECT kind FROM notifications WHERE shop_id=$1 AND kind='change_result'", [
+          shop.shopId,
+        ])
+      ).rows,
+    ).toHaveLength(1);
   });
   it("SPEC-042 #3 / SPEC-045 #4: 감소 반영과 환불 할 일", async () => {
     const id = await requestedChange();
     const result = await decide(id, { decision: "accept", amountDirection: "down", amountDifference: 35000 });
     expect(result.status).toBe(200);
-    expect((await isolated.db.query("SELECT version,amount FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([{ version: 2, amount: 0 }]);
-    expect((await isolated.db.query("SELECT detail,change_request_id FROM owner_tasks WHERE shop_id=$1 AND kind='refund_decision' AND closed_at IS NULL", [shop.shopId])).rows)
-      .toEqual([{ detail: { cause: "change_reduced" }, change_request_id: id }]);
+    expect((await isolated.db.query("SELECT version,amount FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { version: 2, amount: 0 },
+    ]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT detail,change_request_id FROM owner_tasks WHERE shop_id=$1 AND kind='refund_decision' AND closed_at IS NULL",
+          [shop.shopId],
+        )
+      ).rows,
+    ).toEqual([{ detail: { cause: "change_reduced" }, change_request_id: id }]);
   });
   it("거절은 주문·자리 대신 사유와 결과만 저장", async () => {
     const id = await requestedChange();
     expect((await decide(id, { decision: "reject", rejectReason: "합성 거절 사유" })).status).toBe(200);
-    expect((await isolated.db.query("SELECT status,reject_reason FROM change_requests WHERE id=$1", [id])).rows).toEqual([{ status: "rejected", reject_reason: "합성 거절 사유" }]);
-    expect((await isolated.db.query("SELECT version FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([{ version: 1 }]);
+    expect(
+      (await isolated.db.query("SELECT status,reject_reason FROM change_requests WHERE id=$1", [id])).rows,
+    ).toEqual([{ status: "rejected", reject_reason: "합성 거절 사유" }]);
+    expect((await isolated.db.query("SELECT version FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { version: 1 },
+    ]);
   });
   it("up 미연결, 마감 정각에는 stale 요청도 실제 닫힘을 커밋하고 409 재생", async () => {
     const id = await requestedChange();
     expect((await decide(id, { decision: "accept", amountDirection: "up", amountDifference: 1000 })).status).toBe(409);
     expect(await changes()).toMatchObject([{ status: "requested" }]);
     clock = new Date(+(await pickup()) - 48 * 3600000);
-    const key = newRequestKey(), input = { baseRevision: "999", decision: "reject" };
+    const key = newRequestKey(),
+      input = { baseRevision: "999", decision: "reject" };
     const response = await decide(id, input, key);
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: "invalid_state", detail: "답 없어 닫혔어요" });
@@ -764,7 +789,431 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
     expect(await replay.json()).toMatchObject({ code: "invalid_state", detail: "답 없어 닫혔어요" });
     await waitJob(clock);
-    expect((await isolated.db.query("SELECT kind FROM notifications WHERE shop_id=$1 AND kind='no_answer_closed'", [shop.shopId])).rows).toHaveLength(1);
+    expect(
+      (
+        await isolated.db.query("SELECT kind FROM notifications WHERE shop_id=$1 AND kind='no_answer_closed'", [
+          shop.shopId,
+        ])
+      ).rows,
+    ).toHaveLength(1);
   });
-
+  it("SPEC-045 #1: 새 날 재확인 두 종류와 확정 자리 이동, 제작과 장부 표시", async () => {
+    const old = await pickup(),
+      next = new Date(+old + 86400000);
+    const id = await requestedChange({ pickupAt: next.toISOString(), lettering: "합성 새 문구" });
+    await isolated.db.query(
+      "INSERT INTO calendar_days(shop_id,day,closed,capacity) VALUES($1,($2::timestamptz AT TIME ZONE 'Asia/Seoul')::date,true,0) ON CONFLICT (shop_id,day) DO UPDATE SET closed=true,capacity=0",
+      [shop.shopId, next],
+    );
+    await isolated.db.query(
+      "UPDATE productions SET needs_custom_material=true,custom_material_ordered_at=$2 WHERE order_id=$1",
+      [shop.orderId, clock],
+    );
+    await isolated.db.query(
+      "INSERT INTO ledger_links(shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref) VALUES($1,$2,'합성 장부','{}',$3)",
+      [shop.shopId, newUuid(), newUuid()],
+    );
+    const body = { decision: "accept", amountDirection: "same" };
+    const need = await decide(id, body);
+    expect(need.status).toBe(409);
+    expect(await need.json()).toMatchObject({
+      code: "confirmation_required",
+      confirm: [{ kind: "closed_day" }, { kind: "overbooking" }],
+    });
+    expect(await changes()).toMatchObject([{ status: "requested" }]);
+    expect((await decide(id, { ...body, confirm: ["closed_day", "overbooking"] })).status).toBe(200);
+    expect((await isolated.db.query("SELECT version,pickup_at FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { version: 2, pickup_at: next },
+    ]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT status,overbooked,release_reason FROM slot_holds WHERE order_id=$1 ORDER BY status",
+          [shop.orderId],
+        )
+      ).rows,
+    ).toEqual([
+      { status: "fixed", overbooked: true, release_reason: null },
+      { status: "released", overbooked: false, release_reason: "date_changed" },
+    ]);
+    expect(
+      (await isolated.db.query("SELECT changed_after_start FROM productions WHERE order_id=$1", [shop.orderId])).rows,
+    ).toEqual([{ changed_after_start: true }]);
+    expect(
+      (await isolated.db.query("SELECT event_kind,event_key FROM ledger_writes WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ event_kind: "changed", event_key: `ledger:${id}:changed` }]);
+    const n = (
+      await isolated.db.query<{ body: string }>(
+        "SELECT body FROM notifications WHERE shop_id=$1 AND kind='change_result'",
+        [shop.shopId],
+      )
+    ).rows[0];
+    expect(n?.body).toContain("새 픽업 일시:");
+    expect(n?.body).not.toContain("합성 새 문구");
+    const detail = (
+      await isolated.db.query(
+        "SELECT customer_name,customer_phone,allergy_consent,allergy_consent_version,allergy_consent_at FROM order_details WHERE order_id=$1 ORDER BY version",
+        [shop.orderId],
+      )
+    ).rows;
+    expect(detail[1]).toEqual(detail[0]);
+  });
+  it("같은 날 시간 변경은 자리 수와 기존 옵션을 유지한다", async () => {
+    const next = new Date(+(await pickup()) + 3600000);
+    const id = await requestedChange({ pickupAt: next.toISOString(), design: "꽃 도안" });
+    const slots = (await isolated.db.query("SELECT * FROM slot_holds WHERE order_id=$1", [shop.orderId])).rows;
+    expect((await decide(id, { decision: "accept", amountDirection: "same" })).status).toBe(200);
+    expect((await isolated.db.query("SELECT * FROM slot_holds WHERE order_id=$1", [shop.orderId])).rows).toEqual(slots);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT version,pickup_at,design_id FROM order_details WHERE order_id=$1 AND version=2",
+          [shop.orderId],
+        )
+      ).rows,
+    ).toEqual([{ version: 2, pickup_at: next, design_id: shop.designId }]);
+  });
+  it("사라진 옵션과 stale revision, 이전 주문 버전은 수락하지 않고 거절 가능", async () => {
+    const id = await requestedChange({ design: "꽃 도안" });
+    const input = { decision: "accept", amountDirection: "same" };
+    expect(await (await decide(id, { ...input, baseRevision: "2" })).json()).toMatchObject({
+      code: "version_conflict",
+    });
+    await isolated.db.query("DELETE FROM designs WHERE id=$1", [shop.designId]);
+    expect(await (await decide(id, input)).json()).toMatchObject({
+      code: "invalid_state",
+      detail: expect.stringContaining("가격표"),
+    });
+    expect(await changes()).toMatchObject([{ status: "requested" }]);
+    expect((await decide(id, { decision: "reject" })).status).toBe(200);
+  });
+  it("새 키의 두 사장님 수락과 거절 경합에서 한 번만 처리", async () => {
+    const id = await requestedChange();
+    const responses = await Promise.all([
+      decide(id, { decision: "accept", amountDirection: "same" }),
+      decide(id, { decision: "reject" }),
+    ]);
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(
+      (await isolated.db.query("SELECT id FROM notifications WHERE shop_id=$1 AND kind='change_result'", [shop.shopId]))
+        .rows,
+    ).toHaveLength(1);
+    expect(
+      (await isolated.db.query("SELECT id FROM owner_tasks WHERE change_request_id=$1 AND closed_at IS NULL", [id]))
+        .rows,
+    ).toHaveLength(0);
+  });
+  it("마감 정각 응답과 정기 닫힘 경합에서 닫힘·안내 하나", async () => {
+    const id = await requestedChange();
+    clock = new Date(+(await pickup()) - 48 * 3600000);
+    const [result] = await Promise.all([decide(id, { decision: "accept", amountDirection: "same" }), waitJob(clock)]);
+    expect(await result.json()).toMatchObject({ code: "invalid_state", detail: "답 없어 닫혔어요" });
+    expect(await changes()).toMatchObject([{ status: "closed_no_answer" }]);
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM notifications WHERE shop_id=$1 AND kind='no_answer_closed'", [
+          shop.shopId,
+        ])
+      ).rows,
+    ).toHaveLength(1);
+  });
+  it.each(["customer", "shop"] as const)("수락과 %s 취소 경합에서 닫힌 요청·자리만 남음", async (kind) => {
+    const id = await requestedChange();
+    const card =
+      kind === "customer"
+        ? await scoped((tx) =>
+            showConfirmCardInTransaction(tx, { ...identity(), orderId: shop.orderId, kind: "cancel", now: clock }),
+          )
+        : null;
+    const [accepted, cancelled] = await Promise.all([
+      decide(id, { decision: "accept", amountDirection: "same" }),
+      card
+        ? call(card.cardKey)
+        : ownerAction(`orders/${shop.orderId}/shop-cancel`, { baseRevision: "1", reason: "합성 취소" }),
+    ]);
+    expect([200, 409]).toContain(accepted.status);
+    expect([200, 409]).toContain(cancelled.status);
+    expect((await changes())[0]?.status).not.toBe("requested");
+    const order = (await isolated.db.query<{ status: string }>("SELECT status FROM orders WHERE id=$1", [shop.orderId]))
+      .rows[0];
+    if (order?.status === "cancelled")
+      expect(
+        (await isolated.db.query("SELECT id FROM slot_holds WHERE order_id=$1 AND status='fixed'", [shop.orderId]))
+          .rows,
+      ).toHaveLength(0);
+  });
+  it("결제 확인 취소와 변경 수락이 경합해도 기존 결제는 유지", async () => {
+    const id = await requestedChange();
+    const [a, b] = await Promise.all([
+      decide(id, { decision: "accept", amountDirection: "same" }),
+      ownerAction(`payment-requests/${shop.paymentRequestId}/reconciliation`, {
+        baseRevision: "1",
+        result: "void",
+        voidReason: "합성 사유",
+      }),
+    ]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(409);
+    expect(await changes()).toMatchObject([{ status: "applied" }]);
+  });
+  const currentOrderRevision = async () =>
+    String(
+      (await isolated.db.query("SELECT lock_version FROM orders WHERE id=$1", [shop.orderId])).rows[0]?.lock_version,
+    );
+  const refund = async (cause: string, amount: number, changeRequestId?: string, full = false) =>
+    ownerAction(`orders/${shop.orderId}/refunds`, {
+      baseRevision: await currentOrderRevision(),
+      cause,
+      decision: full ? "full" : "partial",
+      amount,
+      ...(changeRequestId ? { changeRequestId } : {}),
+    });
+  it.each([
+    ["shop", false],
+    ["shop", true],
+    ["customer", false],
+    ["customer", true],
+  ] as const)("감소 뒤 %s 취소, 감소 먼저 결정=%s: 같은 금액을 두 번 돌려주지 않음", async (kind, reductionFirst) => {
+    const id = await requestedChange();
+    expect((await decide(id, { decision: "accept", amountDirection: "down", amountDifference: 5000 })).status).toBe(
+      200,
+    );
+    if (reductionFirst) expect((await refund("change_reduced", 5000, id)).status).toBe(201);
+    if (kind === "shop")
+      expect(
+        (
+          await ownerAction(`orders/${shop.orderId}/shop-cancel`, {
+            baseRevision: await currentOrderRevision(),
+            reason: "합성 취소",
+          })
+        ).status,
+      ).toBe(200);
+    else {
+      const card = await scoped((tx) =>
+        showConfirmCardInTransaction(tx, { ...identity(), orderId: shop.orderId, kind: "cancel", now: clock }),
+      );
+      expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("order_cancelled");
+    }
+    expect((await refund(`${kind}_cancel`, 30000, undefined, true)).status).toBe(201);
+    if (!reductionFirst) expect((await refund("change_reduced", 5000, id)).status).toBe(201);
+    expect(
+      (await isolated.db.query("SELECT sum(amount)::int AS total FROM refunds WHERE order_id=$1", [shop.orderId])).rows,
+    ).toEqual([{ total: 35000 }]);
+  });
+  it("연속 감소 두 건의 미결정 몫을 보존하고 각 환불을 한 번 결정", async () => {
+    const first = await requestedChange();
+    expect((await decide(first, { decision: "accept", amountDirection: "down", amountDifference: 5000 })).status).toBe(
+      200,
+    );
+    clock = new Date(+clock + 1000);
+    const second = await requestedChange({ lettering: "합성 두 번째 문구" });
+    expect((await decide(second, { decision: "accept", amountDirection: "down", amountDifference: 7000 })).status).toBe(
+      200,
+    );
+    expect((await refund("change_reduced", 35000, first)).status).toBe(422);
+    expect((await refund("change_reduced", 7000, second)).status).toBe(201);
+    expect((await refund("change_reduced", 5000, first)).status).toBe(201);
+    expect(
+      (await isolated.db.query("SELECT sum(amount)::int AS total FROM refunds WHERE order_id=$1", [shop.orderId])).rows,
+    ).toEqual([{ total: 12000 }]);
+  });
+  it("두 손님의 마지막 자리 수락 경합은 날짜 잠금으로 한 건만 반영", async () => {
+    const next = new Date(+(await pickup()) + 2 * 86400000);
+    const first = await requestedChange({ pickupAt: next.toISOString() });
+    const customer = newUuid(),
+      consultation = newUuid(),
+      draft = newUuid(),
+      order = newUuid(),
+      req = newUuid(),
+      paid = newUuid(),
+      card = newUuid(),
+      second = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE business_calendars SET daily_capacity=1,closed_weekdays='{}',order_cutoff_days=0 WHERE shop_id=$1",
+        [shop.shopId],
+      );
+      await tx.query("INSERT INTO customers(id,shop_id,kakao_channel_id,kakao_user_key) VALUES($1,$2,$3,$4)", [
+        customer,
+        shop.shopId,
+        shop.channelId,
+        `synthetic-${customer}`,
+      ]);
+      await tx.query("INSERT INTO consultations(id,shop_id,customer_id,status) VALUES($1,$2,$3,'ordered')", [
+        consultation,
+        shop.shopId,
+        customer,
+      ]);
+      await tx.query("INSERT INTO order_drafts(id,shop_id,consultation_id,status) VALUES($1,$2,$3,'submitted')", [
+        draft,
+        shop.shopId,
+        consultation,
+      ]);
+      await tx.query(
+        `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,draft_id,kind,status,version,price_list_id,operating_rules_id,details_confirmed_at,terms_consented_at,pickup_at,pickup_day,amount,requested_at,updated_at)
+        SELECT $2,shop_id,'SYNTH2', $3,$4,$5,kind,'awaiting_payment',1,price_list_id,operating_rules_id,details_confirmed_at,terms_consented_at,pickup_at,pickup_day,amount,requested_at,updated_at FROM orders WHERE id=$1`,
+        [shop.orderId, order, customer, consultation, draft],
+      );
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,amount)
+        SELECT shop_id,$2,1,'request',price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,amount FROM order_details WHERE order_id=$1 AND version=1`,
+        [shop.orderId, order],
+      );
+      await tx.query(
+        `INSERT INTO payment_requests(id,shop_id,order_id,kind,event_key,status,amount,payment_account_id,issued_at,delivered_at,due_at,due_cap_at,paid_at,arrived_at,arrived_amount)
+        SELECT $2,shop_id,$3,'first',$4,'paid',amount,payment_account_id,issued_at,delivered_at,due_at,due_cap_at,paid_at,arrived_at,arrived_amount FROM payment_requests WHERE id=$1`,
+        [shop.paymentRequestId, req, order, `pay:${order}:first`],
+      );
+      await tx.query(
+        "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,$5)",
+        [paid, shop.shopId, order, req, new Date(+clock - 1000)],
+      );
+      await tx.query("UPDATE orders SET status='confirmed',confirmed_payment_id=$2,confirmed_at=$3 WHERE id=$1", [
+        order,
+        paid,
+        new Date(+clock - 1000),
+      ]);
+      await tx.query(
+        `INSERT INTO slot_holds(shop_id,day,order_id,hold_key,status,fixed_at) SELECT shop_id,pickup_day,id,$2,'fixed',$3 FROM orders WHERE id=$1`,
+        [order, `hold:${order}:${req}`, clock],
+      );
+      await tx.query("INSERT INTO productions(shop_id,order_id) VALUES($1,$2)", [shop.shopId, order]);
+      await tx.query(
+        "INSERT INTO confirm_cards(id,shop_id,consultation_id,customer_id,card_key,kind,order_id,order_version,payload,created_at,expires_at) VALUES($1,$2,$3,$4,$5,'change_request',$6,1,'{}',$7,$8)",
+        [card, shop.shopId, consultation, customer, `ck_${card}`, order, clock, new Date(+clock + 60000)],
+      );
+      await tx.query(
+        "INSERT INTO change_requests(id,shop_id,order_id,card_id,base_version,changes,new_pickup_at,created_at) VALUES($1,$2,$3,$4,1,$5::jsonb,$6,$7)",
+        [second, shop.shopId, order, card, JSON.stringify({ pickupAt: next.toISOString() }), next, clock],
+      );
+      await tx.query(
+        "INSERT INTO owner_tasks(shop_id,order_id,change_request_id,kind,event_key,wait_status,wait_due_at,opened_at) VALUES($1,$2,$3,'change_request',$4,'waiting',$5,$6)",
+        [shop.shopId, order, second, `task:change_request:${second}`, new Date(+clock + 3600000), clock],
+      );
+    });
+    const input = { decision: "accept", amountDirection: "same" };
+    const responses = await Promise.all([decide(first, input), decide(second, input)]);
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
+    const conflict = responses.find((r) => r.status === 409);
+    expect(await conflict?.json()).toMatchObject({ code: "confirmation_required", confirm: [{ kind: "overbooking" }] });
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT id FROM slot_holds WHERE shop_id=$1 AND day=($2::timestamptz AT TIME ZONE 'Asia/Seoul')::date AND status='fixed'",
+          [shop.shopId, next],
+        )
+      ).rows,
+    ).toHaveLength(1);
+  });
+  it("본 버전 불일치에는 새 주문 상세를 쓰지 않음", async () => {
+    const id = await requestedChange();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE orders SET version=2 WHERE id=$1", [shop.orderId]);
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,quote_id,price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,amount,amount_change_reason)
+        SELECT shop_id,order_id,2,'owner_amount_change',quote_id,price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,amount,'합성 변경' FROM order_details WHERE order_id=$1 AND version=1`,
+        [shop.orderId],
+      );
+    });
+    expect(await (await decide(id, { decision: "accept", amountDirection: "same" })).json()).toMatchObject({
+      code: "invalid_state",
+    });
+    expect(
+      (await isolated.db.query("SELECT version FROM order_details WHERE order_id=$1 ORDER BY version", [shop.orderId]))
+        .rows,
+    ).toEqual([{ version: 1 }, { version: 2 }]);
+  });
+  it("제작 시작 잠금이 먼저면 수락은 기다린 뒤 변경됨을 표시", async () => {
+    const id = await requestedChange();
+    const production = isolated.connect();
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+        enter = resolve;
+      }),
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    const starting = production
+      .transaction(async (tx) => {
+        await tx.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [shop.orderId]);
+        await tx.query("UPDATE productions SET production_started_at=$2 WHERE order_id=$1", [shop.orderId, clock]);
+        enter();
+        await gate;
+      })
+      .finally(() => production.close());
+    await entered;
+    const accepting = decide(id, { decision: "accept", amountDirection: "same" });
+    release();
+    await starting;
+    expect((await accepting).status).toBe(200);
+    expect(
+      (await isolated.db.query("SELECT changed_after_start FROM productions WHERE order_id=$1", [shop.orderId])).rows,
+    ).toEqual([{ changed_after_start: true }]);
+  });
+  it("API-063 401·404·422와 기본 500, 마감 409의 접속 기록 실패는 함께 롤백", async () => {
+    const id = await requestedChange(),
+      path = `change-requests/${id}/decision`;
+    const input = { baseRevision: "1", decision: "accept", amountDirection: "same" };
+    const res = await createApp({ connect, logSink: () => {} }).request(
+      `/api/owner/${path}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": newRequestKey() },
+        body: JSON.stringify(input),
+      },
+      testEnv(),
+    );
+    await expectProblem(res, "unauthenticated");
+    await expectProblem(await decide(newUuid(), input), "not_found");
+    await expectProblem(await decide(id, { decision: "accept" }), "validation_failed");
+    await expectProblem(
+      await decide(id, { decision: "accept", amountDirection: "down", amountDifference: 35001 }),
+      "validation_failed",
+    );
+    clock = new Date(+(await pickup()) - 48 * 3600000);
+    const key = newRequestKey();
+    await expectProblem(await ownerAction(path, input, key, true), "internal");
+    expect(await changes()).toMatchObject([{ status: "requested" }]);
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM notifications WHERE shop_id=$1 AND kind='no_answer_closed'", [
+          shop.shopId,
+        ])
+      ).rows,
+    ).toHaveLength(0);
+    expect(await (await ownerAction(path, input, key)).json()).toMatchObject({
+      code: "invalid_state",
+      detail: "답 없어 닫혔어요",
+    });
+    expect(await changes()).toMatchObject([{ status: "closed_no_answer" }]);
+  });
+  it("새 픽업 일시가 지난 요청은 수락이 막히고 그대로 거절할 수 있음", async () => {
+    const next = new Date(Math.floor((+clock + 24 * 3600000) / 60000) * 60000);
+    const id = await requestedChange({ pickupAt: next.toISOString() });
+    clock = new Date(+next + 1000);
+    expect(await (await decide(id, { decision: "accept", amountDirection: "same" })).json()).toMatchObject({
+      code: "invalid_state",
+      detail: expect.stringContaining("새 픽업"),
+    });
+    expect(await changes()).toMatchObject([{ status: "requested" }]);
+    expect((await decide(id, { decision: "reject" })).status).toBe(200);
+  });
+  it("정기 삭제가 수락과 경합해도 삭제된 상세와 변경이 복구되지 않음", async () => {
+    const id = await requestedChange();
+    expect(
+      (await ownerAction(`orders/${shop.orderId}/shop-cancel`, { baseRevision: "1", reason: "합성 취소" })).status,
+    ).toBe(200);
+    await isolated.db.query("UPDATE orders SET finished_at=$2 WHERE id=$1", [shop.orderId, clock]);
+    clock = new Date(+clock + 30 * 86400000);
+    const purge = () =>
+      shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), isolated.db).transaction((tx) =>
+        purgeOrder(tx, shop.orderId, clock),
+      );
+    const [_, result] = await Promise.all([purge(), decide(id, { decision: "accept", amountDirection: "same" })]);
+    expect(result.status).toBe(404);
+    expect(await changes()).toMatchObject([{ status: "closed_by_cancel", changes: {} }]);
+    expect(
+      (await isolated.db.query("SELECT count(*)::int AS n FROM order_details WHERE order_id=$1", [shop.orderId])).rows,
+    ).toEqual([{ n: 1 }]);
+  });
 });

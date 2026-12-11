@@ -1,11 +1,12 @@
 /** API-062: 가게 소유의 변경 요청만 현재 주문 및 차액 안내와 함께 읽는다. */
-import { changeDeadlineFor } from "./change-card-presentation";
+
 import { requireJson } from "./body";
+import { changeDeadlineFor } from "./change-card-presentation";
 import { camel, readOwnerOrder } from "./owner-order-detail";
 import { ownerOrderScope } from "./owner-order-list";
 import { readOwnerPaymentRequest } from "./owner-payment-requests";
 import { ownerWaitDue } from "./owner-wait";
-import { ApiError, CUSTOM_ORDER_NO_ANSWER_DETAIL, fieldError } from "./problem";
+import { ApiError, CHANGE_DECISION_DETAILS, CUSTOM_ORDER_NO_ANSWER_DETAIL, fieldError } from "./problem";
 import type { AccessRequest } from "./routes";
 import type { ShopDb } from "./shop-scope";
 import { toShopIso, toShopLocal } from "./time";
@@ -75,7 +76,12 @@ type Confirm = "closed_day" | "overbooking";
 export function parseChangeDecision(raw: unknown) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw fieldError("/", "bad_format");
   const input = raw as Record<string, unknown>;
-  if (Object.keys(input).some((k) => !["baseRevision","decision","amountDirection","amountDifference","rejectReason","confirm"].includes(k)))
+  if (
+    Object.keys(input).some(
+      (k) =>
+        !["baseRevision", "decision", "amountDirection", "amountDifference", "rejectReason", "confirm"].includes(k),
+    )
+  )
     throw fieldError("/", "unknown_field");
   if (input.baseRevision === undefined) throw fieldError("/baseRevision", "required");
   if (typeof input.baseRevision !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(input.baseRevision))
@@ -83,7 +89,8 @@ export function parseChangeDecision(raw: unknown) {
   if (input.decision === undefined) throw fieldError("/decision", "required");
   if (input.decision !== "accept" && input.decision !== "reject") throw fieldError("/decision", "not_allowed");
   const confirm = input.confirm === undefined ? [] : input.confirm;
-  if (!Array.isArray(confirm) || confirm.some((x) => x !== "closed_day" && x !== "overbooking")) throw fieldError("/confirm", "not_allowed");
+  if (!Array.isArray(confirm) || confirm.some((x) => x !== "closed_day" && x !== "overbooking"))
+    throw fieldError("/confirm", "not_allowed");
   if (confirm.length > 2) throw fieldError("/confirm", "too_many");
   if (new Set(confirm).size !== confirm.length) throw fieldError("/confirm", "duplicate");
   let delta: number | null = null;
@@ -93,49 +100,87 @@ export function parseChangeDecision(raw: unknown) {
   } else {
     if (input.rejectReason !== undefined) throw fieldError("/rejectReason", "not_allowed");
     if (input.amountDirection === undefined) throw fieldError("/amountDirection", "required");
-    if (!["same","up","down"].includes(input.amountDirection as string)) throw fieldError("/amountDirection", "not_allowed");
+    if (!["same", "up", "down"].includes(input.amountDirection as string))
+      throw fieldError("/amountDirection", "not_allowed");
     if (input.amountDirection === "same") {
       if (input.amountDifference !== undefined) throw fieldError("/amountDifference", "not_allowed");
       delta = 0;
     } else {
       if (input.amountDifference === undefined) throw fieldError("/amountDifference", "required");
-      if (typeof input.amountDifference !== "number" || !Number.isInteger(input.amountDifference)) throw fieldError("/amountDifference", "bad_format");
-      if (input.amountDifference < 1 || input.amountDifference > 10000000) throw fieldError("/amountDifference", "out_of_range");
+      if (typeof input.amountDifference !== "number" || !Number.isInteger(input.amountDifference))
+        throw fieldError("/amountDifference", "bad_format");
+      if (input.amountDifference < 1 || input.amountDifference > 10000000)
+        throw fieldError("/amountDifference", "out_of_range");
       delta = input.amountDirection === "up" ? input.amountDifference : -input.amountDifference;
     }
   }
   const reason = input.rejectReason;
-  if (reason !== undefined && (typeof reason !== "string" || reason.includes("\0") || /[\uD800-\uDFFF]/u.test(reason))) throw fieldError("/rejectReason", "bad_format");
+  if (reason !== undefined && (typeof reason !== "string" || reason.includes("\0") || /[\uD800-\uDFFF]/u.test(reason)))
+    throw fieldError("/rejectReason", "bad_format");
   if (typeof reason === "string" && [...reason].length > 200) throw fieldError("/rejectReason", "too_long");
-  return { revision: input.baseRevision, decision: input.decision, delta, reason: reason ?? null, confirm: confirm as Confirm[] };
+  return {
+    revision: input.baseRevision,
+    decision: input.decision,
+    delta,
+    reason: reason ?? null,
+    confirm: confirm as Confirm[],
+  };
 }
 
 export async function decideOwnerChangeRequest(r: AccessRequest): Promise<Response> {
-  const owner = ownerOrderScope(r), id = r.pathId("changeRequestId");
+  const owner = ownerOrderScope(r),
+    id = r.pathId("changeRequestId");
   requireJson(r.req.raw);
-  const raw = await r.body(), input = parseChangeDecision(raw);
+  const raw = await r.body(),
+    input = parseChangeDecision(raw);
   const display = async (db: ShopDb, now: Date) => {
     const change = await readOwnerChangeRequest(db, id, owner, now);
     const order = await readOwnerOrder(db, change.body.order.orderId, owner, r, now);
-    return { body: { outcome: "done", changeRequest: change.body, order: order.body, paymentRequest: null }, subjects: change.subjects };
+    return {
+      body: { outcome: "done", changeRequest: change.body, order: order.body, paymentRequest: null },
+      subjects: change.subjects,
+    };
   };
   return r.command({
-    pathIds: [id], body: raw,
+    pathIds: [id],
+    body: raw,
     async execute(db) {
       const now = r.services.now();
       const { outcome } = await db.found<{ outcome: string }>(
         "SELECT public.decide_owner_change($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS outcome FROM shops WHERE id=$1",
-        [id, owner, input.revision, now, input.decision, input.delta, input.reason, input.confirm, await ownerWaitDue(db, now)],
+        [
+          id,
+          owner,
+          input.revision,
+          now,
+          input.decision,
+          input.delta,
+          input.reason,
+          input.confirm,
+          await ownerWaitDue(db, now),
+        ],
       );
       if (outcome === "closed_now") {
         const change = await readOwnerChangeRequest(db, id, owner, now);
-        return { result: { kind: "committed_problem", status: 409, code: "invalid_state", ref: { changeNoAnswer: 1 }, body: undefined },
-          access: { action: "change", subjects: change.subjects } };
+        return {
+          result: {
+            kind: "committed_problem",
+            status: 409,
+            code: "invalid_state",
+            ref: { changeNoAnswer: 1 },
+            body: undefined,
+          },
+          access: { action: "change", subjects: change.subjects },
+        };
       }
-      if (outcome === "closed_no_answer") throw new ApiError("invalid_state", { detail: CUSTOM_ORDER_NO_ANSWER_DETAIL });
-      if (outcome === "increase_not_ready") throw new ApiError("invalid_state", { detail: "금액을 올리는 변경은 아직 수락할 수 없어요" });
-      if (outcome === "pickup_unavailable") throw new ApiError("invalid_state", { detail: "새 픽업 일시가 지났거나 예약 가능 기간 밖이에요" });
-      if (outcome === "option_unavailable") throw new ApiError("invalid_state", { detail: "변경하려는 가격표 옵션이나 조합을 다시 확인해 주세요" });
+      if (outcome === "closed_no_answer")
+        throw new ApiError("invalid_state", { detail: CUSTOM_ORDER_NO_ANSWER_DETAIL });
+      if (outcome === "increase_not_ready")
+        throw new ApiError("invalid_state", { detail: CHANGE_DECISION_DETAILS.increase });
+      if (outcome === "pickup_unavailable")
+        throw new ApiError("invalid_state", { detail: CHANGE_DECISION_DETAILS.pickup });
+      if (outcome === "option_unavailable")
+        throw new ApiError("invalid_state", { detail: CHANGE_DECISION_DETAILS.option });
       if (outcome === "remake_amount") throw fieldError("/amountDirection", "not_allowed");
       if (outcome === "amount_range") throw fieldError("/amountDifference", "out_of_range");
       if (outcome === "confirm_both" || outcome === "confirm_closed" || outcome === "confirm_over") {
@@ -148,12 +193,20 @@ export async function decideOwnerChangeRequest(r: AccessRequest): Promise<Respon
         if (outcome !== "confirm_closed") confirm.push({ kind: "overbooking", day });
         throw new ApiError("confirmation_required", { confirm });
       }
-      if (outcome === "not_found" || outcome === "order_cancelled" || outcome === "already_decided" || outcome === "version_conflict" || outcome === "invalid_state")
+      if (
+        outcome === "not_found" ||
+        outcome === "order_cancelled" ||
+        outcome === "already_decided" ||
+        outcome === "version_conflict" ||
+        outcome === "invalid_state"
+      )
         throw new ApiError(outcome);
       if (outcome !== "done") throw new ApiError("internal");
       const shown = await display(db, now);
-      return { result: { status: 200, code: "done", ref: { changeRequestId: id }, body: shown.body },
-        access: { action: "change", subjects: shown.subjects } };
+      return {
+        result: { status: 200, code: "done", ref: { changeRequestId: id }, body: shown.body },
+        access: { action: "change", subjects: shown.subjects },
+      };
     },
     async render(db, stored) {
       if (stored.ref.changeRequestId !== id) throw new ApiError("internal");

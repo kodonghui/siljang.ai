@@ -39,6 +39,9 @@ BEGIN
   PERFORM 1 FROM public.productions WHERE shop_id=p_shop AND order_id=o.id FOR UPDATE;
   PERFORM 1 FROM public.operating_rules WHERE shop_id=p_shop AND id=root.operating_rules_id FOR SHARE;
   PERFORM 1 FROM public.price_lists WHERE shop_id=p_shop AND id=o.price_list_id FOR SHARE;
+  PERFORM 1 FROM public.price_options WHERE shop_id=p_shop AND price_list_id=o.price_list_id ORDER BY id FOR SHARE;
+  PERFORM 1 FROM public.designs WHERE shop_id=p_shop AND price_list_id=o.price_list_id ORDER BY id FOR SHARE;
+  PERFORM 1 FROM public.price_option_rules WHERE shop_id=p_shop AND price_list_id=o.price_list_id ORDER BY id FOR SHARE;
   RETURN o.id;
 END
 $lock$;
@@ -85,7 +88,7 @@ BEGIN
     OR p_decision NOT IN ('accept','reject') OR (p_decision='accept')<>(p_delta IS NOT NULL)
     OR (p_delta IS NOT NULL AND p_delta NOT BETWEEN -10000000 AND 10000000)
     OR (p_reason IS NOT NULL AND (p_decision<>'reject' OR char_length(p_reason)>200))
-    OR p_confirm IS NULL OR NOT p_confirm <@ ARRAY['closed_day','overbooking']::text[]
+    OR p_confirm IS NULL OR array_position(p_confirm,NULL) IS NOT NULL OR NOT p_confirm <@ ARRAY['closed_day','overbooking']::text[]
     OR p_wait_due IS NULL OR NOT isfinite(p_wait_due) OR p_wait_due<p_at THEN RETURN 'invalid_state'; END IF;
   SELECT time_zone INTO zone FROM public.shops WHERE id=p_shop AND owner_id=p_owner;
   IF NOT FOUND THEN RETURN 'not_found'; END IF;
@@ -207,7 +210,8 @@ BEGIN
       INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,root.id) ON CONFLICT(order_id) DO NOTHING;
       SELECT id INTO STRICT ledger_id FROM public.ledger_rows WHERE shop_id=p_shop AND order_id=root.id;
       INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
-        VALUES(p_shop,ledger_id,'ledger:'||p_change::text||':changed','changed',p_at,p_at);
+        VALUES(p_shop,ledger_id,'ledger:'||p_change::text||CASE WHEN o.remake_of_order_id IS NULL THEN ':changed' ELSE ':remake:changed' END,
+          CASE WHEN o.remake_of_order_id IS NULL THEN 'changed' ELSE 'remake' END,p_at,p_at);
     END IF;
     notice_body := '변경 요청이 반영됐어요. 주문번호 '||o.order_no||', 주문 금액 '||(o.amount+p_delta)::text||'원'||
       CASE WHEN c.new_pickup_at IS NOT NULL THEN chr(10)||'새 픽업 일시: '||to_char(pickup AT TIME ZONE zone,'YYYY-MM-DD HH24:MI') ELSE '' END||
@@ -346,7 +350,7 @@ BEGIN
       VALUES(p_shop,'task:refund_send:'||refund_id::text,p_root,refund_id,'refund_send',p_at) RETURNING id INTO send_task_id;
     INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
       VALUES(p_shop,'notice:'||refund_id::text||':refund',o.customer_id,o.consultation_id,p_root,'refund','refund:v1',
-        '환불 금액은 '||p_amount::text||'원이에요. 가게 계좌에서 반환하거나 카드 결제를 취소해 드려요.','deferred',p_at);
+        '환불 금액은 '||p_amount::text||'원이에요. 가게 계좌에서 반환하거나 카드 결제를 취소해 드려요. 계좌로 환불받으시려면 은행, 계좌번호, 예금주를 한 번에 적어 주세요. 카드로 결제하셨다면 계좌는 적지 않으셔도 돼요.','deferred',p_at);
   END IF;
   IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
     INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_root) ON CONFLICT(order_id) DO NOTHING;
