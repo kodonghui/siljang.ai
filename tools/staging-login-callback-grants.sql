@@ -253,10 +253,6 @@ REVOKE INSERT ON masked_value_erasures FROM :"runtime_role";
 REVOKE INSERT (shop_id,id,consultation_id,erased_at) ON masked_value_erasures FROM :"runtime_role";
 REVOKE EXECUTE ON FUNCTION purge_closed_consultation(uuid,uuid,timestamptz) FROM :"runtime_role";
 REVOKE EXECUTE ON FUNCTION purge_expired_masked_value_erasures(integer) FROM :"runtime_role";
--- A22 보존 시각 복구는 정기 삭제 전용 연결에서만 수행한다.
-REVOKE ALL ON FUNCTION public.settled_order_at(uuid,uuid),
-  public.find_settled_orders(timestamptz,integer,uuid[]),
-  public.finish_settled_order(uuid,uuid,timestamptz) FROM :"runtime_role";
 
 -- TASK-156: 가게 소유 확인 함수만 장부 메타데이터에 접근한다.
 REVOKE SELECT, UPDATE ON ledger_links FROM :"runtime_role";
@@ -379,3 +375,8 @@ GRANT EXECUTE ON FUNCTION public.reject_payment_claim(uuid,uuid,uuid,integer,tim
 -- TASK-096: 금액 불일치와 대조 완료만 추가로 연다. 내부 공통 잠금 함수는 열지 않는다.
 GRANT EXECUTE ON FUNCTION public.mark_payment_mismatch(uuid,uuid,uuid,integer,timestamptz,integer) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz,text) TO :"runtime_role";
+
+-- TASK-158/A22 (0073): 보존 시각 복구는 정기 삭제 전용 연결에서만 수행한다.
+REVOKE ALL ON FUNCTION public.settled_order_at(uuid,uuid),
+  public.find_settled_orders(timestamptz,integer,uuid[]),
+  public.finish_settled_order(uuid,uuid,timestamptz) FROM :"runtime_role";
