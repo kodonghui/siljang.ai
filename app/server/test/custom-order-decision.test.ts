@@ -5,6 +5,7 @@ import { createApp } from "../src/app";
 import { readPickupAvailability } from "../src/booking-capacity";
 import { CustomerNoticeTemporarilyUnavailable, customerNoticeContents } from "../src/customer-notice-content";
 import { pgConnector } from "../src/db";
+import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { runDueJobs } from "../src/job-runner";
 import { JOB_HANDLERS, ownerWaitJobHandler, runnableJobs } from "../src/jobs";
 import { createCustomOrderTaskInTransaction } from "../src/order-output";
@@ -16,7 +17,7 @@ import { expectProblem, expectSchema } from "./support/contract";
 import { describeDb, newRequestKey, newUuid, TEST_DATABASE_URL, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
-import { createShop, issueTestBookingLink, type ShopFixture } from "./support/shops";
+import { createShop, issueTestBookingLink, linkTestChannel, type ShopFixture } from "./support/shops";
 
 describeDb("TASK-092 맞춤 주문 답하기", () => {
   const { fc } = singleKeyCrypto();
@@ -75,7 +76,7 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
     body: unknown = accept,
     key = newRequestKey(),
     id = shop.orderId,
-    opts: { login?: boolean; failLog?: boolean } = {},
+    opts: { login?: boolean; failLog?: boolean; sendEnabled?: boolean } = {},
   ) {
     const connect = () => pgConnector(new Secret(url));
     const app = createApp({
@@ -86,7 +87,7 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
           return createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId });
         },
       },
-      services: { now: () => now, fieldCrypto: fc },
+      services: { now: () => now, fieldCrypto: fc, customerNoticeSendEnabled: opts.sendEnabled ?? false },
       logSink: () => {},
     });
     return app.request(
@@ -305,6 +306,90 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
       (await isolated.db.query("SELECT status,sent_at FROM notifications WHERE order_id=$1", [shop.orderId])).rows,
     ).toEqual([{ status: "deferred", sent_at: null }]);
     expect(await counts()).toMatchObject({ holds: 1, payments: 1, notices: 1, closed: 1 });
+  });
+  it.each([false, true])("SPEC-032 #2/#4/#5: 실제 맞춤 수락 뒤 비친구 대화로 전달(상한 지남=%s)", async (expired) => {
+    await linkTestChannel(isolated.db, shop.channelId);
+    await isolated.db.query("UPDATE customers SET channel_friend=false WHERE id=$1", [shop.customerId]);
+    await display("from", 50000);
+    const number = "100-0000-0000";
+    const account = await sealAccountNumber(fc, number, "payment_accounts.account_number", shop.shopId);
+    await isolated.db.query("UPDATE payment_accounts SET account_number_enc=$2,account_last4=$3 WHERE id=$1", [
+      shop.paymentAccountId,
+      account.enc,
+      account.last4,
+    ]);
+    await success(
+      await call({ ...accept, decision: "accept_with_amount", amount: 50000, amountChangeReason: "합성 확정" }),
+    );
+    const state = async () =>
+      (
+        await isolated.db.query(
+          "SELECT p.amount,p.requested_amount,p.delivered_at,p.due_at,p.due_cap_at,n.status,n.sent_at,n.body FROM payment_requests p JOIN notifications n ON n.order_id=p.order_id AND n.kind='payment_request' WHERE p.order_id=$1",
+          [shop.orderId],
+        )
+      ).rows[0];
+    const initial = await state();
+    expect(initial).toMatchObject({
+      amount: 50000,
+      requested_amount: 50000,
+      delivered_at: null,
+      status: "deferred",
+      sent_at: null,
+    });
+    expect(initial.due_at).toEqual(initial.due_cap_at);
+    const delivery = expired ? new Date(initial.due_cap_at.getTime() + 1000) : new Date(now.getTime() + 11 * 3600000);
+    const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
+    const response = await createApp({
+      connect: () => pgConnector(new Secret(url)),
+      services: { now: () => delivery, fieldCrypto: fc },
+      logSink: () => {},
+    }).request(
+      "/api/kakao/skills/message",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+        body: JSON.stringify({
+          bot: { id: shop.botId },
+          userRequest: {
+            utterance: "합성 주문 답 확인",
+            block: { id: "conversation" },
+            user: { id: shop.userKey, type: "botUserKey", properties: { isFriend: false } },
+          },
+          action: { id: "synthetic-payment-notice", params: {} },
+        }),
+      },
+      testEnv(),
+    );
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expectSchema("SkillTemplateResponse", body);
+    const text = JSON.stringify(body);
+    const final = await state();
+    if (expired) {
+      expect(text).toContain("결제 기한이 지나 사장님이 확인하고 있어요");
+      expect(text).not.toContain(number);
+      expect(final.delivered_at).toBeNull();
+      expect(final.due_at).toEqual(initial.due_cap_at);
+    } else {
+      for (const line of ["50,000원부터", "결제할 금액 50,000원", "합성 확정", number, "12시간"])
+        expect(text).toContain(line);
+      expect(final.delivered_at).toEqual(delivery);
+      expect(final.due_at).toEqual(new Date(Math.min(delivery.getTime() + 12 * 3600000, initial.due_cap_at.getTime())));
+    }
+    expect(final).toMatchObject({ status: "delivered_on_reply", sent_at: delivery, body: "결제 안내를 확인해 주세요" });
+  });
+  it("친구의 실제 맞춤 수락은 발신을 켠 때만 선발신 대기, 새 금액 확인은 보류", async () => {
+    await linkTestChannel(isolated.db, shop.channelId);
+    await isolated.db.query("UPDATE customers SET channel_friend=true WHERE id=$1", [shop.customerId]);
+    await isolated.db.query("UPDATE kakao_channels SET event_status='ready',event_checked_at=$2 WHERE id=$1", [
+      shop.channelId,
+      now,
+    ]);
+    await success(await call(accept, newRequestKey(), shop.orderId, { sendEnabled: true }));
+    expect(
+      (await isolated.db.query("SELECT status,next_attempt_at FROM notifications WHERE order_id=$1", [shop.orderId]))
+        .rows,
+    ).toEqual([{ status: "pending", next_attempt_at: now }]);
   });
   it("가게 경계·취소·버전·입력·접속기록 실패는 상태를 바꾸지 않는다", async () => {
     const before = await counts();

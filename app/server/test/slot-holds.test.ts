@@ -699,6 +699,14 @@ describeDb("가예약의 날짜 잠금·중복·추가 수락(TASK-082)", () => 
     expect(
       (await isolated.db.query("SELECT count(*)::int AS n FROM payment_requests WHERE shop_id=$1", [shop.shopId])).rows,
     ).toEqual([{ n: 1 }]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT count(*)::int AS n FROM notifications WHERE shop_id=$1 AND kind='payment_request'",
+          [shop.shopId],
+        )
+      ).rows,
+    ).toEqual([{ n: 0 }]);
   });
   it("휴무일 날짜 변경은 확인 전 쓰기0건이고 확인 뒤 추가 수락", async () => {
     await held();
