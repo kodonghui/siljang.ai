@@ -1540,6 +1540,14 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       await db.close();
     }
   });
+  async function syntheticOrderAmount(amount: number) {
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE quotes SET amount=$2 WHERE id=$1", [shop.quoteId, amount]);
+      await tx.query("UPDATE order_details SET amount=$2 WHERE order_id=$1", [shop.orderId, amount]);
+      await tx.query("UPDATE orders SET amount=$2 WHERE id=$1", [shop.orderId, amount]);
+      await tx.query("UPDATE payment_requests SET amount=$2 WHERE id=$1", [shop.paymentRequestId, amount]);
+    });
+  }
   // SPEC-071: 취소와 환불 결정 API는 아직 이 범위 밖이므로 앞 상태만 합성한다.
   async function cancelledIncoming(
     kind: "customer" | "shop" | "no_payment",
@@ -1686,12 +1694,13 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     return { id, change };
   }
   it("SPEC-071 #1: 확인 요청 중 손님 취소의 입금은 같은 취소 환불 한 건", async () => {
+    await syntheticOrderAmount(50000);
     await cancelledIncoming("customer", { claim: true });
     const body = await success(await arrived(50000));
     expect(body).toMatchObject({
-      paymentRequest: { status: "closed", arrivedAmount: 50000, revision: "2" },
+      paymentRequest: { status: "closed", amount: 50000, arrivedAmount: 50000, revision: "2" },
       payment: null,
-      order: { status: "cancelled" },
+      order: { status: "cancelled", amount: 50000 },
     });
     const tasks = await openRefundTasks();
     expect(tasks).toHaveLength(1);
@@ -1783,6 +1792,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     });
   });
   it("SPEC-071 #4: 확인된 결제에 더 들어와도 결제 자체와 주문 revision은 유지", async () => {
+    await syntheticOrderAmount(36000);
     await success(await decide());
     const key = newRequestKey();
     const orderBefore = (
@@ -1793,20 +1803,20 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     expect(task).toMatchObject({ detail: { cause: "over_received" }, payment_request_id: shop.paymentRequestId });
     const replay = await arrived(36000, "2", key);
     expect(replay.headers.get("idempotency-replayed")).toBe("true");
-    expect(await success(replay)).toMatchObject({ outcome: "done", paymentRequest: { arrivedAmount: 71000 } });
+    expect(await success(replay)).toMatchObject({ outcome: "done", paymentRequest: { arrivedAmount: 72000 } });
     expect(await previewIncoming("over_received")).toMatchObject({
-      receivedAmount: 71000,
-      confirmedAmount: 35000,
+      receivedAmount: 72000,
+      confirmedAmount: 36000,
       calculatedAmount: 36000,
     });
     await expectProblem(await arrived(1, "2"), "version_conflict");
     await success(await arrived(1000, "3", newRequestKey(), shop.paymentRequestId, new Date(+now + 2)));
     expect(await openRefundTasks()).toEqual([task]);
     expect(await previewIncoming("over_received")).toMatchObject({ calculatedAmount: 37000 });
-    expect(await state()).toMatchObject({ lock_version: 2, payments: 1, notices: 1, writes: 1, arrived_amount: 72000 });
+    expect(await state()).toMatchObject({ lock_version: 2, payments: 1, notices: 1, writes: 1, arrived_amount: 73000 });
     expect(await success(await arrived(36000, "2", key))).toMatchObject({
       outcome: "done",
-      paymentRequest: { arrivedAmount: 72000, revision: "4" },
+      paymentRequest: { arrivedAmount: 73000, revision: "4" },
     });
     expect(
       (
@@ -1824,6 +1834,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     ).toEqual([{ arrived_at: new Date(+now + 2) }]);
   });
   it("SPEC-071 #5: 불일치 취소 환불 뒤 추가 입금은 새 초과 몫", async () => {
+    await syntheticOrderAmount(50000);
     await cancelledIncoming("shop", { mismatch: 30000 });
     await syntheticRefund("shop_cancel", 30000, 30000);
     await success(await arrived(20000));
