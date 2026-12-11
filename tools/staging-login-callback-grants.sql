@@ -348,3 +348,9 @@ GRANT SELECT (cause,decision,decided_at) ON refunds TO :"runtime_role";
 GRANT SELECT (id,needs_custom_material,completed_at,changed_after_start,handover_kind,discarded_at,xmin) ON productions TO :"runtime_role";
 GRANT SELECT (production_id,position) ON completion_photos TO :"runtime_role";
 GRANT SELECT (completion_photo_id) ON photo_consents TO :"runtime_role";
+
+-- TASK-092: 맞춤 주문 수락·거절, 주문 내용 새 버전과 첫 결제 안내의 추가 열만 쓴다.
+GRANT UPDATE (accepted_at,accepted_version,rejected_at,reject_reason,amount,version,updated_at) ON orders TO :"runtime_role";
+GRANT SELECT (price_list_id,allergy_consent_version,allergy_consent_at), INSERT (amount_change_reason) ON order_details TO :"runtime_role";
+GRANT INSERT (requested_amount,needs_amount_confirm) ON payment_requests TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.close_answered_custom_order_tasks(uuid,uuid,timestamptz) TO :"runtime_role";

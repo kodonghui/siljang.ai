@@ -1,11 +1,11 @@
 /** TASK-083/084: 저장된 확인 카드에서 주문·첫 내용 버전·가예약을 만드는 업무 트랜잭션. */
 import { readPickupAvailability } from "./booking-capacity";
 import { lockedCalendarSlotStatus } from "./calendar";
-import { shiftDate } from "./calendar-input";
 import { createPaymentRequestNotice } from "./customer-notice-store";
 import { eventKeys } from "./event-keys";
 import { formatHandoffText, recordKakaoHandoff, recordOrderLimitHandoff } from "./kakao-handoff";
 import { createCustomOrderTaskInTransaction } from "./order-output";
+import { orderCutoffAt, paymentDueCapAt } from "./order-payment-deadline";
 import { type ShopDb, withShopSavepoint } from "./shop-scope";
 import { holdOrderSlotInTransaction } from "./slot-holds";
 import { shopLocalToUtc } from "./time";
@@ -225,15 +225,8 @@ export async function requestOrderInTransaction(db: ShopDb, input: OrderRequestI
         [detail.id, input.draftId],
       );
       if (quote.order_kind === "standard") {
-        const calendar = await tx.found<{ order_cutoff_days: number; order_cutoff_time: string }>(
-          "SELECT order_cutoff_days,order_cutoff_time::text FROM business_calendars WHERE shop_id=$1",
-        );
-        const cutoff = shopLocalToUtc(
-          shiftDate(day, -calendar.order_cutoff_days),
-          calendar.order_cutoff_time,
-          shop.time_zone,
-        );
-        const cap = cutoff > input.now ? cutoff : pickup;
+        const cutoff = await orderCutoffAt(tx, day, shop.time_zone);
+        const cap = paymentDueCapAt(cutoff, pickup, input.now);
         const account = await tx.found<{ id: string; card_payment_url: string | null }>(
           "SELECT id,card_payment_url FROM payment_accounts WHERE shop_id=$1 AND retired_at IS NULL FOR SHARE",
         );

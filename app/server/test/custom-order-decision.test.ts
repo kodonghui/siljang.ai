@@ -4,6 +4,8 @@ import { sealAccountNumber } from "../src/account-number";
 import { createApp } from "../src/app";
 import { customerNoticeContents } from "../src/customer-notice-content";
 import { pgConnector } from "../src/db";
+import { runDueJobs } from "../src/job-runner";
+import { JOB_HANDLERS, ownerWaitJobHandler, runnableJobs } from "../src/jobs";
 import { createCustomOrderTaskInTransaction } from "../src/order-output";
 import { ApiError } from "../src/problem";
 import { Secret } from "../src/settings";
@@ -199,7 +201,7 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
     ).toEqual([{ kind: "custom_rejected", status: "deferred" }]);
   });
   it("#3 마감 지난 요청은 닫힘 오류와 자리/결제 0건", async () => {
-    const cutoff = new Date(now.getTime() - 1000),
+    const cutoff = new Date(Math.floor(now.getTime() / 60000) * 60000 - 60000),
       requested = new Date(now.getTime() - 86400000 * 3),
       pickup = new Date(now.getTime() + 86400000);
     await isolated.db.transaction(async (tx) => {
@@ -214,8 +216,10 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
       await tx.query("UPDATE order_details SET pickup_at=$2 WHERE order_id=$1", [shop.orderId, pickup]);
     });
     const before = await counts();
-    const fault = await expectProblem(await call(), "invalid_state");
+    const key = newRequestKey();
+    const fault = await expectProblem(await call(accept, key), "invalid_state");
     expect(fault.detail).toBe("답 없어 닫혔어요");
+    expect((await expectProblem(await call(accept, key), "invalid_state")).detail).toBe(fault.detail);
     expect(await counts()).toEqual(before);
   });
   it("#4 범위 내 60,000원 수락은 요청 견적과 사유를 보존하고 계좌 확인을 기다리지 않는다", async () => {
@@ -279,7 +283,8 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
         requestedQuote: { displayKind: "fixed", amount: 50000 },
       },
     });
-    expect(result.paymentRequest.dueAt).toBe(result.paymentRequest.dueCapAt);
+    const payment = (result as { paymentRequest: { dueAt: string; dueCapAt: string } }).paymentRequest;
+    expect(payment.dueAt).toBe(payment.dueCapAt);
     const contents = await noticeContent(() => {
       throw new Error("must not decrypt account");
     });
@@ -300,5 +305,110 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
       [shop.orderId, now],
     );
     await expectProblem(await call(accept), "order_cancelled");
+  });
+  it("확정 견적과 같은 금액을 넣으면 일반 수락, 다른 키의 결정 경합은 한 건만 성공", async () => {
+    const input = { ...accept, decision: "accept_with_amount", amount: 35000, amountChangeReason: "확정 견적과 같음" };
+    const results = await Promise.all([call(input), call(reject)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const winner = results.find((r) => r.status === 200);
+    if (!winner) throw new Error("missing decision");
+    const body = await success(winner);
+    expect(body).toMatchObject({ order: { version: 1 } });
+    expect(await counts()).toMatchObject({ version: 1, notices: 1, closed: 1 });
+    if ((body as { order: { status: string } }).order.status === "awaiting_payment") {
+      expect(body).toMatchObject({ paymentRequest: { requestedQuote: null, needsAmountConfirm: false } });
+      expect(await counts()).toMatchObject({ payments: 1, holds: 1 });
+    } else expect(await counts()).toMatchObject({ payments: 0, holds: 0 });
+  });
+  it("부터 견적 아래 끝과 같으면 새 내용 버전, 범위 위 끝 초과만 손님 확인", async () => {
+    await display("from", 50000);
+    expect(
+      await success(
+        await call({ ...accept, decision: "accept_with_amount", amount: 50000, amountChangeReason: "합성 최종 금액" }),
+      ),
+    ).toMatchObject({
+      order: { version: 2 },
+      paymentRequest: { requestedQuote: { displayKind: "from", amount: 50000 }, needsAmountConfirm: false },
+    });
+  });
+  it("새 닫기 함수는 대상·답 시각을 확인하고 반복에는 쓰지 않는다", async () => {
+    const runtime = pgConnector(new Secret(url));
+    const close = async (shopId: string | null, orderId: string | null, at: Date | null) =>
+      (
+        await runtime.query<{ allowed: boolean }>(
+          "SELECT public.close_answered_custom_order_tasks($1,$2,$3) AS allowed",
+          [shopId, orderId, at],
+        )
+      ).rows[0]?.allowed;
+    const task = async () =>
+      (
+        await isolated.db.query("SELECT wait_status,closed_at,xmin::text FROM owner_tasks WHERE order_id=$1", [
+          shop.orderId,
+        ])
+      ).rows[0];
+    try {
+      const before = await task();
+      expect(await close(shop.shopId, shop.orderId, now)).toBe(false);
+      expect(await close(other.shopId, shop.orderId, now)).toBe(false);
+      expect(await close(null, shop.orderId, now)).toBe(false);
+      expect(await close(shop.shopId, null, now)).toBe(false);
+      expect(await close(shop.shopId, shop.orderId, null)).toBe(false);
+      expect(await task()).toEqual(before);
+      await success(await call(reject));
+      const after = await task();
+      expect(after).toMatchObject({ wait_status: "answered", closed_at: now });
+      expect(await close(shop.shopId, shop.orderId, new Date(now.getTime() - 1))).toBe(false);
+      expect(await close(other.shopId, shop.orderId, now)).toBe(false);
+      expect(await close(shop.shopId, shop.orderId, now)).toBe(true);
+      expect(await close(shop.shopId, shop.orderId, now)).toBe(true);
+      expect(await task()).toEqual(after);
+    } finally {
+      await runtime.close();
+    }
+  });
+  it("마감 도달 실행기와 수락 경합은 둘 중 하나만 남긴다", async () => {
+    const cutoff = new Date(Math.floor(now.getTime() / 60000) * 60000 + 60000),
+      pickup = new Date(cutoff.getTime() + 86400000);
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE business_calendars SET order_cutoff_days=1,order_cutoff_time=($2::timestamptz AT TIME ZONE 'Asia/Seoul')::time WHERE shop_id=$1",
+        [shop.shopId, cutoff],
+      );
+      await tx.query(
+        "UPDATE orders SET pickup_at=$2,pickup_day=($2::timestamptz AT TIME ZONE 'Asia/Seoul')::date WHERE id=$1",
+        [shop.orderId, pickup],
+      );
+      await tx.query("UPDATE order_details SET pickup_at=$2 WHERE order_id=$1", [shop.orderId, pickup]);
+    });
+    const runtime = pgConnector(new Secret(url));
+    try {
+      const [res, summary] = await Promise.all([
+        call(),
+        runDueJobs({
+          db: runtime,
+          now: cutoff,
+          jobs: runnableJobs(undefined, { ...JOB_HANDLERS, owner_wait: ownerWaitJobHandler(true) }).filter(
+            (j) => j.name === "owner_wait",
+          ),
+          log: () => {},
+        }),
+      ]);
+      expect(summary.jobs.owner_wait?.failed ?? 0).toBe(0);
+      if (res.status === 200) {
+        await success(res);
+        expect(await counts()).toMatchObject({
+          status: "awaiting_payment",
+          payments: 1,
+          holds: 1,
+          notices: 1,
+          closed: 1,
+        });
+      } else {
+        await expectProblem(res, "invalid_state");
+        expect(await counts()).toMatchObject({ status: "cancelled", payments: 0, holds: 0, notices: 1, closed: 1 });
+      }
+    } finally {
+      await runtime.close();
+    }
   });
 });
