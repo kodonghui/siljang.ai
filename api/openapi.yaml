@@ -19056,7 +19056,7 @@ paths:
       operationId: getIssueReport
       summary: 문제 신고 하나
       description: |-
-        신고 사진·설명·주문 내용 버전·결제 금액, 기한 뒤인지, 먹고 아프다는 말인지, 같은 주문의 뒤 신고. 보상을 정했으면 문제 종류·보상과 보상 없음의 사유나 그 밖의 보상의 한 일·금액(사장님 화면에만, SPEC-059). 신고한 사람이 주문자인지 사장님이 에스컬레이션 건에서 남긴 것인지와 그 건(SPEC-079). '기한 뒤'(late)는 사장님 화면에만 보이고 손님 안내에는 쓰지 않는다(REQ-250). 주문이 보관 기록으로 전환되면 이 조회는 404를 반환한다.
+        신고 사진·설명·주문 내용 버전·받은 금액과 남은 환불 한도, 기한 뒤인지, 먹고 아프다는 말인지, 같은 주문의 뒤 신고. 재제작 신고면 원래 주문을, 연결 신고면 같은 주문의 첫 신고와 현재 상태를 함께 보여 준다. 보상을 정했으면 문제 종류·보상과 보상 없음의 사유나 그 밖의 보상의 한 일·금액(사장님 화면에만, SPEC-059). 신고한 사람이 주문자인지 사장님이 에스컬레이션 건에서 남긴 것인지와 그 건(SPEC-079). '기한 뒤'(late)는 사장님 화면에만 보이고 손님 안내에는 쓰지 않는다(REQ-250). 주문이 보관 기록으로 전환되면 이 조회는 404를 반환한다.
 
         SPEC: SPEC-058, SPEC-059, SPEC-057, SPEC-079
       tags:
@@ -19075,7 +19075,7 @@ paths:
       - ownerSession: []
       responses:
         "200":
-          description: '성공. 예시: reported, remake_decided, other_compensation, from_handoff'
+          description: '성공. 예시: reported, remake_decided, on_remake, linked, other_compensation, from_handoff'
           content:
             application/json:
               schema:
@@ -19087,8 +19087,10 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    originalOrder: null
                     orderVersion: 1
                     paidAmount: 36000
+                    refundableAmount: 36000
                     late: false
                     status: reported
                     description: 케이크 옆면이 무너져 있었어요
@@ -19096,6 +19098,7 @@ paths:
                     photos:
                     - url: https://files.siljang.example/v1/9fd00f0a9e09396fadaae7c1?exp=1763619300&sig=9e344b1122ca1926fb8afa701cabdcc3
                     - url: https://files.siljang.example/v1/27d73ef4c0ccdfd0d17df69e?exp=1763619300&sig=9c01b593f5d94da42c9501fa21744e6b
+                    firstReport: null
                     followUps: []
                     problemKind: null
                     compensation: null
@@ -19116,8 +19119,10 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    originalOrder: null
                     orderVersion: 1
                     paidAmount: 36000
+                    refundableAmount: 36000
                     late: false
                     status: closed
                     description: 케이크 옆면이 무너져 있었어요
@@ -19125,6 +19130,7 @@ paths:
                     photos:
                     - url: https://files.siljang.example/v1/9fd00f0a9e09396fadaae7c1?exp=1763619300&sig=9e344b1122ca1926fb8afa701cabdcc3
                     - url: https://files.siljang.example/v1/27d73ef4c0ccdfd0d17df69e?exp=1763619300&sig=9c01b593f5d94da42c9501fa21744e6b
+                    firstReport: null
                     followUps: []
                     problemKind: other
                     compensation: remake
@@ -19141,20 +19147,87 @@ paths:
                     handoff: null
                     reportedAt: '2026-11-20T18:30:00+09:00'
                     revision: d90c0b9d2828
+                on_remake:
+                  value:
+                    issueReportId: 654b0b9e-c880-580f-a9ed-c25860a17535
+                    order:
+                      orderId: 405e1752-5bb9-53fd-a40f-1968bf9da8dc
+                      orderNo: R2D5T7
+                    originalOrder:
+                      orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                      orderNo: K7Q3M9
+                    orderVersion: 1
+                    paidAmount: 36000
+                    refundableAmount: 36000
+                    late: false
+                    status: reported
+                    description: 케이크 옆면이 무너져 있었어요
+                    healthConcern: false
+                    photos: []
+                    firstReport: null
+                    followUps: []
+                    problemKind: null
+                    compensation: null
+                    noCompensationReason: null
+                    otherCompensationNote: null
+                    otherCompensationAmount: null
+                    decidedAt: null
+                    remakeOrder: null
+                    refund: null
+                    closedAt: null
+                    reportedBy: orderer
+                    handoff: null
+                    reportedAt: '2026-11-25T18:30:00+09:00'
+                    revision: 51ece70c0872
+                linked:
+                  value:
+                    issueReportId: c89bf659-f2ab-57ed-806a-ffdee71b415a
+                    order:
+                      orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                      orderNo: K7Q3M9
+                    originalOrder: null
+                    orderVersion: 1
+                    paidAmount: 36000
+                    refundableAmount: 36000
+                    late: false
+                    status: reported
+                    description: 케이크 옆면이 무너져 있었어요
+                    healthConcern: false
+                    photos: []
+                    firstReport:
+                      issueReportId: 75d85057-a59d-5318-b843-45c79a6523ea
+                      status: reported
+                    followUps: []
+                    problemKind: null
+                    compensation: null
+                    noCompensationReason: null
+                    otherCompensationNote: null
+                    otherCompensationAmount: null
+                    decidedAt: null
+                    remakeOrder: null
+                    refund: null
+                    closedAt: null
+                    reportedBy: orderer
+                    handoff: null
+                    reportedAt: '2026-11-21T10:00:00+09:00'
+                    revision: 61009ee64b92
                 other_compensation:
                   value:
                     issueReportId: fadf5976-bd62-5e90-b246-f55b3471e43e
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    originalOrder: null
                     orderVersion: 1
                     paidAmount: 36000
+                    refundableAmount: 36000
                     late: false
                     status: closed
                     description: 케이크 안에 머리카락이 있었어요
                     healthConcern: false
                     photos:
                     - url: https://files.siljang.example/v1/497e0247e640f49f2e21db0a?exp=1763619300&sig=06b26937c422bd54ce9f70ac43fa7e70
+                    firstReport: null
                     followUps: []
                     problemKind: foreign_matter
                     compensation: other_compensation
@@ -19175,13 +19248,16 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    originalOrder: null
                     orderVersion: 1
                     paidAmount: 36000
+                    refundableAmount: 36000
                     late: false
                     status: reported
                     description: 선물로 받은 케이크에 머리카락이 있었어요
                     healthConcern: false
                     photos: []
+                    firstReport: null
                     followUps: []
                     problemKind: null
                     compensation: null
@@ -19354,8 +19430,10 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 36000
                       late: false
                       status: closed
                       description: 케이크 옆면이 무너져 있었어요
@@ -19363,6 +19441,7 @@ paths:
                       photos:
                       - url: https://files.siljang.example/v1/9fd00f0a9e09396fadaae7c1?exp=1763619300&sig=9e344b1122ca1926fb8afa701cabdcc3
                       - url: https://files.siljang.example/v1/27d73ef4c0ccdfd0d17df69e?exp=1763619300&sig=9c01b593f5d94da42c9501fa21744e6b
+                      firstReport: null
                       followUps: []
                       problemKind: other
                       compensation: remake
@@ -19467,8 +19546,10 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 16000
                       late: false
                       status: closed
                       description: 케이크 옆면이 무너져 있었어요
@@ -19476,6 +19557,7 @@ paths:
                       photos:
                       - url: https://files.siljang.example/v1/9fd00f0a9e09396fadaae7c1?exp=1763619300&sig=9e344b1122ca1926fb8afa701cabdcc3
                       - url: https://files.siljang.example/v1/27d73ef4c0ccdfd0d17df69e?exp=1763619300&sig=9c01b593f5d94da42c9501fa21744e6b
+                      firstReport: null
                       followUps: []
                       problemKind: other
                       compensation: partial_refund
@@ -19533,14 +19615,17 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 36000
                       late: false
                       status: closed
                       description: 크림에서 상한 냄새가 나요
                       healthConcern: false
                       photos:
                       - url: https://files.siljang.example/v1/35b1d02122a1df6f3e2aa861?exp=1763619300&sig=02b994aecbd98de1b6381cebe33593c5
+                      firstReport: null
                       followUps: []
                       problemKind: spoiled
                       compensation: none
@@ -19565,14 +19650,17 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 36000
                       late: false
                       status: closed
                       description: 케이크 안에 머리카락이 있었어요
                       healthConcern: false
                       photos:
                       - url: https://files.siljang.example/v1/497e0247e640f49f2e21db0a?exp=1763619300&sig=06b26937c422bd54ce9f70ac43fa7e70
+                      firstReport: null
                       followUps: []
                       problemKind: foreign_matter
                       compensation: other_compensation
@@ -24477,13 +24565,16 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 36000
                       late: false
                       status: reported
                       description: 선물로 받은 케이크에 머리카락이 있었어요
                       healthConcern: false
                       photos: []
+                      firstReport: null
                       followUps: []
                       problemKind: null
                       compensation: null
@@ -24554,13 +24645,16 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 36000
                       late: false
                       status: reported
                       description: 선물로 받은 케이크에 머리카락이 있었어요
                       healthConcern: false
                       photos: []
+                      firstReport: null
                       followUps: []
                       problemKind: null
                       compensation: null
@@ -31633,13 +31727,16 @@ components:
       required:
       - issueReportId
       - order
+      - originalOrder
       - orderVersion
       - paidAmount
+      - refundableAmount
       - late
       - status
       - description
       - healthConcern
       - photos
+      - firstReport
       - followUps
       - problemKind
       - compensation
@@ -31660,6 +31757,11 @@ components:
           format: uuid
         order:
           $ref: '#/components/schemas/OrderRef'
+        originalOrder:
+          anyOf:
+          - $ref: '#/components/schemas/OrderRef'
+          - type: "null"
+          description: 재제작 주문에 들어온 신고의 원래 주문. 그 밖에는 null
         orderVersion:
           type: integer
           minimum: 1
@@ -31669,6 +31771,10 @@ components:
           minimum: 0
           maximum: 100000000
           description: 결제 금액(받은 금액, REQ-165). 재제작 주문에 들어온 신고(다시 신고)면 원래 주문의 받은 금액(SPEC-059)
+        refundableAmount:
+          type: integer
+          minimum: 0
+          description: 원래 주문의 받은 금액에서 이미 기록된 환불 합계를 뺀 금액(원). 음수면 0
         late:
           type: boolean
           description: 신고 기한 뒤에 옴(REQ-072). 사장님 화면에만 보이고 손님 안내·카드에는 쓰지 않음(REQ-250). 사장님이 에스컬레이션 건에서 남긴 신고는 그 건이 생긴 시각으로 봄(DEC-24)
@@ -31702,6 +31808,25 @@ components:
             additionalProperties: false
           minItems: 0
           maxItems: 5
+        firstReport:
+          type:
+          - object
+          - "null"
+          description: 같은 주문의 첫 신고에 연결된 경우 첫 신고와 현재 상태. 연결되지 않았으면 null
+          required:
+          - issueReportId
+          - status
+          properties:
+            issueReportId:
+              type: string
+              format: uuid
+            status:
+              type: string
+              enum:
+              - reported
+              - decided
+              - closed
+          additionalProperties: false
         followUps:
           type: array
           items:

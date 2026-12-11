@@ -187,6 +187,11 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
   it("API-065의 환불은 받은 금액을 사용하고 같은 키로 재생한다", async () => {
     const { id, baseRevision } = await compensationReport();
     await db.db.query("UPDATE payment_requests SET arrived_amount=45000 WHERE id=$1", [shop.paymentRequestId]);
+    expect(await (await get(id)).json()).toMatchObject({
+      refundableAmount: 45000,
+      originalOrder: null,
+      firstReport: null,
+    });
     const body = { baseRevision, problemKind: "other", compensation: "partial_refund", refundAmount: 20000 };
     const key = newRequestKey();
     await expectProblem(await decide(id, body, key, app(true, shop, failingAccessInsert(runtime))), "internal");
@@ -196,7 +201,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     const result = await saved.json();
     expectSchema("CompensationResult", result);
     expect(result).toMatchObject({
-      issueReport: { status: "closed", paidAmount: 45000 },
+      issueReport: { status: "closed", paidAmount: 45000, refundableAmount: 25000 },
       refund: { cause: "compensation", amount: 20000, calculatedAmount: 20000, basis: { receivedAmount: 45000 } },
     });
     const replayed = await decide(id, body, key);
@@ -205,12 +210,38 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     await expectProblem(await decide(id, { ...body, refundAmount: 21000 }, key), "idempotency_key_reused");
     await expectProblem(await decide(id, body), "already_decided");
     expect((await db.db.query("SELECT id FROM refunds WHERE issue_report_id=$1", [id])).rowCount).toBe(1);
+    expect(await (await get(id)).json()).toMatchObject({ refundableAmount: 25000 });
+
+    const next = await compensationReport();
+    expect(await (await get(next.id)).json()).toMatchObject({ refundableAmount: 25000 });
+    const excess = await expectProblem(
+      await decide(next.id, { ...body, baseRevision: next.baseRevision, refundAmount: 25001 }),
+      "validation_failed",
+    );
+    expect(excess.errors).toEqual([{ field: "/refundAmount", code: "exceeds_received" }]);
+    const full = await decide(next.id, {
+      baseRevision: next.baseRevision,
+      problemKind: "other",
+      compensation: "full_refund",
+    });
+    expect(full.status, await full.clone().text()).toBe(200);
+    const fullResult = await full.json();
+    expectSchema("CompensationResult", fullResult);
+    expect(fullResult).toMatchObject({ issueReport: { refundableAmount: 0 }, refund: { amount: 25000 } });
+    expect(await (await get(id)).json()).toMatchObject({ refundableAmount: 0 });
+    await db.db.query("UPDATE payment_requests SET arrived_amount=44000 WHERE id=$1", [shop.paymentRequestId]);
+    expect(await (await get(id)).json()).toMatchObject({ paidAmount: 44000, refundableAmount: 0 });
   });
 
   it("API-065의 확인과 가게 범위, 연결 신고 닫기 및 종료 시각 복원을 확인한다", async () => {
     const { id, baseRevision } = await compensationReport();
     const follow = await compensationReport();
     await db.db.query("UPDATE issue_reports SET follows_report_id=$2 WHERE id=$1", [follow.id, id]);
+    const linked = await get(follow.id);
+    expect(linked.status).toBe(200);
+    const linkedBody = await linked.json();
+    expectSchema("IssueReport", linkedBody);
+    expect(linkedBody).toMatchObject({ firstReport: { issueReportId: id, status: "reported" } });
     const body = { baseRevision, problemKind: "spoiled", compensation: "none" };
     await expectProblem(await decide(id, body, undefined, app(false)), "unauthenticated");
     await expectProblem(await decide("wrong-id", body), "not_found");
@@ -231,6 +262,9 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     expect(saved.status, await saved.clone().text()).toBe(200);
     expectSchema("CompensationResult", await saved.json());
     await expectProblem(await decide(follow.id, { ...body, baseRevision: follow.baseRevision }), "already_decided");
+    expect(await (await get(follow.id)).json()).toMatchObject({
+      firstReport: { issueReportId: id, status: "closed" },
+    });
     expect((await db.db.query("SELECT status FROM issue_reports WHERE id=$1", [follow.id])).rows).toEqual([
       { status: "closed" },
     ]);
@@ -269,6 +303,13 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       );
     });
     const { id, baseRevision } = await compensationReport(remake);
+    const original = await db.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]);
+    const originalOrder = { orderId: shop.orderId, orderNo: original.rows[0]?.order_no };
+    expect(await (await get(id)).json()).toMatchObject({
+      order: { orderId: remake, orderNo: "REMAKE65" },
+      originalOrder,
+      refundableAmount: 35000,
+    });
     expect((await db.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
       { finished_at: null },
     ]);
@@ -282,7 +323,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     const result = await saved.json();
     expectSchema("CompensationResult", result);
     expect(result).toMatchObject({
-      issueReport: { order: { orderId: remake }, paidAmount: 35000 },
+      issueReport: { order: { orderId: remake }, paidAmount: 35000, originalOrder, refundableAmount: 15000 },
       refund: { order: { orderId: shop.orderId }, amount: 20000, basis: { remakeOrder: { orderId: remake } } },
     });
     expect((await db.db.query("SELECT order_id FROM refunds WHERE shop_id=$1", [shop.shopId])).rows).toEqual([

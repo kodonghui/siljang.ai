@@ -7918,15 +7918,46 @@ $issue_photo$;
 REVOKE ALL ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid,uuid,integer,text,text,integer) FROM PUBLIC;
 
 -- API-064: 가게 사장님에게만 신고와 화면에 필요한 항목을 반환한다.
+-- 보상 환불 한도와 사장님 신고 응답은 같은 원래 주문의 금액을 읽는다.
+CREATE FUNCTION public.issue_report_refund_balance(p_shop uuid,p_order uuid)
+RETURNS TABLE(received_amount bigint,refunded_amount bigint,refundable_amount bigint)
+LANGUAGE sql STRICT STABLE SET search_path=pg_catalog AS $issue_balance$
+  SELECT received,refunded,greatest(received-refunded,0)
+  FROM (
+    SELECT coalesce((SELECT sum(pr.arrived_amount) FROM public.payment_requests pr
+      WHERE pr.shop_id=p_shop AND pr.order_id=p_order),0) AS received,
+      coalesce((SELECT sum(rf.amount) FROM public.refunds rf
+        WHERE rf.shop_id=p_shop AND rf.order_id=p_order),0) AS refunded
+  ) totals
+$issue_balance$;
+REVOKE ALL ON FUNCTION public.issue_report_refund_balance(uuid,uuid) FROM PUBLIC;
+
+DO $issue_balance_acl$
+DECLARE
+  signature constant text := 'public.issue_report_refund_balance(uuid,uuid)';
+  denied name;
+BEGIN
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname IN ('anon','authenticated','service_role','siljang_purge','siljang_runtime')
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',signature,denied);
+    IF pg_catalog.has_function_privilege(denied,signature,'EXECUTE') THEN
+      RAISE EXCEPTION '0091: 신고 환불 한도 함수의 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$issue_balance_acl$;
+
 CREATE FUNCTION public.read_owner_issue_report(p_shop uuid, p_owner uuid, p_report uuid)
 RETURNS TABLE(report jsonb, photo_keys text[], customer_id uuid, time_zone text)
 LANGUAGE sql STRICT STABLE SECURITY DEFINER SET search_path=pg_catalog AS $owner_report$
   SELECT jsonb_build_object(
     'issueReportId',r.id,'order',jsonb_build_object('orderId',o.id,'orderNo',o.order_no),
-    'orderVersion',o.version,'paidAmount',coalesce((
-      SELECT sum(py.arrived_amount) FROM public.payment_requests py
-      WHERE py.shop_id=p_shop AND py.order_id=coalesce(o.remake_of_order_id,o.id)
-    ),0),'late',r.late,'status',r.status,'description',i.description,'healthConcern',i.health_concern,
+    'originalOrder',CASE WHEN original.id IS NOT NULL THEN jsonb_build_object('orderId',original.id,'orderNo',original.order_no) END,
+    'orderVersion',o.version,'paidAmount',balance.received_amount,'refundableAmount',balance.refundable_amount,
+    'late',r.late,'status',r.status,'description',i.description,'healthConcern',i.health_concern,
+    'firstReport',CASE WHEN first_report.id IS NOT NULL THEN
+      jsonb_build_object('issueReportId',first_report.id,'status',first_report.status) END,
     'followUps',coalesce((
       SELECT jsonb_agg(jsonb_build_object('issueReportId',later.id,'reportedAt',later.reported_at) ORDER BY later.reported_at,later.id)
       FROM (SELECT l.id,l.reported_at FROM public.issue_reports l
@@ -7949,6 +7980,10 @@ LANGUAGE sql STRICT STABLE SECURITY DEFINER SET search_path=pg_catalog AS $owner
   JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
   JOIN public.orders o ON o.shop_id=p_shop AND o.id=r.order_id AND o.personal_data_purged_at IS NULL
   JOIN public.issue_details i ON i.shop_id=p_shop AND i.id=r.issue_details_id
+  LEFT JOIN public.orders original ON original.shop_id=p_shop AND original.id=o.remake_of_order_id
+  LEFT JOIN public.issue_reports first_report
+    ON first_report.shop_id=p_shop AND first_report.order_id=o.id AND first_report.id=r.follows_report_id
+  CROSS JOIN LATERAL public.issue_report_refund_balance(p_shop,coalesce(o.remake_of_order_id,o.id)) balance
   LEFT JOIN public.orders remake ON remake.shop_id=p_shop AND remake.id=r.remake_order_id
   LEFT JOIN public.handoffs h ON h.shop_id=p_shop AND h.id=r.handoff_id
   LEFT JOIN LATERAL (
@@ -8075,9 +8110,8 @@ BEGIN
   SELECT * INTO STRICT original FROM public.orders WHERE shop_id=p_shop AND id=p_root;
   SELECT * INTO STRICT source FROM public.orders WHERE shop_id=p_shop AND id=p_order;
   PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_root ORDER BY id FOR UPDATE;
-  SELECT coalesce(sum(arrived_amount),0) INTO received FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_root;
-  SELECT coalesce(sum(amount),0) INTO decided FROM public.refunds WHERE shop_id=p_shop AND order_id=p_root;
-  remaining := received-decided;
+  SELECT received_amount,refunded_amount,refundable_amount INTO STRICT received,decided,remaining
+    FROM public.issue_report_refund_balance(p_shop,p_root);
   IF remaining<=0 OR received>100000000 OR (NOT p_full AND p_amount>remaining) THEN RETURN NULL; END IF;
   amount_to_write := CASE WHEN p_full THEN remaining ELSE p_amount END;
   SELECT version INTO STRICT rule_version FROM public.operating_rules WHERE shop_id=p_shop AND id=original.operating_rules_id;

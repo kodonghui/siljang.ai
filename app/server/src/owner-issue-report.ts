@@ -15,6 +15,9 @@ import { toShopIso } from "./time";
 type ReportRequest = Pick<AccessRequest, "scope" | "req" | "services">;
 interface ReportRow {
   report: {
+    readonly refundableAmount: number;
+    readonly originalOrder: { readonly orderId: string; readonly orderNo: string } | null;
+    readonly firstReport: { readonly issueReportId: string; readonly status: "reported" | "decided" | "closed" } | null;
     readonly decidedAt: string | null;
     readonly closedAt: string | null;
     readonly reportedAt: string;
