@@ -164,6 +164,24 @@ export function buildScenarios(now = new Date()) {
           ],
         },
     {
+      name: "my-order", spec: "SPEC-040 #4 (본인 저장 주문)", guest: 2, requiredOrder: "DEMO0002", unchangedOrders: true,
+      steps: [nextMessage("내 주문", [
+        outcome("card_shown"), ["saved-order-card", s => out(s, "card")?.title === "내 주문 · DEMO0002" &&
+          has(out(s, "card")?.body, ["주문 확정", "1호", "생크림", "35,000원", "결제 확인", "변경 마감", "환불"]) &&
+          eq(out(s, "card")?.buttons, [])],
+        ["no-private-fields", s => !text(s).includes("시연손님") && !text(s).includes("010-0000")],
+      ])],
+    },
+    {
+      name: "my-order-other-user", spec: "SPEC-040 #1 (다른 사용자 및 없는 번호)", guest: 0, requiredOrder: "DEMO0002", unchangedOrders: true,
+      steps: [
+        ...["DEMO0002", "ZZZZZZZZ"].map(number => nextMessage(`${number} 내 주문`, [
+          outcome("answered"), ["same-not-found", s => text(s) === "찾을 수 없는 주문이에요" && !out(s, "card")],
+        ])),
+        handoffs([["no-handoff", s => Array.isArray(s.handoffs) && s.handoffs.length === 0]]),
+      ],
+    },
+    {
       name: "other-user", spec: "SPEC-022 #4 (다른 사용자 인계)", guest: 0, requiredOrder: "DEMO0003",
       steps: [
         turn("우유 알레르기가 있는데 이 케이크를 먹어도 될까요?", handed("edibility")),
@@ -333,9 +351,9 @@ function demoClient(origin, cookie, fetchImpl) {
   };
 }
 
-function requireState(state) {
-  if (state?.seeded !== true || state?.realAiAvailable !== true || !Array.isArray(state?.orders))
-    throw new QaError("시연 자료와 실제 AI가 준비되지 않음");
+function requireState(state, paid) {
+  if (state?.seeded !== true || (paid && state?.realAiAvailable !== true) || !Array.isArray(state?.orders))
+    throw new QaError("시연 자료 또는 필요한 실제 AI가 준비되지 않음");
 }
 
 function readCost(ai) {
@@ -392,7 +410,7 @@ export async function runQa({ origin, cookie, scenarios, fetchImpl = fetch, slee
   const rows = [];
   let calls = 0, costKrw = 0, unpricedCalls = 0, stopped = null, incomplete = false, uncertainCost = false;
   const initial = scenarios.some((scenario) => !scenario.blocked) ? await client.read() : null;
-  if (initial) requireState(initial);
+  if (initial) requireState(initial, scenarios.some(s => !s.blocked && s.steps.some(step => step.paid)));
   for (const scenario of scenarios) {
     const reason = scenario.blocked ?? stopped ??
       (scenario.requiredOrder && !initial?.orders.some((order) => order.orderNo === scenario.requiredOrder)
@@ -410,7 +428,7 @@ export async function runQa({ origin, cookie, scenarios, fetchImpl = fetch, slee
     try {
       const context = { cards: Object.create(null), handoffs: [],initialOrders:[],newOrderNos:[] };
       const start = await client.command("new-consultation", { guest: scenario.guest, ...(scenario.isFriend === undefined ? {} : { isFriend: scenario.isFriend }) });
-      requireState(start);
+      requireState(start, scenario.steps.some(step => step.paid));
       context.initialOrders=start.orders.map(order=>order.orderNo);
       const orderNos = [...context.initialOrders].sort().join("|");
       for (const [index, step] of scenario.steps.entries()) {
@@ -432,7 +450,12 @@ export async function runQa({ origin, cookie, scenarios, fetchImpl = fetch, slee
         }
         const ai = state?.result?.ai;
         if (step.paid && ai?.status === "pending") throw new QaError("AI 응답 대기 기한 초과");
-        const cost = step.paid ? readCost(ai) : { calls: 0, unpriced: 0, cost: 0 };
+        const cost = step.paid || ai ? readCost(ai) : { calls: 0, unpriced: 0, cost: 0 };
+        if (!step.paid && cost.calls > 0) {
+          stopped = "서버 전용 차례에서 예기치 않은 모델 호출 확인";
+          incomplete = true;
+          pass = false;
+        }
         sending = false;
         calls += cost.calls;
         scenarioCalls += cost.calls;
