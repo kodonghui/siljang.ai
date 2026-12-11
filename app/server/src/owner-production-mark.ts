@@ -141,9 +141,11 @@ async function productionCommand(r: AccessRequest, undo: boolean): Promise<Respo
       consumed = outcome === "done" && input.photoUploadIds.length > 0;
       return { body: shown.body, access: { action: "read", subjects: shown.subjects } };
     },
-    async cleanup(connection) {
+    async cleanup(connection, reconnect) {
       if (!copied.length) return;
       try {
+        // 응답이 유실된 연결은 다시 쓰지 않는다. 다음 트랜잭션이 새 연결을 연다.
+        await reconnect();
         await connection.transaction(async (db) => {
           // 응답을 잃은 쓰기가 같은 주문에서 끝날 때까지 기다린 뒤 다시 조회한다.
           await db.run("SELECT id FROM orders WHERE shop_id=$1 AND id=$2 FOR UPDATE", [id]);

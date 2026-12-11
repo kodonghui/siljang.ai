@@ -117,7 +117,7 @@ export interface AccessCommandSpec {
    */
   render(db: ShopDb, stored: StoredResult): Promise<{ readonly body: unknown; readonly access: AccessEntry }>;
   /** 실패나 불확실한 COMMIT 뒤 외부 복사본만 정리한다. */
-  cleanup?(db: ShopRequestDb): Promise<void>;
+  cleanup?(db: ShopRequestDb, reconnect: () => Promise<void>): Promise<void>;
 }
 
 /** 접속기록을 남기는 경로의 처리기가 받는 것. 데이터베이스는 read·command로만 쓴다(그 안에서 접속기록 한 행). */
@@ -408,7 +408,7 @@ function accessRequest(c: Context<HonoEnv>, scope: ShopScope, api: string, recor
         recorder.markCommitted();
         return res;
       } catch (error) {
-        await spec.cleanup?.(db);
+        await spec.cleanup?.(db, () => c.get("db").close());
         throw error;
       }
     },

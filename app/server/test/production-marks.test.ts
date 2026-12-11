@@ -1074,14 +1074,22 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
       const uncertain: DbConnector = () => {
         const next = connect();
         let initial = true;
+        let reset = false;
         return {
           ...next,
+          async close() {
+            reset = true;
+            await next.close();
+          },
           query: (sql, params) => {
             if (sql.includes("DELETE FROM request_keys")) return Promise.reject(new Error("synthetic connection lost"));
             return next.query(sql, params);
           },
           async transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T> {
-            if (!initial) return next.transaction(fn);
+            if (!initial) {
+              if (!reset) throw new Error("synthetic connection cannot be reused");
+              return next.transaction(fn);
+            }
             initial = false;
             pending = writer
               .transaction(async (tx) => {
@@ -1100,7 +1108,7 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
       const response = owner(path(), await photoRequest(), { connect: uncertain });
       try {
         await prepared.reached;
-        await waitForLock("FOR");
+        await waitForLock("SELECT id FROM orders WHERE shop_id=$1 AND id=$2 FOR UPDATE");
         expect(storage.keys(`shops/${shop.shopId}/completion_photo/`)).toHaveLength(1);
       } finally {
         settleWrite.open();
