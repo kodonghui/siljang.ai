@@ -32,9 +32,13 @@ const expiryText = (v: string) => `${dateText.format(new Date(v))} ${formatSeoul
 function Summary({ order, choices }: { order: Order; choices: ReturnType<typeof overdueChoices> }) {
   const p = choices.payment;
   const detail = order.details.find((d) => d.version === order.version);
+  // 실행기의 실제 만료 기록 시각이 아니라 손님에게 적용됐던 기한을 보여 준다.
+  const deadline = p && (choices.unresolved && !choices.lateClaim ? p.dueCapAt : p.dueAt);
   return (
     <>
-      {p?.expiredAt ? <Banner tone="warning">결제 기한 {expiryText(p.expiredAt)}에 지나 자리가 풀렸어요</Banner> : null}
+      {p?.expiredAt && deadline ? (
+        <Banner tone="warning">결제 기한 {expiryText(deadline)}에 지나 자리가 풀렸어요</Banner>
+      ) : null}
       {choices.lateClaim ? (
         <Banner tone="warning">손님이 결제 기한 뒤에 입금했다고 알렸어요. 실제 입금 여부는 확인해야 해요</Banner>
       ) : choices.unresolved ? (
@@ -70,6 +74,7 @@ function Summary({ order, choices }: { order: Order; choices: ReturnType<typeof 
               ...(p.requestedQuote ? [["요청한 견적", quoteText(p.requestedQuote)] as [string, string]] : []),
               ["전해진 시각", p.deliveredAt ? time(p.deliveredAt) : "아직 못 전함"],
               ["결제 기한", time(p.dueAt)],
+              ["결제 기한 상한", time(p.dueCapAt)],
               ["상태", PAYMENT_STATES[p.status]],
               ...(p.claimedAt ? [["확인 요청 시각", time(p.claimedAt)] as [string, string]] : []),
             ]}
@@ -91,7 +96,7 @@ export function OwnerOverdueDecisionScreen(props: OwnerOrderProps) {
     return () => clearInterval(timer);
   }, []);
   const choices = order ? overdueChoices(order, now) : null;
-  const waitButton = useRef<HTMLButtonElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState<OverdueDecisionInput | null>(null);
   const [sent, setSent] = useState<OverdueDecisionInput | null>(null);
   const [stale, setStale] = useState<{ code: string; message: string; sent: OverdueDecisionInput | null } | null>(null);
@@ -198,7 +203,7 @@ export function OwnerOverdueDecisionScreen(props: OwnerOrderProps) {
             </div>
             <section className="order-section">
               <h2>결제 안내</h2>
-              <Skeleton rows={5} />
+              <Skeleton rows={6} />
             </section>
             <div className="overdue-actions">
               <Button kind="primary" disabled>
@@ -276,10 +281,10 @@ export function OwnerOverdueDecisionScreen(props: OwnerOrderProps) {
                 ) : null}
                 {!obsolete ? <CommandStatus state={state} disabled={pending} onRetry={command.retry} /> : null}
                 {command.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
-                <div className="overdue-actions">
+                <div className="overdue-actions" ref={actions}>
                   {waitAllowed ? (
                     <Button
-                      ref={waitButton}
+                      data-decision="wait"
                       kind="primary"
                       disabled={lock && !(command.busy && sent?.decision === "wait")}
                       busy={command.busy && sent?.decision === "wait"}
@@ -327,7 +332,9 @@ export function OwnerOverdueDecisionScreen(props: OwnerOrderProps) {
           onConfirm={command.confirm}
           onCancel={() => {
             command.cancelConfirm();
-            requestAnimationFrame(() => waitButton.current?.focus());
+            requestAnimationFrame(() =>
+              actions.current?.querySelector<HTMLButtonElement>('button[data-decision="wait"]')?.focus(),
+            );
           }}
         />
         {props.logoutFailure ? <LoadFailure failure={props.logoutFailure} onRetry={props.onLogout} /> : null}

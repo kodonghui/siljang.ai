@@ -94,12 +94,21 @@ function Location() {
   const location = useLocation();
   return <output>{location.pathname}</output>;
 }
+function LoginProbe() {
+  const location = useLocation();
+  return (
+    <>
+      <h1>로그인</h1>
+      <output>{location.state?.returnTo}</output>
+    </>
+  );
+}
 function open(entry = route) {
   return render(
     <MemoryRouter initialEntries={[entry]}>
       <Location />
       <Routes>
-        <Route path="/owner/login" element={<h1>로그인</h1>} />
+        <Route path="/owner/login" element={<LoginProbe />} />
         <Route path="/owner/*" element={<OwnerArea />} />
       </Routes>
     </MemoryRouter>,
@@ -145,6 +154,7 @@ it.each([
   readError = error(status, code);
   open();
   await screen.findByText(label);
+  if (status === 401) expect(screen.getByText(route, { selector: "output" })).toBeTruthy();
 });
 it.each([
   ["wait", "waited", "결제 기한을 연장했어요. 새 결제 안내를 보냈어요"],
@@ -178,6 +188,7 @@ it.each([
   await submit();
   if (status === 401 || status === 404) await screen.findByRole("heading", { name: label });
   else await screen.findByText(label, { selector: ".ui-banner__text" });
+  if (status === 401) expect(screen.getByText(route, { selector: "output" })).toBeTruthy();
 });
 it.each([
   ["version_conflict", "그 사이 바뀌었어요. 지금 상태를 확인해 주세요"],
@@ -349,4 +360,15 @@ it("API-047 응답이 다른 주문이면 성공 처리하지 않음", async () 
   await submit();
   await screen.findByText("문제가 생겼어요. 다시 시도해 주세요", { selector: ".ui-banner__text" });
   expect(screen.queryByText(/결제 기한을 연장했어요/)).toBeNull();
+});
+
+it("만료 실행 시각과 결제 기한을 구분하고 기한 전 미처리 확인은 상한을 표시", async () => {
+  const p = order.paymentRequests[0];
+  if (!p) throw new Error("결제 안내 예시 누락");
+  p.claimedAt = "2026-11-13T02:00:00+09:00";
+  p.expiredAt = "2026-11-18T18:05:00+09:00";
+  p.depositorName = "이하늘";
+  open();
+  await screen.findByText("결제 기한 11월 18일 18:00에 지나 자리가 풀렸어요");
+  expect(screen.getByRole("button", { name: "결제 기한 연장" })).toBeTruthy();
 });
