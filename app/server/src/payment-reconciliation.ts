@@ -394,6 +394,7 @@ async function reconcileDifferenceInTransaction(
     throw new ApiError("already_decided");
   }
   if (String(payment.version) !== input.baseRevision) throw new ApiError("version_conflict");
+  if (input.result === "resolved" && payment.status !== "mismatch") throw new ApiError("invalid_state");
   if (
     input.result === "resolved" &&
     (payment.arrived_amount === null ||

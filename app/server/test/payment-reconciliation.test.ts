@@ -2624,6 +2624,10 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     const key = newRequestKey();
     await expectProblem(await decideId(diff, "not_received", "1", key), "invalid_state");
     await expectProblem(await decideId(diff, "close_change", "1", newRequestKey()), "invalid_state");
+    await expectProblem(
+      await request(`/${diff}/reconciliation`, { baseRevision: "1", result: "resolved", resolution: "shortfall_paid" }),
+      "invalid_state",
+    );
     expect(
       (await isolated.db.query("SELECT status,arrived_amount FROM payment_requests WHERE id=$1", [diff])).rows,
     ).toEqual([{ status: "open", arrived_amount: null }]);
