@@ -24,7 +24,7 @@ async function versionRow<T>(
   return (await db.run<T>(sql, params)).rows[0];
 }
 
-interface Option {
+export interface Option {
   id: string;
   option_group: string;
   name: string;
@@ -33,6 +33,44 @@ interface Option {
   amount_max: number | null;
   in_standard: boolean;
 }
+/** 같은 가격표의 이름과 옵션 제외 규칙을 읽는다. 견적과 변경 제안 모두 같은 검사를 쓴다. */
+export function choosePricedOptions(
+  options: readonly Option[],
+  names: {
+    size: string | undefined;
+    flavor: string | undefined;
+    design: string | undefined;
+    extras: readonly string[];
+  },
+): Map<string, Option> | null {
+  const chosen = new Map<string, Option>();
+  for (const [group, values] of [
+    ["size", names.size ? [names.size] : []],
+    ["flavor", names.flavor ? [names.flavor] : []],
+    ["design", names.design ? [names.design] : []],
+    ["extra", names.extras],
+  ] as const) {
+    for (const name of values) {
+      const matches = options.filter((x) => x.option_group === group && x.name === name);
+      const option = matches[0];
+      if (matches.length !== 1 || !option) return null;
+      chosen.set(option.id, option);
+    }
+  }
+  return chosen;
+}
+
+export async function selectedOptionRules(tx: ShopDb, priceId: string, chosen: ReadonlyMap<string, Option>) {
+  return (
+    await tx.run<{ id: string; rule_kind: string; option_a_id: string; option_b_id: string; amount: number | null }>(
+      "SELECT id,rule_kind,option_a_id,option_b_id,amount FROM price_option_rules WHERE shop_id=$1 AND price_list_id=$2",
+      [priceId],
+    )
+  ).rows
+    .filter((x) => chosen.has(x.option_a_id) && chosen.has(x.option_b_id))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
 export interface Quote {
   readonly id: string;
   readonly amount: number;
@@ -200,28 +238,9 @@ export async function quoteDraftInTransaction(tx: ShopDb, input: QuoteInput, pre
     extras: input.selection?.extras ?? old.filter((x) => x.option_group === "extra").map((x) => x.name),
   };
   if (!names.size || !names.flavor) return fail("option_missing");
-  const chosen = new Map<string, Option>();
-  for (const [group, values] of [
-    ["size", [names.size]],
-    ["flavor", [names.flavor]],
-    ["design", names.design ? [names.design] : []],
-    ["extra", names.extras],
-  ] as const) {
-    for (const name of values) {
-      const matches = options.filter((x) => x.option_group === group && x.name === name);
-      const option = matches[0];
-      if (matches.length !== 1 || !option) return fail("option_missing");
-      chosen.set(option.id, option);
-    }
-  }
-  const applied = (
-    await tx.run<{ id: string; rule_kind: string; option_a_id: string; option_b_id: string; amount: number | null }>(
-      "SELECT id,rule_kind,option_a_id,option_b_id,amount FROM price_option_rules WHERE shop_id=$1 AND price_list_id=$2",
-      [price.id],
-    )
-  ).rows
-    .filter((x) => chosen.has(x.option_a_id) && chosen.has(x.option_b_id))
-    .sort((a, b) => a.id.localeCompare(b.id));
+  const chosen = choosePricedOptions(options, names);
+  if (chosen === null) return fail("option_missing");
+  const applied = await selectedOptionRules(tx, price.id, chosen);
   if (applied.some((x) => x.rule_kind === "exclude")) return fail("combination_excluded");
   const rows = [...chosen.values()].sort((a, b) => a.id.localeCompare(b.id));
   const surcharge = applied.reduce((sum, x) => sum + (x.amount ?? 0), 0);

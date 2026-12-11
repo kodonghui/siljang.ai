@@ -1,22 +1,90 @@
-/** AI는 종류와 주문번호만 제안합니다. 카드의 대상·표시·버전은 현재 서버 기록으로 정합니다. */
+/** AI는 종류와 주문번호, 변경 차례에는 손님이 말한 변경값만 제안합니다. 카드의 대상·표시·버전은 현재 서버 기록으로 정합니다. */
+import { hasAiPlaceholders } from "./ai-conversation";
 import type { AiTurnOutput } from "./ai-turn-output";
+import { shiftDate } from "./calendar-input";
 import {
   CUSTOMER_COMMAND_KINDS,
   type CustomerCommandKind,
   prepareConfirmCardInTransaction,
 } from "./confirm-card-store";
+import { containsHealthInformation } from "./kakao-consultation-guard";
 import type { KakaoOrderReference } from "./kakao-order-reference";
+import { normalizeLineBreaks } from "./line-breaks";
 import type { ShopDb } from "./shop-scope";
+import { toShopLocal } from "./time";
 
 export function supportedCardProposal(card: AiTurnOutput["card"]): boolean {
   return (
     card !== undefined &&
     card.kind !== "orderer_info" &&
     CUSTOMER_COMMAND_KINDS.includes(card.kind as CustomerCommandKind) &&
-    card.changes === undefined &&
+    (card.changes === undefined || card.kind === "change_request") &&
     (card.order_no === undefined || /^[0-9A-Z]{6,12}$/.test(card.order_no)) &&
     (card.kind !== "order_request" || card.order_no === undefined)
   );
+}
+
+/** 모델의 추측으로 필드를 추가하지 않는다. 값은 현재 발화에서 확인하고 날짜/시간의 미지정 부분은 유지해야 한다. */
+function changesGrounded(
+  changes: Readonly<Record<string, unknown>>,
+  sourceText: string,
+  pickupAt: Date,
+  timeZone: string,
+  now: Date,
+): boolean {
+  const source = normalizeLineBreaks(sourceText).normalize("NFKC");
+  if (containsHealthInformation(source) || hasAiPlaceholders(source)) return false;
+  const literal = (value: string) => {
+    const normalized = normalizeLineBreaks(value).normalize("NFKC");
+    const at = source.indexOf(normalized);
+    return (
+      at >= 0 &&
+      !/^(?:은|는|이|가|을|를)?\s*(?:말고|아니|제외|대신|빼고|없이)/u.test(source.slice(at + normalized.length))
+    );
+  };
+  for (const [key, value] of Object.entries(changes)) {
+    if (key === "pickupAt") {
+      if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return false;
+      const before = toShopLocal(pickupAt, timeZone),
+        after = toShopLocal(new Date(value), timeZone);
+      if (before.date !== after.date) {
+        const today = toShopLocal(now, timeZone).date;
+        const relative = /모레/u.test(source) ? 2 : /내일/u.test(source) ? 1 : /오늘/u.test(source) ? 0 : undefined;
+        const md = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/u.exec(source);
+        const day = /(\d{1,2})\s*일/u.exec(source);
+        if (
+          relative !== undefined
+            ? after.date !== shiftDate(today, relative)
+            : md
+              ? Number(after.date.slice(5, 7)) !== Number(md[1]) || Number(after.date.slice(8)) !== Number(md[2])
+              : day
+                ? Number(after.date.slice(8)) !== Number(day[1])
+                : !source.includes(after.date) && !/요일|이번\s*주|다음\s*주|주말/u.test(source)
+        )
+          return false;
+      }
+      if (
+        before.time !== after.time &&
+        !/\d{1,2}\s*[:시]|(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*시|정오/u.test(source)
+      )
+        return false;
+    } else if (key === "courierPickup") {
+      if (value === true ? !/퀵/u.test(source) : !/방문|직접/u.test(source)) return false;
+    } else if (key === "extras") {
+      if (
+        !Array.isArray(value) ||
+        (value.length === 0
+          ? !/옵션|추가/u.test(source) || !/없|빼|제외|삭제/u.test(source)
+          : !value.every((v) => typeof v === "string" && literal(v)))
+      )
+        return false;
+    } else if (typeof value !== "string") return false;
+    else if (value === "") {
+      const label = key === "lettering" ? /문구|레터링|글씨/u : key === "designNotes" ? /디자인|설명/u : /색/u;
+      if (!label.test(source) || !/없|빼|제외|삭제|지워/u.test(source)) return false;
+    } else if (!literal(value)) return false;
+  }
+  return true;
 }
 
 export async function prepareAiConfirmCard(
@@ -46,19 +114,36 @@ export async function prepareAiConfirmCard(
   if (reference === undefined || reference.kind === "ambiguous") return null;
   if (reference.kind === "explicit" && card.order_no !== undefined && card.order_no !== reference.orderNo) return null;
   const orderNo = reference.kind === "explicit" ? reference.orderNo : undefined;
-  const orders = await db.run<{ id: string; order_no: string }>(
-    `SELECT id, order_no FROM orders WHERE shop_id=$1 AND customer_id=$2
-      AND (consultation_id=$3 OR $4::boolean) AND personal_data_purged_at IS NULL
-      AND ($5::text IS NULL OR order_no=$5) ORDER BY id LIMIT 2`,
+  const orders = await db.run<{ id: string; order_no: string; pickup_at: Date; time_zone: string }>(
+    `SELECT o.id,o.order_no,o.pickup_at,s.time_zone FROM orders o JOIN shops s ON s.id=$1 WHERE o.shop_id=$1 AND o.customer_id=$2
+      AND (o.consultation_id=$3 OR $4::boolean) AND o.personal_data_purged_at IS NULL
+      AND ($5::text IS NULL OR o.order_no=$5) ORDER BY o.id LIMIT 2`,
     [input.customerId, input.consultationId, ["issue_report", "consent_withdrawal"].includes(kind), orderNo ?? null],
   );
   const order = orders.rows[0];
+  // 다른 주문을 알아내지 않고, 해당 수신 메시지에 명시되지 않은 제안은 버린다.
+  let proposedChanges: Readonly<Record<string, unknown>> | undefined;
+  if (kind === "change_request" && card.changes !== undefined && order !== undefined && orders.rows.length === 1) {
+    const source = (
+      await db.run<{ body_masked: string | null }>(
+        "SELECT body_masked FROM messages WHERE shop_id=$1 AND id=$2 AND consultation_id=$3 AND direction='inbound'",
+        [input.sourceMessageId, input.consultationId],
+      )
+    ).rows[0]?.body_masked;
+    if (source && changesGrounded(card.changes, source, order.pickup_at, order.time_zone, input.now))
+      proposedChanges = card.changes;
+  }
   return orders.rows.length === 1 &&
     order !== undefined &&
     (card.order_no === undefined || card.order_no === order.order_no)
     ? prepareConfirmCardInTransaction(
         db,
-        { ...input, kind, orderId: order.id },
+        {
+          ...input,
+          kind,
+          orderId: order.id,
+          ...(proposedChanges === undefined ? {} : { proposedChanges }),
+        },
         { deferUnreadablePaymentClaim: kind === "payment_claim" },
       )
     : orderNo === undefined

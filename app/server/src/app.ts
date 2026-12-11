@@ -32,6 +32,7 @@ import { createOperatorSession, deleteOperatorSession, getOperatorMe, resolveOpe
 import { openOperatorOriginal } from "./operator-originals";
 import { getOperatorConsultation, getOperatorRecordOrder, listOperatorRecords } from "./operator-records";
 import { resolveOperatorShop } from "./operator-shop";
+import { getOwnerChangeRequest } from "./owner-change-request";
 import { listConsultationMessages } from "./owner-consultation-messages";
 import { decideOwnerCustomOrder } from "./owner-custom-decision";
 import { answerOwnerHandoff } from "./owner-handoff-answer";
@@ -188,6 +189,7 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("GET", "/owner/handoffs/:handoffId", "owner", "API-041", getOwnerHandoff),
   accessRoute("POST", "/owner/handoffs/:handoffId/answer", "owner", "API-042", answerOwnerHandoff),
   accessRoute("GET", "/owner/tasks", "owner", "API-040", listOwnerTasks),
+  accessRoute("GET", "/owner/change-requests/:changeRequestId", "owner", "API-062", getOwnerChangeRequest),
   accessRoute("GET", "/owner/payment-requests", "owner", "API-057", listOwnerPaymentRequests),
   accessRoute("GET", "/owner/payment-requests/:paymentRequestId", "owner", "API-058", getOwnerPaymentRequest),
   accessRoute(

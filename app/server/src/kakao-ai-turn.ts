@@ -185,10 +185,24 @@ export async function runKakaoAiTurn(
     const text = inbound?.body_masked;
     if (inbound === undefined || text === null || text === undefined || text.trim() === "" || left() <= SEND_RESERVE_MS)
       return { kind: "failure", failure: "timeout" } as const;
+    const changeAttempt = /변경|바꾸|바꿔|수정|옮기|옮겨|고쳐|고치/u.test(text);
     const refundAttempt =
       refundAccountAttempt(text, false) ||
       (refundAccountAttempt(text, true) &&
         (await pendingRefundOrders(tx, claim.customer_id, inbound.created_at)).length > 0);
+    const changeOrders =
+      changeAttempt && !refundAttempt
+        ? (
+            await tx.run<{ order_no: string; pickup_at: Date; status: string; time_zone: string }>(
+              `SELECT o.order_no,o.pickup_at,o.status,s.time_zone FROM orders o JOIN shops s ON s.id=$1
+         WHERE o.shop_id=$1 AND o.customer_id=$2 AND o.consultation_id=$3 AND o.personal_data_purged_at IS NULL
+         AND o.finished_at IS NULL AND o.status IN ('confirmed','requested','awaiting_payment','payment_overdue')
+         AND NOT EXISTS (SELECT 1 FROM order_drafts d WHERE d.shop_id=$1 AND d.consultation_id=$3 AND d.status='active')
+         ORDER BY o.requested_at DESC,o.id LIMIT 2`,
+              [claim.customer_id, claim.consultation_id],
+            )
+          ).rows
+        : [];
     let messages: readonly AiMessage[];
     try {
       messages = await withShopSavepoint(tx, async (part) =>
@@ -232,6 +246,11 @@ export async function runKakaoAiTurn(
       sourceText: text,
       sourceAt: inbound.created_at,
       refundAttempt,
+      changeOrders: changeOrders.map((order) => ({
+        orderNo: order.order_no,
+        pickup: toShopLocal(order.pickup_at, order.time_zone),
+        status: order.status,
+      })),
       date: toShopLocal(now(), shop.time_zone).date,
     } as const;
   });
@@ -265,6 +284,14 @@ export async function runKakaoAiTurn(
         "계좌번호에는 [계좌번호N] 표시자만 쓰고 이전 글의 값을 합치지 마세요. 계좌를 받았다거나 환불을 결정·보냈다고 답하지 마세요. 서버가 답합니다.",
     });
   }
+  const changeTurn = prepared.changeOrders.length > 0;
+  if (changeTurn)
+    messages.push({
+      role: "system",
+      content:
+        "이미 있는 주문을 바꾸려는 경우만 card.kind=change_request와 card.changes를 제안하세요. 마지막 손님 글에서 명시한 변경 필드만 쓰세요. 가격표 이름은 그대로, 문구·색·디자인 설명은 손님 글에서 그대로 옮기고 지울 때는 빈 문자열을 쓰세요. 날짜만 말하면 기존 시간, 시간만 말하면 기존 날짜를 유지한 ISO 픽업 일시를 제안하세요. 시간대는 가게 시간대입니다. 알레르기·빼야 할 재료·이름·연락처·마스킹 표시자는 제안하지 말고 필요한 경우 사장님께 넘기세요. 값이 불확실하면 다시 물으세요. 서버가 변경 가능 여부를 정합니다. 지금 주문의 공개 정보: " +
+        JSON.stringify(prepared.changeOrders),
+    });
   const safetyHandoff = inferredHandoff(prepared.sourceText);
   const unverifiedPossibility = unverifiedPossibilityQuestion(prepared.sourceText);
   let attempt = FIRST_ATTEMPT;
@@ -281,14 +308,22 @@ export async function runKakaoAiTurn(
     if (left() <= SEND_RESERVE_MS) return { kind: "failure", failure: "timeout" };
     const model = services.aiModel({
       totalTimeoutMs: Math.min(AI_TOTAL_TIMEOUT_MS, left() - SEND_RESERVE_MS),
-      ...(prepared.refundAttempt ? { outputSchema: "refund_account" as const } : {}),
+      ...(prepared.refundAttempt
+        ? { outputSchema: "refund_account" as const }
+        : changeTurn
+          ? { outputSchema: "change_request" as const }
+          : {}),
     });
     const result = await model.call({
       db,
       consultationId: claim.consultation_id,
       traceId: messageId,
       attempt,
-      promptVersion: prepared.refundAttempt ? "consultation-2026-12-11-refund-account" : PROMPT_VERSION,
+      promptVersion: prepared.refundAttempt
+        ? "consultation-2026-12-11-refund-account"
+        : changeTurn
+          ? "consultation-2026-12-11-change-request"
+          : PROMPT_VERSION,
       stableSystemPrompt: SYSTEM_PROMPT,
       messages: [...messages],
     });
@@ -333,7 +368,10 @@ export async function runKakaoAiTurn(
       return { kind: "failure", failure: result.failure };
     }
     aiCallId = result.aiCallId;
-    const check = checkTurnOutput(result.output, prepared.refundAttempt ? "refund_account" : "contract");
+    const check = checkTurnOutput(
+      result.output,
+      prepared.refundAttempt ? "refund_account" : changeTurn ? "change_request" : "contract",
+    );
     if (!check.ok || (safetyHandoff === undefined && !prepared.refundAttempt && !safeProposal(check.value))) {
       await markAiCallUnused(db, aiCallId, claim.consultation_id, "schema_invalid");
       if (!regenerated && attempt.attempt < MAX_CALLS && left() > AI_TOTAL_TIMEOUT_MS + SEND_RESERVE_MS) {

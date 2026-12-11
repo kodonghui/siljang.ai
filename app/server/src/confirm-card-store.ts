@@ -16,6 +16,7 @@ import {
   readPreparedConsentWithdrawalCard,
 } from "./consent-withdrawal-card-presentation";
 import { submitCustomerCancellation } from "./customer-cancel";
+import { submitCustomerChange } from "./customer-change";
 import { CustomerNoticeTemporarilyUnavailable } from "./customer-notice-content";
 import { type IssueCardBinding, type IssueCardSource, readPreparedIssueCard } from "./issue-card-presentation";
 import { type KakaoCancelCard, kakaoCancelCardMessage } from "./kakao-cancel-card-message";
@@ -195,6 +196,7 @@ interface CardRow {
     consentWithdrawalBinding?: ConsentWithdrawalBinding;
     cancelBinding?: string;
     proposedChanges?: Readonly<Record<string, unknown>>;
+    changeBinding?: string;
     nextOrderCardKey?: string;
     ordererQuoteId?: string;
     acceptedQuoteId?: string;
@@ -520,6 +522,13 @@ function issueCardChanged(card: CardRow, source: Source): boolean {
     current = source.issueReport.binding;
   return previous?.detailsId !== current.detailsId || previous.sourceHash !== current.sourceHash;
 }
+function changeCardChanged(card: CardRow, source: Source): boolean {
+  return (
+    card.kind === "change_request" &&
+    source.changeRequest?.available === true &&
+    card.payload.changeBinding !== source.changeRequest.binding
+  );
+}
 function cancelCardChanged(card: CardRow, source: Source): boolean {
   return (
     card.kind === "cancel" && source.cancel?.available === true && card.payload.cancelBinding !== source.cancel.binding
@@ -684,10 +693,14 @@ async function insertCard(
         ...(source.consentWithdrawal?.available === true
           ? { consentWithdrawalBinding: source.consentWithdrawal.binding }
           : {}),
-        ...(source.changeRequest?.available === true ? { proposedChanges: source.changeRequest.proposal } : {}),
+        ...(source.changeRequest?.available === true
+          ? { proposedChanges: source.changeRequest.proposal, changeBinding: source.changeRequest.binding }
+          : {}),
       }),
       input.now,
-      cardExpiresAt(input.now),
+      source.changeRequest?.available === true
+        ? new Date(Math.min(cardExpiresAt(input.now).getTime(), source.changeRequest.changeDeadline.getTime()))
+        : cardExpiresAt(input.now),
     ],
   );
   return presentation;
@@ -1196,6 +1209,7 @@ async function processVerifiedCard(
     (await orderCardChanged(card, source)) ||
     paymentClaimChanged(card, source) ||
     cancelCardChanged(card, source) ||
+    changeCardChanged(card, source) ||
     consentWithdrawalCardChanged(card, source) ||
     issueCardChanged(card, source)
   ) {
@@ -1260,6 +1274,17 @@ async function processVerifiedCard(
     });
     if (result.outcome === "payment_claimed") await storeOrderPressResult(tx, card, input, result);
     return { ...result, kind: "payment_claim" };
+  }
+  if (execute === undefined && card.kind === "change_request" && source.changeRequest?.available === true) {
+    const result = await submitCustomerChange(tx, {
+      cardId: card.id,
+      customerId: input.customerId,
+      consultationId: input.consultationId,
+      source: source.changeRequest,
+      now: input.now,
+    });
+    if (result.outcome === "change_requested") await storeOrderPressResult(tx, card, input, result);
+    return { ...result, kind: "change_request" };
   }
   if (execute === undefined && card.kind === "cancel" && source.cancel?.available === true) {
     const result = await submitCustomerCancellation(tx, {
@@ -1784,6 +1809,7 @@ async function replayCardReplacement(
     (await orderCardChanged(current, source)) ||
     paymentClaimChanged(current, source) ||
     cancelCardChanged(current, source) ||
+    changeCardChanged(current, source) ||
     issueCardChanged(current, source) ||
     consentWithdrawalCardChanged(current, source);
   const replacementState = expired ? "expired" : stale ? "stale" : parent.outcome === "expired" ? "expired" : "stale";
@@ -2030,6 +2056,7 @@ export async function readConfirmCardDelivery(
     (await orderCardChanged(card, source)) ||
     paymentClaimChanged(card, source) ||
     cancelCardChanged(card, source) ||
+    changeCardChanged(card, source) ||
     consentWithdrawalCardChanged(card, source) ||
     issueCardChanged(card, source);
   if (source.consentWithdrawal?.available === true)

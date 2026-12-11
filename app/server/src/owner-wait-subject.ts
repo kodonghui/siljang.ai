@@ -14,6 +14,7 @@ export type OwnerWaitClosureKind = keyof typeof OWNER_WAIT_CLOSURE_SOURCES;
 /** TASK-075: 실제 응답 API가 연결된 대상만 닫는다.
  * 맞춤 주문(API-046/TASK-092), 변경 요청(API-062·063/TASK-117)은
  * 응답·경합·할 일 연결을 확인할 때까지 지연 안내만 유지한다.
+ * 변경 마감 뒤의 지연 안내는 제외하되, 변경 닫힘은 TASK-117까지 켜지 않는다.
  * 맞춤 주문 닫힘을 활성화하기 전 0065의 무조건 finished_at 기록을
  * A22의 모든 관련 업무 종료 판정으로 교체해야 한다. 0073은 빈 값만 복구한다.
  * 일반 결제 확인 요청 상한은 TASK-098의 공용 기한 처리로 닫는다(차액 제외).
@@ -21,7 +22,10 @@ export type OwnerWaitClosureKind = keyof typeof OWNER_WAIT_CLOSURE_SOURCES;
 export const OWNER_WAIT_CLOSURE_KINDS: readonly OwnerWaitClosureKind[] = ["handoff", "payment_claim"];
 
 function ownerWaitBeforeClosureSql(at: string): string {
-  const enabled = OWNER_WAIT_CLOSURE_KINDS.map((kind) => `wait_task.kind='${kind}'`).join(" OR ") || "false";
+  const enabled =
+    [...new Set([...OWNER_WAIT_CLOSURE_KINDS, "change_request"])]
+      .map((kind) => `wait_task.kind='${kind}'`)
+      .join(" OR ") || "false";
   return `(NOT (${enabled}) OR coalesce((${OWNER_WAIT_END_SQL})>${at},true))`;
 }
 export const HANDOFF_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
@@ -40,7 +44,8 @@ export const OWNER_WAIT_SUBJECT_SQL = `
     WHEN 'payment_claim' THEN wait_payment.order_id WHEN 'payment_mismatch' THEN wait_payment.order_id
     WHEN 'handoff' THEN NULL ELSE wait_task.order_id END
   LEFT JOIN business_calendars wait_calendar ON wait_calendar.shop_id=wait_task.shop_id
-  LEFT JOIN operating_rules wait_rules ON wait_rules.shop_id=wait_task.shop_id AND wait_rules.id=wait_order.operating_rules_id
+  LEFT JOIN orders wait_root ON wait_root.shop_id=wait_task.shop_id AND wait_root.id=coalesce(wait_order.remake_of_order_id,wait_order.id)
+  LEFT JOIN operating_rules wait_rules ON wait_rules.shop_id=wait_task.shop_id AND wait_rules.id=wait_root.operating_rules_id
   JOIN consultations wait_consultation ON wait_consultation.shop_id=wait_task.shop_id AND wait_consultation.id=coalesce(wait_handoff.consultation_id,wait_issue_detail.consultation_id,wait_order.consultation_id)
   WHERE wait_task.shop_id=$1 AND wait_consultation.status<>'deleted' AND wait_order.personal_data_purged_at IS NULL`;
 
