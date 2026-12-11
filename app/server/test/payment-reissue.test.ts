@@ -1,19 +1,25 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { createApp } from "../src/app";
+import { shiftDate } from "../src/calendar-input";
+import { showConfirmCard } from "../src/confirm-card-store";
+import { recordPaymentNoticeDelivery } from "../src/customer-notice-store";
 import { pgConnector } from "../src/db";
 import { eventKeys } from "../src/event-keys";
 import { runDueJobs } from "../src/job-runner";
 import { runnableJobs } from "../src/jobs";
+import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { ApiError } from "../src/problem";
 import { Secret } from "../src/settings";
-import { createShopScope } from "../src/shop-scope";
+import { createShopScope, shopRequestDb } from "../src/shop-scope";
+import { holdOrderSlot } from "../src/slot-holds";
+import { shopLocalToUtc, toShopLocal } from "../src/time";
 import { failingAccessInsert } from "./support/access-log";
 import { expectProblem, expectSchema } from "./support/contract";
 import { describeDb, newRequestKey, newUuid, TEST_DATABASE_URL, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
-import { createShop, issueTestBookingLink, type ShopFixture } from "./support/shops";
+import { createShop, issueTestBookingLink, linkTestChannel, type ShopFixture } from "./support/shops";
 
 describeDb("TASK-099 결제 기한 연장", () => {
   const { fc } = singleKeyCrypto();
@@ -55,12 +61,13 @@ describeDb("TASK-099 결제 기한 연장", () => {
       [shop.orderId],
     );
     await isolated.db.query(
-      "INSERT INTO slot_holds(shop_id,day,order_id,payment_request_id,hold_key,status) SELECT shop_id,pickup_day,id,$2,$3,'held' FROM orders WHERE id=$1",
-      [shop.orderId, shop.paymentRequestId, eventKeys.hold(shop.orderId, shop.paymentRequestId)],
-    );
-    await isolated.db.query(
-      "INSERT INTO ledger_links(shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref) VALUES($1,$2,'합성 장부','{}',$3)",
-      [shop.shopId, newUuid(), newUuid()],
+      "INSERT INTO slot_holds(shop_id,day,order_id,payment_request_id,hold_key,status,created_at) SELECT shop_id,pickup_day,id,$2,$3,'held',$4 FROM orders WHERE id=$1",
+      [
+        shop.orderId,
+        shop.paymentRequestId,
+        eventKeys.hold(shop.orderId, shop.paymentRequestId),
+        new Date(+now - 13 * 3600000),
+      ],
     );
   });
   const connect = () => pgConnector(new Secret(url));
@@ -116,8 +123,25 @@ describeDb("TASK-099 결제 기한 연장", () => {
     const id = shop.orderId;
     const {
       rows: [order],
-    } = await isolated.db.query("SELECT status, lock_version, pickup_at FROM orders WHERE id=$1", [id]);
-    const { rows: payments } = await isolated.db.query(
+    } = await isolated.db.query<{ status: string; lock_version: number; pickup_at: Date }>(
+      "SELECT status, lock_version, pickup_at FROM orders WHERE id=$1",
+      [id],
+    );
+    if (!order) throw new Error("synthetic order missing");
+    const { rows: payments } = await isolated.db.query<{
+      id: string;
+      kind: string;
+      status: string;
+      event_key: string;
+      amount: number;
+      requested_amount: number | null;
+      needs_amount_confirm: boolean;
+      amount_confirmed_at: Date | null;
+      payment_account_id: string;
+      delivered_at: Date | null;
+      due_at: Date;
+      due_cap_at: Date;
+    }>(
       "SELECT id,kind,status,event_key,amount,requested_amount,needs_amount_confirm,amount_confirmed_at,payment_account_id,delivered_at,due_at,due_cap_at FROM payment_requests WHERE order_id=$1 ORDER BY issued_at,id",
       [id],
     );
@@ -151,6 +175,53 @@ describeDb("TASK-099 결제 기한 연장", () => {
     });
   }
 
+  async function sibling(): Promise<{ orderId: string; paymentRequestId: string }> {
+    const draftId = newUuid(),
+      quoteId = newUuid(),
+      orderId = newUuid(),
+      detailId = newUuid(),
+      paymentRequestId = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("SET CONSTRAINTS ALL DEFERRED");
+      await tx.query(
+        "INSERT INTO order_drafts SELECT(jsonb_populate_record(NULL::order_drafts,to_jsonb(d)||$2::jsonb)).* FROM order_drafts d WHERE d.id=$1",
+        [shop.draftId, JSON.stringify({ id: draftId })],
+      );
+      await tx.query(
+        "INSERT INTO quotes SELECT(jsonb_populate_record(NULL::quotes,to_jsonb(q)||$2::jsonb)).* FROM quotes q WHERE q.id=$1",
+        [shop.quoteId, JSON.stringify({ id: quoteId, draft_id: draftId })],
+      );
+      await tx.query(
+        "INSERT INTO orders SELECT(jsonb_populate_record(NULL::orders,to_jsonb(o)||$2::jsonb)).* FROM orders o WHERE o.id=$1",
+        [
+          shop.orderId,
+          JSON.stringify({
+            id: orderId,
+            order_no: orderId.replaceAll("-", "").slice(0, 8).toUpperCase(),
+            draft_id: draftId,
+            lock_version: 1,
+          }),
+        ],
+      );
+      await tx.query(
+        "INSERT INTO order_details SELECT(jsonb_populate_record(NULL::order_details,to_jsonb(d)||$2::jsonb)).* FROM order_details d WHERE d.order_id=$1 AND d.version=1",
+        [shop.orderId, JSON.stringify({ id: detailId, order_id: orderId, quote_id: quoteId })],
+      );
+      await tx.query(
+        "INSERT INTO payment_requests SELECT(jsonb_populate_record(NULL::payment_requests,to_jsonb(p)||$2::jsonb)).* FROM payment_requests p WHERE p.id=$1",
+        [
+          shop.paymentRequestId,
+          JSON.stringify({ id: paymentRequestId, order_id: orderId, event_key: `pay:${orderId}:first` }),
+        ],
+      );
+    });
+    await isolated.db.query("UPDATE payment_requests SET due_at=$2,due_cap_at=$3 WHERE id=$1", [
+      paymentRequestId,
+      new Date(+now + 60000),
+      new Date(+now + 120000),
+    ]);
+    return { orderId, paymentRequestId };
+  }
   it("SPEC-038 #1: 결제 안내·자리·할 일과 손님 안내를 한 번에 기록하고 같은 키로 다시 읽는다", async () => {
     await run();
     const key = newRequestKey();
@@ -161,6 +232,7 @@ describeDb("TASK-099 결제 기한 연장", () => {
     });
     const state = await snapshot();
     const payment = state.payments[1];
+    if (!payment) throw new Error("reissued payment missing");
     expect(state.order).toMatchObject({ status: "awaiting_payment", lock_version: 3 });
     expect(state.payments).toHaveLength(2);
     expect(state.payments[0]).toMatchObject({ id: shop.paymentRequestId, status: "expired" });
@@ -176,6 +248,12 @@ describeDb("TASK-099 결제 기한 연장", () => {
       { payment_request_id: shop.paymentRequestId, status: "released", overbooked: false },
       { payment_request_id: payment.id, status: "held", overbooked: false },
     ]);
+    const cutoff = shopLocalToUtc(
+      shiftDate(toShopLocal(state.order.pickup_at, "Asia/Seoul").date, -2),
+      "18:00",
+      "Asia/Seoul",
+    );
+    expect(payment.due_cap_at).toEqual(cutoff);
     expect(state.tasks).toEqual([{ payment_request_id: shop.paymentRequestId, closed_at: now }]);
     expect(state.notices).toEqual([
       { event_key: eventKeys.notice(payment.id, "payment_request"), kind: "payment_request", status: "deferred" },
@@ -208,7 +286,7 @@ describeDb("TASK-099 결제 기한 연장", () => {
     await run();
     const before = await snapshot();
     const result = await expectProblem(await call(), "confirmation_required");
-    expect(result.confirm).toContainEqual(expect.objectContaining({ kind: "past_cutoff" }));
+    expect(result.confirm).toEqual([expect.objectContaining({ kind: "past_cutoff" })]);
     expect(await snapshot()).toEqual(before);
     await success(await call({ baseRevision: "2", decision: "wait", confirm: ["past_cutoff"] }));
     expect((await snapshot()).payments[1]).toMatchObject({ delivered_at: null, due_at: pickup, due_cap_at: pickup });
@@ -225,5 +303,423 @@ describeDb("TASK-099 결제 기한 연장", () => {
     await expectProblem(await call(undefined, key, shop.orderId, { failLog: true }), "internal");
     expect(await snapshot()).toEqual(before);
     await success(await call(undefined, key));
+  });
+
+  it("남은 자리 0·휴무·마감 지난 날: 확인 세 가지를 각각 요구하고 past_cutoff만 확인하면 저장하지 않는다", async () => {
+    const pickup = new Date(+now + 24 * 3600000);
+    await nearPickup(pickup);
+    const other = await sibling();
+    await run();
+    await isolated.db.query(
+      "INSERT INTO slot_holds(shop_id,day,order_id,payment_request_id,hold_key,status) SELECT shop_id,pickup_day,id,$2,$3,'held' FROM orders WHERE id=$1",
+      [other.orderId, other.paymentRequestId, eventKeys.hold(other.orderId, other.paymentRequestId)],
+    );
+    await isolated.db.query("UPDATE calendar_days SET closed=true WHERE shop_id=$1", [shop.shopId]);
+    const before = await snapshot();
+    const required = await expectProblem(await call(), "confirmation_required");
+    expect(required.confirm).toEqual(
+      expect.arrayContaining(
+        ["closed_day", "overbooking", "past_cutoff"].map((kind) => expect.objectContaining({ kind })),
+      ),
+    );
+    expect(required.confirm).toHaveLength(3);
+    const remaining = await expectProblem(
+      await call({ baseRevision: "2", decision: "wait", confirm: ["past_cutoff", "closed_day"] }),
+      "confirmation_required",
+    );
+    expect(remaining.confirm).toEqual([expect.objectContaining({ kind: "overbooking" })]);
+    expect(await snapshot()).toEqual(before);
+    await success(
+      await call({ baseRevision: "2", decision: "wait", confirm: ["past_cutoff", "closed_day", "overbooking"] }),
+    );
+    expect((await snapshot()).holds[1]).toMatchObject({ status: "held", overbooked: true });
+  });
+
+  it("마지막 자리 경쟁: 연장과 다른 주문의 자리 잡기 중 하나만 추가 확인 없이 성공한다", async () => {
+    const other = await sibling();
+    await run();
+    const db = connect();
+    try {
+      const [response, hold] = await Promise.all([
+        call(),
+        holdOrderSlot(shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "task099_capacity" }), db), {
+          ...other,
+          now,
+        }),
+      ]);
+      if (response.status === 200) {
+        await success(response);
+        expect(hold.kind).toBe("day_full");
+      } else {
+        const problem = await expectProblem(response, "confirmation_required");
+        expect(problem.confirm).toEqual([expect.objectContaining({ kind: "overbooking" })]);
+        expect(hold.kind).toBe("held");
+        expect((await snapshot()).payments).toHaveLength(1);
+      }
+      expect(
+        (
+          await isolated.db.query("SELECT count(*)::int AS n FROM slot_holds WHERE shop_id=$1 AND status='held'", [
+            shop.shopId,
+          ])
+        ).rows,
+      ).toEqual([{ n: 1 }]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it.each([true, false])(
+    "두 연장 요청의 경합(같은 키=%s): 새 안내·자리 하나와 기존 할 일 닫기 한 번",
+    async (sameKey) => {
+      await run();
+      const key = newRequestKey();
+      const responses = await Promise.all([call(undefined, key), call(undefined, sameKey ? key : newRequestKey())]);
+      expect(responses.some((response) => response.status === 200)).toBe(true);
+      for (const response of responses) {
+        if (response.status === 200) await success(response);
+        else await expectProblem(response, sameKey ? "request_in_progress" : "version_conflict");
+      }
+      const state = await snapshot();
+      expect(state.payments).toHaveLength(2);
+      expect(state.holds.filter((h) => h.status === "held")).toHaveLength(1);
+      expect(state.tasks).toEqual([{ payment_request_id: shop.paymentRequestId, closed_at: now }]);
+      expect(state.notices).toHaveLength(1);
+    },
+  );
+
+  it("픽업 자동 취소와 연장 경합은 취소 뒤 새 안내를 만들지 않는다", async () => {
+    const pickup = new Date(+now + 1000);
+    await nearPickup(pickup);
+    await run();
+    const [response] = await Promise.all([
+      call({ baseRevision: "2", decision: "wait", confirm: ["past_cutoff"] }),
+      run(pickup),
+    ]);
+    if (response.status === 200) await success(response);
+    else await expectProblem(response, "invalid_state");
+    // 실행기의 분별 작업 순서에 따라 만료를 먼저 기록한 다음 실행에서 취소한다.
+    await run(pickup);
+    await run(pickup);
+    const state = await snapshot();
+    expect(state.order.status).toBe("cancelled");
+    expect(state.holds.filter((h) => h.status === "held")).toHaveLength(0);
+    expect(state.notices.filter((n) => n.kind === "cancelled")).toHaveLength(1);
+    expect(state.payments.filter((p) => p.status === "open")).toHaveLength(0);
+    await expectProblem(
+      await call(
+        { baseRevision: String(state.order.lock_version), decision: "wait", confirm: ["past_cutoff"] },
+        newRequestKey(),
+        shop.orderId,
+        { at: pickup },
+      ),
+      "invalid_state",
+    );
+  });
+
+  it("다시 낸 결제가 또 기한 지남이면 새 할 일과 새 안내 한 건이 이어진다", async () => {
+    await run();
+    await success(await call());
+    const state = await snapshot();
+    const first = state.payments[1];
+    if (!first) throw new Error("reissued payment missing");
+    const at = new Date(+now + 1000);
+    await isolated.db.query("UPDATE payment_requests SET delivered_at=$2,due_at=$3 WHERE id=$1", [first.id, now, at]);
+    await Promise.all([run(at), run(at)]);
+    const overdue = await snapshot();
+    expect(overdue.order.status).toBe("payment_overdue");
+    expect(overdue.tasks).toEqual([
+      { payment_request_id: shop.paymentRequestId, closed_at: now },
+      { payment_request_id: first.id, closed_at: null },
+    ]);
+    await success(await call({ baseRevision: "4", decision: "wait" }, newRequestKey(), shop.orderId, { at }));
+    const result = await snapshot();
+    expect(result.payments).toHaveLength(3);
+    expect(result.payments[2]).toMatchObject({ status: "open", event_key: eventKeys.pay(first.id, "reissue") });
+    expect(result.tasks).toEqual([
+      { payment_request_id: shop.paymentRequestId, closed_at: now },
+      { payment_request_id: first.id, closed_at: at },
+    ]);
+    expect(result.notices).toHaveLength(2);
+  });
+
+  it.each([true, false])(
+    "SPEC-076: 옛 안내의 새 금액 미확인=%s, 같은 금액·요청 견적과 현재 계좌를 사용한다",
+    async (unconfirmed) => {
+      await isolated.db.transaction(async (tx) => {
+        await tx.query("UPDATE quotes SET amount=25000,order_kind='custom' WHERE id=$1", [shop.quoteId]);
+        await tx.query("UPDATE order_details SET amount=25000 WHERE order_id=$1 AND version=1", [shop.orderId]);
+        await tx.query(
+          `INSERT INTO order_details(shop_id,order_id,version,source,quote_id,price_list_id,pickup_at,allergy_consent,allergy_consent_version,allergy_consent_at,amount,amount_change_reason)
+        SELECT shop_id,order_id,2,'owner_amount_change',quote_id,price_list_id,pickup_at,allergy_consent,allergy_consent_version,allergy_consent_at,35000,'합성 추가 장식' FROM order_details WHERE order_id=$1 AND version=1`,
+          [shop.orderId],
+        );
+        await tx.query(
+          "UPDATE orders SET version=2,kind='custom',accepted_at=requested_at,accepted_version=2 WHERE id=$1",
+          [shop.orderId],
+        );
+        await tx.query(
+          "UPDATE payment_requests SET requested_amount=25000,needs_amount_confirm=true,amount_confirmed_at=CASE WHEN $2 THEN NULL ELSE delivered_at END,delivered_at=CASE WHEN $2 THEN NULL ELSE delivered_at END,due_cap_at=CASE WHEN $2 THEN due_at ELSE due_cap_at END WHERE id=$1",
+          [shop.paymentRequestId, unconfirmed],
+        );
+      });
+      await run();
+      const account = newUuid();
+      await isolated.db.transaction(async (tx) => {
+        await tx.query("UPDATE payment_accounts SET retired_at=$2 WHERE id=$1", [shop.paymentAccountId, now]);
+        await tx.query(
+          "INSERT INTO payment_accounts (id,shop_id,bank_name,account_number_enc,account_last4,holder_name,card_payment_url) VALUES($1,$2,'시험은행','v1:TESTnonce000000000000ciphertext0001tag16','9012','시험사장','https://pay.example/new')",
+          [account, shop.shopId],
+        );
+      });
+      const response = await success(await call());
+      expect(response).toMatchObject({ paymentRequest: { amount: 35000, needsAmountConfirm: unconfirmed } });
+      const state = await snapshot();
+      expect(state.payments[1]).toMatchObject({
+        amount: 35000,
+        requested_amount: 25000,
+        needs_amount_confirm: unconfirmed,
+        amount_confirmed_at: null,
+        payment_account_id: account,
+        delivered_at: null,
+      });
+    },
+  );
+
+  it("옛 결제 안내가 기한 지남일 때 만든 입금 알리기 카드는 연장 뒤 사용하지 못한다", async () => {
+    await linkTestChannel(isolated.db, shop.channelId);
+    await run();
+    const card = await showConfirmCard(
+      shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "task099_claim" }), isolated.db),
+      {
+        kind: "payment_claim",
+        customerId: shop.customerId,
+        consultationId: shop.consultationId,
+        orderId: shop.orderId,
+        now,
+      },
+    );
+    await success(await call());
+    const before = await snapshot();
+    const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
+    const response = await createApp({ connect, services: { now: () => now }, logSink: () => {} }).request(
+      "/api/kakao/skills/card",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "Siljang-Skill-Key": key },
+        body: JSON.stringify({
+          bot: { id: shop.botId },
+          userRequest: {
+            utterance: "합성 카드 입력",
+            block: { id: "blk-card" },
+            user: { id: shop.userKey, type: "botUserKey" },
+          },
+          action: { id: "synthetic-card", params: {}, clientExtra: { cardKey: card.cardKey, choice: "confirm" } },
+        }),
+      },
+      testEnv(),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Siljang-Outcome")).toBe("card_stale");
+    expect(await snapshot()).toEqual(before);
+    expect(
+      (
+        await isolated.db.query("SELECT kind FROM owner_tasks WHERE order_id=$1 AND kind='payment_claim'", [
+          shop.orderId,
+        ])
+      ).rows,
+    ).toEqual([]);
+  });
+
+  it("전해진 시각에만 12시간 시계를 시작하고 상한을 넘지 않는다", async () => {
+    await run();
+    await success(await call());
+    const payment = (await snapshot()).payments[1];
+    if (!payment) throw new Error("reissued payment missing");
+    const at = new Date(+now + 1000);
+    const db = connect();
+    try {
+      await shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "task099_notice" }), db).transaction(
+        async (tx) => {
+          const notice = await tx.found<{ id: string }>(
+            "UPDATE notifications SET status='delivered_on_reply',sent_at=$3 WHERE shop_id=$1 AND event_key=$2 RETURNING id",
+            [eventKeys.notice(payment.id, "payment_request"), at],
+          );
+          expect(await recordPaymentNoticeDelivery(tx, notice.id, shop.customerId, at)).toBe(true);
+          expect(await recordPaymentNoticeDelivery(tx, notice.id, shop.customerId, at)).toBe(false);
+        },
+      );
+      expect((await snapshot()).payments[1]).toMatchObject({
+        delivered_at: at,
+        due_at: new Date(+at + 12 * 3600000),
+        due_cap_at: payment.due_cap_at,
+      });
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("API-047 연장의 로그인·가게 범위·검증 오류와 사장님 한도 밖 연장", async () => {
+    const otherShop = await createShop(isolated.db, "합성 다른 가게");
+    await sibling(); // 같은 손님의 결제 기다림 주문 하나가 이미 있다.
+    await isolated.db.query("UPDATE shops SET awaiting_payment_limit=1 WHERE id=$1", [shop.shopId]);
+    await run();
+    const before = await snapshot();
+    await expectProblem(await call(undefined, newRequestKey(), shop.orderId, { login: false }), "unauthenticated");
+    await expectProblem(await call(undefined, newRequestKey(), otherShop.orderId), "not_found");
+    await expectProblem(await call({ baseRevision: "1", decision: "wait" }), "version_conflict");
+    await expectProblem(await call({ baseRevision: "2", decision: "wait", confirm: ["wrong"] }), "validation_failed");
+    expect(await snapshot()).toEqual(before);
+    await success(await call());
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT count(*)::int AS n FROM orders WHERE shop_id=$1 AND customer_id=$2 AND status='awaiting_payment'",
+          [shop.shopId, shop.customerId],
+        )
+      ).rows,
+    ).toEqual([{ n: 2 }]);
+  });
+
+  it("열린 기한 지남 할 일이 없으면 제한 함수가 false를 반환하고 연장 전체를 되돌린다", async () => {
+    await run();
+    await isolated.db.query(
+      "UPDATE owner_tasks SET closed_at=$2 WHERE payment_request_id=$1 AND kind='payment_overdue'",
+      [shop.paymentRequestId, now],
+    );
+    const before = await snapshot();
+    await expectProblem(await call(), "internal");
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("제한 역할의 직접 닫기는 거절하고 0069 조건 불충족 시 해당 할 일은 바뀌지 않는다", async () => {
+    await run();
+    const runtime = connect();
+    try {
+      await expect(
+        runtime.query("UPDATE owner_tasks SET closed_at=$2 WHERE payment_request_id=$1", [shop.paymentRequestId, now]),
+      ).rejects.toMatchObject({ code: "42501" });
+      // 연장 전에는 정상 입력도 아직 새 안내·자리가 없어 false.
+      expect(
+        (
+          await runtime.query("SELECT public.close_reissued_payment_overdue_task($1,$2,$3,$4,$5) AS allowed", [
+            shop.shopId,
+            shop.orderId,
+            shop.paymentRequestId,
+            newUuid(),
+            now,
+          ])
+        ).rows,
+      ).toEqual([{ allowed: false }]);
+    } finally {
+      await runtime.close();
+    }
+    await success(await call());
+    const payment = (await snapshot()).payments[1];
+    if (!payment) throw new Error("reissued payment missing");
+    const valid = [shop.shopId, shop.orderId, shop.paymentRequestId, payment.id, now];
+    // 성공 직후와 동일한 상태에서 할 일만 열어 둔 합성 트랜잭션으로 각 조건을 검사하고 되돌린다.
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE owner_tasks SET closed_at=NULL WHERE payment_request_id=$1 AND kind='payment_overdue'", [
+        shop.paymentRequestId,
+      ]);
+      async function denied(args: readonly unknown[], change?: string, params?: readonly unknown[]) {
+        await tx.query("SAVEPOINT reissue_guard");
+        try {
+          if (change) await tx.query(change, params);
+          await tx.query(`SET LOCAL ROLE "${role}"`);
+          const result = await tx.query(
+            "SELECT public.close_reissued_payment_overdue_task($1,$2,$3,$4,$5) AS allowed",
+            args,
+          );
+          expect(result.rows).toEqual([{ allowed: false }]);
+          await tx.query("RESET ROLE");
+          const state = await tx.query(
+            "SELECT closed_at FROM owner_tasks WHERE payment_request_id=$1 AND kind='payment_overdue'",
+            [shop.paymentRequestId],
+          );
+          expect(state.rows).toEqual([{ closed_at: null }]);
+        } finally {
+          await tx.query("ROLLBACK TO SAVEPOINT reissue_guard");
+          await tx.query("RELEASE SAVEPOINT reissue_guard");
+        }
+      }
+      for (let i = 0; i < valid.length; i++) {
+        const bad = [...valid] as unknown[];
+        bad[i] = null;
+        await denied(bad);
+      }
+      for (let i = 0; i < 4; i++) {
+        const bad = [...valid];
+        bad[i] = newUuid();
+        await denied(bad);
+      }
+      await denied([shop.shopId, shop.orderId, shop.paymentRequestId, shop.paymentRequestId, now]);
+      await denied([...valid.slice(0, 4), "infinity"]);
+      await denied([...valid.slice(0, 4), new Date(+now + 300000)]);
+      await denied(valid, "UPDATE orders SET status='payment_overdue' WHERE id=$1", [shop.orderId]);
+      await denied(valid, "UPDATE orders SET updated_at=updated_at-interval '1 second' WHERE id=$1", [shop.orderId]);
+      await denied(valid, "UPDATE orders SET pickup_at=$2 WHERE id=$1", [shop.orderId, now]);
+      await denied(
+        valid,
+        "UPDATE orders SET status='cancelled',cancel_kind='no_payment',cancelled_at=$2,finished_at=$2,personal_data_purged_at=$2 WHERE id=$1",
+        [shop.orderId, now],
+      );
+      await denied(
+        valid,
+        "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason='superseded' WHERE id=$1",
+        [shop.paymentRequestId, now],
+      );
+      await denied(valid, "UPDATE payment_requests SET expired_at=$2 WHERE id=$1", [
+        shop.paymentRequestId,
+        new Date(+now + 1000),
+      ]);
+      await denied(valid, "UPDATE payment_requests SET kind='first' WHERE id=$1", [payment.id]);
+      await denied(
+        valid,
+        "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason='superseded' WHERE id=$1",
+        [payment.id, now],
+      );
+      await denied(valid, "UPDATE payment_requests SET event_key=$2 WHERE id=$1", [
+        payment.id,
+        eventKeys.pay(newUuid(), "reissue"),
+      ]);
+      await denied(valid, "UPDATE payment_requests SET amount=amount+1 WHERE id=$1", [payment.id]);
+      await denied(valid, "UPDATE payment_requests SET requested_amount=25000 WHERE id=$1", [payment.id]);
+      await denied(
+        valid,
+        "UPDATE payment_requests SET requested_amount=25000,needs_amount_confirm=(id=$2) WHERE id IN($1,$2)",
+        [shop.paymentRequestId, payment.id],
+      );
+      await denied(valid, "UPDATE payment_requests SET issued_at=issued_at-interval '1 second' WHERE id=$1", [
+        payment.id,
+      ]);
+      await denied(valid, "UPDATE payment_requests SET delivered_at=$2,due_at=due_at-interval '1 second' WHERE id=$1", [
+        payment.id,
+        now,
+      ]);
+      await denied(valid, "UPDATE payment_requests SET delivered_at=$2 WHERE id=$1", [payment.id, now]);
+      await denied(
+        valid,
+        "UPDATE slot_holds SET status='released',released_at=$2,release_reason='payment_overdue' WHERE payment_request_id=$1",
+        [payment.id, now],
+      );
+      await denied(valid, "UPDATE owner_tasks SET event_key=$2 WHERE payment_request_id=$1", [
+        shop.paymentRequestId,
+        eventKeys.task("payment_overdue", newUuid()),
+      ]);
+      await denied(valid, "UPDATE owner_tasks SET opened_at=$2 WHERE payment_request_id=$1", [
+        shop.paymentRequestId,
+        new Date(+now + 1000),
+      ]);
+      await tx.query(`SET LOCAL ROLE "${role}"`);
+      expect(
+        (await tx.query("SELECT public.close_reissued_payment_overdue_task($1,$2,$3,$4,$5) AS allowed", valid)).rows,
+      ).toEqual([{ allowed: true }]);
+      expect(
+        (await tx.query("SELECT public.close_reissued_payment_overdue_task($1,$2,$3,$4,$5) AS allowed", valid)).rows,
+      ).toEqual([{ allowed: false }]);
+      await tx.query("RESET ROLE");
+    });
+    expect((await snapshot()).tasks).toEqual([{ payment_request_id: shop.paymentRequestId, closed_at: now }]);
   });
 });

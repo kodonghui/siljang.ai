@@ -1,9 +1,12 @@
 /** TASK-098 / SPEC-037: 실행기와 시연의 공통 업무 트랜잭션. */
+import { lockCalendarDate, type ReissueConfirmation, reissueConfirmationsAfterLock } from "./calendar";
+import { createPaymentRequestNotice } from "./customer-notice-store";
 import { eventKeys, insertOnce } from "./event-keys";
 import type { TransactionHandler } from "./job-runner";
+import { orderCutoffAt, paymentDueCapAt } from "./order-payment-deadline";
 import { ApiError } from "./problem";
 import type { ShopDb } from "./shop-scope";
-import { expireOrderSlotInTransaction } from "./slot-holds";
+import { expireOrderSlotInTransaction, holdOrderSlotInTransaction } from "./slot-holds";
 
 /** 실행기가 주문부터 선점한다. 시연도 같은 잠금 순서와 현재 상태 검사를 사용한다. */
 export async function expirePaymentInTransaction(db: ShopDb, paymentId: string, now: Date): Promise<boolean> {
@@ -57,19 +60,16 @@ export async function expirePaymentInTransaction(db: ShopDb, paymentId: string, 
 export interface OverdueDecision {
   readonly baseRevision: string;
   readonly decision: "wait" | "cancel";
-  readonly confirm: readonly ("overbooking" | "closed_day" | "past_cutoff")[];
+  readonly confirm: readonly ReissueConfirmation[];
 }
 
 const OWNER_CANCELLATION_TEMPLATE = "cancelled:no_payment:owner:v1";
 const AUTOMATIC_CANCELLATION_TEMPLATE = "cancelled:no_payment:v1";
 
-/** 사장님 선택과 픽업 자동 취소는 주문 잠금 뒤 같은 전이와 이벤트 키를 사용한다. */
-export async function cancelOverdueOrderInTransaction(
-  db: ShopDb,
-  orderId: string,
-  now: Date,
-  choice?: { readonly ownerId: string; readonly input: OverdueDecision },
-): Promise<boolean> {
+type OwnerChoice = { readonly ownerId: string; readonly input: OverdueDecision };
+
+/** 연장과 취소·픽업 자동 취소가 같은 주문 잠금과 상태/버전 판정을 사용한다. */
+async function lockOverdueOrder(db: ShopDb, orderId: string, now: Date, choice?: OwnerChoice) {
   if (choice && (db.scope.via.kind !== "owner" || db.scope.via.ownerId !== choice.ownerId))
     throw new ApiError("not_found");
   const order = (
@@ -77,12 +77,18 @@ export async function cancelOverdueOrderInTransaction(
       status: string;
       lock_version: number;
       pickup_at: Date;
+      pickup_day: string;
+      time_zone: string;
+      confirmed_payment_id: string | null;
+      remake_of_order_id: string | null;
+      finished_at: Date | null;
       cancelled_at: Date | null;
       cancel_kind: string | null;
       customer_id: string;
       consultation_id: string;
     }>(
-      `SELECT o.status,o.lock_version,o.pickup_at,o.cancelled_at,o.cancel_kind,o.customer_id,o.consultation_id
+      `SELECT o.status,o.lock_version,o.pickup_at,o.pickup_day::text,s.time_zone,o.confirmed_payment_id,
+         o.remake_of_order_id,o.finished_at,o.cancelled_at,o.cancel_kind,o.customer_id,o.consultation_id
        FROM orders o JOIN shops s ON s.id=$1
        WHERE o.shop_id=$1 AND o.id=$2 AND ($3::uuid IS NULL OR s.owner_id=$3)
          AND o.personal_data_purged_at IS NULL AND (o.finished_at IS NULL OR o.finished_at>$4::timestamptz-interval '30 days')
@@ -92,7 +98,7 @@ export async function cancelOverdueOrderInTransaction(
   ).rows[0];
   if (!order) {
     if (choice) throw new ApiError("not_found");
-    return false;
+    return null;
   }
   if (choice) {
     if (order.status === "cancelled" && order.cancel_kind === "no_payment") {
@@ -109,10 +115,22 @@ export async function cancelOverdueOrderInTransaction(
     }
     if (["confirmed", "received", "no_pickup"].includes(order.status)) throw new ApiError("version_conflict");
     if (String(order.lock_version) !== choice.input.baseRevision) throw new ApiError("version_conflict");
-    // TASK-099에서 연장한다. 유효한 wait 요청도 지금은 요청 키를 소비하거나 상태를 바꾸지 않는다.
-    if (choice.input.decision === "wait" || order.status !== "payment_overdue") throw new ApiError("invalid_state");
-  } else if (order.status !== "payment_overdue" || order.pickup_at > now) return false;
+    if (order.status !== "payment_overdue") throw new ApiError("invalid_state");
+    if (choice.input.decision === "wait" && order.pickup_at <= now) throw new ApiError("invalid_state");
+  } else if (order.status !== "payment_overdue" || order.pickup_at > now) return null;
+  return order;
+}
 
+/** 사장님 선택과 픽업 자동 취소는 주문 잠금 뒤 같은 전이와 이벤트 키를 사용한다. */
+export async function cancelOverdueOrderInTransaction(
+  db: ShopDb,
+  orderId: string,
+  now: Date,
+  choice?: OwnerChoice,
+): Promise<boolean> {
+  if (choice && choice.input.decision !== "cancel") throw new ApiError("invalid_state");
+  const order = await lockOverdueOrder(db, orderId, now, choice);
+  if (!order) return false;
   const { allowed } = await db.found<{ allowed: boolean }>(
     "SELECT public.cancel_unpaid_overdue_order($1,$2,$3) AS allowed FROM shops WHERE id=$1",
     [orderId, now],
@@ -138,6 +156,96 @@ export async function cancelOverdueOrderInTransaction(
     ],
   );
   return true;
+}
+
+/** TASK-099/SPEC-038: 이전 안내는 만료 상태로 두고 이번 안내·자리·할 일·안내 발송 대기만 같이 저장한다. */
+export async function reissueOverdueOrderInTransaction(
+  db: ShopDb,
+  orderId: string,
+  now: Date,
+  choice: OwnerChoice,
+  sendEnabled = false,
+): Promise<string> {
+  if (choice.input.decision !== "wait") throw new ApiError("invalid_state");
+  const order = await lockOverdueOrder(db, orderId, now, choice);
+  if (!order || order.confirmed_payment_id !== null || order.remake_of_order_id !== null || order.finished_at !== null)
+    throw new ApiError("invalid_state");
+  // 주문 잠금 아래 최근 결제 안내만 대상. 열려 있는 확인 요청이나 차액 결제에는 손대지 않는다.
+  const old = (
+    await db.run<{
+      id: string;
+      status: string;
+      amount: number;
+      requested_amount: number | null;
+      needs_amount_confirm: boolean;
+      amount_confirmed_at: Date | null;
+      expired_at: Date | null;
+    }>(
+      `SELECT p.id,p.status,p.amount,p.requested_amount,p.needs_amount_confirm,p.amount_confirmed_at,p.expired_at
+       FROM payment_requests p WHERE p.shop_id=$1 AND p.order_id=$2 AND p.kind<>'difference'
+       ORDER BY p.issued_at DESC,p.id DESC LIMIT 1 FOR UPDATE`,
+      [orderId],
+    )
+  ).rows[0];
+  if (old?.status !== "expired" || old.expired_at === null || old.expired_at > now) throw new ApiError("invalid_state");
+  await lockCalendarDate(db, order.pickup_day);
+  const cutoff = await orderCutoffAt(db, order.pickup_day, order.time_zone);
+  const cap = paymentDueCapAt(cutoff, order.pickup_at, now);
+  const missing = (await reissueConfirmationsAfterLock(db, order.pickup_day, now)).filter(
+    (kind) => !choice.input.confirm.includes(kind),
+  );
+  if (missing.length)
+    throw new ApiError("confirmation_required", { confirm: missing.map((kind) => ({ kind, day: order.pickup_day })) });
+
+  // API-025와 같은 가게 행을 잠가 계좌 교체 직후에도 현재 계좌를 읽는다.
+  await db.found("SELECT id FROM shops WHERE id=$1 FOR SHARE");
+  const account = await db.found<{ id: string; card_payment_url: string | null }>(
+    "SELECT id,card_payment_url FROM payment_accounts WHERE shop_id=$1 AND retired_at IS NULL FOR SHARE",
+  );
+  const needsAmountConfirm = old.needs_amount_confirm && old.amount_confirmed_at === null;
+  const payment = await db.found<{ id: string }>(
+    `INSERT INTO payment_requests(shop_id,order_id,kind,event_key,amount,requested_amount,needs_amount_confirm,
+    payment_account_id,card_payment_url,issued_at,due_at,due_cap_at)
+    VALUES($1,$2,'reissue',$3,$4,$5,$6,$7,$8,$9,$10,$10) RETURNING id`,
+    [
+      orderId,
+      eventKeys.pay(old.id, "reissue"),
+      old.amount,
+      old.requested_amount,
+      needsAmountConfirm,
+      account.id,
+      account.card_payment_url,
+      now,
+      cap,
+    ],
+  );
+  const hold = await holdOrderSlotInTransaction(db, {
+    orderId,
+    paymentRequestId: payment.id,
+    now,
+    expectedOrderRevision: order.lock_version,
+    ownerConfirmed: choice.input.confirm.length > 0,
+    ownerConfirmationKinds: choice.input.confirm,
+  });
+  if (hold.kind === "confirmation_required" && hold.confirmations?.length)
+    throw new ApiError("confirmation_required", {
+      confirm: hold.confirmations.map((kind) => ({ kind, day: order.pickup_day })),
+    });
+  if (hold.kind !== "held") throw new Error("reissued payment slot unavailable");
+  const updated = await db.run(
+    `UPDATE orders SET status='awaiting_payment',updated_at=$3,lock_version=lock_version+1
+     WHERE shop_id=$1 AND id=$2 AND status='payment_overdue' AND lock_version=$4`,
+    [orderId, now, order.lock_version],
+  );
+  if (updated.rowCount !== 1) throw new Error("overdue order changed after lock");
+  const { allowed } = await db.found<{ allowed: boolean }>(
+    "SELECT public.close_reissued_payment_overdue_task($1,$2,$3,$4,$5) AS allowed FROM shops WHERE id=$1",
+    [orderId, old.id, payment.id, now],
+  );
+  if (!allowed) throw new Error("overdue task transition failed");
+  if (!(await createPaymentRequestNotice(db, payment.id, now, { sendEnabled })))
+    throw new Error("reissued payment notice unavailable");
+  return payment.id;
 }
 
 export const paymentOverdueHandler: TransactionHandler = {

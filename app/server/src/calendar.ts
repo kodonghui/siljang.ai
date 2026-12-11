@@ -260,6 +260,26 @@ export interface CalendarBookingDay {
   readonly status: "open" | "closed" | "day_off";
 }
 
+export type ReissueConfirmation = "overbooking" | "closed_day" | "past_cutoff";
+
+/** 기존 날짜 잠금 안에서 연장의 확인 사유를 각각 판정한다. 마감만 지남과 자리 부족은 다르다. */
+export async function reissueConfirmationsAfterLock(
+  db: ShopDb,
+  day: string,
+  now: Date,
+): Promise<ReissueConfirmation[]> {
+  const zone = await timeZone(db);
+  const calendar = (await calendarRow(db)) as CalendarRow;
+  const data = await readDays(db, day, day);
+  const value = dayValues(calendar, day, data.days[0], data.holds);
+  const result: ReissueConfirmation[] = [];
+  if (value.weekdayClosed || value.closed) result.push("closed_day");
+  if (value.full || value.manuallyClosed || value.overbooked) result.push("overbooking");
+  if (now >= shopLocalToUtc(shiftDate(day, -calendar.order_cutoff_days), calendar.order_cutoff_time, zone))
+    result.push("past_cutoff");
+  return result;
+}
+
 function bookingStatus(
   calendar: CalendarRow,
   value: ReturnType<typeof dayValues>,

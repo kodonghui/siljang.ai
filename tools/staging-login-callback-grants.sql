@@ -364,3 +364,6 @@ GRANT EXECUTE ON FUNCTION public.cancel_unpaid_overdue_order(uuid,uuid,timestamp
 -- TASK-103: 새 금액 확인·거절 및 제한 취소 함수.
 GRANT UPDATE (amount_card_id,amount_confirmed_at,amount_declined_at,close_reason,closed_at) ON payment_requests TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.finish_declined_amount(uuid,uuid,uuid,timestamptz) TO :"runtime_role";
+
+-- TASK-099: 다시 낸 결제 안내의 이전 기한 지남 할 일 종료만 허용한다.
+GRANT EXECUTE ON FUNCTION public.close_reissued_payment_overdue_task(uuid,uuid,uuid,uuid,timestamptz) TO :"runtime_role";
