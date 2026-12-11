@@ -159,7 +159,11 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
         } else if (sql.includes("FROM notifications t")) {
           expect(sql).toMatch(/^SELECT t\.shop_id, t\.id,/);
           noticeReads += 1;
-        } else if (sql === DUE_SOURCES.owner_task_wait.find || sql === DUE_SOURCES.payment_claim_cap.find) {
+        } else if (
+          sql === DUE_SOURCES.owner_task_wait.find ||
+          sql === DUE_SOURCES.payment_claim_cap.find ||
+          sql === DUE_SOURCES.change_wait_end.find
+        ) {
           ownerWaitReads += 1;
         } else if (sql === DUE_SOURCES.payment_due.find || sql === DUE_SOURCES.payment_overdue_pickup.find) {
           paymentReads += 1;
@@ -209,7 +213,7 @@ describeDb("시작 표시 조회와 실제 실행의 분리", () => {
       }
       expect(reads).toBe(3);
       expect(callbackReads).toBe(3);
-      expect(ownerWaitReads).toBe(6);
+      expect(ownerWaitReads).toBe(9);
       expect(paymentReads).toBe(6);
       expect(handoffCutoffs).toEqual(
         ["2026-11-21T17:59:59Z", "2026-11-21T21:00:00Z", noon.toISOString()].map(

@@ -1243,4 +1243,78 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     await expectProblem(await send(newUuid()), "not_found");
     expect(await changes()).toMatchObject([{ status: "requested" }]);
   });
+  it("재제작 변경은 금액 그대로만 수락하고 원래 주문 규정·장부를 참조", async () => {
+    const order = newUuid(),
+      otherRules = newUuid(),
+      at = await pickup();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "INSERT INTO operating_rules(id,shop_id,version,change_deadline_hours,date_change_refund_basis,superseded_at) VALUES($1,$2,2,1,'original_pickup',$3)",
+        [otherRules, shop.shopId, clock],
+      );
+      await tx.query(
+        `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,kind,status,version,price_list_id,operating_rules_id,pickup_at,pickup_day,amount,remake_of_order_id,confirmed_at)
+        SELECT $2,shop_id,'REMK02',customer_id,consultation_id,kind,'confirmed',1,price_list_id,$3,pickup_at,pickup_day,0,id,$4 FROM orders WHERE id=$1`,
+        [shop.orderId, order, otherRules, clock],
+      );
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,amount)
+        SELECT shop_id,$2,1,'remake',price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,0 FROM order_details WHERE order_id=$1`,
+        [shop.orderId, order],
+      );
+      await tx.query("INSERT INTO productions(shop_id,order_id) VALUES($1,$2)", [shop.shopId, order]);
+      await tx.query(
+        "INSERT INTO slot_holds(shop_id,day,order_id,hold_key,status,fixed_at) SELECT shop_id,pickup_day,id,$2,'fixed',$3 FROM orders WHERE id=$1",
+        [order, `hold:${order}:remake`, clock],
+      );
+      await tx.query(
+        "INSERT INTO ledger_links(shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref) VALUES($1,$2,'합성 장부','{}',$3)",
+        [shop.shopId, newUuid(), newUuid()],
+      );
+    });
+    clock = new Date(+clock + 1000);
+    const card = await scoped((tx) =>
+      showConfirmCardInTransaction(tx, {
+        ...identity(),
+        kind: "change_request",
+        orderId: order,
+        proposedChanges: { lettering: "합성 재제작 문구" },
+        now: clock,
+      }),
+    );
+    expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
+    const id = (await changes())[0]?.id ?? "";
+    const view = await (await owner(id)).json();
+    expect(new Date((view as { changeDeadlineAt: string }).changeDeadlineAt)).toEqual(new Date(+at - 48 * 3600000));
+    await expectProblem(
+      await decide(id, { decision: "accept", amountDirection: "up", amountDifference: 1 }),
+      "validation_failed",
+    );
+    await expectProblem(
+      await decide(id, { decision: "accept", amountDirection: "down", amountDifference: 1 }),
+      "validation_failed",
+    );
+    expect((await decide(id, { decision: "accept", amountDirection: "same" })).status).toBe(200);
+    expect((await isolated.db.query("SELECT id,version,amount FROM orders WHERE id=$1", [order])).rows).toEqual([
+      { id: order, version: 2, amount: 0 },
+    ]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT w.event_kind,w.event_key,r.order_id FROM ledger_writes w JOIN ledger_rows r ON r.id=w.ledger_row_id WHERE w.shop_id=$1",
+          [shop.shopId],
+        )
+      ).rows,
+    ).toEqual([{ event_kind: "remake", event_key: `ledger:${id}:remake:changed`, order_id: shop.orderId }]);
+  });
+  it("새로 만든 제한 함수만 런타임에 열고 내부 잠금 함수와 트리거 실행 권한은 열지 않음", async () => {
+    const row = await isolated.db.query(
+      `SELECT has_function_privilege($1,'public.lock_owner_change(uuid,uuid)','EXECUTE') AS lock,
+      has_function_privilege($1,'public.orders_zero_change_check()','EXECUTE') AS trigger,
+      has_function_privilege($1,'public.decide_owner_change(uuid,uuid,uuid,text,timestamptz,text,integer,text,text[],timestamptz)','EXECUTE') AS decide,
+      has_function_privilege($1,'public.close_owner_change_no_answer(uuid,uuid,timestamptz)','EXECUTE') AS close`,
+      [role],
+    );
+    expect(row.rows).toEqual([{ lock: false, trigger: false, decide: true, close: true }]);
+  });
 });
