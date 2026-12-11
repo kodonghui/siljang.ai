@@ -24,6 +24,7 @@ type Outcome =
   | (typeof KAKAO_COMMON_OUTCOMES)[number]
   | KakaoPhotoOutcome
   | "notice_gone"
+  | "handed_over"
   | "masking_failed"
   | "review_saved"
   | "review_not_allowed"
@@ -33,6 +34,7 @@ export const KAKAO_HANDOFF_TEXT = KAKAO_CONSULTATION_TEXT.handoff;
 const TEXT: Readonly<Record<TextOutcome, string>> = {
   ...KAKAO_PHOTO_TEXT,
   ...KAKAO_REVIEW_TEXT,
+  handed_over: KAKAO_HANDOFF_TEXT,
   masking_failed: KAKAO_HANDOFF_TEXT,
   ai_unavailable: KAKAO_HANDOFF_TEXT,
   ai_timeout: KAKAO_HANDOFF_TEXT,
