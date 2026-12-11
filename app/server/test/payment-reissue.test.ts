@@ -750,23 +750,38 @@ describeDb("TASK-099 결제 기한 연장", () => {
             "SELECT id,body FROM notifications WHERE shop_id=$1 AND event_key=$2",
             [eventKeys.notice(payment.id, "payment_request")],
           );
-          const contents = await customerNoticeContents(
-            tx,
-            { id: notice.id, customerId: shop.customerId, kind: "payment_request", body: notice.body },
-            at,
-            () => fc,
-          );
-          const content = contents?.[0];
-          if (!content || typeof content === "string" || content.kind !== "payment_notice")
-            throw new Error("missing reissue notice");
-          const message = JSON.stringify(kakaoPaymentMessage(content.view));
-          expect(message).toContain("이미 입금하셨다면 다시 보내지 마세요");
-          expect(message).not.toContain("카드로 결제");
+          const assertInheritedNotice = async (readAt: Date) => {
+            const contents = await customerNoticeContents(
+              tx,
+              { id: notice.id, customerId: shop.customerId, kind: "payment_request", body: notice.body },
+              readAt,
+              () => fc,
+            );
+            const content = contents?.[0];
+            if (!content || typeof content === "string" || content.kind !== "payment_notice")
+              throw new Error("missing reissue notice");
+            const message = JSON.stringify(kakaoPaymentMessage(content.view));
+            const cap = toShopLocal(payment.due_cap_at, "Asia/Seoul");
+            expect(message).toContain(`확인 기한 ${cap.date} ${cap.time}`);
+            expect(message).not.toContain("12시간");
+            expect(message).not.toContain("보내 주세요");
+            expect(message).toContain("이미 입금하셨다면 다시 보내지 마세요");
+            expect(message).not.toContain("카드로 결제");
+            expect(content.view).toMatchObject({
+              state: "normal",
+              dueAt: payment.due_cap_at.toISOString(),
+              inheritedClaim: true,
+            });
+            expect(content.view).not.toHaveProperty("deliveryWindow");
+          };
+          await assertInheritedNotice(at); // 전달 전
           await tx.run("UPDATE notifications SET status='delivered_on_reply',sent_at=$3 WHERE shop_id=$1 AND id=$2", [
             notice.id,
             at,
           ]);
           expect(await recordPaymentNoticeDelivery(tx, notice.id, shop.customerId, at)).toBe(true);
+          await assertInheritedNotice(new Date(+at + 1)); // 전달 뒤
+          await assertInheritedNotice(new Date(+at + 12 * 3600000 + 1)); // 일반 결제 기한 뒤, 상한 전
         },
       );
     } finally {

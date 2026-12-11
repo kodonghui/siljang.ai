@@ -301,13 +301,18 @@ export async function customerNoticeContents(
         orderNo: payment.order_no,
         amount: payment.amount,
         account: { bankName: payment.bank_name, number: account, holderName: payment.holder_name },
-        dueAt: (payment.delivered_at === null ? payment.due_cap_at : payment.due_at).toISOString(),
+        dueAt: (payment.inherited_claim || payment.delivered_at === null
+          ? payment.due_cap_at
+          : payment.due_at
+        ).toISOString(),
         timeZone: payment.time_zone,
         ...(payment.inherited_claim ? { inheritedClaim: true } : {}),
         ...(payment.card_payment_url === null || payment.inherited_claim
           ? {}
           : { cardPaymentUrl: payment.card_payment_url }),
-        ...(payment.delivered_at === null ? { deliveryWindow: { hours: payment.payment_due_hours } } : {}),
+        ...(!payment.inherited_claim && payment.delivered_at === null
+          ? { deliveryWindow: { hours: payment.payment_due_hours } }
+          : {}),
         ...(adjustment === undefined ? {} : { adjustment }),
         ...(payment.needs_amount_confirm && payment.amount_confirmed_at !== null ? { amountConfirmed: true } : {}),
       },

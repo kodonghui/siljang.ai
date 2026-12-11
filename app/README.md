@@ -4260,3 +4260,5 @@ Node 22의 [상담 플로우 시연 QA](../tools/staging-qa/README.md)로 7개 �
 - 로컬 합성 회귀는 `payment-reissue.test.ts`, `payment-reissue-privileges.test.ts`, `payment-overdue.test.ts`, `payment-claim-submit.test.ts`, `owner-wait-job.test.ts`, `kakao-payment-message.test.ts`의 118개를 통과했습니다. 결제 기한과 같은 시각 및 1ms 전, 상한, 경합, 가게와 주문 밖 제한 함수 호출 시 행 변화 없음 등을 확인합니다. 전체 검사와 CI는 진행 기록을 참조하세요.
 
 - 추가 회귀: 입금 알리기와 픽업 자동 취소 경합, 연장/취소 뒤 지연 안내 제외, 모의 Event API 접수와 전달 결과를 통한 새 기한 계산을 포함한 연장 파일 38개 통과. 이행 70개와 ERD 15개(규칙 406개), WBS 19개 오류 0입니다.
+
+- 검토 P3 반영: 이관 안내의 '확인 기한'은 전달 여부와 관계없이 상한만을 표시하며, 실제 결제 기한의 저장 계산은 유지합니다. 전달 전·뒤·일반 결제 기한이 지난 뒤까지 2가지 실행 순서로 확인했습니다. 관련 3파일 100개 통과.
