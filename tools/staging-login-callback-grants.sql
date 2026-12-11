@@ -456,3 +456,10 @@ GRANT EXECUTE ON FUNCTION public.issue_compensation_subjects(uuid,uuid,uuid),
 -- TASK-142: 신고 보상의 재제작 생성만 제한 함수로 실행한다.
 GRANT EXECUTE ON FUNCTION public.decide_owner_issue_remake(uuid,uuid,uuid,text,text,timestamptz,text[],text,timestamptz)
   TO :"runtime_role";
+
+-- TASK-146: 가게 범위 포트폴리오와 같은 손님의 카드 명령. 테이블 쓰기는 함수 안에서만 한다.
+GRANT EXECUTE ON FUNCTION public.read_owner_portfolio(uuid,uuid,timestamptz,uuid),
+  public.read_public_portfolio(uuid,timestamptz),
+  public.publish_owner_portfolio_photo(uuid,uuid,text,uuid,timestamptz),
+  public.unpublish_owner_portfolio_item(uuid,uuid,uuid,timestamptz),
+  public.withdraw_customer_portfolio_consent(uuid,uuid,uuid,uuid,uuid,timestamptz) TO :"runtime_role";

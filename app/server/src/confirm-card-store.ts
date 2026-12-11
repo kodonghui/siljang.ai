@@ -25,6 +25,7 @@ import { type KakaoCancelCard, kakaoCancelCardMessage } from "./kakao-cancel-car
 import type { KakaoChangeRequestCard, KakaoChangeRequestView } from "./kakao-change-request-message";
 import { changeRequestResultText, kakaoChangeRequestMessage } from "./kakao-change-request-message";
 import {
+  CONSENT_WITHDRAWN_TEXT,
   type KakaoConsentWithdrawalCard,
   type KakaoConsentWithdrawalView,
   kakaoConsentWithdrawalMessage,
@@ -551,11 +552,20 @@ function cancelCardChanged(card: CardRow, source: Source): boolean {
     card.kind === "cancel" && source.cancel?.available === true && card.payload.cancelBinding !== source.cancel.binding
   );
 }
-function consentWithdrawalCardChanged(card: CardRow, source: Source): boolean {
+function consentWithdrawalCardChanged(card: CardRow, source: Source, allowNewPublications = false): boolean {
+  if (card.kind !== "consent_withdrawal" || source.consentWithdrawal?.available !== true) return false;
+  const before = card.payload.consentWithdrawalBinding;
+  const current = source.consentWithdrawal.binding;
+  if (
+    before?.consentHash === undefined ||
+    before.publishedItemIds === undefined ||
+    current.publishedItemIds === undefined
+  )
+    return before?.sourceHash !== current.sourceHash;
   return (
-    card.kind === "consent_withdrawal" &&
-    source.consentWithdrawal?.available === true &&
-    card.payload.consentWithdrawalBinding?.sourceHash !== source.consentWithdrawal.binding.sourceHash
+    before.consentHash !== current.consentHash ||
+    (!allowNewPublications && before.publishedItemIds.length !== current.publishedItemIds.length) ||
+    before.publishedItemIds.some((id) => !current.publishedItemIds?.includes(id))
   );
 }
 /** 첫 실제 전달로 시작된 시계만 같은 카드에 반영한다. 사장님의 버전 변경은 계속 새 카드로 판정한다. */
@@ -1227,7 +1237,7 @@ async function processVerifiedCard(
     paymentClaimChanged(card, source) ||
     cancelCardChanged(card, source) ||
     changeCardChanged(card, source) ||
-    consentWithdrawalCardChanged(card, source) ||
+    consentWithdrawalCardChanged(card, source, true) ||
     issueCardChanged(card, source)
   ) {
     return replaceCard(tx, card, target, source, verdict === "expired" ? "expired" : "stale");
@@ -1333,6 +1343,21 @@ async function processVerifiedCard(
     if (report === undefined) return RETRY_NEEDED;
     await createIssueTask(tx, report.report_id, report.late, input.now, true);
     const result = { kind: "issue_report" as const, outcome: "issue_reported", text: ISSUE_REPORTED_TEXT };
+    await storeOrderPressResult(tx, card, input, result);
+    return result;
+  }
+  if (
+    execute === undefined &&
+    card.kind === "consent_withdrawal" &&
+    card.order_id !== null &&
+    source.consentWithdrawal?.available
+  ) {
+    const { withdrawn } = await tx.found<{ withdrawn: boolean }>(
+      "SELECT public.withdraw_customer_portfolio_consent($1,$2,$3,$4,$5,$6) AS withdrawn",
+      [input.customerId, input.consultationId, card.order_id, card.id, input.now],
+    );
+    if (!withdrawn) return RETRY_NEEDED;
+    const result = { kind: "consent_withdrawal" as const, outcome: "consent_withdrawn", text: CONSENT_WITHDRAWN_TEXT };
     await storeOrderPressResult(tx, card, input, result);
     return result;
   }

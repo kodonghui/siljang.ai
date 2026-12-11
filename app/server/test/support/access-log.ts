@@ -7,7 +7,7 @@ import { contract } from "./contract";
 
 /**
  * 접속기록 시험 도우미(TASK-024; 04 SPEC-074, 05 A24·TBL-053, 06 README 5절 '접속기록').
- * 뒤 TASK가 자기 API(06 API-040~066, 074~077)를 붙일 때 같은 도우미로 본다:
+ * 뒤 TASK가 자기 API(06 API-040~069, 074~077)를 붙일 때 같은 도우미로 본다:
  * - expectOneAccessRow: 그 경로를 부르면 접속기록이 한 행 늘고 그 행이 무엇인지.
  * - expectFailClosed: 접속기록 넣기가 실패하면 500 internal이고 응답에 개인정보가 없고 행이 늘지 않음
  *   (앱을 failingAccessInsert 연결기로 만들어 부름).
@@ -150,7 +150,7 @@ export function honoPath(contractPath: string): string {
 }
 
 /**
- * 06이 접속기록을 남기게 한 API: components.x-corthex.jobs의 SPEC-074 항목 seen_in('API-040~066, API-074~077(…)')의
+ * 06이 접속기록을 남기게 한 API: components.x-corthex.jobs의 SPEC-074 항목 seen_in('API-040~069, API-074~077(…)')의
  * 범위를 편 것. 06 README 5절 '접속기록'과 같은 범위다(시험이 둘 다 봄).
  */
 export function contractAccessApis(): string[] {

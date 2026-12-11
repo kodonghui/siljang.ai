@@ -52,6 +52,7 @@ import { listOwnerOrders } from "./owner-order-list";
 import { decideOwnerOverdueOrder } from "./owner-overdue-decision";
 import { reconcileOwnerPaymentRequest } from "./owner-payment-reconciliation";
 import { getOwnerPaymentRequest, listOwnerPaymentRequests } from "./owner-payment-requests";
+import { getOwnerPortfolio, publishOwnerPortfolio, removeOwnerPortfolio } from "./owner-portfolio";
 import { getProductionDay } from "./owner-production-day";
 import { markProduction, undoProductionMark } from "./owner-production-mark";
 import { listOwnerReviews } from "./owner-reviews";
@@ -195,6 +196,9 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("POST", "/owner/handoffs/:handoffId/answer", "owner", "API-042", answerOwnerHandoff),
   accessRoute("GET", "/owner/issue-reports/:issueReportId", "owner", "API-064", getOwnerIssueReport),
   accessRoute("GET", "/owner/reviews", "owner", "API-066", listOwnerReviews),
+  accessRoute("GET", "/owner/portfolio", "owner", "API-067", getOwnerPortfolio),
+  accessRoute("POST", "/owner/portfolio/items", "owner", "API-068", publishOwnerPortfolio),
+  accessRoute("DELETE", "/owner/portfolio/items/:portfolioItemId", "owner", "API-069", removeOwnerPortfolio),
   accessRoute(
     "POST",
     "/owner/issue-reports/:issueReportId/compensation",
