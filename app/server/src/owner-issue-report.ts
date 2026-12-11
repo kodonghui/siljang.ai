@@ -21,6 +21,7 @@ interface ReportRow {
   };
   photo_keys: string[];
   customer_id: string;
+  reporter_id: string;
   time_zone: string;
 }
 
@@ -54,7 +55,7 @@ async function readIssueReport(db: ShopDb, r: ReportRequest, owner: string, id: 
               sentAt: optionalTime(report.refund.sentAt),
             },
     },
-    subjects: [row.customer_id],
+    subjects: [row.customer_id, row.reporter_id],
   };
 }
 
@@ -165,7 +166,7 @@ export async function decideOwnerIssueCompensation(r: AccessRequest): Promise<Re
     if (!audited.rowCount) throw new ApiError("internal");
     return {
       body: { outcome: "done", issueReport: issueReport.body, remakeOrder: null, refund: refund?.body ?? null },
-      subjects: audited.rows.map((row) => row.customer_id),
+      subjects: [...new Set([...issueReport.subjects, ...audited.rows.map((row) => row.customer_id)])],
     };
   };
   return r.command({

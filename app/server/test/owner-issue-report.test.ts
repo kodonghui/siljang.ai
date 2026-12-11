@@ -44,11 +44,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
   });
   beforeEach(async () => {
     shop = await createShop(db.db, "합성 신고 가게");
-    handoffId = newUuid();
     const paid = newUuid();
-    guestId = newUuid();
-    const consultation = newUuid();
-    const source = newUuid();
     const received = new Date(NOW.getTime() - 40 * 3600_000);
     await db.db.transaction(async (tx) => {
       await tx.query(
@@ -67,14 +63,24 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
         "INSERT INTO productions(shop_id,order_id,completed_at,handed_over_at,handover_kind,created_at) VALUES($1,$2,$3,$3,'pickup',$3)",
         [shop.shopId, shop.orderId, received],
       );
+    });
+    ({ id: handoffId, reporter: guestId } = await newGuestHandoff());
+  });
+
+  async function newGuestHandoff() {
+    const id = newUuid();
+    const reporter = newUuid();
+    const consultation = newUuid();
+    const source = newUuid();
+    await db.db.transaction(async (tx) => {
       await tx.query(
         "INSERT INTO customers(id,shop_id,kakao_channel_id,kakao_user_key) VALUES($1,$2,$3,$1::uuid::text)",
-        [guestId, shop.shopId, shop.channelId],
+        [reporter, shop.shopId, shop.channelId],
       );
       await tx.query("INSERT INTO consultations(id,shop_id,customer_id,status) VALUES($1,$2,$3,'awaiting_owner')", [
         consultation,
         shop.shopId,
-        guestId,
+        reporter,
       ]);
       await tx.query(
         "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'선물 받은 케이크에 이물질이 있어요')",
@@ -82,10 +88,11 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       );
       await tx.query(
         "INSERT INTO handoffs(id,shop_id,consultation_id,source_message_id,reason,order_id,created_at) VALUES($1,$2,$3,$4,'other_user',$5,$6)",
-        [handoffId, shop.shopId, consultation, source, shop.orderId, new Date(NOW.getTime() - 20 * 3600_000)],
+        [id, shop.shopId, consultation, source, shop.orderId, new Date(NOW.getTime() - 20 * 3600_000)],
       );
     });
-  });
+    return { id, reporter };
+  }
 
   const app = (authenticated = true, target = shop, connect = runtime) =>
     createApp({
@@ -124,9 +131,9 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       { headers },
       testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
     );
-  async function revision() {
+  async function revision(id = handoffId) {
     const res = await app().request(
-      `https://siljang.example/api/owner/handoffs/${handoffId}`,
+      `https://siljang.example/api/owner/handoffs/${id}`,
       { headers },
       testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
     );
@@ -380,23 +387,35 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     expect(next.status, await next.clone().text()).toBe(200);
   });
 
-  it("에스컬레이션 신고의 환불 안내는 주문자에게만 남기고 두 손님을 접속기록에 남긴다", async () => {
+  it("환불 안내는 주문자에게 남기고 첫 신고자와 함께 닫힌 신고자를 결정 및 재생에 기록한다", async () => {
     const response = await post(await revision());
     expect(response.status).toBe(201);
     const { issueReport } = (await response.json()) as { issueReport: { issueReportId: string; revision: string } };
+    const linked = await newGuestHandoff();
+    const linkedResponse = await post(await revision(linked.id), undefined, { id: linked.id });
+    expect(linkedResponse.status, await linkedResponse.clone().text()).toBe(201);
+    const linkedReport = (await linkedResponse.json()) as { issueReport: { issueReportId: string } };
     const body = { baseRevision: issueReport.revision, problemKind: "other", compensation: "full_refund" };
     const key = newRequestKey();
     for (const action of ["change", "read"]) {
       const saved = await decide(issueReport.issueReportId, body, key);
       expect(saved.status, await saved.clone().text()).toBe(200);
       const audit = (
-        await db.db.query("SELECT subject_ids FROM access_logs WHERE shop_id=$1 AND api_id='API-065' AND action=$2", [
-          shop.shopId,
-          action,
-        ])
+        await db.db.query<{ subject_ids: string[] }>(
+          "SELECT subject_ids FROM access_logs WHERE shop_id=$1 AND api_id='API-065' AND action=$2",
+          [shop.shopId, action],
+        )
       ).rows;
-      expect(audit).toEqual([{ subject_ids: expect.arrayContaining([shop.customerId, guestId]) }]);
+      expect(audit).toHaveLength(1);
+      expect(audit[0]?.subject_ids.slice().sort()).toEqual([shop.customerId, guestId, linked.reporter].sort());
     }
+    expect(
+      (
+        await db.db.query("SELECT resolved_with_report_id FROM issue_reports WHERE id=$1", [
+          linkedReport.issueReport.issueReportId,
+        ])
+      ).rows,
+    ).toEqual([{ resolved_with_report_id: issueReport.issueReportId }]);
     expect(
       (await db.db.query("SELECT kind, customer_id, body FROM notifications WHERE shop_id=$1", [shop.shopId])).rows,
     ).toEqual([
@@ -558,7 +577,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       expect((await db.db.query(sql, [shop.shopId])).rowCount).toBe(0);
   });
 
-  it("전환·새 키 반복·같은 키 재생의 두 손님을 기록하고 접속기록 실패 시 응답을 차단한다", async () => {
+  it("전환·두 재요청·상세 조회에서 주문자와 신고자를 접속기록에 남긴다", async () => {
     const version = await revision();
     const failing = app(true, shop, failingAccessInsert(runtime));
     await expectProblem(await post(version, undefined, { client: failing }), "internal");
@@ -568,11 +587,14 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       (await db.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows[0]?.finished_at,
     ).toBeInstanceOf(Date);
     const key = newRequestKey();
-    expect((await post(version, undefined, { key })).status).toBe(201);
+    const description = "선물로 받은 케이크의 포장 안에 이물질이 있었어요";
+    const created = await post(version, description, { key });
+    expect(created.status).toBe(201);
+    const { issueReport } = (await created.json()) as { issueReport: { issueReportId: string } };
     expect((await post(version)).status).toBe(200);
-    expect((await post(version, undefined, { key })).status).toBe(201);
+    expect((await post(version, description, { key })).status).toBe(201);
     await expectProblem(await post(version, undefined, { client: failing }), "internal");
-    await expectProblem(await post(version, undefined, { client: failing, key }), "internal");
+    await expectProblem(await post(version, description, { client: failing, key }), "internal");
     const rows = (
       await db.db.query<{ action: string; subject_ids: string[] }>(
         "SELECT action,subject_ids FROM access_logs WHERE shop_id=$1 AND api_id='API-083' ORDER BY accessed_at",
@@ -582,6 +604,22 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     expect(rows).toHaveLength(3);
     expect(rows.map((row) => row.action)).toEqual(["change", "read", "read"]);
     for (const row of rows) expect(new Set(row.subject_ids)).toEqual(new Set([shop.customerId, guestId]));
+
+    const detail = await get(issueReport.issueReportId);
+    expect(detail.status).toBe(200);
+    const body = await detail.json();
+    expect(body).toMatchObject({ description });
+    expect(JSON.stringify(body)).not.toContain(guestId);
+    await expectProblem(await get(issueReport.issueReportId, failing), "internal");
+    const detailLogs = (
+      await db.db.query<{ action: string; subject_ids: string[] }>(
+        "SELECT action,subject_ids FROM access_logs WHERE shop_id=$1 AND api_id='API-064'",
+        [shop.shopId],
+      )
+    ).rows;
+    expect(detailLogs).toHaveLength(1);
+    expect(detailLogs[0]?.action).toBe("read");
+    expect(new Set(detailLogs[0]?.subject_ids)).toEqual(new Set([shop.customerId, guestId]));
   });
 
   it("전환으로 열린 주문은 정리를 건너뛰고 보관 전환 뒤 신고 상세는 404다", async () => {
