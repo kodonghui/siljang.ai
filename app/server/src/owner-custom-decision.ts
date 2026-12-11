@@ -75,7 +75,14 @@ export async function decideOwnerCustomOrder(r: AccessRequest): Promise<Response
     pathIds: [id],
     body: raw,
     async execute(tx) {
-      const paymentId = await decideCustomOrderInTransaction(tx, id, owner, input, r.services.now());
+      const paymentId = await decideCustomOrderInTransaction(
+        tx,
+        id,
+        owner,
+        input,
+        r.services.now(),
+        r.services.customerNoticeSendEnabled,
+      );
       const result = await display(tx, paymentId);
       return {
         result: { status: 200, code: "done", ref: { orderId: id, paymentRequestId: paymentId }, body: result.body },

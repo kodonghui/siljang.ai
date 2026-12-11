@@ -47,8 +47,9 @@ export async function setDemoFriend(db: ShopDb, guest: number, isFriend: boolean
 
 /** 응답용 마스킹만 수행한다. 전용 입력의 원문을 상담/요청 키에 새로 저장하지 않는다. */
 export function demoMaskedText(text: string): string {
-  let result = text;
-  for (const number of [...messageNumbers(text)].reverse()) {
+  // 결제 표시의 계좌번호 줄은 일반 숫자 판정과 별도로 전부 가린다.
+  let result = text.replace(/^계좌번호 [^\r\n]*$/gm, "계좌번호 [MASKED]");
+  for (const number of [...messageNumbers(result)].reverse()) {
     result =
       result.slice(0, number.start) +
       (number.kind === "phone" ? `[PHONE:***${number.digits.slice(-4)}]` : "[MASKED]") +

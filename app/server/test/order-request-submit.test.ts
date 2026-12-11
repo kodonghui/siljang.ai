@@ -166,6 +166,7 @@ describeDb("TASK-083/084 실제 주문 요청", () => {
     expect(result.rows[0]?.due_at).toEqual(result.rows[0]?.due_cap_at);
   });
   it("SPEC-032 #6: 실제 주문 카드의 응답에서 결제 안내와 기한을 한 번 전한다", async () => {
+    await isolated.db.query("UPDATE price_lists SET version=3 WHERE id=$1", [shop.priceListId]);
     const encrypted = await sealAccountNumber(fc, account, "payment_accounts.account_number", shop.shopId);
     await isolated.db.query("UPDATE payment_accounts SET account_number_enc=$2,account_last4=$3 WHERE id=$1", [
       shop.paymentAccountId,
@@ -181,8 +182,21 @@ describeDb("TASK-083/084 실제 주문 요청", () => {
     const rows = (await saved()).rows;
     expect(rows).toHaveLength(1);
     const row = rows[0];
+    if (!row || !(row.due_cap_at instanceof Date)) throw new Error("synthetic payment missing");
     expect(row).toMatchObject({ delivered_at: now, notice_status: "delivered_on_reply", hold_status: "held" });
     expect(row.due_at).toEqual(new Date(Math.min(now.getTime() + 12 * 3600000, row.due_cap_at.getTime())));
+    expect(
+      (
+        await isolated.db.query(
+          `SELECT p.amount,d.amount AS detail_amount,q.amount AS quote_amount,l.version AS price_version
+       FROM orders o JOIN payment_requests p ON p.order_id=o.id
+       JOIN order_details d ON d.order_id=o.id AND d.version=1
+       JOIN quotes q ON q.id=d.quote_id JOIN price_lists l ON l.id=q.price_list_id
+       WHERE o.draft_id=$1`,
+          [draft.draftId],
+        )
+      ).rows,
+    ).toEqual([{ amount: 35000, detail_amount: 35000, quote_amount: 35000, price_version: 3 }]);
     const repeat = await apiPress(card.cardKey, "confirm", shop, new Date(now.getTime() + 1000));
     expect(repeat.outcome).toBe("card_used");
     expect(JSON.stringify(repeat.body)).not.toContain(account);
@@ -217,6 +231,34 @@ describeDb("TASK-083/084 실제 주문 요청", () => {
     expect(rows[0]).toMatchObject({ delivered_at: delivered, notice_status: "delivered_on_reply" });
   });
 
+  it("전달 기록 뒤 결제 시계 쓰기가 실패하면 응답과 주문·안내가 함께 롤백된다", async () => {
+    const encrypted = await sealAccountNumber(fc, account, "payment_accounts.account_number", shop.shopId);
+    await isolated.db.query("UPDATE payment_accounts SET account_number_enc=$2,account_last4=$3 WHERE id=$1", [
+      shop.paymentAccountId,
+      encrypted.enc,
+      encrypted.last4,
+    ]);
+    const key = (await show()).cardKey;
+    const trigger = `fail_clock_${newUuid().replaceAll("-", "")}`;
+    await isolated.db.query(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $f$
+      BEGIN RAISE EXCEPTION 'synthetic clock write failed'; END;$f$;
+      CREATE TRIGGER ${trigger} BEFORE UPDATE OF delivered_at ON payment_requests
+      FOR EACH ROW WHEN (NEW.delivered_at IS NOT NULL) EXECUTE FUNCTION ${trigger}();`);
+    try {
+      const failed = await apiPress(key);
+      expect(failed.outcome).toBe("retry_needed");
+      expect(JSON.stringify(failed)).not.toContain(account);
+      expect((await saved()).rowCount).toBe(0);
+    } finally {
+      await isolated.db.query(`DROP TRIGGER ${trigger} ON payment_requests; DROP FUNCTION ${trigger}();`);
+    }
+    const answers = await Promise.all([apiPress(key), apiPress(key)]);
+    expect(answers.map((a) => a.outcome).sort()).toEqual(["card_used", "order_requested"]);
+    expect(answers.filter((a) => JSON.stringify(a.body).includes(account))).toHaveLength(1);
+    const rows = (await saved()).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ delivered_at: now, notice_status: "delivered_on_reply" });
+  });
   it("안 할래요는 초안과 주문을 그대로 둔다", async () => {
     const card = await show();
     expect((await press(card.cardKey, "decline")).outcome).toBe("declined");

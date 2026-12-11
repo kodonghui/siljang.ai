@@ -49,6 +49,7 @@ export async function decideCustomOrderInTransaction(
   owner: string,
   input: CustomDecision,
   now: Date,
+  sendEnabled = false,
 ): Promise<string | null> {
   if (db.scope.via.kind !== "owner" || db.scope.via.ownerId !== owner) throw new ApiError("not_found");
   const o = await db.found<Order>(
@@ -168,7 +169,8 @@ export async function decideCustomOrderInTransaction(
     });
   if (hold.kind !== "held") throw new Error("custom order slot unavailable");
   // 새 금액 확인이 필요하면 안내는 보류 상태로 기록된다. 카드 제작은 SPEC-076 후속 작업이다.
-  if (!(await createPaymentRequestNotice(db, payment.id, now))) throw new Error("payment notice unavailable");
+  if (!(await createPaymentRequestNotice(db, payment.id, now, { sendEnabled: sendEnabled && !needsAmountConfirm })))
+    throw new Error("payment notice unavailable");
   await closeTask(db, id, now);
   return payment.id;
 }

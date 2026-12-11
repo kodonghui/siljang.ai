@@ -787,6 +787,14 @@ describeDb("가예약의 날짜 잠금·중복·추가 수락(TASK-082)", () => 
       (await isolated.db.query("SELECT count(*)::int AS n FROM payment_requests WHERE order_id=$1", [order.orderId]))
         .rows,
     ).toEqual([{ n: 0 }]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT count(*)::int AS n FROM notifications WHERE order_id=$1 AND kind='payment_request'",
+          [order.orderId],
+        )
+      ).rows,
+    ).toEqual([{ n: 0 }]);
   });
   it("휴무일 재제작도 실제 사장님의 명시 확인 뒤에만 추가 수락", async () => {
     const order = await remake();

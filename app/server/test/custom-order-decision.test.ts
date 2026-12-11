@@ -1,13 +1,15 @@
 import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { sealAccountNumber } from "../src/account-number";
 import { createApp } from "../src/app";
 import { readPickupAvailability } from "../src/booking-capacity";
 import { CustomerNoticeTemporarilyUnavailable, customerNoticeContents } from "../src/customer-notice-content";
 import { pgConnector } from "../src/db";
-import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { runDueJobs } from "../src/job-runner";
 import { JOB_HANDLERS, ownerWaitJobHandler, runnableJobs } from "../src/jobs";
+import { consumeKakaoCallback } from "../src/kakao-callback-queue";
+import type { KakaoCallbackJob } from "../src/kakao-callback-store";
+import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { createCustomOrderTaskInTransaction } from "../src/order-output";
 import { ApiError } from "../src/problem";
 import { Secret } from "../src/settings";
@@ -283,9 +285,20 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
     expect(await counts()).toEqual(before);
   });
   it("#6 확정 견적보다 높으면 확인 전 계좌 복원 없음", async () => {
+    await linkTestChannel(isolated.db, shop.channelId);
+    await isolated.db.query("UPDATE customers SET channel_friend=true WHERE id=$1", [shop.customerId]);
+    await isolated.db.query("UPDATE kakao_channels SET event_status='ready',event_checked_at=$2 WHERE id=$1", [
+      shop.channelId,
+      now,
+    ]);
     await display("fixed", 50000);
     const result = await success(
-      await call({ ...accept, decision: "accept_with_amount", amount: 55000, amountChangeReason: "합성" }),
+      await call(
+        { ...accept, decision: "accept_with_amount", amount: 55000, amountChangeReason: "합성" },
+        newRequestKey(),
+        shop.orderId,
+        { sendEnabled: true },
+      ),
     );
     expect(result).toMatchObject({
       paymentRequest: {
@@ -307,78 +320,120 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
     ).toEqual([{ status: "deferred", sent_at: null }]);
     expect(await counts()).toMatchObject({ holds: 1, payments: 1, notices: 1, closed: 1 });
   });
-  it.each([false, true])("SPEC-032 #2/#4/#5: 실제 맞춤 수락 뒤 비친구 대화로 전달(상한 지남=%s)", async (expired) => {
-    await linkTestChannel(isolated.db, shop.channelId);
-    await isolated.db.query("UPDATE customers SET channel_friend=false WHERE id=$1", [shop.customerId]);
-    await display("from", 50000);
-    const number = "100-0000-0000";
-    const account = await sealAccountNumber(fc, number, "payment_accounts.account_number", shop.shopId);
-    await isolated.db.query("UPDATE payment_accounts SET account_number_enc=$2,account_last4=$3 WHERE id=$1", [
-      shop.paymentAccountId,
-      account.enc,
-      account.last4,
-    ]);
-    await success(
-      await call({ ...accept, decision: "accept_with_amount", amount: 50000, amountChangeReason: "합성 확정" }),
-    );
-    const state = async () =>
-      (
-        await isolated.db.query(
-          "SELECT p.amount,p.requested_amount,p.delivered_at,p.due_at,p.due_cap_at,n.status,n.sent_at,n.body FROM payment_requests p JOIN notifications n ON n.order_id=p.order_id AND n.kind='payment_request' WHERE p.order_id=$1",
-          [shop.orderId],
-        )
-      ).rows[0];
-    const initial = await state();
-    expect(initial).toMatchObject({
-      amount: 50000,
-      requested_amount: 50000,
-      delivered_at: null,
-      status: "deferred",
-      sent_at: null,
-    });
-    expect(initial.due_at).toEqual(initial.due_cap_at);
-    const delivery = expired ? new Date(initial.due_cap_at.getTime() + 1000) : new Date(now.getTime() + 11 * 3600000);
-    const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
-    const response = await createApp({
-      connect: () => pgConnector(new Secret(url)),
-      services: { now: () => delivery, fieldCrypto: fc },
-      logSink: () => {},
-    }).request(
-      "/api/kakao/skills/message",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
-        body: JSON.stringify({
-          bot: { id: shop.botId },
-          userRequest: {
-            utterance: "합성 주문 답 확인",
-            block: { id: "conversation" },
-            user: { id: shop.userKey, type: "botUserKey", properties: { isFriend: false } },
+  it.each(["normal", "expired", "callback_failed"] as const)(
+    "SPEC-032 #2/#4/#5: 실제 맞춤 수락 뒤 비친구 대화로 전달(%s)",
+    async (mode) => {
+      const expired = mode === "expired";
+      await linkTestChannel(isolated.db, shop.channelId);
+      await isolated.db.query("UPDATE customers SET channel_friend=false WHERE id=$1", [shop.customerId]);
+      await display("from", 50000);
+      const number = "100-0000-0000";
+      const account = await sealAccountNumber(fc, number, "payment_accounts.account_number", shop.shopId);
+      await isolated.db.query("UPDATE payment_accounts SET account_number_enc=$2,account_last4=$3 WHERE id=$1", [
+        shop.paymentAccountId,
+        account.enc,
+        account.last4,
+      ]);
+      await success(
+        await call({ ...accept, decision: "accept_with_amount", amount: 50000, amountChangeReason: "합성 확정" }),
+      );
+      const state = async () =>
+        (
+          await isolated.db.query(
+            "SELECT p.amount,p.requested_amount,p.delivered_at,p.due_at,p.due_cap_at,n.status,n.sent_at,n.body FROM payment_requests p JOIN notifications n ON n.order_id=p.order_id AND n.kind='payment_request' WHERE p.order_id=$1",
+            [shop.orderId],
+          )
+        ).rows[0];
+      const initial = await state();
+      if (!initial || !(initial.due_cap_at instanceof Date)) throw new Error("synthetic payment missing");
+      expect(initial).toMatchObject({
+        amount: 50000,
+        requested_amount: 50000,
+        delivered_at: null,
+        status: "deferred",
+        sent_at: null,
+      });
+      expect(initial.due_at).toEqual(initial.due_cap_at);
+      let delivery = expired ? new Date(initial.due_cap_at.getTime() + 1000) : new Date(now.getTime() + 11 * 3600000);
+      const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
+      const jobs: KakaoCallbackJob[] = [];
+      const message = (utterance: string, callbackUrl?: string) =>
+        createApp({
+          connect: () => pgConnector(new Secret(url)),
+          services: {
+            now: () => delivery,
+            fieldCrypto: fc,
+            kakaoCallbackQueue: {
+              send: async (job) => {
+                jobs.push(job);
+              },
+            },
           },
-          action: { id: "synthetic-payment-notice", params: {} },
-        }),
-      },
-      testEnv(),
-    );
-    expect(response.status).toBe(200);
-    const body = await response.json();
-    expectSchema("SkillTemplateResponse", body);
-    const text = JSON.stringify(body);
-    const final = await state();
-    if (expired) {
-      expect(text).toContain("결제 기한이 지나 사장님이 확인하고 있어요");
-      expect(text).not.toContain(number);
-      expect(final.delivered_at).toBeNull();
-      expect(final.due_at).toEqual(initial.due_cap_at);
-    } else {
-      for (const line of ["50,000원부터", "결제할 금액 50,000원", "합성 확정", number, "12시간"])
-        expect(text).toContain(line);
-      expect(final.delivered_at).toEqual(delivery);
-      expect(final.due_at).toEqual(new Date(Math.min(delivery.getTime() + 12 * 3600000, initial.due_cap_at.getTime())));
-    }
-    expect(final).toMatchObject({ status: "delivered_on_reply", sent_at: delivery, body: "결제 안내를 확인해 주세요" });
-  });
-  it("친구의 실제 맞춤 수락은 발신을 켠 때만 선발신 대기, 새 금액 확인은 보류", async () => {
+          logSink: () => {},
+        }).request(
+          "/api/kakao/skills/message",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+            body: JSON.stringify({
+              bot: { id: shop.botId },
+              userRequest: {
+                utterance,
+                ...(callbackUrl === undefined ? {} : { callbackUrl }),
+                block: { id: "conversation" },
+                user: { id: shop.userKey, type: "botUserKey", properties: { isFriend: false } },
+              },
+              action: { id: "synthetic-payment-notice", params: {} },
+            }),
+          },
+          testEnv(),
+        );
+      if (mode === "callback_failed") {
+        const ack = await message("합성 결제 안내", "https://bot-api.kakao.com/v1/callback/synthetic_task093");
+        expect(ack.headers.get("Siljang-Outcome")).toBe("callback_pending");
+        expect(await state()).toEqual(initial);
+        const send = vi.fn<typeof fetch>(async () => new Response(null, { status: 503 }));
+        expect(
+          await consumeKakaoCallback(jobs[0], testEnv(), {
+            connect: () => pgConnector(new Secret(url)),
+            services: { fieldCrypto: fc },
+            now: () => delivery,
+            fetch: send,
+            logSink: () => {},
+          }),
+        ).toBe("done");
+        expect(String(send.mock.calls[0]?.[1]?.body)).toContain(number);
+        expect(await state()).toEqual(initial);
+        delivery = new Date(delivery.getTime() + 10000);
+      }
+      const response = await message("합성 주문 답 확인");
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expectSchema("SkillTemplateResponse", body);
+      const text = JSON.stringify(body);
+      const final = await state();
+      if (!final) throw new Error("synthetic payment missing");
+      if (expired) {
+        expect(text).toContain("결제 기한이 지나 사장님이 확인하고 있어요");
+        expect(text).not.toContain(number);
+        expect(final.delivered_at).toBeNull();
+        expect(final.due_at).toEqual(initial.due_cap_at);
+      } else {
+        for (const line of ["50,000원부터", "결제할 금액 50,000원", "합성 확정", number, "12시간"])
+          expect(text).toContain(line);
+        expect(final.delivered_at).toEqual(delivery);
+        expect(final.due_at).toEqual(
+          new Date(Math.min(delivery.getTime() + 12 * 3600000, initial.due_cap_at.getTime())),
+        );
+      }
+      expect(final).toMatchObject({
+        status: "delivered_on_reply",
+        sent_at: delivery,
+        body: "결제 안내를 확인해 주세요",
+      });
+    },
+  );
+  it("친구의 실제 맞춤 수락은 발신을 켠 때만 선발신 대기", async () => {
     await linkTestChannel(isolated.db, shop.channelId);
     await isolated.db.query("UPDATE customers SET channel_friend=true WHERE id=$1", [shop.customerId]);
     await isolated.db.query("UPDATE kakao_channels SET event_status='ready',event_checked_at=$2 WHERE id=$1", [
