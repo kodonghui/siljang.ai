@@ -307,6 +307,18 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
       }),
     }),
   ),
+  ...["handover", "no-pickup", "discard"].map(
+    (action): OwnerCrossShopCase => ({
+      method: "POST",
+      path: `/owner/orders/:orderId/${action}`,
+      kind: "path",
+      ownStatus: 409,
+      request: (_own, target) => ({
+        url: `/owner/orders/${target.orderId}/${action}`,
+        body: action === "handover" ? { baseRevision: "1", kind: "pickup" } : { baseRevision: "1" },
+      }),
+    }),
+  ),
   {
     method: "GET",
     path: "/owner/change-requests/:changeRequestId",
