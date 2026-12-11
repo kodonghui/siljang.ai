@@ -325,7 +325,7 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
       "handoff",
     ]);
   });
-  it.each(PROVIDERS)("TASK-116 변경 차례 전송 스키마(%s)는 ChangeSet만 제안한다", async (provider) => {
+  it.each(PROVIDERS)("TASK-116 변경 차례 전송 스키마(%s)는 ChangeSet과 공통 카드 종류를 보존한다", async (provider) => {
     const output = {
       reply: "바꾸려는 내용을 확인해 주세요",
       card: {
@@ -346,6 +346,18 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     expect(Object.keys(props)).toEqual(["reply", "handoff", "card"]);
     const card = (props.card?.anyOf as Record<string, unknown>[] | undefined)?.[0] ?? props.card;
     expect(Object.keys((card?.properties ?? {}) as Record<string, unknown>)).toEqual(["kind", "order_no", "changes"]);
+    const consultationProps = providerOutputSchema(provider, "consultation").properties as Record<
+      string,
+      Record<string, unknown>
+    >;
+    const consultationCard =
+      (consultationProps.card?.anyOf as Record<string, unknown>[] | undefined)?.[0] ?? consultationProps.card;
+    const cardKind = ((card?.properties ?? {}) as Record<string, Record<string, unknown>>).kind;
+    const consultationKind = ((consultationCard?.properties ?? {}) as Record<string, Record<string, unknown>>).kind;
+    if (provider === "anthropic") {
+      // 공급사 SDK는 enum 제약을 설명으로 옮긴다. 동일한 목록 전체가 전해지는지 확인한다.
+      expect(cardKind?.description).toContain(JSON.stringify(consultationKind?.enum));
+    } else expect(cardKind).toEqual(consultationKind);
   });
   it.each(PROVIDERS)("상담 전송 스키마(%s)는 지원하지 않는 제안을 제외한다", async (provider) => {
     const output = { reply: "확인했어요.", quote_request: { size: "1호", flavor: "생크림" } };

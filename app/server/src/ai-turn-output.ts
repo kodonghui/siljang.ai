@@ -170,10 +170,9 @@ const CHANGE_REQUEST_SCHEMA: Json = {
   properties: {
     reply: contractProperties.reply,
     handoff: contractProperties.handoff,
-    card: {
-      ...contractCard,
-      properties: { ...cardProperties, kind: { type: "string", enum: ["change_request"] } },
-    },
+    // 변경이라는 말이 들어가도 취소·입금 알리기 등 마지막 의도를 먼저 확인한다.
+    // changes를 다른 카드에 붙인 제안은 supportedCardProposal에서 거절한다.
+    card: contractCard,
   },
 };
 const REFUND_ACCOUNT_SCHEMA: Json = {
