@@ -300,6 +300,7 @@ async function readSource(
   knownBlockId?: string,
   deferUnreadablePaymentClaim = false,
   skipLockedOrder = false,
+  previewAmount = false,
 ): Promise<Source | null> {
   if (!CUSTOMER_COMMAND_KINDS.includes(input.kind)) throw new TypeError("unsupported card kind");
   const blockId =
@@ -380,7 +381,7 @@ async function readSource(
   let paymentClaimBlocked = false;
   if (row !== undefined && input.kind === "payment_claim") {
     try {
-      paymentClaim = await readPaymentClaimSource(db, { ...input, orderId: row.id });
+      paymentClaim = await readPaymentClaimSource(db, { ...input, orderId: row.id, previewAmount });
     } catch (error) {
       if (!deferUnreadablePaymentClaim || !(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
       paymentClaimBlocked = true;
@@ -691,7 +692,14 @@ export async function prepareConfirmCardInTransaction(
 ): Promise<ConfirmCardView | UnavailableConfirmCard> {
   validNow(input.now);
   if (!(await identityAvailable(db, input))) throw new Error("card recipient unavailable");
-  const source = await readSource(db, input, undefined, options.deferUnreadablePaymentClaim);
+  const source = await readSource(
+    db,
+    input,
+    undefined,
+    options.deferUnreadablePaymentClaim,
+    false,
+    options.deferUnreadablePaymentClaim === true,
+  );
   if (source === null) throw new Error("card source unavailable");
   if (source.cancel?.available === false) return { unavailable: true, text: source.cancel.text };
   if (source.orderSummaryTooLong) return { unavailable: true, text: source.description };
@@ -1895,6 +1903,7 @@ export async function readConfirmCardDelivery(
     ({ readonly sourceMessageId: string } | { readonly retryHandoffId: string }) & {
       readonly now: Date;
       readonly allergyConsentRequired?: boolean | undefined;
+      readonly previewAmount?: boolean;
     },
 ): Promise<{
   readonly text: string;
@@ -1939,7 +1948,7 @@ export async function readConfirmCardDelivery(
       ? { retryQuote: { cardId: initial.id, prompted: initial.payload.retryQuotePrompted === true } }
       : {}),
   });
-  const source = await readSource(db, target);
+  const source = await readSource(db, target, undefined, false, false, input.previewAmount === true);
   if (source === null) {
     if (initial.kind !== "order_request") return unavailable;
     // 수락 시 준비한 카드는 유효한 견적과 표시할 수 있는 요약이 생길 때까지 같은 안내에 남긴다.

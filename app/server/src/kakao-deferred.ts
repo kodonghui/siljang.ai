@@ -114,7 +114,11 @@ export async function deferredKakaoBatch(
     trace_id: string | null;
     consultation_id: string;
   }
-  const messages: (DeferredKakaoMessage & { readonly at: bigint; readonly blocked: boolean })[] = [];
+  const messages: (DeferredKakaoMessage & {
+    readonly at: bigint;
+    readonly blocked: boolean;
+    readonly amountCardDeliveryRef?: { readonly consultationId: string; readonly sourceMessageId: string };
+  })[] = [];
   let cursor: { createdAt: string; id: string } | undefined;
   let disclosureBlocked = false;
   let scanned = 0,
@@ -230,6 +234,7 @@ export async function deferredKakaoBatch(
                   sourceMessageId: row.trace_id,
                   now: readAt,
                   allergyConsentRequired: options.allergyConsentRequired,
+                  previewAmount: true,
                 });
       } catch (error) {
         if (error instanceof CustomerNoticeTemporarilyUnavailable) continue;
@@ -257,6 +262,9 @@ export async function deferredKakaoBatch(
           ? {}
           : { closedDayCheck: { day, status: availability.status } }),
         ...(content?.card === undefined ? {} : { card: content.card }),
+        ...(content?.card?.amountConfirmation !== undefined && row.trace_id !== null
+          ? { amountCardDeliveryRef: { consultationId: row.consultation_id, sourceMessageId: row.trace_id } }
+          : {}),
         ...(contents === undefined ? {} : { contents }),
         source: "message",
         at: BigInt(row.created_order),
@@ -450,6 +458,32 @@ export async function deferredKakaoBatch(
       merger.append(deferredContents(row));
     }
 
+    if (row.amountCardDeliveryRef !== undefined) {
+      try {
+        const fresh = await readConfirmCardDelivery(db, {
+          customerId,
+          ...row.amountCardDeliveryRef,
+          now: readAt,
+          allergyConsentRequired: options.allergyConsentRequired,
+        });
+        // 미리 계산한 카드 키는 출력하지 않는다.
+        const { card: _preview, contents: _previewContents, ...base } = row;
+        row = {
+          ...base,
+          text: fresh.text,
+          ...(fresh.card === undefined ? {} : { card: fresh.card }),
+          ...(fresh.contents === undefined ? {} : { contents: fresh.contents }),
+        };
+      } catch (error) {
+        if (!(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
+        merger.reset();
+        for (const kept of selected) merger.append(deferredContents(kept));
+        continue;
+      }
+      merger.reset();
+      for (const kept of selected) merger.append(deferredContents(kept));
+      merger.append(deferredContents(row));
+    }
     if (row.source === "notification" && options.callbackClaim !== undefined) {
       const claimed = await db.run(
         `UPDATE notifications SET reply_claim_id=$4,reply_claim_until=$5
@@ -673,6 +707,13 @@ export async function markDeferredKakaoMessages(
       [row.id, customerId, at, row.text, row.closedDayCheck !== undefined && row.closedDayCheck.status !== "closed"],
     );
     if (marked.rows[0] !== undefined) await settleClosedDayReply(db, marked.rows[0], at);
+    if (row.card?.amountConfirmation !== undefined) {
+      await db.run(
+        `UPDATE confirm_cards k SET payload=jsonb_set(k.payload,'{amountDeliveredAt}',to_jsonb($4::timestamptz))
+        WHERE k.shop_id=$1 AND k.customer_id=$2 AND k.card_key=$3 AND k.kind='amount_confirm'`,
+        [customerId, row.card.amountConfirmation.cardKey, at],
+      );
+    }
   }
 }
 

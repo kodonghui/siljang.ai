@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { sealAccountNumber } from "../src/account-number";
 import { createApp } from "../src/app";
+import { prepareConfirmCardInTransaction } from "../src/confirm-card-store";
 import { pgConnector } from "../src/db";
 import { eventKeys } from "../src/event-keys";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
@@ -280,6 +281,34 @@ describeDb("TASK-103 새 금액 확인", () => {
     const reply = await call("card", first.card_key);
     expect(reply.headers.get("Siljang-Outcome")).toBe("card_expired");
     expect(JSON.stringify(await reply.json())).toContain(fresh.card_key);
+  });
+  it("AI 카드의 준비에서 실제 새 금액 카드의 기한을 시작하지 않는다", async () => {
+    const source = await onRuntime((tx) =>
+      prepareConfirmCardInTransaction(
+        tx,
+        {
+          kind: "payment_claim",
+          orderId: shop.orderId,
+          customerId: shop.customerId,
+          consultationId: shop.consultationId,
+          sourceMessageId: newUuid(),
+          now: clock,
+        },
+        { deferUnreadablePaymentClaim: true },
+      ),
+    );
+    expect(source).toMatchObject({ amountConfirmation: { state: "amount-confirm", kind: "custom" } });
+    expect((await state())?.amount_card_id).toBeNull();
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM confirm_cards WHERE order_id=$1 AND kind='amount_confirm'", [
+          shop.orderId,
+        ])
+      ).rows,
+    ).toHaveLength(0);
+    clock = new Date(NOW.getTime() + 60 * 60000);
+    const actual = await shown();
+    expect(actual.created_at).toEqual(clock);
   });
   it("입금했다는 말에도 새 금액 카드만 반환하며 계좌 복원을 하지 않는다", async () => {
     const decrypt = vi.spyOn(fc, "open");

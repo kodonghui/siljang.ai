@@ -118,6 +118,7 @@ async function currentReply(
         sourceMessageId: messageId,
         now,
         allergyConsentRequired,
+        previewAmount: true,
       })),
     };
   } catch (error) {
