@@ -1,5 +1,7 @@
 /** SPEC-034·036: 일반 결제의 사장님 입금 대조 트랜잭션. */
+
 import { createOrderConfirmedNotice } from "./customer-notice-store";
+import { eventKeys } from "./event-keys";
 import { expirePaymentInTransaction } from "./payment-overdue";
 import { ensurePaymentOverdueTask } from "./payment-owner-tasks";
 import { ApiError, fieldError } from "./problem";
@@ -156,11 +158,22 @@ export async function reconcilePaymentInTransaction(
     if (order.status !== "awaiting_payment" || !["open", "claimed"].includes(payment.status))
       throw new ApiError("invalid_state");
     if (String(payment.version) !== input.baseRevision) throw new ApiError("version_conflict");
-    const held = await db.run(
-      `SELECT id FROM slot_holds WHERE shop_id=$1 AND order_id=$2 AND payment_request_id=$3 AND day=$4::date AND status='held'`,
-      [order.id, id, order.pickup_day],
-    );
-    if (held.rowCount !== 1) throw new ApiError("slot_released");
+    const active = (
+      await db.run<{ payment_request_id: string | null; day: string; hold_key: string; status: string }>(
+        `SELECT payment_request_id,day::text,hold_key,status FROM slot_holds WHERE shop_id=$1 AND order_id=$2 AND status IN ('held','fixed')`,
+        [order.id],
+      )
+    ).rows;
+    if (active.length === 0) throw new ApiError("slot_released");
+    const held = active[0];
+    if (
+      active.length !== 1 ||
+      held?.status !== "held" ||
+      held.payment_request_id !== id ||
+      held.day !== order.pickup_day ||
+      held.hold_key !== eventKeys.hold(order.id, id)
+    )
+      throw new Error("locked order and held slot disagree");
     const result = await db.found<{ id: string | null }>(
       "SELECT public.confirm_first_payment($1,$2,$3,$4,$5) AS id FROM shops WHERE id=$1",
       [order.id, id, payment.version, now],
@@ -193,6 +206,13 @@ export async function reconcilePaymentInTransaction(
       payment.due_at > now)
   )
     throw new ApiError("invalid_state");
+  if (order.status === "payment_overdue") {
+    const active = await db.run(
+      "SELECT id FROM slot_holds WHERE shop_id=$1 AND order_id=$2 AND status IN ('held','fixed')",
+      [order.id],
+    );
+    if (active.rowCount !== 0) throw new ApiError("invalid_state");
+  }
   const result = await db.found<{ allowed: boolean }>(
     "SELECT public.reject_payment_claim($1,$2,$3,$4,$5) AS allowed FROM shops WHERE id=$1",
     [order.id, id, payment.version, now],

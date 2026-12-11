@@ -126,7 +126,7 @@ describeDb("TASK-095·097 입금 대조", () => {
   async function state() {
     return (
       await isolated.db.query(
-        `SELECT o.status,o.lock_version,o.confirmed_payment_id,p.status AS payment_status,p.version,p.claim_rejected_at,p.arrived_amount,h.status AS hold_status,
+        `SELECT o.status,o.lock_version,o.confirmed_payment_id,p.status AS payment_status,p.version,p.claim_rejected_at,p.arrived_amount,h.status AS hold_status,h.day::text AS hold_day,
       (SELECT count(*)::int FROM payments v WHERE v.order_id=o.id AND v.voided_at IS NULL) AS payments,
       (SELECT count(*)::int FROM productions v WHERE v.order_id=o.id) AS productions,
       (SELECT count(*)::int FROM notifications n WHERE n.order_id=o.id AND n.kind='order_confirmed') AS notices,
@@ -635,6 +635,16 @@ describeDb("TASK-095·097 입금 대조", () => {
         expect(await state()).toEqual(initial);
       }
       await isolated.db.query(
+        "INSERT INTO calendar_days(shop_id,day) SELECT shop_id,pickup_day+1 FROM orders WHERE id=$1",
+        [shop.orderId],
+      );
+      await isolated.db.query("UPDATE slot_holds h SET day=day+1 WHERE order_id=$1", [shop.orderId]);
+      const wrongDay = await state();
+      expect((await invoke(shop.shopId, shop.orderId, shop.paymentRequestId, 1)).rows).toEqual([{ id: null }]);
+      await expectProblem(await decide(), "internal");
+      expect(await state()).toEqual(wrongDay);
+      await isolated.db.query("UPDATE slot_holds SET day=day-1 WHERE order_id=$1", [shop.orderId]);
+      await isolated.db.query(
         "UPDATE slot_holds SET status='released',released_at=$2,release_reason='payment_overdue' WHERE order_id=$1",
         [shop.orderId, now],
       );
@@ -962,6 +972,16 @@ describeDb("TASK-095·097 입금 대조", () => {
       ]);
       await expectProblem(await decide("not_received"), "invalid_state");
       expect(await state()).toEqual(before);
+      await isolated.db.query("UPDATE payment_requests SET due_at=$2,expired_at=$2,claimed_at=$2 WHERE id=$1", [
+        shop.paymentRequestId,
+        now,
+      ]);
+      const stillHeld = await state();
+      expect((await db.query("SELECT public.reject_payment_claim($1,$2,$3,$4,$5) AS allowed", args)).rows).toEqual([
+        { allowed: false },
+      ]);
+      await expectProblem(await decide("not_received"), "invalid_state");
+      expect(await state()).toEqual(stillHeld);
     } finally {
       await db.close();
     }
