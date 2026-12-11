@@ -463,7 +463,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       baseRevision,
       problemKind: "other",
       compensation: "remake",
-      remakePickupAt: "2026-12-04T15:00:00+09:00",
+      remakePickupAt: "2026-12-04T06:00:00Z",
     };
     const key = newRequestKey();
     await expectProblem(await decide(id, body, key, app(true, shop, failingAccessInsert(runtime))), "internal");
@@ -479,7 +479,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
         status: "confirmed",
         amount: 0,
         remakeOf: { orderId: shop.orderId },
-        pickupAt: body.remakePickupAt,
+        pickupAt: "2026-12-04T15:00:00+09:00",
         details: [{ source: "remake", amount: 0 }],
         paymentRequests: [],
         payments: [],
@@ -500,8 +500,8 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     expect((await db.db.query("SELECT day::text,status FROM slot_holds WHERE order_id=$1", [remakeId])).rows).toEqual([
       { day: "2026-12-04", status: "fixed" },
     ]);
-    expect((await db.db.query("SELECT kind FROM notifications WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
-      { kind: "compensation" },
+    expect((await db.db.query("SELECT kind,body FROM notifications WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+      { kind: "compensation", body: "문제 신고 결과 재제작이 정해졌어요. 새 픽업 일시: 2026-12-04 15:00" },
     ]);
     expect((await db.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
       { finished_at: null },
