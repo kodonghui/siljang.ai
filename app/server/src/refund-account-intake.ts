@@ -39,18 +39,25 @@ function accountPlaceholders(text: string): readonly string[] {
   ];
 }
 
-/** 기존 마스킹 판정을 사용한다. 카드 결제라고 알리는 일반 문장에는 새 처리를 하지 않는다. */
+/** 환불이 없으면 명시적 환불 계좌 입력만 처리하고, 일반 입금·송금·결제는 상담에 맡긴다. */
 export function refundAccountAttempt(text: string, waiting: boolean): boolean {
-  if (accountPlaceholders(text).length > 0) return true;
   const explicitRefund = /환불.{0,12}계좌|계좌.{0,12}환불/u.test(text);
   const numbers = [...text.matchAll(maskedValuePlaceholderPattern()), ...text.matchAll(/\p{Nd}+/gu)];
   if (explicitRefund && numbers.length > 0) return true;
   if (!waiting) return false;
+  if (
+    !text.includes("환불") &&
+    /(?:입금|송금|결제)\s*(?:(?:을|를)\s*)?(?:하|했|할|해|합니|완료|예정|되|됐|드렸)/u.test(text)
+  )
+    return false;
+  if (accountPlaceholders(text).length > 0) return true;
+  // 마스킹의 bankContext는 '계좌' 단어도 인식한다. 상담 분기에서는 은행 이름만 근거로 쓰며 위치는 보존한다.
+  const bankText = text.replaceAll("계좌", "  ");
   return (
     explicitRefund ||
-    /예금주|계좌.*(?:[0-9]|\[)/u.test(text) ||
-    numbers.some((m) => bankContext(text, m.index, m.index + m[0].length)) ||
-    (/^[가-힣A-Za-z]{1,30}[.!]?$/u.test(text.trim()) && bankContext(text, text.length, text.length)) ||
+    /예금주/u.test(text) ||
+    numbers.some((m) => bankContext(bankText, m.index, m.index + m[0].length)) ||
+    (/^[가-힣A-Za-z]{1,30}[.!]?$/u.test(text.trim()) && bankContext(bankText, text.length, text.length)) ||
     /^\s*(?:\[(?:전화번호|카드번호|긴숫자)[0-9]{1,3}\]\s*|[\p{Nd}\s-]+)+$/u.test(text)
   );
 }
