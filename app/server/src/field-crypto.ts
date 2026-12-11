@@ -27,6 +27,7 @@ export const FIELD_PURPOSES = [
   "messages.kakao_photo",
   "consultations.message_cursor",
   "operator.records_cursor",
+  "orders.list_cursor",
   "operator.records_page",
   "ledger_links.oauth_token",
 ] as const;
@@ -108,6 +109,7 @@ function aad(version: number, context: FieldContext): Uint8Array {
     context.purpose === "messages.kakao_photo" ||
     context.purpose === "ledger_links.oauth_token" ||
     context.purpose === "operator.records_cursor" ||
+    context.purpose === "orders.list_cursor" ||
     context.purpose === "operator.records_page"
   ) {
     if (!isUuid(context.recordId)) throw new FieldCryptoError("cursor binding is not valid");
