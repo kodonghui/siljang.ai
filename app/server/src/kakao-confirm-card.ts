@@ -44,6 +44,46 @@ async function orderPaymentReply(
   answer: ConfirmCardAnswer,
   now: Date,
 ): Promise<Response> {
+  if (answer.amountPaymentNoticeId !== undefined && answer.amountCustomerId !== undefined) {
+    let contents = await customerNoticeContents(
+      tx,
+      {
+        id: answer.amountPaymentNoticeId,
+        customerId: answer.amountCustomerId,
+        kind: "payment_request",
+        body: "결제 안내를 확인해 주세요",
+      },
+      now,
+      () => r.services.fieldCrypto(),
+    );
+    if (!contents?.length) throw new Error("amount confirmation response unavailable");
+    if (
+      answer.outcome === "amount_confirmed" &&
+      !contents.some((c) => typeof c !== "string" && c.kind === "payment_notice" && c.view.state === "normal")
+    )
+      throw new Error("confirmed amount account display unavailable");
+    if (answer.outcome === "card_stale" || answer.outcome === "card_expired") {
+      const refresh = answer.outcome === "card_stale" ? "stale" : "expired";
+      contents = contents.map((c) =>
+        typeof c !== "string" && c.kind === "payment_notice" && c.view.state === "amount-confirm"
+          ? { ...c, view: { ...c.view, refresh } }
+          : c,
+      );
+    }
+
+    const response = r.json({ version: "2.0", template: kakaoMessageTemplate(contents) }, 200, {
+      "Siljang-Outcome": answer.outcome,
+      "Cache-Control": "no-store",
+    });
+    // 확인 응답 자체가 결제 안내를 전달한다. 이미 전한 카드의 발신 시각은 보존한다.
+    await tx.run(
+      `UPDATE notifications SET status='delivered_on_reply',sent_at=$4,next_attempt_at=NULL,
+      reply_claim_id=NULL,reply_claim_until=NULL WHERE shop_id=$1 AND id=$2 AND customer_id=$3
+      AND kind='payment_request' AND sent_at IS NULL AND status<>'dropped'`,
+      [answer.amountPaymentNoticeId, answer.amountCustomerId, now],
+    );
+    return response;
+  }
   const request = r.kakaoSkill;
   const first = answer.outcome === "card_used" ? answer.firstResult : answer;
   if (!request || input.choice !== "confirm" || first?.outcome !== "order_requested")

@@ -34,9 +34,10 @@ export async function receiveKakaoNotice(r: ShopRequest): Promise<Response> {
     )
   ).rows[0];
   if (!row?.body.trim()) return kakaoReply(r, "notice_gone");
-  const contents = await r.db.transaction(async (tx) => {
+  return r.db.transaction(async (tx) => {
+    let contents: Awaited<ReturnType<typeof customerNoticeContents>>;
     try {
-      return await customerNoticeContents(
+      contents = await customerNoticeContents(
         tx,
         { id: key, customerId: row.customer_id, kind: row.kind, body: row.body, templateKey: row.template_key },
         now,
@@ -52,12 +53,12 @@ export async function receiveKakaoNotice(r: ShopRequest): Promise<Response> {
             AND status IN ('pending','retrying','confirming') AND sent_at IS NULL`,
         [key, row.customer_id, row.template_key],
       );
-      return [error.text];
+      contents = [error.text];
     }
-  });
-  if (!contents?.length) return kakaoReply(r, "notice_gone");
-  return r.json(kakaoConsultationMessage({ state: "normal", contents }), 200, {
-    "Siljang-Outcome": "notice_shown",
-    "Cache-Control": "no-store",
+    if (!contents?.length) return kakaoReply(r, "notice_gone");
+    return r.json(kakaoConsultationMessage({ state: "normal", contents }), 200, {
+      "Siljang-Outcome": "notice_shown",
+      "Cache-Control": "no-store",
+    });
   });
 }

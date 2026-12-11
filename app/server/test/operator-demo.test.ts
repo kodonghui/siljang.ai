@@ -11,6 +11,17 @@ it("API-087 입력 계약이 카드 참조·동작별 필드·한도 설정의 �
   const base = { guest: 0, latest: true };
   const cases: [object, boolean][] = [
     [{ ...base, action: "quote_accept" }, true],
+    [{ ...base, action: "amount_confirm_show" }, true],
+    [{ guest: 0, cardKey: ref, action: "amount_confirm_show" }, false],
+    [{ ...base, action: "amount_confirm_confirm" }, true],
+    [{ guest: 0, cardKey: ref, action: "amount_confirm_decline" }, true],
+    [{ ...base, action: "amount_confirm_confirm", fields: { depositorName: "합성" } }, false],
+    [{ ...base, action: "payment_claim_show" }, true],
+    [{ guest: 0, cardKey: ref, action: "payment_claim_show" }, false],
+    [{ ...base, action: "payment_claim_confirm" }, true],
+    [{ ...base, action: "payment_claim_depositor", fields: { depositorName: "합성 입금자" } }, true],
+    [{ ...base, action: "payment_claim_confirm", fields: { depositorName: "합성 입금자" } }, false],
+
     [{ guest: 0, cardKey: ref, action: "quote_accept" }, false],
     [{ guest: 0, cardKey: ref, action: "order_cancel" }, true],
     [{ guest: 0, cardKey: "invalid raw key", action: "order_cancel" }, false],
@@ -635,6 +646,111 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     }
   });
 
+  it("API-087: 모델 없이 결제 확인 카드를 표시하고 같은 처리기로 입금 알림을 한 번 저장한다", async () => {
+    await ok(await post("seed"));
+    try {
+      const shown = await ok(await post("card-action", { guest: 1, latest: true, action: "payment_claim_show" }));
+      expect(shown).toMatchObject({
+        result: { outcome: "card_shown" },
+        outbound: [
+          expect.objectContaining({
+            kind: "payment_claim",
+            cardKey: expect.stringMatching(/^demo_/),
+            buttons: ["결제 확인 요청", "입금자 이름이 달라요", "안 할래요"],
+          }),
+        ],
+      });
+      const cardKey = (shown as unknown as { outbound: { cardKey: string }[] }).outbound[0]?.cardKey;
+      const body = { guest: 1, cardKey, action: "payment_claim_depositor", fields: { depositorName: "합성 입금자" } };
+      const result = await ok(await post("card-action", body));
+      expect(result).toMatchObject({
+        result: { outcome: "payment_claimed" },
+        orders: expect.arrayContaining([
+          expect.objectContaining({ orderNo: "DEMO0001", status: "payment_overdue", paymentStatus: "claimed" }),
+        ]),
+      });
+      expect(await ok(await post("card-action", body))).toMatchObject({ result: { outcome: "card_used" } });
+      const saved = await isolated.db.query(
+        `SELECT p.status,p.depositor_name,p.paid_at,
+        (SELECT count(*)::int FROM owner_tasks t WHERE t.shop_id=p.shop_id AND t.payment_request_id=p.id AND t.kind='payment_claim') AS tasks
+        FROM payment_requests p JOIN orders o ON o.shop_id=p.shop_id AND o.id=p.order_id WHERE p.shop_id=$1 AND o.order_no='DEMO0001'`,
+        [DEMO_SHOP_ID],
+      );
+      expect(saved.rows).toEqual([{ status: "claimed", depositor_name: "합성 입금자", paid_at: null, tasks: 1 }]);
+    } finally {
+      await ok(await post("clear"));
+    }
+  });
+  it("API-087: 합성 맞춤 주문 새 금액 확인과 마스킹된 결제 기한을 실제 처리기로 보인다", async () => {
+    await ok(await post("seed"));
+    try {
+      await isolated.db.transaction(async (tx) => {
+        const order = (
+          await tx.query<{ id: string }>("SELECT id FROM orders WHERE shop_id=$1 AND order_no='DEMO0001'", [
+            DEMO_SHOP_ID,
+          ])
+        ).rows[0];
+        if (!order) throw new Error("합성 주문 없음");
+        await tx.query(
+          "UPDATE quotes q SET amount=25000,order_kind='custom' FROM order_details d WHERE d.order_id=$1 AND d.version=1 AND d.quote_id=q.id",
+          [order.id],
+        );
+        await tx.query("UPDATE order_details SET amount=25000 WHERE order_id=$1 AND version=1", [order.id]);
+        await tx.query(
+          `INSERT INTO order_details SELECT(jsonb_populate_record(NULL::order_details,to_jsonb(d)||$2::jsonb)).*
+          FROM order_details d WHERE d.order_id=$1 AND d.version=1`,
+          [
+            order.id,
+            JSON.stringify({
+              id: crypto.randomUUID(),
+              version: 2,
+              source: "owner_amount_change",
+              amount: 35000,
+              amount_change_reason: "합성 추가 장식",
+            }),
+          ],
+        );
+        await tx.query("UPDATE orders SET kind='custom',version=2,accepted_version=2,accepted_at=$2 WHERE id=$1", [
+          order.id,
+          now,
+        ]);
+        await tx.query(
+          "UPDATE payment_requests SET requested_amount=25000,needs_amount_confirm=true,delivered_at=NULL,due_at=due_cap_at,card_payment_url='https://pay.example/synthetic-amount' WHERE order_id=$1",
+          [order.id],
+        );
+        await tx.query(
+          `INSERT INTO notifications(shop_id,customer_id,consultation_id,order_id,kind,event_key,template_key,body,status)
+          SELECT o.shop_id,o.customer_id,o.consultation_id,o.id,'payment_request','notice:'||p.id::text||':payment_request','payment_request:v1','결제 안내를 확인해 주세요','deferred'
+          FROM orders o JOIN payment_requests p ON p.order_id=o.id WHERE o.id=$1`,
+          [order.id],
+        );
+      });
+      const shown = await ok(await post("card-action", { guest: 1, latest: true, action: "amount_confirm_show" }));
+      expectSchema("OperatorDemoCardActionState", shown);
+      expect(shown).toMatchObject({
+        result: { outcome: "card_shown" },
+        outbound: [
+          expect.objectContaining({
+            title: "새 금액 확인",
+            buttons: ["이 금액으로 할게요", "안 할래요"],
+            cardKey: expect.stringMatching(/^demo_/),
+          }),
+        ],
+      });
+      expect(JSON.stringify(shown)).not.toContain("계좌번호");
+      expect(JSON.stringify(shown)).not.toContain("https://pay.example/synthetic-amount");
+      const cardKey = (shown as unknown as { outbound: { cardKey: string }[] }).outbound[0]?.cardKey;
+      const result = await ok(await post("card-action", { guest: 1, cardKey, action: "amount_confirm_confirm" }));
+      expectSchema("OperatorDemoCardActionState", result);
+      expect(result).toMatchObject({ result: { outcome: "amount_confirmed" } });
+      expect(JSON.stringify(result)).toContain("계좌번호 [MASKED]");
+      const due = toShopLocal(new Date(now.getTime() + 12 * 3600000), "Asia/Seoul");
+      expect(JSON.stringify(result)).toContain(`${due.date} ${due.time}까지 보내 주세요`);
+      expect(JSON.stringify(result)).not.toContain("https://pay.example/synthetic-amount");
+    } finally {
+      await ok(await post("clear"));
+    }
+  });
   it("AI 호출 없이 생성한 실제 시연 주문은 사전합성 자료와 함께 안전하게 정리한다", async () => {
     await ok(await post("seed"));
     try {

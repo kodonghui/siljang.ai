@@ -6,6 +6,7 @@ import {
   pressAllergyCard,
   readAllergyCardDelivery,
 } from "./allergy-card-store";
+import { type AmountCardRow, lockAmountCardBeforeOrder, pressAmountCardInTransaction } from "./amount-confirm";
 import { type CancelCardSource, readPreparedCancelCard } from "./cancel-card-presentation";
 import { type ChangeCardSource, type ChangeRequestStatus, readPreparedChangeCard } from "./change-card-presentation";
 import { cardExpiresAt, judgeCardPress, NOT_YOURS, RETRY_NEEDED } from "./confirm-card";
@@ -45,10 +46,12 @@ import {
 import { orderRequestResultText, requestOrderInTransaction } from "./order-request";
 import { validateOrdererInput } from "./orderer-input";
 import {
+  CLAIM_NOT_DELIVERED,
   type PaymentClaimBinding,
   type PaymentClaimSource,
   readPaymentClaimSource,
 } from "./payment-claim-presentation";
+import { readRejectedClaimReplay, submitPaymentClaimInTransaction } from "./payment-claim-submit";
 import { ApiError, fieldError } from "./problem";
 import { requireShownQuoteIsCurrentAndAccepted } from "./quote-acceptance";
 import { pathId, type ShopDb, type ShopRequestDb, withShopSavepoint } from "./shop-scope";
@@ -125,6 +128,9 @@ export interface ConfirmCardCommandResult {
   readonly suggestedDays?: readonly string[];
 }
 export interface ConfirmCardAnswer extends ConfirmCardCommandResult {
+  /** 전송 시점에 다시 읽는 결제 안내 참조. 카드 payload에는 넣지 않는다. */
+  readonly amountPaymentNoticeId?: string;
+  readonly amountCustomerId?: string;
   readonly kind?: CustomerCommandKind;
   readonly card?: ConfirmCardView;
   readonly firstResult?: ConfirmCardCommandResult;
@@ -293,6 +299,7 @@ async function readSource(
   input: ShowConfirmCard,
   knownBlockId?: string,
   deferUnreadablePaymentClaim = false,
+  skipLockedOrder = false,
 ): Promise<Source | null> {
   if (!CUSTOMER_COMMAND_KINDS.includes(input.kind)) throw new TypeError("unsupported card kind");
   const blockId =
@@ -351,8 +358,16 @@ async function readSource(
       : null;
   }
   if (input.orderId === undefined || input.draftId !== undefined) return null;
+  if (input.kind === "payment_claim")
+    await lockAmountCardBeforeOrder(db, {
+      orderId: pathId(input.orderId),
+      customerId: input.customerId,
+      consultationId: input.consultationId,
+    });
   const order = await db.run<{ id: string; version: number; order_no: string; amount: number; pickup_day: string }>(
-    "SELECT id,version,order_no,amount,pickup_day::text FROM orders WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND (consultation_id=$4 OR $5::boolean) AND personal_data_purged_at IS NULL FOR UPDATE",
+    skipLockedOrder
+      ? "SELECT id,version,order_no,amount,pickup_day::text FROM orders WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND (consultation_id=$4 OR $5::boolean) AND personal_data_purged_at IS NULL FOR UPDATE SKIP LOCKED"
+      : "SELECT id,version,order_no,amount,pickup_day::text FROM orders WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND (consultation_id=$4 OR $5::boolean) AND personal_data_purged_at IS NULL FOR UPDATE",
     [
       pathId(input.orderId),
       input.customerId,
@@ -1019,8 +1034,8 @@ async function processVerifiedCard(
   },
   orderer?: { readonly name: unknown; readonly phone: unknown; readonly blockId: string },
 ): Promise<ConfirmCardAnswer> {
-  const initial = (
-    await tx.run<CardRow | AllergyCardRow>(
+  let initial = (
+    await tx.run<CardRow | AllergyCardRow | AmountCardRow>(
       "SELECT * FROM confirm_cards WHERE shop_id=$1 AND card_key=$2 AND customer_id=$3 AND consultation_id=$4",
       [input.cardKey, input.customerId, input.consultationId],
     )
@@ -1038,6 +1053,10 @@ async function processVerifiedCard(
           allergyOrderCard(tx, target, binding, declined, ordererReady, knownBlockId, previousKey),
         );
   if (allergy?.answerBlock) return NOT_YOURS;
+  if (initial.kind === "amount_confirm") {
+    if (depositor !== undefined || orderer !== undefined) return NOT_YOURS;
+    return pressAmountCardInTransaction(tx, initial, input);
+  }
   if (!CUSTOMER_COMMAND_KINDS.includes(initial.kind)) return RETRY_NEEDED;
   if (initial.kind === "orderer_info") {
     if (orderer === undefined || input.choice !== "confirm") return NOT_YOURS;
@@ -1045,6 +1064,21 @@ async function processVerifiedCard(
   }
   if (orderer !== undefined && depositor === undefined) return NOT_YOURS;
   if (depositor !== undefined && initial.kind !== "payment_claim") return NOT_YOURS;
+  if (initial.kind === "payment_claim") {
+    // 카드를 먼저 잡는다. 주문 정리·기한 실행기가 주문을 잡고 카드를 기다리는 동안 역순 대기하지 않는다.
+    initial = await tx.found<CardRow>("SELECT * FROM confirm_cards WHERE shop_id=$1 AND id=$2 FOR UPDATE", [
+      initial.id,
+    ]);
+    if (initial.used_at !== null && initial.order_id !== null && initial.payload.paymentClaimBinding !== undefined) {
+      const rejected = await readRejectedClaimReplay(tx, {
+        orderId: initial.order_id,
+        paymentRequestId: initial.payload.paymentClaimBinding.paymentRequestId,
+        customerId: input.customerId,
+        consultationId: input.consultationId,
+      });
+      if (rejected) return rejected;
+    }
+  }
   const depositorName =
     depositor !== undefined &&
     typeof depositor.value === "string" &&
@@ -1075,7 +1109,7 @@ async function processVerifiedCard(
       ? {}
       : { quoteSourceMessageId: initial.payload.quoteSourceMessageId }),
   };
-  let source = await readSource(tx, target, knownBlockId);
+  let source = await readSource(tx, target, knownBlockId, false, initial.kind === "payment_claim");
   const quoteMessageId = initial.payload.quoteSourceMessageId ?? initial.payload.sourceMessageId;
   if (execute === undefined && source === null && initial.kind === "order_request" && initial.draft_id !== null) {
     const recovery = await recoverOrderPrerequisites(tx, input, initial, allergy?.consentRequired ?? true);
@@ -1151,6 +1185,9 @@ async function processVerifiedCard(
     return replaceCard(tx, card, target, source, verdict === "expired" ? "expired" : "stale");
   }
 
+  // 교체/만료 응답은 기존 카드 규칙을 유지하지만 실제 요청은 전해진 안내만 받는다.
+  if (source.paymentClaim?.available === true && source.paymentClaim.binding.awaitingDelivery)
+    return { outcome: "not_allowed_now", text: CLAIM_NOT_DELIVERED };
   if (invalidDepositor && depositor !== undefined)
     return {
       outcome: "input_invalid",
@@ -1188,6 +1225,24 @@ async function processVerifiedCard(
       return { ...RETRY_NEEDED, text: answer.text };
     await storeOrderPressResult(tx, card, input, answer, sourceMessageId);
     return answer;
+  }
+  if (
+    execute === undefined &&
+    card.kind === "payment_claim" &&
+    card.order_id !== null &&
+    source.paymentClaim?.available === true
+  ) {
+    const result = await submitPaymentClaimInTransaction(tx, {
+      cardId: card.id,
+      orderId: card.order_id,
+      customerId: input.customerId,
+      consultationId: input.consultationId,
+      binding: source.paymentClaim.binding,
+      depositorName: depositorName ?? source.paymentClaim.presentation.depositorName,
+      now: input.now,
+    });
+    if (result.outcome === "payment_claimed") await storeOrderPressResult(tx, card, input, result);
+    return { ...result, kind: "payment_claim" };
   }
   if (execute === undefined) return RETRY_NEEDED;
   const result = await execute(tx, {
@@ -1651,7 +1706,7 @@ async function replayCardReplacement(
       ? {}
       : { quoteSourceMessageId: current.payload.quoteSourceMessageId }),
   };
-  let source = await readSource(tx, target, knownBlockId);
+  let source = await readSource(tx, target, knownBlockId, false, initial.kind === "payment_claim");
   const quoteMessageId = current.payload.quoteSourceMessageId ?? current.payload.sourceMessageId;
   if (
     source === null &&

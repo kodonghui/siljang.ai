@@ -11,7 +11,25 @@ type DemoCommand =
   | { action: "seed" | "clear"; body: Record<string, never> }
   | { action: "new-consultation"; body: { guest: number } }
   | { action: "message"; body: { guest: number; utterance: string; realAi?: true } }
-  | { action: "card-action"; body: { guest: number; action: "order_confirm"; latest: true } }
+  | {
+      action: "card-action";
+      body: {
+        guest: number;
+        action:
+          | "order_confirm"
+          | "amount_confirm_show"
+          | "amount_confirm_confirm"
+          | "amount_confirm_decline"
+          | "payment_claim_show"
+          | "payment_claim_confirm"
+          | "payment_claim_decline";
+        latest: true;
+      };
+    }
+  | {
+      action: "card-action";
+      body: { guest: number; action: "payment_claim_depositor"; latest: true; fields: { depositorName: string } };
+    }
   | { action: "deposit"; body: { paymentRequestId: string; amount: number } }
   | { action: "job"; body: { job: "payment_due" | "day_before_notice" } };
 
@@ -321,9 +339,73 @@ export function OperatorDemoScreen({
           >
             준비된 주문 요청 확인
           </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              command.submit({ action: "card-action", body: { guest, action: "payment_claim_show", latest: true } })
+            }
+          >
+            결제 확인 카드 보기
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              command.submit({ action: "card-action", body: { guest, action: "payment_claim_confirm", latest: true } })
+            }
+          >
+            결제 확인 요청
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              command.submit({
+                action: "card-action",
+                body: {
+                  guest,
+                  action: "payment_claim_depositor",
+                  latest: true,
+                  fields: { depositorName: "합성 입금자" },
+                },
+              })
+            }
+          >
+            합성 입금자 이름으로 요청
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              command.submit({ action: "card-action", body: { guest, action: "payment_claim_decline", latest: true } })
+            }
+          >
+            결제 확인 요청 안 함
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              command.submit({ action: "card-action", body: { guest, action: "amount_confirm_show", latest: true } })
+            }
+          >
+            새 금액 카드 보기
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              command.submit({ action: "card-action", body: { guest, action: "amount_confirm_confirm", latest: true } })
+            }
+          >
+            이 금액으로 할게요
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              command.submit({ action: "card-action", body: { guest, action: "amount_confirm_decline", latest: true } })
+            }
+          >
+            안 할래요
+          </Button>
           {result && "outcome" in result && !("card" in result) ? (
             <section aria-live="polite">
-              <h3>주문 요청 응답</h3>
+              <h3>확인 카드 응답</h3>
               {data.outbound?.length ? (
                 <p className="operator-demo__reply">
                   {data.outbound.map((item) => (item.title ? `${item.title}\n${item.body}` : item.body)).join("\n\n")}
