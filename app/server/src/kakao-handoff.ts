@@ -76,11 +76,12 @@ export async function replyKakaoHandoffInTransaction(
   receipt: Extract<InboundReceipt, { kind: "received" }>,
   now: Date,
   render: (previous: readonly KakaoMessageContent[], text: string) => Response,
-  reason: FailureReason = "ai_failure",
+  reason: FailureReason | "other_user" = "ai_failure",
   policy?: KakaoDisclosurePolicy,
   fields?: () => FieldCrypto,
   operatorDemo = false,
   allergyConsentRequired = true,
+  relatedOrderId?: string,
 ): Promise<Response> {
   await tx.found("SELECT id FROM customers WHERE shop_id = $1 AND id = $2 FOR UPDATE", [receipt.customerId]);
   const consultation = await tx.found<{ status: string }>(
@@ -92,7 +93,9 @@ export async function replyKakaoHandoffInTransaction(
     "SELECT id FROM messages WHERE shop_id = $1 AND id = $2 AND consultation_id = $3 AND direction = 'inbound' FOR UPDATE",
     [receipt.messageId, receipt.consultationId],
   );
-  await recordKakaoHandoff(tx, receipt.consultationId, receipt.messageId, reason, now);
+  if (reason === "other_user" && relatedOrderId !== undefined)
+    await recordOtherUserHandoff(tx, receipt.consultationId, receipt.messageId, relatedOrderId, now);
+  else await recordKakaoHandoff(tx, receipt.consultationId, receipt.messageId, reason, now);
   const replyText = await handoffText(tx, receipt.consultationId);
   const active = await tx.run(
     `SELECT m.id FROM messages m JOIN consultations c ON c.shop_id = $1 AND c.id = m.consultation_id

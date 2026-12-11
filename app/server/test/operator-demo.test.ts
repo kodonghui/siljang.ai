@@ -742,6 +742,44 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     }
   });
 
+  it("시연 메시지는 내 주문 원본을 서버에서만 표시하고 다른 손님 번호를 숨긴다", async () => {
+    await ok(await post("seed"));
+    const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("외부 호출 금지"));
+    try {
+      await isolated.db.query(
+        "UPDATE order_details SET allergy_consent='agreed',allergy_answer='시연비공개알레르기' WHERE shop_id=$1 AND order_id=(SELECT id FROM orders WHERE shop_id=$1 AND order_no='DEMO0002')",
+        [DEMO_SHOP_ID],
+      );
+      for (const realAi of [false, true]) {
+        const own = await ok(await post("message", { guest: 2, utterance: "내 주문", realAi }));
+        expect(own.result).toMatchObject({ outcome: "card_shown" });
+        expect(JSON.stringify(own.result.card)).toContain("DEMO0002");
+        expect(JSON.stringify(own.result.card)).toContain("주문 확정");
+        expect(JSON.stringify(own.result.card)).not.toContain("시연손님");
+        expect(JSON.stringify(own.result.card)).not.toContain("010-0000");
+        expect(JSON.stringify(own.result.card)).not.toContain("시연비공개알레르기");
+        const foreign = await ok(await post("message", { guest: 0, utterance: "DEMO0002 내 주문", realAi }));
+        const missing = await ok(await post("message", { guest: 0, utterance: "ZZZZZZZZ 내 주문", realAi }));
+        expect(foreign.result).toEqual(missing.result);
+        expect(foreign.result).toMatchObject({ outcome: "answered" });
+        expect(JSON.stringify(foreign.result.card)).toContain("찾을 수 없는 주문");
+        expect(JSON.stringify(foreign.result.card)).not.toContain("DEMO0002");
+        expect(JSON.stringify(foreign.result.card)).not.toContain("35,000");
+        // 새 요청의 카카오 수신 지문은 시연 요청 키로 분리된다.
+      }
+      expect(outside).not.toHaveBeenCalled();
+      expect(await isolated.db.query("SELECT id FROM ai_calls WHERE shop_id=$1", [DEMO_SHOP_ID])).toMatchObject({
+        rowCount: 0,
+      });
+      expect(await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1", [DEMO_SHOP_ID])).toMatchObject({
+        rowCount: 0,
+      });
+    } finally {
+      outside.mockRestore();
+      await post("clear");
+    }
+  });
+
   it("시연 인계 상세와 공통 답변: 친구는 모의 즉시 전달, 비친구는 다음 수신, 같은 키는 다시 실행하지 않음", async () => {
     await ok(await post("seed"));
     const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("외부 발신 금지"));

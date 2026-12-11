@@ -10,9 +10,12 @@ import {
   type KakaoCallbackJob,
   type KakaoCallbackQueue,
   prepareKakaoCallbackHandoff,
+  storeKakaoCallback,
 } from "../src/kakao-callback-store";
 import { handoffTextForFriend } from "../src/kakao-handoff";
+import { kakaoOrderReference } from "../src/kakao-order-reference";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
+import { storeMaskedMessageText } from "../src/message-masking";
 import { createServices } from "../src/services";
 import { readSettings, Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
@@ -1252,7 +1255,7 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
     expect((await stored(job))?.kakao_callback_enc).toBeNull();
   });
 
-  async function orderCardJob(utterance: string | ((orderNo: string) => string) = "주문을 취소해 주세요") {
+  async function orderCardJob(utterance: string | ((orderNo: string) => string) = "취소 관련 문의") {
     const fixture = await createShop(db, "합성 카드 전달 가게");
     await issueTestBookingLink(db, fixture);
     await linkTestChannel(db, fixture.channelId);
@@ -1284,12 +1287,29 @@ describeDb("카카오 콜백의 HTTP 응답과 데이터베이스 큐 처리(TAS
       )
     ).rows[0];
     if (!order) throw new Error("합성 주문을 준비하지 못함");
-    expect(
-      (await message(typeof utterance === "function" ? utterance(order.order_no) : utterance)).headers.get(
-        "Siljang-Outcome",
-      ),
-    ).toBe("callback_pending");
+    expect((await message("취소 관련 문의")).headers.get("Siljang-Outcome")).toBe("callback_pending");
     const job = queue.jobs[0] as KakaoCallbackJob;
+    const original = typeof utterance === "function" ? utterance(order.order_no) : utterance;
+    // TASK-105 이후 새 주문번호 수신은 즉시 처리한다. 이미 예약됐던 콜백의 소비기 방어는 별도 합성 봉투로 유지한다.
+    if (original !== "취소 관련 문의") {
+      const fields = createServices(env, readSettings(env)).fieldCrypto();
+      const scoped = shopRequestDb(createShopScope(fixture.shopId, { kind: "job", job: "kakao_callback" }), db);
+      await scoped.transaction(async (tx) => {
+        await tx.run(
+          "UPDATE messages SET body_masked=NULL,kakao_callback_enc=NULL,kakao_callback_deadline_at=NULL WHERE shop_id=$1 AND id=$2",
+          [job.messageId],
+        );
+        await storeMaskedMessageText(
+          tx,
+          () => fields,
+          { messageId: job.messageId, consultationId: fixture.consultationId },
+          original,
+        );
+        expect(
+          await storeKakaoCallback(tx, fields, job.messageId, delivery(), () => 4000, kakaoOrderReference(original)),
+        ).not.toBeNull();
+      });
+    }
     expect((await stored(job))?.consultation_id).toBe(fixture.consultationId);
     await db.query("UPDATE consultations SET ai_disclosed_at=$2,ai_disclosed_policy_version=1 WHERE id=$1", [
       fixture.consultationId,

@@ -26,12 +26,18 @@ export interface KakaoMyOrderSummary {
   readonly amount: number;
   readonly paidAt: string | null;
   readonly refund?: { readonly amount: number; readonly sentAt: string | null };
+  readonly refunds?: readonly { readonly amount: number; readonly sentAt: string | null }[];
   readonly changeDeadline: string;
   readonly refundNow: { readonly amount: number; readonly clause: string };
   readonly timeZone: string;
 }
 export type KakaoMyOrderDisplayView =
-  | { readonly state: "normal" | "stale"; readonly order: KakaoMyOrderSummary; readonly fixed?: boolean }
+  | {
+      readonly state: "normal" | "stale";
+      readonly order: KakaoMyOrderSummary;
+      readonly fixed?: boolean;
+      readonly actions?: false;
+    }
   | {
       readonly state: "normal";
       readonly orders: readonly { readonly orderNo: string; readonly pickupAt: string; readonly requestedAt: string }[];
@@ -82,7 +88,7 @@ function text(value: string) {
   return value.replace(/\s+/gu, " ").trim();
 }
 function amount(value: number) {
-  if (!Number.isSafeInteger(value) || value < 0 || value > 10000000) throw new RangeError("invalid my order amount");
+  if (!Number.isSafeInteger(value) || value < 0 || value > 100000000) throw new RangeError("invalid my order amount");
   return `${value.toLocaleString("ko-KR")}원`;
 }
 function date(value: string, zone: string, includeTime = true) {
@@ -127,7 +133,7 @@ export function kakaoMyOrderMessage(
     const seen = new Set<string>();
     for (const choice of view.orders) {
       if (
-        !/^[0-9A-Z]{6,8}$/.test(choice.orderNo) ||
+        !/^[0-9A-Z]{6,12}$/.test(choice.orderNo) ||
         seen.has(choice.orderNo) ||
         !Number.isFinite(Date.parse(choice.requestedAt))
       )
@@ -142,7 +148,10 @@ export function kakaoMyOrderMessage(
       template: {
         outputs: [{ simpleText: { text: "어느 주문을 볼까요?" } }],
         quickReplies: choices.slice(0, 10).map((choice) => ({
-          label: `${choice.orderNo} ${toShopLocal(new Date(choice.pickupAt), view.timeZone).date.slice(5).replace("-", "/")}`,
+          label:
+            choice.orderNo.length > 8
+              ? choice.orderNo
+              : `${choice.orderNo} ${toShopLocal(new Date(choice.pickupAt), view.timeZone).date.slice(5).replace("-", "/")}`,
           action: "message" as const,
           messageText: `${choice.orderNo} 내 주문`,
         })),
@@ -151,17 +160,16 @@ export function kakaoMyOrderMessage(
   }
   if (!("order" in view)) throw new RangeError("invalid my order state");
   const o = view.order;
-  if (!/^[0-9A-Z]{6,8}$/.test(o.orderNo) || STATUS[o.status] === undefined)
+  if (!/^[0-9A-Z]{6,12}$/.test(o.orderNo) || STATUS[o.status] === undefined)
     throw new RangeError("invalid my order presentation");
   const title = `내 주문 · ${o.orderNo}`;
   const facts = [
     `${STATUS[o.status]} · ${date(o.pickupAt, o.timeZone)} 픽업`,
     `${amount(o.amount)} · ${o.paidAt === null ? "결제 전" : `결제 확인 ${date(o.paidAt, o.timeZone)}`}`,
-    ...(o.refund === undefined
-      ? []
-      : [
-          `환불 ${amount(o.refund.amount)} · ${o.refund.sentAt === null ? "보내기 전" : `${date(o.refund.sentAt, o.timeZone, false)} 보냄`}`,
-        ]),
+    ...(o.refunds ?? (o.refund === undefined ? [] : [o.refund])).map(
+      (refund) =>
+        `환불 ${amount(refund.amount)} · ${refund.sentAt === null ? "보내기 전" : `${date(refund.sentAt, o.timeZone, false)} 보냄`}`,
+    ),
     `변경 마감: ${date(o.changeDeadline, o.timeZone)}까지`,
     `지금 취소하면 환불 ${amount(o.refundNow.amount)}(${text(o.refundNow.clause)})`,
   ];
@@ -189,7 +197,9 @@ export function kakaoMyOrderMessage(
     `${summary}${shownMessage ? ` · 문구 '${shownMessage}'` : ""}`,
     ...facts.slice(1),
   ].join("\n");
-  const buttons = (o.status === "received" ? ["문제가 있어요"] : ["바꾸고 싶어요", "취소할래요"]).map((label) => ({
+  const buttons = (
+    view.actions === false ? [] : o.status === "received" ? ["문제가 있어요"] : ["바꾸고 싶어요", "취소할래요"]
+  ).map((label) => ({
     label,
     action: "message" as const,
     messageText: `${o.orderNo} ${label}`,
