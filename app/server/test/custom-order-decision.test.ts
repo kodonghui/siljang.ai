@@ -301,7 +301,15 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
       ),
     );
     expect(result).toMatchObject({
+      order: {
+        amount: 55000,
+        details: [
+          { version: 2, amount: 55000, amountChangeReason: "합성" },
+          { version: 1, amount: 50000 },
+        ],
+      },
       paymentRequest: {
+        amount: 55000,
         needsAmountConfirm: true,
         amountConfirmedAt: null,
         deliveredAt: null,

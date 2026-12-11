@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { createAiModel } from "../src/ai-model";
 import { type Bindings, createApp } from "../src/app";
+import { toShopLocal } from "../src/time";
 import { testEnv } from "./support/db";
 
 it("API-087 입력 계약이 카드 참조·동작별 필드·한도 설정의 서버 검사와 일치한다", () => {
@@ -1623,9 +1624,10 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(JSON.stringify(submitted)).not.toMatch(/합성숨김|010-0000-0000|000000000000/);
       expect(JSON.stringify(submitted)).toContain("계좌번호 [MASKED]");
       expect(JSON.stringify(submitted)).toContain("12시간");
+      expect(JSON.stringify(submitted)).toMatch(/상한 20\d\d-\d\d-\d\d \d\d:\d\d/);
       const stored = await isolated.db.query(
         `SELECT o.order_no,h.status AS hold_status,h.overbooked,n.status AS notice_status,
-       d.allergy_answer, p.delivered_at, p.due_at, n.sent_at, h2.limit_used_order_id=o.id AS exception_used
+       d.allergy_answer, p.delivered_at, p.due_at, p.due_cap_at, n.sent_at, h2.limit_used_order_id=o.id AS exception_used
        FROM orders o JOIN order_details d ON d.order_id=o.id JOIN slot_holds h ON h.order_id=o.id
        JOIN notifications n ON n.order_id=o.id AND n.kind='payment_request'
        JOIN payment_requests p ON p.order_id=o.id
@@ -1645,6 +1647,10 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         }),
       ]);
       expect(stored.rows[0]?.delivered_at).toEqual(stored.rows[0]?.sent_at);
+      const cap = stored.rows[0]?.due_cap_at;
+      if (!(cap instanceof Date)) throw new Error("synthetic payment deadline missing");
+      const localCap = toShopLocal(cap, "Asia/Seoul");
+      expect(JSON.stringify(submitted)).toContain(`상한 ${localCap.date} ${localCap.time}`);
       expect(
         await ok(await send("card-action", { guest: 1, cardKey: orderKey, action: "order_confirm" })),
       ).toMatchObject({ result: { outcome: "card_used" } });

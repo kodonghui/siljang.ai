@@ -10,6 +10,7 @@ import { ApiError, fieldError } from "./problem";
 import type { AccessRequest } from "./routes";
 import type { Services } from "./services";
 import { isUuid, type ShopDb } from "./shop-scope";
+import { toShopLocal } from "./time";
 
 export const DEMO_GUEST_KEYS = [0, 1, 2, 3].map((guest) => `siljang-demo-guest-${guest}`);
 export function guestKey(guest: number) {
@@ -105,6 +106,32 @@ function maskOrderSummaryObservation(description: string, source: CardObservatio
   );
 }
 
+/** 첫 결제 안내에서 저장된 시각과 일치하는 마지막 기한 줄만 보존한다.
+ * 계좌 줄과 사유 등은 계속 마스킹하며 안내 금액·계좌 평문을 새로 조회하지 않는다. */
+async function maskPaymentNoticeObservation(db: ShopDb, text: string): Promise<string> {
+  const orderNo = /^결제 안내 · 주문번호 ([0-9A-Z]{6,8})\n/.exec(text)?.[1];
+  if (!orderNo) return demoMaskedText(text);
+  const payment = (
+    await db.run<{ due_at: Date; due_cap_at: Date; time_zone: string; payment_due_hours: number }>(
+      `SELECT p.due_at,p.due_cap_at,s.time_zone,r.payment_due_hours
+       FROM orders o JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id AND p.kind='first'
+       JOIN customers u ON u.shop_id=$1 AND u.id=o.customer_id
+       JOIN operating_rules r ON r.shop_id=$1 AND r.id=o.operating_rules_id JOIN shops s ON s.id=$1
+       WHERE o.shop_id=$1 AND o.order_no=$2 AND u.kakao_channel_id=$3 AND u.kakao_user_key=ANY($4::text[])
+         AND o.personal_data_purged_at IS NULL`,
+      [orderNo, DEMO_CHANNEL_ID, DEMO_GUEST_KEYS],
+    )
+  ).rows[0];
+  if (!payment) return demoMaskedText(text);
+  const cap = toShopLocal(payment.due_cap_at, payment.time_zone);
+  const due = toShopLocal(payment.due_at, payment.time_zone);
+  const trusted = [
+    `\n이 안내가 전달된 때부터 ${payment.payment_due_hours}시간 안(상한 ${cap.date} ${cap.time})`,
+    `\n${due.date} ${due.time}까지 보내 주세요`,
+  ].find((line) => text.endsWith(line));
+  return trusted ? demoMaskedText(text.slice(0, -trusted.length)) + trusted : demoMaskedText(text);
+}
+
 export interface DemoOutboundItem {
   readonly kind: string;
   readonly title: string | null;
@@ -151,7 +178,7 @@ export async function demoPresentation(db: ShopDb, outputs: readonly KakaoMessag
   const masked: unknown[] = [];
   for (const output of outputs) {
     if ("simpleText" in output) {
-      const body = demoMaskedText(output.simpleText.text);
+      const body = await maskPaymentNoticeObservation(db, output.simpleText.text);
       masked.push({ simpleText: { text: body } });
       outbound.push({
         kind: "text",
