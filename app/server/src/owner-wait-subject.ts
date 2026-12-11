@@ -2,7 +2,7 @@
 const CUSTOM_WAIT_CUTOFF_SQL =
   "((wait_order.pickup_day-wait_calendar.order_cutoff_days+wait_calendar.order_cutoff_time) AT TIME ZONE wait_shop.time_zone)";
 const CUSTOM_WAIT_END_SQL = `CASE WHEN wait_order.requested_at>=${CUSTOM_WAIT_CUTOFF_SQL} THEN wait_order.pickup_at ELSE ${CUSTOM_WAIT_CUTOFF_SQL} END`;
-export const CHANGE_WAIT_END_SQL = "wait_base.pickup_at-make_interval(hours=>wait_rules.change_deadline_hours)";
+export const CHANGE_WAIT_END_SQL = "public.owner_change_wait_deadline(wait_task.shop_id,wait_change.id)";
 export const OWNER_WAIT_CLOSURE_SOURCES = {
   handoff: "handoff_open",
   custom_order: "custom_order_wait_end",
@@ -43,9 +43,6 @@ export const OWNER_WAIT_SUBJECT_SQL = `
     WHEN 'payment_claim' THEN wait_payment.order_id WHEN 'payment_mismatch' THEN wait_payment.order_id
     WHEN 'handoff' THEN NULL ELSE wait_task.order_id END
   LEFT JOIN business_calendars wait_calendar ON wait_calendar.shop_id=wait_task.shop_id
-  LEFT JOIN orders wait_root ON wait_root.shop_id=wait_task.shop_id AND wait_root.id=coalesce(wait_order.remake_of_order_id,wait_order.id)
-  LEFT JOIN order_details wait_base ON wait_base.shop_id=wait_order.shop_id AND wait_base.order_id=wait_order.id AND wait_base.version=wait_change.base_version
-  LEFT JOIN operating_rules wait_rules ON wait_rules.shop_id=wait_task.shop_id AND wait_rules.id=wait_root.operating_rules_id
   JOIN consultations wait_consultation ON wait_consultation.shop_id=wait_task.shop_id AND wait_consultation.id=coalesce(wait_handoff.consultation_id,wait_issue_detail.consultation_id,wait_order.consultation_id)
   WHERE wait_task.shop_id=$1 AND wait_consultation.status<>'deleted' AND wait_order.personal_data_purged_at IS NULL`;
 

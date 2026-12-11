@@ -65,6 +65,18 @@ BEGIN
 END
 $lock$;
 
+-- 지연 안내의 다른 종류를 조회할 때 변경 내용/버전 열 권한이 없어도 마감만 안전하게 읽는다.
+CREATE FUNCTION public.owner_change_wait_deadline(p_shop uuid,p_change uuid)
+RETURNS timestamptz LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $deadline$
+  SELECT d.pickup_at-make_interval(hours=>r.change_deadline_hours)
+  FROM public.change_requests c
+  JOIN public.orders o ON o.shop_id=p_shop AND o.id=c.order_id
+  JOIN public.orders root ON root.shop_id=p_shop AND root.id=coalesce(o.remake_of_order_id,o.id)
+  JOIN public.operating_rules r ON r.shop_id=p_shop AND r.id=root.operating_rules_id
+  JOIN public.order_details d ON d.shop_id=p_shop AND d.order_id=o.id AND d.version=c.base_version
+  WHERE c.shop_id=p_shop AND c.id=p_change AND o.personal_data_purged_at IS NULL
+$deadline$;
+
 -- API와 정기 작업에서 동일한 상태·마감 검사 및 닫힘 쓰기를 수행한다.
 CREATE FUNCTION public.close_owner_change_no_answer(p_shop uuid,p_change uuid,p_at timestamptz)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $close$
@@ -75,13 +87,9 @@ BEGIN
   IF order_id_locked IS NULL THEN RETURN false; END IF;
   SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=order_id_locked;
   UPDATE public.change_requests c SET status='closed_no_answer',closed_at=p_at,lock_version=c.lock_version+1
-    FROM public.orders root, public.operating_rules r, public.order_details d
     WHERE c.shop_id=p_shop AND c.id=p_change AND c.order_id=o.id AND c.status='requested'
       AND c.decided_at IS NULL AND c.created_at<=p_at AND o.status='confirmed' AND o.finished_at IS NULL
-      AND root.shop_id=p_shop AND root.id=coalesce(o.remake_of_order_id,o.id)
-      AND r.shop_id=p_shop AND r.id=root.operating_rules_id
-      AND d.shop_id=p_shop AND d.order_id=o.id AND d.version=c.base_version
-      AND d.pickup_at-make_interval(hours=>r.change_deadline_hours)<=p_at;
+      AND public.owner_change_wait_deadline(p_shop,p_change)<=p_at;
   IF NOT FOUND THEN RETURN false; END IF;
   UPDATE public.owner_tasks SET closed_at=p_at,wait_status='closed_no_answer'
     WHERE shop_id=p_shop AND change_request_id=p_change AND kind='change_request' AND closed_at IS NULL;
@@ -96,7 +104,7 @@ CREATE FUNCTION public.decide_owner_change(p_shop uuid,p_change uuid,p_owner uui
   p_decision text,p_delta integer,p_reason text,p_confirm text[],p_wait_due timestamptz)
 RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $decide$
 DECLARE o public.orders%ROWTYPE; root public.orders%ROWTYPE; c public.change_requests%ROWTYPE;
-  d public.order_details%ROWTYPE; base_pickup timestamptz; hours_before integer; order_id_locked uuid;
+  d public.order_details%ROWTYPE; deadline timestamptz; order_id_locked uuid;
   proposal jsonb; pickup timestamptz; zone text; day_new date; today date; cal public.business_calendars%ROWTYPE;
   day_row public.calendar_days%ROWTYPE; old_slot uuid; closed_day boolean; overbooking boolean;
   missing_closed boolean; missing_over boolean; size_id uuid; flavor_id uuid; design_id uuid; design_option_id uuid;
@@ -122,10 +130,9 @@ BEGIN
   IF c.status<>'requested' OR c.decided_at IS NOT NULL THEN RETURN 'already_decided'; END IF;
   IF o.status<>'confirmed' OR o.finished_at IS NOT NULL OR root.finished_at IS NOT NULL OR c.created_at>p_at
     OR greatest(o.requested_at,o.updated_at,root.updated_at)>p_at THEN RETURN 'invalid_state'; END IF;
-  SELECT pickup_at INTO base_pickup FROM public.order_details WHERE shop_id=p_shop AND order_id=o.id AND version=c.base_version;
-  IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
-  SELECT change_deadline_hours INTO hours_before FROM public.operating_rules WHERE shop_id=p_shop AND id=root.operating_rules_id;
-  IF base_pickup-make_interval(hours=>hours_before)<=p_at THEN
+  deadline := public.owner_change_wait_deadline(p_shop,p_change);
+  IF deadline IS NULL THEN RETURN 'invalid_state'; END IF;
+  IF deadline<=p_at THEN
     IF public.close_owner_change_no_answer(p_shop,p_change,p_at) THEN RETURN 'closed_now'; END IF;
     RETURN 'invalid_state';
   END IF;
@@ -388,6 +395,7 @@ BEGIN
   FOREACH fn IN ARRAY ARRAY[
     'public.orders_zero_change_check()',
     'public.lock_owner_change(uuid,uuid)',
+    'public.owner_change_wait_deadline(uuid,uuid)',
     'public.close_owner_change_no_answer(uuid,uuid,timestamptz)',
     'public.decide_owner_change(uuid,uuid,uuid,text,timestamptz,text,integer,text,text[],timestamptz)',
     'public.pending_change_refund_amount(uuid,uuid,uuid)'
@@ -399,7 +407,8 @@ BEGIN
     END LOOP;
   END LOOP;
   IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='siljang_runtime') THEN
-    GRANT EXECUTE ON FUNCTION public.close_owner_change_no_answer(uuid,uuid,timestamptz),
+    GRANT EXECUTE ON FUNCTION public.owner_change_wait_deadline(uuid,uuid),
+      public.close_owner_change_no_answer(uuid,uuid,timestamptz),
       public.decide_owner_change(uuid,uuid,uuid,text,timestamptz,text,integer,text,text[],timestamptz),
       public.pending_change_refund_amount(uuid,uuid,uuid) TO siljang_runtime;
   END IF;
