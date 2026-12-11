@@ -6,6 +6,9 @@ import { pgConnector } from "../src/db";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { OWNER_COOKIE } from "../src/owner-oauth";
 import { createOwnerSession } from "../src/owner-session";
+import { purgeConsultation } from "../src/purge-consultation";
+import { purgeOrder } from "../src/purge-order";
+import { requestHash } from "../src/request-key";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { createConsentWithdrawalFixture } from "./support/consent-withdrawal-fixture";
@@ -73,9 +76,14 @@ describeDb("TASK-146 포트폴리오 게시·내림과 철회", () => {
   });
   const owner = (target = app(), settings = env) =>
     target.request(LIST, { headers: { "CF-Connecting-IP": "203.0.113.42" } }, settings);
-  const publish = (source: string, photoId: string, headers = writeHeaders(), target = app(), settings = env) =>
-    target.request(ITEMS, { method: "POST", headers, body: JSON.stringify({ source, photoId }) }, settings);
-  const remove = (id: string, headers = writeHeaders(), target = app(), settings = env, body?: string) =>
+  const publish = (
+    source: string,
+    photoId: string,
+    headers: HeadersInit = writeHeaders(),
+    target = app(),
+    settings = env,
+  ) => target.request(ITEMS, { method: "POST", headers, body: JSON.stringify({ source, photoId }) }, settings);
+  const remove = (id: string, headers: HeadersInit = writeHeaders(), target = app(), settings = env, body?: string) =>
     target.request(`${ITEMS}/${id}`, { method: "DELETE", headers, ...(body === undefined ? {} : { body }) }, settings);
   async function publicPhotos() {
     const slug = (
@@ -99,10 +107,13 @@ describeDb("TASK-146 포트폴리오 게시·내림과 철회", () => {
       now: NOW,
     });
   }
-  async function press(cardKey: string, options: { wrongUser?: boolean; noKey?: boolean; invalid?: boolean } = {}) {
+  async function press(
+    cardKey: string,
+    options: { wrongUser?: boolean; noKey?: boolean; invalid?: boolean; target?: ReturnType<typeof app> } = {},
+  ) {
     const { shop } = fixture;
     const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
-    return app().request(
+    return (options.target ?? app()).request(
       "/api/kakao/skills/card",
       {
         method: "POST",
@@ -214,6 +225,14 @@ describeDb("TASK-146 포트폴리오 게시·내림과 철회", () => {
     expectSchema("PortfolioResult", await removed.clone().json());
     expect(await removed.json()).toMatchObject({ outcome: "done" });
     expect(await (await remove(item.portfolioItemId)).json()).toMatchObject({ outcome: "unchanged" });
+    const pendingHeaders = writeHeaders();
+    const pendingHash = await requestHash(new Secret(TEST_HASH_KEY), "API-069", [item.portfolioItemId], null);
+    await suite.db.query(
+      `INSERT INTO request_keys(actor_kind,actor_id,request_key,command,request_hash,state,processing_expires_at)
+       VALUES('owner',$1,$2,'API-069',$3,'processing',clock_timestamp() + interval '30 seconds')`,
+      [fixture.shop.ownerId, pendingHeaders["idempotency-key"], pendingHash],
+    );
+    await expectProblem(await remove(item.portfolioItemId, pendingHeaders), "request_in_progress");
     await expectProblem(await remove("invalid"), "not_found");
     await expectProblem(await remove(newUuid()), "not_found");
     await expectProblem(await remove(item.portfolioItemId, writeHeaders(), app(), env, "{}"), "validation_failed");
@@ -258,6 +277,13 @@ describeDb("TASK-146 포트폴리오 게시·내림과 철회", () => {
     const shown = await card();
     expect((await press(shown.cardKey, { noKey: true })).status).toBe(401);
     expect((await press(shown.cardKey, { invalid: true })).status).toBe(422);
+    const broken = createApp({
+      connect: () => {
+        throw new Error("synthetic connection failure");
+      },
+      logSink: () => {},
+    });
+    await expectProblem(await press(shown.cardKey, { target: broken }), "internal");
     await suite.db.query(
       "CREATE FUNCTION fail_portfolio_withdrawal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$",
     );
@@ -300,9 +326,9 @@ describeDb("TASK-146 포트폴리오 게시·내림과 철회", () => {
     try {
       await suite.db.transaction(async (tx) => {
         await tx.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [fixture.shop.orderId]);
-        pending.push(first === "publish" ? add() : withdraw());
+        pending.push(Promise.resolve(first === "publish" ? add() : withdraw()));
         await waitForBlockedRequests(1);
-        pending.push(first === "withdraw" ? add() : withdraw());
+        pending.push(Promise.resolve(first === "withdraw" ? add() : withdraw()));
         await waitForBlockedRequests(2);
       });
       const answers = await Promise.all(pending);
@@ -317,27 +343,57 @@ describeDb("TASK-146 포트폴리오 게시·내림과 철회", () => {
     }
   });
 
-  it("30일 정리 뒤 동의는 유지하고, 상담 삭제 때는 기존 게시와 동의를 같은 트랜잭션에서 내린다", async () => {
+  it("제한 역할은 기능 함수로만 접근하며 내부 조회와 직접 쓰기 권한이 없다", async () => {
+    const db = connect();
+    try {
+      await expect(db.query("SELECT * FROM public.portfolio_photo_details")).rejects.toMatchObject({ code: "42501" });
+      await expect(db.query("UPDATE photo_consents SET withdrawn_at=now()")).rejects.toMatchObject({ code: "42501" });
+      await expect(db.query("UPDATE portfolio_items SET unpublished_at=now()")).rejects.toMatchObject({
+        code: "42501",
+      });
+      const result = await db.query("SELECT * FROM public.read_owner_portfolio($1,$2,$3,NULL)", [
+        fixture.shop.shopId,
+        newUuid(),
+        NOW,
+      ]);
+      expect(result.rows).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("주문과 상담의 실제 30일 정리 뒤 사진은 남고 주문 참조는 사장님 목록에서 빠진다", async () => {
     const { shop, reviewPhoto } = fixture;
-    await suite.db.query("UPDATE orders SET personal_data_purged_at=$2 WHERE id=$1", [shop.orderId, NOW]);
+    const earlier = new Date(NOW.getTime() - 31 * 86400000);
+    await suite.db.query("UPDATE orders SET finished_at=$2 WHERE id=$1", [shop.orderId, earlier]);
+    await suite.db.query("UPDATE consultations SET status='ended',ended_at=$2 WHERE id=$1", [
+      shop.consultationId,
+      earlier,
+    ]);
+    const db = shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), suite.db);
+    expect(await db.transaction((tx) => purgeOrder(tx, shop.orderId, NOW))).toBe(1);
+    expect(await db.transaction((tx) => purgeConsultation(tx, shop.consultationId, NOW))).toBe(1);
+
     const listed = await (await owner()).json();
     expectSchema("Portfolio", listed);
-    expect(listed).toMatchObject({ candidates: [{ order: null }, { order: null }] });
-    expect((await publish("review_photo", reviewPhoto)).status).toBe(201);
-    expect(await publicPhotos()).toHaveLength(2);
-    await suite.db.transaction(async (tx) => {
-      await tx.query("UPDATE consultations SET status='deleted',deleted_at=$2 WHERE id=$1", [shop.consultationId, NOW]);
-      expect(
-        (await tx.query("SELECT id FROM portfolio_items WHERE shop_id=$1 AND unpublished_at IS NULL", [shop.shopId]))
-          .rowCount,
-      ).toBe(0);
-      expect(
-        (await tx.query("SELECT id FROM photo_consents WHERE shop_id=$1 AND withdrawn_at IS NOT NULL", [shop.shopId]))
-          .rowCount,
-      ).toBe(2);
+    expect(listed).toMatchObject({
+      items: [{ photoId: fixture.completionPhoto }],
+      candidates: [{ order: null }, { order: null }],
     });
-    expect(await (await owner()).json()).toEqual({ items: [], candidates: [] });
-    expect(await publicPhotos()).toEqual([]);
-    await expectProblem(await publish("review_photo", reviewPhoto), "validation_failed");
+    expect(await publicPhotos()).toHaveLength(1);
+    const published = await publish("review_photo", reviewPhoto);
+    expect(published.status).toBe(201);
+    expect(await publicPhotos()).toHaveLength(2);
+    const { item } = (await published.json()) as { item: { portfolioItemId: string } };
+    expect((await remove(item.portfolioItemId)).status).toBe(200);
+    expect(await publicPhotos()).toHaveLength(1);
+    expect(
+      (
+        await suite.db.query(
+          "SELECT id FROM photo_consents WHERE shop_id=$1 AND withdrawn_at IS NULL AND publishable",
+          [shop.shopId],
+        )
+      ).rowCount,
+    ).toBe(2);
   });
 });
