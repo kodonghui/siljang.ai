@@ -30,7 +30,7 @@
 
 구현은 `lockRefundOrders`, `calculateRefundPreview`, `readRefundPaymentFacts`, API-045의 응답 투영을 공유합니다. 0076의 최신 `record_unmatched_payment`는 이미 `voided_at>=claimed_at`인 옛 요청을 제외하므로 0078에서 그 함수를 다시 정의하지 않았습니다. 0073 보존 시각 복구와 0076 금액 및 중복 결정 제약을 유지합니다. 손님 확인 명령의 잠금 순서와 재제작→원래 주문→결제 안내→날짜 오름차순을 사용합니다. 실패 시험과 실제 PostgreSQL의 두 요청 경합으로 주문 상태·부수효과의 일관성을 검사했습니다.
 
-## 수락 기준 별 검사
+## 수락 기준별 검사
 
 원본: [기능 명세](../../../04-functional-spec/spec.md), [API 계약](../../../../api/openapi.yaml), [작업 목록](../../../10-wbs/wbs.md), 시험은 `app/server/test/shop-cancel.test.ts`.
 
@@ -50,8 +50,8 @@
 
 - 최초 실패: 1파일 4건 실패(모두 API-048 미등록 404), 커밋 `258f8032`.
 - 구현 뒤: `vitest run shop-cancel.test.ts` — Test Files 1 passed, Tests 33 passed (33).
-- 빈 DB 이행: 마이그레이션 78개를 차례로 적용함.
-- ERD: 검사 15개: 통과 15, 실패 0, 미확인 0. 규칙 테스트 412개 모두 기대한 대로.
+- 빈 데이터베이스 이행: 마이그레이션 78개를 차례로 적용함.
+- ERD: 검사 15개: 통과 15, 실패 0, 미확인 0. 신규 규칙 시험 3개를 포함해 규칙 테스트 415개 모두 기대한 대로.
 - WBS: 검사 19개 · 오류 0. 완료 표시는 병합 및 실환경 배포 후 판단합니다.
 
 ## 확인하지 않은 범위
