@@ -306,6 +306,8 @@ it("할 일에서 진입", async () => {
   await screen.findByText(/결제 기한.*지나 자리가 풀렸어요/);
   fireEvent.click(screen.getByRole("link", { name: "뒤로" }));
   await screen.findByRole("heading", { name: "주문 상세" });
+  // 제목은 로딩 중에도 그려진다. 주문을 읽기 전에는 메뉴 이동도 막혀 있으므로 본문 액션까지 기다린다.
+  await screen.findByRole("button", { name: "상담 대화 보기" });
   const home = (await screen.findAllByRole("link", { name: "할 일" }))[0];
   if (!home) throw new Error("할 일 메뉴 누락");
   fireEvent.click(home);
