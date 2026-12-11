@@ -14,6 +14,7 @@ import { Secret } from "../../src/settings";
 import { createShopScope } from "../../src/shop-scope";
 import { newUploadId } from "../../src/uploads";
 import { CLIENT_IP_HEADER, TEST_IPV4 } from "./access-log";
+import { createConsentWithdrawalFixture } from "./consent-withdrawal-fixture";
 import { comparableProblem, expectProblem } from "./contract";
 import { newRequestKey, newUuid, TEST_HASH_KEY, testDb, testEnv } from "./db";
 import { seedOperatorSession } from "./operator";
@@ -86,6 +87,12 @@ interface OwnerOrderListCase {
   readonly method: "GET";
   readonly path: "/owner/orders" | "/owner/payment-requests" | "/owner/production-days/:day";
   readonly kind: "owner_orders";
+}
+
+interface OwnerReviewListCase {
+  readonly method: "GET";
+  readonly path: "/owner/reviews";
+  readonly kind: "owner_reviews";
 }
 
 interface ShopSettingsCase {
@@ -179,6 +186,7 @@ export type CrossShopCase =
   | OwnShopCase
   | OwnerTaskListCase
   | OwnerOrderListCase
+  | OwnerReviewListCase
   | ShopSettingsCase
   | LicenseResubmissionCase
   | CalendarShopCase
@@ -320,6 +328,7 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
   ),
   { method: "GET", path: "/owner/shop", kind: "self" },
   { method: "GET", path: "/owner/orders", kind: "owner_orders" },
+  { method: "GET", path: "/owner/reviews", kind: "owner_reviews" },
   { method: "GET", path: "/owner/payment-requests", kind: "owner_orders" },
   { method: "GET", path: "/owner/production-days/:day", kind: "owner_orders" },
   ...["", "/undo"].map(
@@ -1419,6 +1428,27 @@ export async function runCrossShopCase(env: CrossShopEnv, c: CrossShopCase): Pro
     }
     if (c.kind === "channel") {
       await checkSkillChannel(env, c, db);
+      return;
+    }
+    if (c.kind === "owner_reviews") {
+      const now = new Date();
+      const own = await createConsentWithdrawalFixture(db, now);
+      const foreign = await createConsentWithdrawalFixture(db, now);
+      const app = createApp({
+        scopes: { owner: async () => createShopScope(own.shop.shopId, { kind: "owner", ownerId: own.shop.ownerId }) },
+        services: { now: () => now },
+      });
+      const before = await snapshotShop(db, foreign.shop);
+      const response = await app.request(
+        `/api${c.path}?shopId=${foreign.shop.shopId}&ownerId=${foreign.shop.ownerId}`,
+        { headers: { [CLIENT_IP_HEADER]: TEST_IPV4 } },
+        testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { items: { reviewId: string }[] };
+      expect(body.items.map((row) => row.reviewId)).toEqual([own.review]);
+      expect(JSON.stringify(body)).not.toContain(foreign.review);
+      expect(await snapshotShop(db, foreign.shop)).toEqual(before);
       return;
     }
     if (c.kind === "owner_orders") {
