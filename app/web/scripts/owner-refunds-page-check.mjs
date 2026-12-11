@@ -98,6 +98,7 @@ try {
               if (state === "submitting") await gate;
               if (state === "stale") {
                 refund.revision = "new";
+                preview.revision = "new";
                 return finish(409, "version_conflict");
               }
               if (send) return route.fulfill({ json: sends.sent_deferred.value });
@@ -117,6 +118,27 @@ try {
               if (state === "error") return finish(404, "not_found");
               return route.fulfill({ json: send ? refund : preview });
             }
+            if (url.pathname.endsWith("/tasks"))
+              return route.fulfill({
+                json: {
+                  items: [
+                    {
+                      taskId: "11111111-1111-4111-8111-111111111111",
+                      kind: "refund_decision",
+                      summary: "환불 결정",
+                      order: basePreview.order,
+                      subject: { type: "order", id: basePreview.order.orderId },
+                      refundTarget: { cause: "customer_cancel", paymentRequestId: null, changeRequestId: null },
+                      waitStatus: "waiting",
+                      waitDueAt: null,
+                      openedAt: "2026-11-13T03:00:00+09:00",
+                      closedAt: null,
+                    },
+                  ],
+                  nextCursor: null,
+                  alertChannelFriend: false,
+                },
+              });
             if (url.pathname.includes("/owner/orders/")) {
               readCount++;
               if (state === "stale" && !send) readOrder.revision = String(readCount);

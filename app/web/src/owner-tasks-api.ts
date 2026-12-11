@@ -1,5 +1,6 @@
 import { type ApiResult, request } from "./api";
 import { INVALID_API_RESPONSE, isApiObject, isApiTimestamp, UUID_PATTERN } from "./api-response";
+import { parseRefundTarget, type RefundTarget, refundDecisionHref } from "./owner-refund-path";
 
 export const TASK_LABELS = {
   handoff: "에스컬레이션 건",
@@ -27,6 +28,11 @@ export interface OwnerTask {
   readonly waitDueAt: string | null;
   readonly order: { readonly orderId: string; readonly orderNo: string } | null;
   readonly subject: { readonly type: string; readonly id: string | null } | null;
+  readonly refundTarget?: {
+    readonly cause: RefundTarget["cause"];
+    readonly paymentRequestId: string | null;
+    readonly changeRequestId: string | null;
+  } | null;
   readonly summary: string;
   readonly openedAt: string;
   readonly closedAt: string | null;
@@ -92,7 +98,58 @@ function task(value: unknown): value is OwnerTask {
     return false;
   return true;
 }
-export function taskHref(row: OwnerTask): string | null {
+// 잘못된 확장 필드나 예전 응답은 추측하지 않는다. 허용된 코드와 UUID만 주소에 넣는다.
+function parseTaskTarget(value: unknown): NonNullable<OwnerTask["refundTarget"]> | null {
+  if (
+    !isApiObject(value) ||
+    typeof value.cause !== "string" ||
+    !(value.paymentRequestId === null || uuid(value.paymentRequestId)) ||
+    !(value.changeRequestId === null || uuid(value.changeRequestId))
+  )
+    return null;
+  const target = parseRefundTarget(
+    new URLSearchParams({
+      cause: value.cause,
+      ...(value.paymentRequestId ? { paymentRequestId: value.paymentRequestId } : {}),
+      ...(value.changeRequestId ? { changeRequestId: value.changeRequestId } : {}),
+    }).toString(),
+  );
+  if (!target || target === "infer") return null;
+  return {
+    cause: target.cause,
+    paymentRequestId: target.paymentRequestId ?? null,
+    changeRequestId: target.changeRequestId ?? null,
+  };
+}
+export function taskRefundTarget(row: OwnerTask): RefundTarget | null {
+  if (
+    row.kind !== "refund_decision" ||
+    row.closedAt ||
+    row.subject?.type !== "order" ||
+    !row.order ||
+    row.order.orderId !== row.subject.id
+  )
+    return null;
+  const t = parseTaskTarget(row.refundTarget);
+  return t
+    ? {
+        cause: t.cause,
+        ...(t.paymentRequestId ? { paymentRequestId: t.paymentRequestId } : {}),
+        ...(t.changeRequestId ? { changeRequestId: t.changeRequestId } : {}),
+      }
+    : null;
+}
+export function uniqueTaskTargets(rows: readonly OwnerTask[], orderId: string): RefundTarget[] {
+  const relevant = rows.filter(
+    (r) => r.kind === "refund_decision" && !r.closedAt && (r.order?.orderId === orderId || r.subject?.id === orderId),
+  );
+  const targets = relevant.map(taskRefundTarget);
+  if (targets.some((t) => t === null)) return [];
+  return targets.filter(
+    (t): t is RefundTarget => t !== null && targets.filter((x) => x?.cause === t.cause).length === 1,
+  );
+}
+export function taskHref(row: OwnerTask, rows: readonly OwnerTask[] = [row]): string | null {
   const id = row.subject?.id;
   if (row.kind === "ledger_relink") return "/owner/ledger";
   if (row.kind === "calendar_conflict") return "/owner/calendar";
@@ -101,6 +158,13 @@ export function taskHref(row: OwnerTask): string | null {
   if (row.kind === "handoff") return `/owner/handoffs/${id}`;
   if (row.kind === "change_request") return `/owner/change-requests/${id}`;
   if (row.kind === "issue_report") return `/owner/issue-reports/${id}`;
+  if (row.kind === "refund_decision") {
+    const target = taskRefundTarget(row);
+    return target && uniqueTaskTargets(rows, id).some((t) => t.cause === target.cause)
+      ? refundDecisionHref(id, target)
+      : `/owner/orders/${id}`;
+  }
+  if (row.kind === "paid_after_cancel") return `/owner/orders/${id}`;
   if (row.kind === "refund_send") return `/owner/refunds/${id}`;
   if (["payment_claim", "payment_mismatch", "arrival_check"].includes(row.kind)) return `/owner/payment-requests/${id}`;
   const action =
@@ -173,6 +237,7 @@ export async function fetchOwnerTasks(
         waitDueAt: row.waitDueAt,
         order: row.order ? { orderId: row.order.orderId, orderNo: row.order.orderNo } : null,
         subject: row.subject ? { type: row.subject.type, id: row.subject.id } : null,
+        refundTarget: row.kind === "refund_decision" ? parseTaskTarget(row.refundTarget) : null,
         summary: row.summary,
         openedAt: row.openedAt,
         closedAt: row.closedAt,

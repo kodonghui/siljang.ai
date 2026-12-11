@@ -221,6 +221,36 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
         { refundId: id, paymentRequestId: shop.paymentRequestId, changeRequestId: null, cancelledOrderId: null },
       ],
     });
+    // 같은 요청 키의 기존 오류 저장 형식은 유지한다. 새 응답에서만 ID가 붙을 수 있다.
+    const duplicateKey = newRequestKey();
+    const duplicateRevision = await revision();
+    expect(
+      await expectProblem(await decision(40000, duplicateRevision, {}, duplicateKey), "already_decided"),
+    ).toMatchObject({ refundId: id });
+    const duplicateReplay = await decision(40000, duplicateRevision, {}, duplicateKey);
+    expect(duplicateReplay.headers.get("idempotency-replayed")).toBe("true");
+    expect(await expectProblem(duplicateReplay, "already_decided")).not.toHaveProperty("refundId");
+    const original = shop;
+    const other = await createShop(isolated.db, "다른 가게 환불 ID 차단");
+    shop = other;
+    try {
+      const foreign = await expectProblem(
+        await call(`orders/${original.orderId}/refunds`, {
+          baseRevision: duplicateRevision,
+          cause: "paid_after_cancel",
+          paymentRequestId: original.paymentRequestId,
+          decision: "full",
+          amount: 40000,
+        }),
+        "not_found",
+      );
+      expect(foreign).not.toHaveProperty("refundId");
+      const detail = await expectProblem(await call(`orders/${original.orderId}`), "not_found");
+      expect(JSON.stringify(detail)).not.toContain(id);
+      expect(detail).not.toHaveProperty("refundId");
+    } finally {
+      shop = original;
+    }
     await jobs("refund_send_realert", new Date(+now + 86399999));
     const alerts = async () =>
       (

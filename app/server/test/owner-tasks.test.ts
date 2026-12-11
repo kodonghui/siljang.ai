@@ -147,6 +147,46 @@ describeDb("사장님 할 일 목록 API-040(TASK-072)", () => {
     expect(response.status).toBe(200);
     expect((await listBody(response)).items).toHaveLength(0);
   });
+  it("환불 대상은 같은 가게의 실제 참조와 허용된 원인만 반환한다", async () => {
+    const other = await createShop(isolated.db, "다른 합성 환불 가게");
+    const insert = async (s: ShopFixture, cause: string, payment: string | null) => {
+      const id = newUuid();
+      await isolated.db.query(
+        `INSERT INTO owner_tasks(id,shop_id,event_key,order_id,payment_request_id,kind,wait_status,wait_due_at,opened_at,detail)
+         VALUES($1,$2,$3,$4,$5,'refund_decision','waiting',$6,$7,$8)`,
+        [
+          id,
+          s.shopId,
+          `task:refund_decision:${id}`,
+          s.orderId,
+          payment,
+          new Date(+NOW + 3600000),
+          NOW,
+          JSON.stringify({ cause, paymentRequestId: other.paymentRequestId, reason: "합성 비공개 사유" }),
+        ],
+      );
+      return id;
+    };
+    const otherTask = await insert(other, "over_received", other.paymentRequestId);
+    const valid = await insert(shop, "over_received", shop.paymentRequestId);
+    const invalid = await insert(shop, "unrecognized", null);
+    const response = await call();
+    expect(response.status).toBe(200);
+    const body = await listBody(response);
+    expect(body.items).toContainEqual(
+      expect.objectContaining({
+        taskId: valid,
+        refundTarget: {
+          cause: "over_received",
+          paymentRequestId: shop.paymentRequestId,
+          changeRequestId: null,
+        },
+      }),
+    );
+    expect(body.items).toContainEqual(expect.objectContaining({ taskId: invalid, refundTarget: null }));
+    for (const secret of [otherTask, other.paymentRequestId, other.orderId, "합성 비공개 사유"])
+      expect(JSON.stringify(body)).not.toContain(secret);
+  });
   it("지연·기다림 기한·기한 없는 순서를 커서로 이어 읽고 다른 상태의 커서는 거절한다", async () => {
     const late = await custom(),
       waiting = newUuid(),

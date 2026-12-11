@@ -337,7 +337,7 @@ export function OwnerTasksScreen(props: OwnerTasksProps) {
                     columns={columns}
                     rows={current.items}
                     rowKey={(row) => row.taskId}
-                    href={taskHref}
+                    href={(row) => taskHref(row, current.items)}
                     onNavigate={navigate}
                     empty="지금 처리할 일이 없어요"
                   />
