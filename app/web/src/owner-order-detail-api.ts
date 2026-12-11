@@ -3,6 +3,7 @@ import { INVALID_API_RESPONSE, isApiObject } from "./api-response";
 import schemas from "./owner-order-schemas.json";
 import type { Order, PaymentRequest, QuoteView } from "./owner-order-types";
 import { money, uuid } from "./owner-orders-api";
+import { parseProblem } from "./problems";
 import { type Schema, sanitize } from "./schema-response";
 
 function photoUrl(value: string) {
@@ -36,7 +37,8 @@ export function verifiedOrder(value: unknown, id: string): Order | null {
   };
 }
 export async function fetchOwnerOrder(id: string, shopId: string, signal: AbortSignal): Promise<ApiResult<Order>> {
-  if (!uuid(id)) return { ok: false, status: 404, problem: null, retryAfterSeconds: null };
+  if (!uuid(id))
+    return { ok: false, status: 404, problem: parseProblem({ code: "not_found" }, 404), retryAfterSeconds: null };
   if (!uuid(shopId)) return INVALID_API_RESPONSE;
   const r = await request<unknown>(`/owner/orders/${id}`, { cache: "no-store", expectedShopId: shopId, signal });
   if (!r.ok) return r;
