@@ -171,8 +171,11 @@ describeDb("손님 확인 카드 저장과 한 번 실행(TASK-081)", () => {
     ).toBeNull();
     expect((await press(card.cardKey)).outcome).toBe("order_cancelled");
   });
-  it("실행기가 아직 연결되지 않으면 재시도 안내이고 카드를 소비하지 않음", async () => {
-    // TASK-116에서 변경 쓰기가 연결되었으므로 아직 쓰기가 없는 신고 카드로 공통 규칙을 검사한다.
+  it("신고 명령이 실패하면 카드를 소비하지 않고 다음 요청에서 실제로 접수", async () => {
+    await isolated.db.query(
+      "INSERT INTO business_calendars(shop_id,daily_capacity,order_cutoff_days,order_cutoff_time) VALUES($1,10,2,'18:00')",
+      [shop.shopId],
+    );
     const payment = newUuid();
     await isolated.db.transaction(async (tx) => {
       await tx.query(
@@ -203,15 +206,16 @@ describeDb("손님 확인 카드 저장과 한 번 실행(TASK-081)", () => {
       orderId: shop.orderId,
       now: NOW,
     });
-    expect(
-      (await pressConfirmCard(scoped(), { ...identity(), cardKey: card.cardKey, choice: "confirm", now: NOW })).outcome,
-    ).toBe("retry_needed");
+    await expect(
+      press(card.cardKey, "confirm", async () => {
+        throw new Error("합성 신고 실패");
+      }),
+    ).rejects.toThrow("합성 신고 실패");
     expect(
       (await isolated.db.query("SELECT used_at FROM confirm_cards WHERE card_key=$1", [card.cardKey])).rows,
     ).toEqual([{ used_at: null }]);
     expect(
-      (await press(card.cardKey, "confirm", async () => ({ outcome: "issue_reported", text: "신고를 남겼어요" })))
-        .outcome,
+      (await pressConfirmCard(scoped(), { ...identity(), cardKey: card.cardKey, choice: "confirm", now: NOW })).outcome,
     ).toBe("issue_reported");
   });
   it("사용한 카드의 초안이 제출된 뒤에도 처음 결과로 답하고 다시 실행하지 않음", async () => {
