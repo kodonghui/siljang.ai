@@ -150,6 +150,80 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     if (value === null || value === undefined) throw new Error("합성 시험 자료가 없어요");
     return value;
   }
+  async function waitingRefund(amount = 30000) {
+    const id = newUuid();
+    await isolated.db.query(
+      `INSERT INTO refunds(id,shop_id,order_id,cause,cancelled_order_id,event_key,decision,amount,calculated_amount,calc_basis,decided_at)
+       VALUES($1,$2,$3,'customer_cancel',$3,$4,$5,$6,$6,'{}',$7)`,
+      [
+        id,
+        shop.shopId,
+        shop.orderId,
+        `refund:${shop.orderId}:customer_cancel`,
+        amount ? "partial" : "none",
+        amount,
+        new Date(+now - 1000),
+      ],
+    );
+    return id;
+  }
+
+  it("TASK-125 SPEC-049 #1·#2: 환불 계좌 수신은 현재 손님 말에서 복원해 환불 AAD로 저장하고 정해진 문장만 답함", async () => {
+    const refundId = await waitingRefund();
+    const account = "123456789012";
+    const ai = consultationModel({
+      reply: "환불을 완료했어요",
+      refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "합성손님" },
+    });
+    const result = await send(shop.userKey, `국민 ${account} 합성손님`);
+    expect(result.status).toBe(200);
+    const callback = await consume(required(jobs[0]), ai);
+    const row = required(
+      (
+        await isolated.db.query<{
+          refund_account_enc: string;
+          refund_account_last4: string;
+          refund_bank_name: string;
+          refund_holder_name: string;
+          sent_at: Date | null;
+        }>(
+          "SELECT refund_account_enc,refund_account_last4,refund_bank_name,refund_holder_name,sent_at FROM refunds WHERE id=$1",
+          [refundId],
+        )
+      ).rows[0],
+    );
+    expect(row).toMatchObject({
+      refund_account_enc: expect.stringMatching(/^v1:/),
+      refund_account_last4: "9012",
+      refund_bank_name: "국민은행",
+      refund_holder_name: "합성손님",
+      sent_at: null,
+    });
+    const fields = fieldCrypto(required(readSettings(env).fieldKeys));
+    expect(await fields.open(row.refund_account_enc, { purpose: "refunds.refund_account", shopId: shop.shopId })).toBe(
+      account,
+    );
+    const modelInput = JSON.stringify(required(ai.call.mock.calls[0])[0].messages);
+    expect(modelInput).toContain("[계좌번호1]");
+    expect(modelInput).not.toContain(account);
+    const body = String(required(callback.mock.calls[0])[1]?.body);
+    expect(body).toContain("환불받을 계좌를 받았어요");
+    expect(body).not.toMatch(/9012|환불을 완료/);
+  });
+
+  it("TASK-125: 환불을 기다리면 은행 없는 숫자도 계좌로 마스킹하지만 필드 없이 저장하지 않음", async () => {
+    const refundId = await waitingRefund();
+    const ai = consultationModel({ reply: "확인했어요", refund_account_patch: { account_number: "[계좌번호1]" } });
+    await send(shop.userKey, "123456789012");
+    const callback = await consume(required(jobs[0]), ai);
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("은행, 계좌번호, 예금주를 한 번에 적어 주세요");
+    expect(JSON.stringify(required(ai.call.mock.calls[0])[0].messages)).toContain("[계좌번호1]");
+    expect(
+      (await isolated.db.query("SELECT refund_account_enc FROM refunds WHERE id=$1", [refundId])).rows[0]
+        ?.refund_account_enc,
+    ).toBeNull();
+  });
+
   it("결제 확인 카드는 모델 출력 뒤 이름을 붙이며 AI 입력·메시지·카드에 이름과 옛 거절 결과가 없음", async () => {
     const name = "합성결제표시전용손님";
     await isolated.db.query("UPDATE order_details SET customer_name=$2 WHERE order_id=$1", [shop.orderId, name]);

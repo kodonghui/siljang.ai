@@ -210,6 +210,14 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     const id = decided.refund.refundId;
     expect(decided.refund).toMatchObject({ calculatedAmount: 40000, refundAccount: null, sentAt: null });
     expect(await counts()).toEqual({ refunds: 1, send: 1, notices: 1, writes: 1 });
+    const notice = await isolated.db.query<{ body: string }>(
+      "SELECT body FROM notifications WHERE shop_id=$1 AND kind='refund'",
+      [shop.shopId],
+    );
+    expect(notice.rows).toHaveLength(1);
+    expect(notice.rows[0]?.body).toContain("은행, 계좌번호, 예금주");
+    expect(notice.rows[0]?.body).toContain("카드로 결제하셨다면 계좌는 적지 않으셔도 돼요");
+
     expect((await decision(40000, "2", {}, key)).headers.get("idempotency-replayed")).toBe("true");
     await expectProblem(await decision(40000, await revision()), "already_decided");
     await jobs("refund_send_realert", new Date(+now + 86399999));
