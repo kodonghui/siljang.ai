@@ -570,53 +570,63 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     ).toBe("ended");
   });
 
-  it.each([false, true])("#5 및 A28 결제 확인 요청, 후속 경로 활성화=%s", async (allClosures) => {
-    await isolated.db.query(
-      "UPDATE payment_requests SET status='claimed',issued_at=$2,delivered_at=$3,claimed_at=$3,due_at=$4,due_cap_at=$5 WHERE id=$1",
-      [shop.paymentRequestId, new Date(EVENING.getTime() - 60000), EVENING, LATE, CUTOFF],
-    );
-    await isolated.db.query(
-      "INSERT INTO calendar_days(shop_id,day) SELECT shop_id,pickup_day FROM orders WHERE id=$1",
-      [shop.orderId],
-    );
-    await isolated.db.query(
-      `INSERT INTO slot_holds(shop_id,day,order_id,payment_request_id,hold_key,status)
+  it.each([false, true])(
+    "#5 및 A28 결제 확인 요청, 전체 후속 경로 활성화=%s (일반 결제 상한은 항상 활성)",
+    async (allClosures) => {
+      await isolated.db.query(
+        "UPDATE payment_requests SET status='claimed',issued_at=$2,delivered_at=$3,claimed_at=$3,due_at=$4,due_cap_at=$5 WHERE id=$1",
+        [shop.paymentRequestId, new Date(EVENING.getTime() - 60000), EVENING, LATE, CUTOFF],
+      );
+      await isolated.db.query(
+        "INSERT INTO calendar_days(shop_id,day) SELECT shop_id,pickup_day FROM orders WHERE id=$1",
+        [shop.orderId],
+      );
+      await isolated.db.query(
+        `INSERT INTO slot_holds(shop_id,day,order_id,payment_request_id,hold_key,status)
        SELECT shop_id,pickup_day,id,$2,$3,'held' FROM orders WHERE id=$1`,
-      [shop.orderId, shop.paymentRequestId, eventKeys.hold(shop.orderId, shop.paymentRequestId)],
-    );
-    const task = newUuid();
-    await isolated.db.query(
-      "INSERT INTO owner_tasks(id,shop_id,kind,event_key,payment_request_id,wait_status,wait_due_at,opened_at) VALUES($1,$2,'payment_claim',$3,$4,'waiting',$5,$6)",
-      [task, shop.shopId, eventKeys.task("payment_claim", shop.paymentRequestId), shop.paymentRequestId, LATE, EVENING],
-    );
-    await run(LATE, false, allClosures);
-    await run(before(CUTOFF), false, allClosures);
-    expect(await taskState(task)).toMatchObject({ wait_status: "late", closed_at: null });
-    expect(await notices()).toEqual([expect.objectContaining({ kind: "delay_notice" })]);
-    expect(await alerts()).toHaveLength(1);
-    await run(CUTOFF, false, allClosures);
-    await run(new Date(CUTOFF.getTime() + 60000), false, allClosures);
-    expect(
-      (await isolated.db.query("SELECT status,expired_at FROM payment_requests WHERE id=$1", [shop.paymentRequestId]))
-        .rows[0],
-    ).toEqual({ status: allClosures ? "expired" : "claimed", expired_at: allClosures ? CUTOFF : null });
-    expect(await taskState(task)).toMatchObject({
-      wait_status: allClosures ? "closed_no_answer" : "late",
-      closed_at: allClosures ? CUTOFF : null,
-    });
-    expect(await notices()).toHaveLength(1);
-    expect(await alerts()).toHaveLength(1);
-    expect((await isolated.db.query("SELECT status FROM orders WHERE id=$1", [shop.orderId])).rows[0]?.status).toBe(
-      allClosures ? "payment_overdue" : "awaiting_payment",
-    );
-    expect(
-      (await isolated.db.query("SELECT status,release_reason FROM slot_holds WHERE order_id=$1", [shop.orderId]))
-        .rows[0],
-    ).toEqual({ status: allClosures ? "released" : "held", release_reason: allClosures ? "payment_overdue" : null });
-    expect(
-      (await scope().transaction((tx) => deferredKakaoBatch(tx, shop.customerId, { now: CUTOFF }))).messages,
-    ).toHaveLength(allClosures ? 0 : 1);
-  });
+        [shop.orderId, shop.paymentRequestId, eventKeys.hold(shop.orderId, shop.paymentRequestId)],
+      );
+      const task = newUuid();
+      await isolated.db.query(
+        "INSERT INTO owner_tasks(id,shop_id,kind,event_key,payment_request_id,wait_status,wait_due_at,opened_at) VALUES($1,$2,'payment_claim',$3,$4,'waiting',$5,$6)",
+        [
+          task,
+          shop.shopId,
+          eventKeys.task("payment_claim", shop.paymentRequestId),
+          shop.paymentRequestId,
+          LATE,
+          EVENING,
+        ],
+      );
+      await run(LATE, false, allClosures);
+      await run(before(CUTOFF), false, allClosures);
+      expect(await taskState(task)).toMatchObject({ wait_status: "late", closed_at: null });
+      expect(await notices()).toEqual([expect.objectContaining({ kind: "delay_notice" })]);
+      expect(await alerts()).toHaveLength(1);
+      await run(CUTOFF, false, allClosures);
+      await run(new Date(CUTOFF.getTime() + 60000), false, allClosures);
+      expect(
+        (await isolated.db.query("SELECT status,expired_at FROM payment_requests WHERE id=$1", [shop.paymentRequestId]))
+          .rows[0],
+      ).toEqual({ status: "expired", expired_at: CUTOFF });
+      expect(await taskState(task)).toMatchObject({
+        wait_status: "closed_no_answer",
+        closed_at: CUTOFF,
+      });
+      expect(await notices()).toHaveLength(1);
+      expect(await alerts()).toHaveLength(1);
+      expect((await isolated.db.query("SELECT status FROM orders WHERE id=$1", [shop.orderId])).rows[0]?.status).toBe(
+        "payment_overdue",
+      );
+      expect(
+        (await isolated.db.query("SELECT status,release_reason FROM slot_holds WHERE order_id=$1", [shop.orderId]))
+          .rows[0],
+      ).toEqual({ status: "released", release_reason: "payment_overdue" });
+      expect(
+        (await scope().transaction((tx) => deferredKakaoBatch(tx, shop.customerId, { now: CUTOFF }))).messages,
+      ).toHaveLength(0);
+    },
+  );
 
   it("사장님이 먼저 답하면 같은 시각에도 지연이나 닫힘 안내를 만들지 않는다", async () => {
     const { id, task } = await openHandoff();
