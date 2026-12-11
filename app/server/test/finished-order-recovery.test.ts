@@ -343,7 +343,7 @@ describeDb("A22 주문 보존 시계 누락 복구", () => {
     expect((await stored(other))?.finished_at).toBeNull();
     expect((await db.query("SELECT status FROM handoffs WHERE id=$1", [blocker])).rows).toEqual([{ status: "open" }]);
   });
-  it("꼬리 질문에만 연결된 열린 건·직접 할 일도 각각 보류", async () => {
+  it("덧붙은 질문에만 연결된 열린 건·직접 할 일도 각각 보류", async () => {
     const id = await handoff();
     await reject();
     await db.transaction(async (tx) => {
