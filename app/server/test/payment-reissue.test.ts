@@ -1,16 +1,18 @@
 import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { sealAccountNumber } from "../src/account-number";
 import { createApp } from "../src/app";
 import { shiftDate } from "../src/calendar-input";
 import { showConfirmCard } from "../src/confirm-card-store";
 import { customerNoticeContents } from "../src/customer-notice-content";
 import { recordPaymentNoticeDelivery } from "../src/customer-notice-store";
+import { createCustomerNoticeHandler } from "../src/customer-notices";
 import { pgConnector } from "../src/db";
 import { eventKeys } from "../src/event-keys";
 import { runDueJobs } from "../src/job-runner";
 import { runnableJobs } from "../src/jobs";
 import { deferredKakaoMessages } from "../src/kakao-deferred";
+import type { KakaoEvents } from "../src/kakao-event";
 import { kakaoPaymentMessage } from "../src/kakao-payment-message";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { ApiError } from "../src/problem";
@@ -935,7 +937,12 @@ describeDb("TASK-099 결제 기한 연장", () => {
     expect((await waits()).filter((t) => t.kind === "payment_claim" && t.closed_at === null)).toHaveLength(0);
   });
 
-  it.each([true, false])("닫힌 요청의 지연 안내는 읽지 않는다(지연 실행기 먼저=%s)", async (waitFirst) => {
+  it.each([
+    ["cancel", true],
+    ["cancel", false],
+    ["wait", true],
+    ["wait", false],
+  ] as const)("닫힌 요청의 지연 안내는 읽지 않는다(결정=%s, 지연 실행기 먼저=%s)", async (decision, waitFirst) => {
     await lateClaim(true);
     await isolated.db.query(
       "UPDATE owner_tasks SET wait_due_at=$2 WHERE payment_request_id=$1 AND kind='payment_claim'",
@@ -944,9 +951,9 @@ describeDb("TASK-099 결제 기한 연장", () => {
     if (waitFirst) {
       await run();
       expect((await snapshot()).notices.filter((n) => n.kind === "delay_notice")).toHaveLength(1);
-      await success(await call({ baseRevision: "2", decision: "cancel" }));
+      await success(await call({ baseRevision: "2", decision }));
     } else {
-      await Promise.all([run(), success(await call({ baseRevision: "2", decision: "cancel" }))]);
+      await Promise.all([run(), success(await call({ baseRevision: "2", decision }))]);
     }
     const before = await snapshot();
     await run();
@@ -965,6 +972,89 @@ describeDb("TASK-099 결제 기한 연장", () => {
           expect(deferred.some((n) => rows.some((r: { id?: unknown }) => r.id === n.id))).toBe(false);
         },
       );
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("입금 알리기와 픽업 자동 취소 경합: 유효한 요청만 대조 할 일에 남는다", async () => {
+    const pickup = new Date(+now + 20_000);
+    await nearPickup(pickup);
+    await isolated.db.query("UPDATE payment_requests SET due_cap_at=$2 WHERE id=$1", [shop.paymentRequestId, pickup]);
+    await run();
+    const card = await claimCard();
+    const [pressed] = await Promise.all([pressClaimCard(card.cardKey), run(pickup)]);
+    await run(pickup);
+    await run(pickup);
+    const result = await snapshot();
+    expect(result.order.status).toBe("cancelled");
+    expect(result.notices.filter((n) => n.kind === "cancelled")).toHaveLength(1);
+    expect(["payment_claimed", "card_stale", "retry_needed", "not_allowed_now"]).toContain(
+      pressed.headers.get("Siljang-Outcome"),
+    );
+    expect((await waits()).filter((t) => t.kind === "arrival_check")).toHaveLength(
+      result.payments[0]?.claimed_at ? 1 : 0,
+    );
+    expect((await waits()).filter((t) => t.kind === "payment_claim" && t.closed_at === null)).toHaveLength(0);
+    expect(result.holds.filter((h) => h.status === "held")).toHaveLength(0);
+  });
+
+  it("이관된 안내의 발신과 전달 결과 처리도 모의 Event API에서 결제 시계를 시작한다", async () => {
+    await lateClaim(true);
+    await isolated.db.query("UPDATE customers SET channel_friend=true WHERE id=$1", [shop.customerId]);
+    await isolated.db.query("UPDATE kakao_channels SET event_status='ready',event_checked_at=$2 WHERE id=$1", [
+      shop.channelId,
+      now,
+    ]);
+    await success(await call(undefined, newRequestKey(), shop.orderId, { sendEnabled: true }));
+    const payment = (await snapshot()).payments[1]!;
+    expect((await snapshot()).notices).toContainEqual(
+      expect.objectContaining({ event_key: eventKeys.notice(payment.id, "payment_request"), status: "pending" }),
+    );
+    const noticeId = (
+      await isolated.db.query<{ id: string }>("SELECT id FROM notifications WHERE shop_id=$1 AND event_key=$2", [
+        shop.shopId,
+        eventKeys.notice(payment.id, "payment_request"),
+      ])
+    ).rows[0]?.id;
+    if (!noticeId) throw new Error("missing notice");
+    const targetTaskId = newUuid();
+    const events = {
+      requestNotice: vi.fn<KakaoEvents["requestNotice"]>(async (input) => ({
+        kind: "accepted" as const,
+        taskId: input.noticeKey === noticeId ? targetTaskId : newUuid(),
+      })),
+      checkDelivery: vi.fn<KakaoEvents["checkDelivery"]>(async () => ({ kind: "delivered" as const })),
+    };
+    const db = connect();
+    const mockRun = (at: Date) =>
+      runDueJobs({
+        db,
+        now: at,
+        log: () => {},
+        jobs: [
+          {
+            name: "customer_notice",
+            every: "minute",
+            sources: ["notification_send", "notification_check"],
+            handler: createCustomerNoticeHandler({ enabled: true, events: () => events, now: () => at }),
+          },
+        ],
+      });
+    try {
+      await mockRun(now);
+      expect(events.requestNotice.mock.calls.filter(([input]) => input.noticeKey === noticeId)).toHaveLength(1);
+      expect((await snapshot()).notices).toContainEqual(
+        expect.objectContaining({ event_key: eventKeys.notice(payment.id, "payment_request"), status: "confirming" }),
+      );
+      const at = new Date(+now + 60_000);
+      await mockRun(at);
+      expect(events.checkDelivery.mock.calls.filter(([id]) => id === targetTaskId)).toHaveLength(1);
+      const delivered = (await snapshot()).payments[1]!;
+      expect(delivered.status).toBe("claimed");
+      expect(delivered.delivered_at).toEqual(at);
+      expect(delivered.due_at).toEqual(new Date(+at + 12 * 3600000));
+      expect(+delivered.claimed_at!).toBeLessThan(+delivered.due_at);
     } finally {
       await db.close();
     }
