@@ -2,6 +2,7 @@
 
 import { createOrderConfirmedNotice, createPaymentMismatchNotice } from "./customer-notice-store";
 import { eventKeys } from "./event-keys";
+import { ownerWaitDue } from "./owner-wait";
 import { expirePaymentInTransaction } from "./payment-overdue";
 import { createPaymentReconciliationTask, ensurePaymentOverdueTask } from "./payment-owner-tasks";
 import { ApiError, fieldError } from "./problem";
@@ -142,15 +143,42 @@ export async function reconcilePaymentInTransaction(
     if (input.mismatchAmount > payment.amount * 10) throw fieldError("/mismatchAmount", "out_of_range");
     if (input.mismatchAmount === payment.amount) throw fieldError("/mismatchAmount", "not_allowed");
   }
-  if (input.arrivedAmount !== undefined && input.arrivedAmount + (payment.arrived_amount ?? 0) > payment.amount * 10)
-    throw fieldError("/arrivedAmount", "out_of_range");
-  if (payment.kind === "difference" || !["received", "not_received", "mismatch", "resolved"].includes(input.result))
-    throw new UnimplementedDecisionError();
   const done = (paymentId: string | null, outcome: "done" | "unchanged" = "done") => ({
     orderId: order.id,
     paymentId,
     outcome,
   });
+  if (
+    input.result === "arrived" ||
+    (input.result === "not_received" &&
+      (payment.status === "closed" || (payment.status === "expired" && order.status === "cancelled")))
+  ) {
+    if (String(payment.version) !== input.baseRevision) throw new ApiError("version_conflict");
+    if (
+      input.arrivedAmount !== undefined &&
+      input.arrivedAmount + (payment.arrived_amount ?? 0) > Math.min(100_000_000, payment.amount * 10)
+    )
+      throw fieldError("/arrivedAmount", "out_of_range");
+
+    if (
+      input.result === "arrived" &&
+      payment.status === "expired" &&
+      payment.kind !== "difference" &&
+      order.status !== "cancelled"
+    )
+      throw new ApiError("slot_released");
+    if (payment.status !== "closed" && payment.status !== "expired" && payment.status !== "paid")
+      throw new ApiError("invalid_state");
+    const amount = input.arrivedAmount ?? null;
+    const result = await db.found<{ allowed: boolean }>(
+      "SELECT public.record_unmatched_payment($1,$2,$3,$4,$5,$6,$7) AS allowed FROM shops WHERE id=$1",
+      [order.id, id, payment.version, now, amount, amount === null ? null : await ownerWaitDue(db, now)],
+    );
+    if (!result.allowed) throw new ApiError("invalid_state");
+    return done(null);
+  }
+  if (payment.kind === "difference" || !["received", "not_received", "mismatch", "resolved"].includes(input.result))
+    throw new UnimplementedDecisionError();
   if (payment.status === "closed" || order.status === "cancelled") throw new ApiError("invalid_state");
   if (input.result === "received" || input.result === "mismatch" || input.result === "resolved") {
     const resolution = input.result === "received" ? "exact" : input.resolution;

@@ -2385,6 +2385,10 @@ SELECT pg_temp.expect_left('보류 아닌 가게의 새 재업로드는 거절',
 UPDATE owner_sessions SET ended_at=now() WHERE owner_id='0e360000-0000-4000-8000-000000000001' AND token_hash=repeat('3',64);
 SELECT pg_temp.expect_left('직전에 끝난 자기 세션의 재업로드 거절',$$SELECT pg_temp.resubmit_license_call(NULL)$$,'unauthenticated');
 
+-- TASK-102: 제한 함수의 공개 실행 차단과 필수 인자 확인.
+SELECT pg_temp.expect_left('들어온 입금 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.record_unmatched_payment(uuid,uuid,uuid,integer,timestamptz,integer,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('들어온 입금 함수는 필수 인자 빠짐을 거절',$$SELECT public.record_unmatched_payment(NULL,NULL,NULL,NULL,NULL,NULL,NULL)::text$$,'false');
+
 -- 결과
 SELECT count(*) FILTER (WHERE ok) AS blocked, count(*) FILTER (WHERE NOT ok) AS not_blocked FROM rule_results \gset
 SELECT name, detail FROM rule_results WHERE NOT ok ORDER BY name;

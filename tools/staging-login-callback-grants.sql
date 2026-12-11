@@ -380,3 +380,6 @@ GRANT EXECUTE ON FUNCTION public.confirm_first_payment(uuid,uuid,uuid,integer,ti
 REVOKE ALL ON FUNCTION public.settled_order_at(uuid,uuid),
   public.find_settled_orders(timestamptz,integer,uuid[]),
   public.finish_settled_order(uuid,uuid,timestamptz) FROM :"runtime_role";
+
+-- TASK-102: 결제로 확인하지 않은 들어온 입금 및 대조 종료.
+GRANT EXECUTE ON FUNCTION public.record_unmatched_payment(uuid,uuid,uuid,integer,timestamptz,integer,timestamptz) TO :"runtime_role";

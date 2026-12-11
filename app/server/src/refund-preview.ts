@@ -1,7 +1,7 @@
 import { quoteOrderCancellation } from "./order-refund-quote";
 import { ApiError, fieldError } from "./problem";
 import { RefundTotalTooLarge, unconfirmedRefundAmount } from "./refund-ledger";
-import { readRefundLedger } from "./refund-ledger-store";
+import { paymentRefundCause, readRefundLedger, readRefundPaymentFacts } from "./refund-ledger-store";
 import type { AccessRequest } from "./routes";
 import { isUuid } from "./shop-scope";
 
@@ -63,6 +63,18 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
       reason: cause === "shop_cancel" ? "shop" : "customer",
     });
     const isCancel = cause === "customer_cancel" || cause === "shop_cancel";
+    // 주문 전체 취소 미리보기에는 결제 안내가 없어도 된다. 특정 안내를 넘겼다면 현재 업무의 사유와 맞아야 한다.
+    async function referencedPayment() {
+      if (!paymentId || !isUuid(paymentId)) throw fieldError("query:paymentRequestId", "reference_not_found");
+      const row = (await readRefundPaymentFacts(db, root.id)).find((payment) => payment.id === paymentId.toLowerCase());
+      if (!row) throw fieldError("query:paymentRequestId", "reference_not_found");
+      return row;
+    }
+    if (isCancel && paymentId !== undefined) {
+      const row = await referencedPayment();
+      if (row.open_causes.some((cause) => cause !== null) && paymentRefundCause(row) !== cause)
+        throw fieldError("query:paymentRequestId", "not_allowed");
+    }
     let calculated = quote.amount,
       excluded = funds.decided + funds.reserved;
     if (cause === "change_reduced") {
@@ -78,66 +90,8 @@ export async function getRefundPreview(r: AccessRequest): Promise<Response> {
       calculated = Math.min(-row.amount_delta, Math.max(0, funds.received - funds.decided));
       excluded = funds.decided;
     } else if (cause === "paid_after_cancel" || cause === "over_received") {
-      if (!paymentId || !isUuid(paymentId)) throw fieldError("query:paymentRequestId", "reference_not_found");
-      const row = (
-        await db.run<{
-          arrived: number;
-          confirmed: number;
-          counted: number;
-          status: string;
-          kind: string;
-          close_reason: string | null;
-          claimed_at: Date | null;
-          claim_rejected_at: Date | null;
-          mismatch_at_close: boolean;
-          previous_over_received: boolean;
-        }>(
-          `SELECT p.status,p.kind,p.close_reason,p.claimed_at,p.claim_rejected_at,coalesce(p.mismatch_at <= p.closed_at,false) AS mismatch_at_close,coalesce(p.arrived_amount,0)::int AS arrived,
-        coalesce((SELECT sum(x.amount) FROM payments x WHERE x.shop_id=$1 AND x.payment_request_id=p.id AND x.voided_at IS NULL),0)::int AS confirmed,
-        coalesce((SELECT max(f.counted_arrived_amount) FROM refunds f WHERE f.shop_id=$1 AND f.payment_request_id=p.id),0)::int AS counted,
-        (coalesce(p.arrived_at <= payment_order.cancelled_at,false) OR EXISTS (
-          SELECT 1 FROM owner_tasks prior_task WHERE prior_task.shop_id=$1 AND prior_task.payment_request_id=p.id
-            AND prior_task.kind='refund_decision' AND prior_task.opened_at <= payment_order.cancelled_at AND prior_task.closed_at IS NULL
-        )) AS previous_over_received
-        FROM payment_requests p JOIN orders payment_order ON payment_order.shop_id=$1 AND payment_order.id=p.order_id
-        WHERE p.shop_id=$1 AND p.id=$2 AND p.order_id=$3`,
-          [paymentId, root.id],
-        )
-      ).rows[0];
-      if (!row) throw fieldError("query:paymentRequestId", "reference_not_found");
-      if (
-        cause === "over_received" &&
-        !(
-          row.status === "paid" ||
-          (row.kind === "difference" &&
-            ["closed", "expired"].includes(row.status) &&
-            (root.cancelled_at === null ||
-              row.counted > 0 ||
-              (row.close_reason !== "order_cancelled" && row.previous_over_received))) ||
-          (row.status === "closed" &&
-            row.close_reason === "superseded" &&
-            (root.cancelled_at === null || row.counted > 0 || row.previous_over_received)) ||
-          (row.counted > 0 &&
-            (row.status === "expired" ||
-              (row.status === "closed" && row.close_reason === "order_cancelled" && root.cancelled_at !== null)))
-        )
-      )
-        throw fieldError("query:paymentRequestId", "not_allowed");
-      if (
-        cause === "paid_after_cancel" &&
-        !(
-          root.cancelled_at !== null &&
-          row.counted === 0 &&
-          ((row.status === "expired" && !(row.kind === "difference" && row.previous_over_received)) ||
-            (row.status === "closed" &&
-              (((row.close_reason === "superseded" || row.close_reason === "change_closed") &&
-                !row.previous_over_received) ||
-                (row.close_reason === "order_cancelled" &&
-                  !row.mismatch_at_close &&
-                  (row.claimed_at === null || row.claim_rejected_at !== null)))))
-        )
-      )
-        throw fieldError("query:paymentRequestId", "not_allowed");
+      const row = await referencedPayment();
+      if (paymentRefundCause(row) !== cause) throw fieldError("query:paymentRequestId", "not_allowed");
       calculated = Math.min(
         unconfirmedRefundAmount({ arrived: row.arrived, confirmed: row.confirmed, counted: row.counted }),
         Math.max(0, funds.received - funds.decided),

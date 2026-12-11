@@ -4,7 +4,7 @@ import { sealAccountNumber } from "../src/account-number";
 import { createApp } from "../src/app";
 import { showConfirmCard } from "../src/confirm-card-store";
 import { createPaymentRequestNotice, recordPaymentNoticeDelivery } from "../src/customer-notice-store";
-import { pgConnector } from "../src/db";
+import { type DbConnector, pgConnector } from "../src/db";
 import { eventKeys } from "../src/event-keys";
 import { runDueJobs } from "../src/job-runner";
 import { runnableJobs } from "../src/jobs";
@@ -12,6 +12,7 @@ import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { readPaymentClaimSource, rejectedClaimText } from "../src/payment-claim-presentation";
 import { ApiError } from "../src/problem";
 import { purgeOrder } from "../src/purge-order";
+import { runPurge } from "../src/purge-runner";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { failingAccessInsert } from "./support/access-log";
@@ -19,12 +20,15 @@ import { expectProblem, expectSchema } from "./support/contract";
 import { describeDb, newRequestKey, newUuid, TEST_DATABASE_URL, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
+import { createTestRole, roleConnection } from "./support/purge-role";
 import { createShop, issueTestBookingLink, linkTestChannel, type ShopFixture } from "./support/shops";
+import { MemoryStore } from "./support/storage";
 
 describeDb("TASK-095·096·097 입금 대조", () => {
   const { fc, keys } = singleKeyCrypto();
   const logs: string[] = [];
   const role = `reconcile095_${newUuid().replaceAll("-", "")}`;
+  const purgeRole = `reconcile102_purge_${newUuid().replaceAll("-", "")}`;
   let isolated: Awaited<ReturnType<typeof isolatedTestDb>>, shop: ShopFixture, now: Date, url: string;
   beforeAll(async () => {
     isolated = await isolatedTestDb();
@@ -35,6 +39,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
         `"${role}"`,
       ),
     );
+    await createTestRole(isolated.db, purgeRole, "purge");
     const connection = new URL(TEST_DATABASE_URL);
     connection.pathname = `/${(await isolated.db.query<{ name: string }>("SELECT current_database() AS name")).rows[0]?.name}`;
     connection.username = role;
@@ -44,7 +49,11 @@ describeDb("TASK-095·096·097 입금 대조", () => {
   afterAll(async () => {
     await isolated?.close();
     const admin = testDb();
-    await admin.query(`DROP ROLE IF EXISTS "${role}"`).finally(() => admin.close());
+    try {
+      for (const r of [role, purgeRole]) await admin.query(`DROP ROLE IF EXISTS "${r}"`);
+    } finally {
+      await admin.close();
+    }
   });
   beforeEach(async () => {
     logs.length = 0;
@@ -70,14 +79,14 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     );
   });
   const connect = () => pgConnector(new Secret(url));
-  function request(
+  async function request(
     path: string,
     body?: unknown,
     key = newRequestKey(),
-    opts: { login?: boolean; failLog?: boolean; at?: Date; unregistered?: boolean } = {},
+    opts: { login?: boolean; failLog?: boolean; at?: Date; unregistered?: boolean; connector?: DbConnector } = {},
   ) {
     const app = createApp({
-      connect: opts.failLog ? failingAccessInsert(connect) : connect,
+      connect: opts.connector ?? (opts.failLog ? failingAccessInsert(connect) : connect),
       scopes: {
         owner: async () => {
           if (opts.login === false) throw new ApiError("unauthenticated");
@@ -152,304 +161,6 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     }).finally(() => db.close());
     expect(errors).toEqual([]);
   }
-  // SPEC-071: 취소와 환불 결정 API는 아직 이 범위 밖이므로 앞 상태만 합성한다.
-  async function cancelledIncoming(
-    kind: "customer" | "shop" | "no_payment",
-    options: { claim?: boolean; mismatch?: number; finished?: Date; expired?: boolean } = {},
-  ) {
-    const at = now;
-    if (options.claim) await claimed();
-    if (options.mismatch !== undefined)
-      await isolated.db.query(
-        "UPDATE payment_requests SET mismatch_amount=$2,mismatch_at=$3,arrived_amount=$2,arrived_at=$3 WHERE id=$1",
-        [shop.paymentRequestId, options.mismatch, at],
-      );
-    await isolated.db.transaction(async (tx) => {
-      await tx.query(`UPDATE payment_requests SET status=$2,closed_at=$3,close_reason=$4,expired_at=$5 WHERE id=$1`, [
-        shop.paymentRequestId,
-        options.expired ? "expired" : "closed",
-        options.expired ? null : at,
-        options.expired ? null : "order_cancelled",
-        options.expired ? at : null,
-      ]);
-      await tx.query(
-        "UPDATE orders SET status='cancelled',cancel_kind=$2,cancel_reason=$3,cancelled_at=$4,finished_at=$5 WHERE id=$1",
-        [shop.orderId, kind, kind === "shop" ? "합성 취소 사유" : null, at, options.finished ?? null],
-      );
-      await tx.query(
-        "UPDATE slot_holds SET status='released',released_at=$2,release_reason='order_cancelled' WHERE order_id=$1",
-        [shop.orderId, at],
-      );
-      if (options.claim) {
-        await tx.query("UPDATE owner_tasks SET closed_at=$2,wait_status='answered' WHERE order_id=$1", [
-          shop.orderId,
-          now,
-        ]);
-        await tx.query(
-          "INSERT INTO owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,opened_at) VALUES($1,$2,$3,$4,'arrival_check',$5)",
-          [
-            shop.shopId,
-            eventKeys.task("arrival_check", shop.paymentRequestId),
-            shop.orderId,
-            shop.paymentRequestId,
-            now,
-          ],
-        );
-      }
-    });
-  }
-  function arrived(amount: number, revision = "1", key = newRequestKey(), id = shop.paymentRequestId, at = now) {
-    return request(`/${id}/reconciliation`, { baseRevision: revision, result: "arrived", arrivedAmount: amount }, key, {
-      at,
-    });
-  }
-  async function previewIncoming(cause: string, id = shop.paymentRequestId) {
-    return success<Record<string, unknown>>(
-      await request(`/api/owner/orders/${shop.orderId}/refund-preview?cause=${cause}&paymentRequestId=${id}`),
-      "RefundPreview",
-    );
-  }
-  async function openRefundTasks() {
-    return (
-      await isolated.db.query(
-        "SELECT id,event_key,payment_request_id,detail,wait_status,wait_due_at FROM owner_tasks WHERE order_id=$1 AND kind='refund_decision' AND closed_at IS NULL ORDER BY event_key",
-        [shop.orderId],
-      )
-    ).rows;
-  }
-  async function syntheticRefund(
-    cause: "paid_after_cancel" | "over_received" | "customer_cancel" | "shop_cancel",
-    amount: number,
-    sum: number,
-    id = shop.paymentRequestId,
-  ) {
-    const cancel = cause === "customer_cancel" || cause === "shop_cancel";
-    await isolated.db.transaction(async (tx) => {
-      await tx.query(
-        `INSERT INTO refunds(shop_id,order_id,cause,payment_request_id,cancelled_order_id,event_key,decision,amount,calculated_amount,calc_basis,decided_at)
-         VALUES($1,$2,$3,$4,$5,$6,'full',$7,$7,'{}',$8)`,
-        [
-          shop.shopId,
-          shop.orderId,
-          cause,
-          id,
-          cancel ? shop.orderId : null,
-          cancel ? eventKeys.refund(shop.orderId, cause) : eventKeys.refund(id, cause, sum),
-          amount,
-          now,
-        ],
-      );
-      await tx.query(
-        "UPDATE owner_tasks SET wait_status='answered',closed_at=$2 WHERE order_id=$1 AND kind='refund_decision' AND payment_request_id=$3 AND closed_at IS NULL",
-        [shop.orderId, now, id],
-      );
-    });
-  }
-  it("SPEC-071 #1: 확인 요청 중 손님 취소의 입금은 같은 취소 환불 한 건", async () => {
-    await cancelledIncoming("customer", { claim: true });
-    const body = await success(await arrived(50000));
-    expect(body).toMatchObject({
-      paymentRequest: { status: "closed", arrivedAmount: 50000, revision: "2" },
-      payment: null,
-      order: { status: "cancelled" },
-    });
-    const tasks = await openRefundTasks();
-    expect(tasks).toHaveLength(1);
-    expect(tasks[0]).toMatchObject({
-      payment_request_id: shop.paymentRequestId,
-      detail: { cause: "customer_cancel" },
-      wait_status: "waiting",
-    });
-    expect(await previewIncoming("customer_cancel")).toMatchObject({ receivedAmount: 50000, calculatedAmount: 50000 });
-    expect(
-      (
-        await isolated.db.query(
-          "SELECT closed_at FROM owner_tasks WHERE payment_request_id=$1 AND kind='arrival_check'",
-          [shop.paymentRequestId],
-        )
-      ).rows,
-    ).toEqual([{ closed_at: now }]);
-    expect(await state()).toMatchObject({ payments: 0, notices: 0, writes: 0, productions: 0 });
-    expect(
-      (await isolated.db.query("SELECT count(*)::int AS n FROM refunds WHERE order_id=$1", [shop.orderId])).rows,
-    ).toEqual([{ n: 0 }]);
-  });
-  it("SPEC-071 #2·3: 취소 뒤 입금과 이미 정한 환불 뒤 새 몫", async () => {
-    await cancelledIncoming("no_payment");
-    await success(await arrived(40000));
-    expect(await openRefundTasks()).toMatchObject([
-      {
-        event_key: eventKeys.task("refund_decision", shop.paymentRequestId, 40000),
-        detail: { cause: "paid_after_cancel" },
-      },
-    ]);
-    expect(await previewIncoming("paid_after_cancel")).toMatchObject({
-      receivedAmount: 40000,
-      calculatedAmount: 40000,
-    });
-    await syntheticRefund("paid_after_cancel", 40000, 40000);
-    await success(await arrived(40000, "2"));
-    expect(await openRefundTasks()).toMatchObject([
-      {
-        event_key: eventKeys.task("refund_decision", shop.paymentRequestId, 80000),
-        detail: { cause: "over_received" },
-      },
-    ]);
-    expect(await previewIncoming("over_received")).toMatchObject({
-      receivedAmount: 80000,
-      refundedAmount: 40000,
-      calculatedAmount: 40000,
-    });
-  });
-  it("SPEC-071 #4: 확인된 결제에 더 들어와도 결제 자체와 주문 revision은 유지", async () => {
-    await success(await decide());
-    const key = newRequestKey();
-    await success(await arrived(36000, "2", key));
-    const task = (await openRefundTasks())[0];
-    expect(task).toMatchObject({ detail: { cause: "over_received" }, payment_request_id: shop.paymentRequestId });
-    const replay = await arrived(36000, "2", key);
-    expect(replay.headers.get("idempotency-replayed")).toBe("true");
-    expect(await success(replay)).toMatchObject({ outcome: "done", paymentRequest: { arrivedAmount: 71000 } });
-    expect(await previewIncoming("over_received")).toMatchObject({
-      receivedAmount: 71000,
-      confirmedAmount: 35000,
-      calculatedAmount: 36000,
-    });
-    await expectProblem(await arrived(1, "2"), "version_conflict");
-    await success(await arrived(1000, "3"));
-    expect(await openRefundTasks()).toEqual([task]);
-    expect(await previewIncoming("over_received")).toMatchObject({ calculatedAmount: 37000 });
-    expect(await state()).toMatchObject({ lock_version: 2, payments: 1, notices: 1, writes: 1, arrived_amount: 72000 });
-  });
-  it("SPEC-071 #5: 불일치 취소 환불 뒤 추가 입금은 새 초과 몫", async () => {
-    await cancelledIncoming("shop", { mismatch: 30000 });
-    await syntheticRefund("shop_cancel", 30000, 30000);
-    await success(await arrived(20000));
-    expect(await openRefundTasks()).toMatchObject([{ detail: { cause: "over_received" } }]);
-    expect(await previewIncoming("over_received")).toMatchObject({
-      receivedAmount: 50000,
-      refundedAmount: 30000,
-      calculatedAmount: 20000,
-    });
-  });
-  it("주문에만 연결된 열린 취소 환불은 해당 안내에 연결하고 또 들어와도 사유·일을 유지", async () => {
-    await cancelledIncoming("customer", { claim: true });
-    const taskId = newUuid();
-    await isolated.db.query(
-      `INSERT INTO owner_tasks(id,shop_id,event_key,order_id,kind,wait_status,wait_due_at,opened_at,detail)
-      VALUES($1,$2,$3,$4,'refund_decision','waiting',$5,$6,'{"cause":"customer_cancel","reason":"합성 사유"}')`,
-      [taskId, shop.shopId, eventKeys.task("refund_decision", shop.orderId), shop.orderId, new Date(+now + 60000), now],
-    );
-    await success(await arrived(15000));
-    await success(await arrived(1000, "2"));
-    expect(await openRefundTasks()).toMatchObject([
-      {
-        id: taskId,
-        payment_request_id: shop.paymentRequestId,
-        detail: { cause: "customer_cancel", reason: "합성 사유" },
-      },
-    ]);
-    expect(await previewIncoming("customer_cancel")).toMatchObject({ receivedAmount: 16000, calculatedAmount: 16000 });
-    await expectProblem(
-      await request(
-        `/api/owner/orders/${shop.orderId}/refund-preview?cause=paid_after_cancel&paymentRequestId=${shop.paymentRequestId}`,
-      ),
-      "validation_failed",
-    );
-  });
-  it("기한 지난 진행 주문 거절, 취소된 만료 안내 허용 및 금액 합계 한도", async () => {
-    await expire(new Date(+now + 120000));
-    const revision = String((await state())?.version);
-    await expectProblem(await arrived(1000, revision), "slot_released");
-    await cancelledIncoming("no_payment", { expired: true });
-    await success(await arrived(350000, revision));
-    await expectProblem(await arrived(1, String(Number(revision) + 1)), "validation_failed");
-    expect(await state()).toMatchObject({ arrived_amount: 350000 });
-  });
-  it("같은 버전의 들어옴 두 번 중 하나만 쓰고 접속기록 실패는 롤백", async () => {
-    await cancelledIncoming("no_payment");
-    const before = await state();
-    await expectProblem(
-      await request(
-        `/${shop.paymentRequestId}/reconciliation`,
-        { baseRevision: "1", result: "arrived", arrivedAmount: 20000 },
-        newRequestKey(),
-        { failLog: true },
-      ),
-      "internal",
-    );
-    expect(await state()).toEqual(before);
-    expect(await openRefundTasks()).toEqual([]);
-    const results = await Promise.all([arrived(20000), arrived(20000)]);
-    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
-    expect(await state()).toMatchObject({ arrived_amount: 20000, version: 2 });
-    expect(await openRefundTasks()).toHaveLength(1);
-  });
-  it("입금이 먼저이면 보존 시계 초기화 후 삭제 재검사에서 건너뛰고, 삭제가 먼저면 404", async () => {
-    const finished = new Date(+now - 29 * 86400000);
-    const due = new Date(+now + 2 * 86400000);
-    await cancelledIncoming("no_payment", { finished });
-    const purge = () => scoped().transaction((tx) => purgeOrder(tx, shop.orderId, due));
-    await success(await arrived(1000));
-    expect(await purge()).toBe(0);
-    expect(
-      (
-        await isolated.db.query("SELECT finished_at,personal_data_purged_at,lock_version FROM orders WHERE id=$1", [
-          shop.orderId,
-        ])
-      ).rows,
-    ).toEqual([{ finished_at: null, personal_data_purged_at: null, lock_version: 2 }]);
-    const oldShop = shop;
-    shop = await createShop(isolated.db, "합성 삭제 먼저");
-    try {
-      await cancelledIncoming("no_payment", { finished });
-      expect(await purge()).toBe(1);
-      await expectProblem(await arrived(1000), "not_found");
-      expect(await openRefundTasks()).toEqual([]);
-      expect(
-        (await isolated.db.query("SELECT arrived_amount FROM payment_requests WHERE id=$1", [shop.paymentRequestId]))
-          .rows,
-      ).toEqual([{ arrived_amount: null }]);
-    } finally {
-      shop = oldShop;
-    }
-  });
-  it("미입금은 현재 안내의 대조만 닫고 정기 복구가 실제 종료 시각을 기록", async () => {
-    await cancelledIncoming("no_payment", { claim: true });
-    const other = newUuid();
-    await isolated.db.query(
-      `INSERT INTO payment_requests(id,shop_id,order_id,kind,event_key,status,amount,payment_account_id,issued_at,due_at,due_cap_at,closed_at,close_reason)
-      SELECT $2,shop_id,order_id,'reissue',$3,'closed',amount,payment_account_id,issued_at,due_at,due_cap_at,$4,'order_cancelled' FROM payment_requests WHERE id=$1`,
-      [shop.paymentRequestId, other, eventKeys.pay(shop.paymentRequestId, "reissue"), now],
-    );
-    await isolated.db.query(
-      "INSERT INTO owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,opened_at) VALUES($1,$2,$3,$4,'arrival_check',$5)",
-      [shop.shopId, eventKeys.task("arrival_check", other), shop.orderId, other, now],
-    );
-    await success(await decide("not_received"));
-    expect(
-      (
-        await isolated.db.query(
-          "SELECT payment_request_id,closed_at FROM owner_tasks WHERE order_id=$1 AND kind='arrival_check' ORDER BY payment_request_id",
-          [shop.orderId],
-        )
-      ).rows,
-    ).toEqual(
-      expect.arrayContaining([
-        { payment_request_id: shop.paymentRequestId, closed_at: now },
-        { payment_request_id: other, closed_at: null },
-      ]),
-    );
-    const finish = () =>
-      isolated.db.query("SELECT public.finish_settled_order($1,$2,$3) AS finished", [shop.shopId, shop.orderId, now]);
-    expect((await finish()).rows).toEqual([{ finished: false }]);
-    await success(await decideId(other, "not_received", "1"));
-    expect((await finish()).rows).toEqual([{ finished: true }]);
-    expect((await isolated.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
-      { finished_at: now },
-    ]);
-    expect(await openRefundTasks()).toEqual([]);
-  });
   it("SPEC-034·036: 확인·확정·자리·제작·알림·장부·할 일은 한 번만", async () => {
     await claimed();
     const key = newRequestKey();
@@ -560,7 +271,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     await expectProblem(
       await request(
         `/${shop.paymentRequestId}/reconciliation`,
-        { baseRevision: "1", result: "arrived", arrivedAmount: 1 },
+        { baseRevision: "1", result: "void", voidReason: "합성 사유" },
         key,
       ),
       "invalid_state",
@@ -1719,8 +1430,8 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     expect(await state()).toEqual(before);
     await expectProblem(await resolve("shortfall_paid", "1"), "invalid_state");
     const key = newRequestKey();
+    await expectProblem(await arrived(1), "invalid_state");
     for (const body of [
-      { baseRevision: "1", result: "arrived", arrivedAmount: 1 },
       { baseRevision: "1", result: "void", voidReason: "합성 사유" },
       { baseRevision: "1", result: "close_change" },
     ])
@@ -1828,5 +1539,709 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     } finally {
       await db.close();
     }
+  });
+  // SPEC-071: 취소와 환불 결정 API는 아직 이 범위 밖이므로 앞 상태만 합성한다.
+  async function cancelledIncoming(
+    kind: "customer" | "shop" | "no_payment",
+    options: { claim?: boolean; mismatch?: number; finished?: Date; expired?: boolean } = {},
+  ) {
+    const at = now;
+    if (options.claim) await claimed();
+    if (options.mismatch !== undefined)
+      await isolated.db.query(
+        "UPDATE payment_requests SET status='mismatch',mismatch_amount=$2,mismatch_at=$3,arrived_amount=$2,arrived_at=$3 WHERE id=$1",
+        [shop.paymentRequestId, options.mismatch, at],
+      );
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(`UPDATE payment_requests SET status=$2,closed_at=$3,close_reason=$4,expired_at=$5 WHERE id=$1`, [
+        shop.paymentRequestId,
+        options.expired ? "expired" : "closed",
+        options.expired ? null : at,
+        options.expired ? null : "order_cancelled",
+        options.expired ? at : null,
+      ]);
+      await tx.query(
+        "UPDATE orders SET status='cancelled',cancel_kind=$2,cancel_reason=$3,cancelled_at=$4,finished_at=$5 WHERE id=$1",
+        [shop.orderId, kind, kind === "shop" ? "합성 취소 사유" : null, at, options.finished ?? null],
+      );
+      await tx.query(
+        "UPDATE slot_holds SET status='released',released_at=$2,release_reason='order_cancelled' WHERE order_id=$1",
+        [shop.orderId, at],
+      );
+      if (options.claim) {
+        await tx.query("UPDATE owner_tasks SET closed_at=$2,wait_status='answered' WHERE order_id=$1", [
+          shop.orderId,
+          now,
+        ]);
+        await tx.query(
+          "INSERT INTO owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,opened_at) VALUES($1,$2,$3,$4,'arrival_check',$5)",
+          [
+            shop.shopId,
+            eventKeys.task("arrival_check", shop.paymentRequestId),
+            shop.orderId,
+            shop.paymentRequestId,
+            now,
+          ],
+        );
+      }
+    });
+  }
+  function arrived(amount: number, revision = "1", key = newRequestKey(), id = shop.paymentRequestId, at = now) {
+    return request(`/${id}/reconciliation`, { baseRevision: revision, result: "arrived", arrivedAmount: amount }, key, {
+      at,
+    });
+  }
+  async function previewIncoming(cause: string, id = shop.paymentRequestId) {
+    return success<Record<string, unknown>>(
+      await request(`/api/owner/orders/${shop.orderId}/refund-preview?cause=${cause}&paymentRequestId=${id}`),
+      "RefundPreview",
+    );
+  }
+  async function openRefundTasks() {
+    return (
+      await isolated.db.query(
+        "SELECT id,event_key,payment_request_id,detail,wait_status,wait_due_at FROM owner_tasks WHERE order_id=$1 AND kind='refund_decision' AND closed_at IS NULL ORDER BY event_key",
+        [shop.orderId],
+      )
+    ).rows;
+  }
+  async function syntheticRefund(
+    cause: "paid_after_cancel" | "over_received" | "customer_cancel" | "shop_cancel",
+    amount: number,
+    sum: number,
+    id = shop.paymentRequestId,
+  ) {
+    const cancel = cause === "customer_cancel" || cause === "shop_cancel";
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO refunds(shop_id,order_id,cause,payment_request_id,cancelled_order_id,event_key,decision,amount,calculated_amount,calc_basis,decided_at)
+         VALUES($1,$2,$3,$4,$5,$6,'full',$7,$7,'{}',$8)`,
+        [
+          shop.shopId,
+          shop.orderId,
+          cause,
+          id,
+          cancel ? shop.orderId : null,
+          cancel ? eventKeys.refund(shop.orderId, cause) : eventKeys.refund(id, cause, sum),
+          amount,
+          now,
+        ],
+      );
+      await tx.query(
+        "UPDATE owner_tasks SET wait_status='answered',closed_at=$2 WHERE order_id=$1 AND kind='refund_decision' AND payment_request_id=$3 AND closed_at IS NULL",
+        [shop.orderId, now, id],
+      );
+    });
+  }
+  async function closedDifference(status: "closed" | "expired", changeClosed = true) {
+    const change = newUuid(),
+      card = newUuid(),
+      id = newUuid(),
+      at = new Date(+now - 1000);
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "INSERT INTO confirm_cards(id,shop_id,consultation_id,customer_id,card_key,kind,order_id,order_version,payload,created_at,expires_at) VALUES($1,$2,$3,$4,$5,'change_request',$6,1,'{}',$7,$8)",
+        [
+          card,
+          shop.shopId,
+          shop.consultationId,
+          shop.customerId,
+          `ck_${card}`,
+          shop.orderId,
+          new Date(+now - 60000),
+          new Date(+now + 60000),
+        ],
+      );
+      await tx.query(
+        "INSERT INTO change_requests(id,shop_id,order_id,card_id,base_version,changes,status,amount_delta,decided_at,closed_at) VALUES($1,$2,$3,$4,1,'{}',$5,10000,$6,$7)",
+        [
+          change,
+          shop.shopId,
+          shop.orderId,
+          card,
+          changeClosed ? "closed_no_difference" : "awaiting_difference",
+          at,
+          changeClosed ? at : null,
+        ],
+      );
+      await tx.query(
+        `INSERT INTO payment_requests(id,shop_id,order_id,kind,change_request_id,event_key,status,amount,needs_amount_confirm,payment_account_id,issued_at,due_at,due_cap_at,closed_at,close_reason,expired_at)
+        VALUES($1,$2,$3,'difference',$4,$5,$6,10000,true,$7,$8,$9,$9,$10,$11,$12)`,
+        [
+          id,
+          shop.shopId,
+          shop.orderId,
+          change,
+          eventKeys.pay(change, "difference"),
+          status,
+          shop.paymentAccountId,
+          new Date(+now - 3600000),
+          at,
+          status === "closed" ? at : null,
+          status === "closed" ? "change_closed" : null,
+          status === "expired" ? at : null,
+        ],
+      );
+    });
+    return { id, change };
+  }
+  it("SPEC-071 #1: 확인 요청 중 손님 취소의 입금은 같은 취소 환불 한 건", async () => {
+    await cancelledIncoming("customer", { claim: true });
+    const body = await success(await arrived(50000));
+    expect(body).toMatchObject({
+      paymentRequest: { status: "closed", arrivedAmount: 50000, revision: "2" },
+      payment: null,
+      order: { status: "cancelled" },
+    });
+    const tasks = await openRefundTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({
+      payment_request_id: shop.paymentRequestId,
+      detail: { cause: "customer_cancel" },
+      wait_status: "waiting",
+    });
+    expect(await previewIncoming("customer_cancel")).toMatchObject({ receivedAmount: 50000, calculatedAmount: 50000 });
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT closed_at FROM owner_tasks WHERE payment_request_id=$1 AND kind='arrival_check'",
+          [shop.paymentRequestId],
+        )
+      ).rows,
+    ).toEqual([{ closed_at: now }]);
+    expect(await state()).toMatchObject({ payments: 0, notices: 0, writes: 0, productions: 0 });
+    expect(
+      (await isolated.db.query("SELECT count(*)::int AS n FROM refunds WHERE order_id=$1", [shop.orderId])).rows,
+    ).toEqual([{ n: 0 }]);
+    await expectProblem(
+      await request(
+        `/api/owner/orders/${shop.orderId}/refund-preview?cause=shop_cancel&paymentRequestId=${shop.paymentRequestId}`,
+      ),
+      "validation_failed",
+    );
+  });
+  it("결제 없어 취소에서 남은 대조 할 일의 입금은 취소 뒤 입금 환불 미리보기로 이어진다", async () => {
+    await oldLateClaim(now);
+    const cancelled = await overdueDecision(new Date(+now + 1), "cancel");
+    expect(cancelled.status).toBe(200);
+    const saved = await success<Record<string, unknown>>(await request(`/${shop.paymentRequestId}`), "PaymentRequest");
+    await success(
+      await arrived(20000, String(saved.revision), newRequestKey(), shop.paymentRequestId, new Date(+now + 2)),
+    );
+    expect(await openRefundTasks()).toMatchObject([{ detail: { cause: "paid_after_cancel" } }]);
+    expect(await previewIncoming("paid_after_cancel")).toMatchObject({
+      receivedAmount: 20000,
+      calculatedAmount: 20000,
+    });
+    await expectProblem(
+      await request(
+        `/api/owner/orders/${shop.orderId}/refund-preview?cause=over_received&paymentRequestId=${shop.paymentRequestId}`,
+      ),
+      "validation_failed",
+    );
+    expect(
+      await success(
+        await request(`/api/owner/orders/${shop.orderId}/refund-preview?cause=customer_cancel`),
+        "RefundPreview",
+      ),
+    ).toMatchObject({ receivedAmount: 20000, calculatedAmount: 0, basis: { excludedAmount: 20000 } });
+    // refunds_unconfirmed가 같은 안내의 입금 합계를 셈해 paid_after_cancel 행을 받아 준다.
+    await syntheticRefund("paid_after_cancel", 20000, 20000);
+    expect(
+      (
+        await isolated.db.query("SELECT cause,counted_arrived_amount,amount FROM refunds WHERE payment_request_id=$1", [
+          shop.paymentRequestId,
+        ])
+      ).rows,
+    ).toEqual([{ cause: "paid_after_cancel", counted_arrived_amount: 20000, amount: 20000 }]);
+  });
+  it("SPEC-071 #2·3: 취소 뒤 입금과 이미 정한 환불 뒤 새 몫", async () => {
+    await cancelledIncoming("no_payment");
+    await success(await arrived(40000));
+    expect(await openRefundTasks()).toMatchObject([
+      {
+        event_key: eventKeys.task("refund_decision", shop.paymentRequestId, 40000),
+        detail: { cause: "paid_after_cancel" },
+      },
+    ]);
+    expect(await previewIncoming("paid_after_cancel")).toMatchObject({
+      receivedAmount: 40000,
+      calculatedAmount: 40000,
+    });
+    await syntheticRefund("paid_after_cancel", 40000, 40000);
+    await success(await arrived(40000, "2"));
+    expect(await openRefundTasks()).toMatchObject([
+      {
+        event_key: eventKeys.task("refund_decision", shop.paymentRequestId, 80000),
+        detail: { cause: "over_received" },
+      },
+    ]);
+    expect(await previewIncoming("over_received")).toMatchObject({
+      receivedAmount: 80000,
+      refundedAmount: 40000,
+      calculatedAmount: 40000,
+    });
+  });
+  it("SPEC-071 #4: 확인된 결제에 더 들어와도 결제 자체와 주문 revision은 유지", async () => {
+    await success(await decide());
+    const key = newRequestKey();
+    await success(await arrived(36000, "2", key));
+    const task = (await openRefundTasks())[0];
+    expect(task).toMatchObject({ detail: { cause: "over_received" }, payment_request_id: shop.paymentRequestId });
+    const replay = await arrived(36000, "2", key);
+    expect(replay.headers.get("idempotency-replayed")).toBe("true");
+    expect(await success(replay)).toMatchObject({ outcome: "done", paymentRequest: { arrivedAmount: 71000 } });
+    expect(await previewIncoming("over_received")).toMatchObject({
+      receivedAmount: 71000,
+      confirmedAmount: 35000,
+      calculatedAmount: 36000,
+    });
+    await expectProblem(await arrived(1, "2"), "version_conflict");
+    await success(await arrived(1000, "3"));
+    expect(await openRefundTasks()).toEqual([task]);
+    expect(await previewIncoming("over_received")).toMatchObject({ calculatedAmount: 37000 });
+    expect(await state()).toMatchObject({ lock_version: 2, payments: 1, notices: 1, writes: 1, arrived_amount: 72000 });
+    expect(await success(await arrived(36000, "2", key))).toMatchObject({
+      outcome: "done",
+      paymentRequest: { arrivedAmount: 72000, revision: "4" },
+    });
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT count(*)::int AS n FROM owner_alerts a JOIN owner_tasks t ON t.id=a.owner_task_id WHERE t.order_id=$1 AND t.kind='refund_decision'",
+          [shop.orderId],
+        )
+      ).rows,
+    ).toEqual([{ n: 1 }]);
+  });
+  it("SPEC-071 #5: 불일치 취소 환불 뒤 추가 입금은 새 초과 몫", async () => {
+    await cancelledIncoming("shop", { mismatch: 30000 });
+    await syntheticRefund("shop_cancel", 30000, 30000);
+    await success(await arrived(20000));
+    expect(await openRefundTasks()).toMatchObject([{ detail: { cause: "over_received" } }]);
+    expect(await previewIncoming("over_received")).toMatchObject({
+      receivedAmount: 50000,
+      refundedAmount: 30000,
+      calculatedAmount: 20000,
+    });
+  });
+  it("주문에만 연결된 열린 취소 환불은 해당 안내에 연결하고 또 들어와도 사유·일을 유지", async () => {
+    await cancelledIncoming("customer", { claim: true });
+    const taskId = newUuid();
+    await isolated.db.query(
+      `INSERT INTO owner_tasks(id,shop_id,event_key,order_id,kind,wait_status,wait_due_at,opened_at,detail)
+      VALUES($1,$2,$3,$4,'refund_decision','waiting',$5,$6,'{"cause":"customer_cancel","reason":"합성 사유"}')`,
+      [taskId, shop.shopId, eventKeys.task("refund_decision", shop.orderId), shop.orderId, new Date(+now + 60000), now],
+    );
+    await success(await arrived(15000));
+    await success(await arrived(1000, "2"));
+    expect(await openRefundTasks()).toMatchObject([
+      {
+        id: taskId,
+        payment_request_id: shop.paymentRequestId,
+        detail: { cause: "customer_cancel", reason: "합성 사유" },
+      },
+    ]);
+    expect(await previewIncoming("customer_cancel")).toMatchObject({ receivedAmount: 16000, calculatedAmount: 16000 });
+    await expectProblem(
+      await request(
+        `/api/owner/orders/${shop.orderId}/refund-preview?cause=paid_after_cancel&paymentRequestId=${shop.paymentRequestId}`,
+      ),
+      "validation_failed",
+    );
+  });
+  it("기한 지난 진행 주문 거절, 취소된 만료 안내 허용 및 금액 합계 한도", async () => {
+    await expire(new Date(+now + 120000));
+    const revision = String((await state())?.version);
+    await expectProblem(await arrived(1000, revision), "slot_released");
+    await cancelledIncoming("no_payment", { expired: true });
+    await success(await arrived(350000, revision));
+    await expectProblem(await arrived(1, String(Number(revision) + 1)), "validation_failed");
+    expect(await state()).toMatchObject({ arrived_amount: 350000 });
+  });
+  it("TASK-102 WBS: 취소 전 닫힌 차액 15,000원과 취소 뒤 1,000원의 사유·계산값 유지", async () => {
+    await success(await decide());
+    const { id } = await closedDifference("closed");
+    await success(await arrived(15000, "1", newRequestKey(), id));
+    const task = (await openRefundTasks())[0];
+    expect(task).toMatchObject({ payment_request_id: id, detail: { cause: "over_received" } });
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2 WHERE id=$1", [
+        shop.orderId,
+        new Date(+now + 1),
+      ]);
+      await tx.query(
+        "UPDATE slot_holds SET status='released',released_at=$2,release_reason='order_cancelled' WHERE order_id=$1",
+        [shop.orderId, new Date(+now + 1)],
+      );
+    });
+    await success(await arrived(1000, "2", newRequestKey(), id, new Date(+now + 2)));
+    expect(await openRefundTasks()).toEqual([task]);
+    expect(await previewIncoming("over_received", id)).toMatchObject({
+      receivedAmount: 51000,
+      calculatedAmount: 16000,
+    });
+    expect(
+      await success(
+        await request(`/api/owner/orders/${shop.orderId}/refund-preview?cause=customer_cancel`),
+        "RefundPreview",
+      ),
+    ).toMatchObject({ receivedAmount: 51000, calculatedAmount: 35000, basis: { excludedAmount: 16000 } });
+    await expectProblem(
+      await request(`/api/owner/orders/${shop.orderId}/refund-preview?cause=paid_after_cancel&paymentRequestId=${id}`),
+      "validation_failed",
+    );
+  });
+  it("진행 주문의 만료 차액은 변경 요청이 차액 없어 닫혔을 때만 기록", async () => {
+    await success(await decide());
+    const { id, change } = await closedDifference("expired", false);
+    await expectProblem(await arrived(1000, "1", newRequestKey(), id), "invalid_state");
+    await isolated.db.query("UPDATE change_requests SET status='closed_no_difference',closed_at=$2 WHERE id=$1", [
+      change,
+      now,
+    ]);
+    await success(await arrived(1000, "1", newRequestKey(), id));
+    expect(await previewIncoming("over_received", id)).toMatchObject({ receivedAmount: 36000, calculatedAmount: 1000 });
+    expect(await state()).toMatchObject({ status: "confirmed", lock_version: 2, payments: 1 });
+  });
+  it("384에서 만든 열린 초과 환불 업무를 그대로 재사용", async () => {
+    await success(
+      await request(`/${shop.paymentRequestId}/reconciliation`, {
+        baseRevision: "1",
+        result: "mismatch",
+        mismatchAmount: 40000,
+      }),
+    );
+    await success(await resolve("excess_returned", "2"));
+    const task = (await openRefundTasks())[0];
+    expect(task).toMatchObject({
+      event_key: eventKeys.task("refund_decision", shop.paymentRequestId),
+      detail: { cause: "over_received" },
+    });
+    await success(await arrived(1234, "3"));
+    expect(await openRefundTasks()).toEqual([task]);
+    expect(await previewIncoming("over_received")).toMatchObject({ receivedAmount: 41234, calculatedAmount: 6234 });
+  });
+  it("API-059 들어옴 인증·가게·상태·입력과 비공개 금액", async () => {
+    await claimed();
+    await expectProblem(await arrived(1), "invalid_state");
+    await cancelledIncoming("no_payment");
+    await isolated.db.query(
+      "UPDATE owner_tasks SET closed_at=$2,wait_status='answered' WHERE order_id=$1 AND kind='payment_claim'",
+      [shop.orderId, now],
+    );
+    const other = await createShop(isolated.db, "다른 합성 가게");
+    await expectProblem(await arrived(12345, "1", newRequestKey(), other.paymentRequestId), "not_found");
+    await expectProblem(
+      await request(
+        `/${shop.paymentRequestId}/reconciliation`,
+        { baseRevision: "1", result: "arrived", arrivedAmount: 1 },
+        newRequestKey(),
+        { login: false },
+      ),
+      "unauthenticated",
+    );
+    for (const amount of [0, -1, 1.5, 100000001]) await expectProblem(await arrived(amount), "validation_failed");
+    await success(await arrived(29123));
+    const notices = await isolated.db.query("SELECT body FROM notifications WHERE order_id=$1", [shop.orderId]);
+    const access = await isolated.db.query("SELECT to_jsonb(a) AS record FROM access_logs a WHERE shop_id=$1", [
+      shop.shopId,
+    ]);
+    const keys = await isolated.db.query(
+      "SELECT response_ref FROM request_keys WHERE actor_kind='owner' AND actor_id=$1",
+      [shop.ownerId],
+    );
+    expect(JSON.stringify([logs, notices.rows, access.rows, keys.rows])).not.toMatch(/29123|합성입금자/);
+    expect(
+      (await isolated.db.query("SELECT count(*)::int AS n FROM operator_demo_deposits WHERE shop_id=$1", [shop.shopId]))
+        .rows,
+    ).toEqual([{ n: 0 }]);
+    for (const table of ["ai_calls", "ai_tool_calls"])
+      expect(
+        (await isolated.db.query(`SELECT count(*)::int AS n FROM ${table} WHERE shop_id=$1`, [shop.shopId])).rows,
+      ).toEqual([{ n: 0 }]);
+  });
+  it.each(["wait", "cancel"] as const)(
+    "들어옴과 기한 지남 %s 경합: 옛 안내를 결제로 확인하지 않음",
+    async (decision) => {
+      await oldLateClaim(now);
+      const [entry, choice] = await Promise.all([arrived(1500, "3"), overdueDecision(new Date(+now + 1), decision)]);
+      expect(choice.status, await choice.clone().text()).toBe(200);
+      expect(entry.status).toBe(409);
+      const saved = await success<Record<string, unknown>>(
+        await request(`/${shop.paymentRequestId}`),
+        "PaymentRequest",
+      );
+      expect(saved).toMatchObject({ status: "closed", arrivedAmount: null });
+      await success(
+        await arrived(1500, String(saved.revision), newRequestKey(), shop.paymentRequestId, new Date(+now + 2)),
+      );
+      expect(
+        (await isolated.db.query("SELECT arrived_amount FROM payment_requests WHERE id=$1", [shop.paymentRequestId]))
+          .rows,
+      ).toEqual([{ arrived_amount: 1500 }]);
+      expect(
+        (await isolated.db.query("SELECT count(*)::int AS n FROM payments WHERE order_id=$1", [shop.orderId])).rows,
+      ).toEqual([{ n: 0 }]);
+    },
+  );
+  it("같은 버전의 들어옴 두 번 중 하나만 쓰고 접속기록 실패는 롤백", async () => {
+    await cancelledIncoming("no_payment");
+    const before = await state();
+    await expectProblem(
+      await request(
+        `/${shop.paymentRequestId}/reconciliation`,
+        { baseRevision: "1", result: "arrived", arrivedAmount: 20000 },
+        newRequestKey(),
+        { failLog: true },
+      ),
+      "internal",
+    );
+    expect(await state()).toEqual(before);
+    expect(await openRefundTasks()).toEqual([]);
+    const results = await Promise.all([arrived(20000), arrived(20000)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await state()).toMatchObject({ arrived_amount: 20000, version: 2 });
+    expect(await openRefundTasks()).toHaveLength(1);
+  });
+  it("같은 요청 키의 동시 들어옴과 재생은 한 번만 계상한다", async () => {
+    await cancelledIncoming("no_payment");
+    const key = newRequestKey();
+    const [first, second] = await Promise.all([arrived(20000, "1", key), arrived(20000, "1", key)]);
+    expect([first.status, second.status]).toContain(200);
+    for (const response of [first, second]) {
+      if (response.status === 200) await success(response);
+      else await expectProblem(response, "request_in_progress");
+    }
+    const replay = await arrived(20000, "1", key);
+    expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
+    expect(await success(replay)).toMatchObject({ paymentRequest: { arrivedAmount: 20000, revision: "2" } });
+    expect(await openRefundTasks()).toHaveLength(1);
+    await expectProblem(await arrived(21000, "1", key), "idempotency_key_reused");
+  });
+  it("제한 역할은 직접 금액·보존 시각 열을 쓰지 않고 함수는 잘못된 상태·가게·버전을 거절", async () => {
+    const runtime = connect();
+    try {
+      const fn = "public.record_unmatched_payment";
+      const result = await runtime.query(
+        "SELECT has_column_privilege(current_user,'payment_requests','arrived_amount','UPDATE') AS amount,has_column_privilege(current_user,'orders','finished_at','UPDATE') AS finished",
+      );
+      expect(result.rows).toEqual([{ amount: false, finished: false }]);
+      const call = (args: readonly unknown[]) => runtime.query(`SELECT ${fn}($1,$2,$3,$4,$5,$6,$7) AS allowed`, args);
+      const args = [shop.shopId, shop.orderId, shop.paymentRequestId, 1, now, 1000, new Date(+now + 60000)] as const;
+      expect((await call(args)).rows).toEqual([{ allowed: false }]); // open
+      await cancelledIncoming("no_payment");
+      const other = await createShop(isolated.db, "다른 합성 가게");
+      for (const invalid of [
+        [other.shopId, ...args.slice(1)],
+        [args[0], other.orderId, ...args.slice(2)],
+        [args[0], args[1], other.paymentRequestId, ...args.slice(3)],
+        [...args.slice(0, 3), 0, ...args.slice(4)],
+        [...args.slice(0, 5), 350001, args[6]],
+        [...args.slice(0, 6), new Date(+now - 1000)],
+        [...args.slice(0, 5), null, null],
+      ])
+        expect((await call(invalid)).rows).toEqual([{ allowed: false }]);
+      expect(await state()).toMatchObject({ arrived_amount: null, version: 1 });
+      expect(await openRefundTasks()).toEqual([]);
+    } finally {
+      await runtime.close();
+    }
+  });
+  function latch() {
+    let release = () => {};
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { ready, release };
+  }
+  function gatedConnector(match: string, reached: () => void, after?: Promise<void>): DbConnector {
+    return () => {
+      const db = connect();
+      return {
+        query: (sql, params) => db.query(sql, params),
+        transaction: (fn) =>
+          db.transaction((tx) =>
+            fn({
+              query: async <R = Record<string, unknown>>(sql: string, params?: readonly unknown[]) => {
+                if (sql.includes(match) && after === undefined) reached();
+                const result = await tx.query<R>(sql, params);
+                if (sql.includes(match) && after !== undefined) {
+                  reached();
+                  await after;
+                }
+                return result;
+              },
+            }),
+          ),
+        abort: () => db.abort(),
+        close: () => db.close(),
+      };
+    };
+  }
+  it("들어옴이 정기 삭제보다 먼저 잠그면 삭제를 건너뛰고 보존 시계가 비워진다", async () => {
+    const finished = new Date(+now - 29 * 86400000);
+    const due = new Date(+now + 2 * 86400000);
+    await cancelledIncoming("no_payment", { finished });
+    const locked = latch(),
+      release = latch();
+    const connector = gatedConnector("public.record_unmatched_payment", locked.release, release.ready);
+    const entry = request(
+      `/${shop.paymentRequestId}/reconciliation`,
+      { baseRevision: "1", result: "arrived", arrivedAmount: 1000 },
+      newRequestKey(),
+      { connector },
+    );
+    const purgeDb = roleConnection(isolated.connect(), purgeRole);
+    try {
+      // 커밋 전 실제 제한 함수가 잠근 주문에 정기 삭제의 단건 처리기가 접근한다.
+      await Promise.race([
+        locked.ready,
+        entry.then((r) => {
+          throw new Error(`입금 함수 미도달 ${r.status}`);
+        }),
+      ]);
+      expect(
+        await shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), purgeDb).transaction((tx) =>
+          purgeOrder(tx, shop.orderId, due),
+        ),
+      ).toBe(0);
+    } finally {
+      release.release();
+      await purgeDb.close();
+    }
+    await success(await entry);
+    expect(
+      (
+        await isolated.db.query("SELECT finished_at,personal_data_purged_at,lock_version FROM orders WHERE id=$1", [
+          shop.orderId,
+        ])
+      ).rows,
+    ).toEqual([{ finished_at: null, personal_data_purged_at: null, lock_version: 2 }]);
+    expect(await openRefundTasks()).toHaveLength(1);
+    const after = roleConnection(isolated.connect(), purgeRole);
+    try {
+      expect(
+        await shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), after).transaction((tx) =>
+          purgeOrder(tx, shop.orderId, due),
+        ),
+      ).toBe(0);
+    } finally {
+      await after.close();
+    }
+  });
+  it("정기 삭제가 먼저 잠그면 들어옴은 삭제 커밋 뒤 404이며 새 기록은 없다", async () => {
+    const finished = new Date(+now - 29 * 86400000);
+    const due = new Date(+now + 2 * 86400000);
+    await cancelledIncoming("no_payment", { finished });
+    const locked = latch(),
+      release = latch(),
+      entryAttempt = latch();
+    const purgeDb = roleConnection(isolated.connect(), purgeRole);
+    const purge = shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), purgeDb).transaction(
+      async (tx) => {
+        const n = await purgeOrder(tx, shop.orderId, due);
+        locked.release();
+        await release.ready;
+        return n;
+      },
+    );
+    let entry: Promise<Response> | undefined;
+    try {
+      await Promise.race([
+        locked.ready,
+        purge.then((n) => {
+          throw new Error(`삭제 잠금 미도달 ${n}`);
+        }),
+      ]);
+      entry = request(
+        `/${shop.paymentRequestId}/reconciliation`,
+        { baseRevision: "1", result: "arrived", arrivedAmount: 1000 },
+        newRequestKey(),
+        { connector: gatedConnector("FOR UPDATE OF o", entryAttempt.release) },
+      );
+      await Promise.race([
+        entryAttempt.ready,
+        entry.then((r) => {
+          throw new Error(`주문 잠금 미도달 ${r.status}`);
+        }),
+      ]);
+    } finally {
+      release.release();
+    }
+    try {
+      expect(await purge).toBe(1);
+    } finally {
+      await purgeDb.close();
+    }
+    if (!entry) throw new Error("입금 요청 없음");
+    await expectProblem(await entry, "not_found");
+    expect(await openRefundTasks()).toEqual([]);
+    expect(
+      (await isolated.db.query("SELECT arrived_amount FROM payment_requests WHERE id=$1", [shop.paymentRequestId]))
+        .rows,
+    ).toEqual([{ arrived_amount: null }]);
+  });
+  it("보존 30일 경계가 지난 미삭제 주문도 404로 유지", async () => {
+    await cancelledIncoming("no_payment", { finished: new Date(+now - 30 * 86400000) });
+    await expectProblem(await arrived(1000), "not_found");
+    expect(await openRefundTasks()).toEqual([]);
+  });
+  it("미입금은 현재 안내의 대조만 닫고 정기 복구가 실제 종료 시각을 기록", async () => {
+    await cancelledIncoming("no_payment", { claim: true });
+    const other = newUuid();
+    await isolated.db.query(
+      `INSERT INTO payment_requests(id,shop_id,order_id,kind,event_key,status,amount,payment_account_id,issued_at,delivered_at,due_at,due_cap_at,closed_at,close_reason)
+      SELECT $2,shop_id,order_id,'reissue',$3,'closed',amount,payment_account_id,issued_at,delivered_at,due_at,due_cap_at,$4,'order_cancelled' FROM payment_requests WHERE id=$1`,
+      [shop.paymentRequestId, other, eventKeys.pay(shop.paymentRequestId, "reissue"), now],
+    );
+    await isolated.db.query(
+      "INSERT INTO owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,opened_at) VALUES($1,$2,$3,$4,'arrival_check',$5)",
+      [shop.shopId, eventKeys.task("arrival_check", other), shop.orderId, other, now],
+    );
+    await success(await decide("not_received"));
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT payment_request_id,closed_at FROM owner_tasks WHERE order_id=$1 AND kind='arrival_check' ORDER BY payment_request_id",
+          [shop.orderId],
+        )
+      ).rows,
+    ).toEqual(
+      expect.arrayContaining([
+        { payment_request_id: shop.paymentRequestId, closed_at: now },
+        { payment_request_id: other, closed_at: null },
+      ]),
+    );
+    const finish = () =>
+      isolated.db.query("SELECT public.finish_settled_order($1,$2,$3) AS finished", [shop.shopId, shop.orderId, now]);
+    expect((await finish()).rows).toEqual([{ finished: false }]);
+    await success(await decideId(other, "not_received", "1"));
+    expect(
+      (
+        await isolated.db.query("SELECT arrived_amount,arrived_at,version FROM payment_requests WHERE id=$1", [
+          shop.paymentRequestId,
+        ])
+      ).rows,
+    ).toEqual([{ arrived_amount: null, arrived_at: null, version: 2 }]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT detail->>'result' AS result FROM owner_tasks WHERE payment_request_id=$1 AND kind='arrival_check'",
+          [shop.paymentRequestId],
+        )
+      ).rows,
+    ).toEqual([{ result: "not_received" }]);
+    const purgeDb = roleConnection(isolated.connect(), purgeRole);
+    try {
+      const tally = await runPurge(purgeDb, { now, storage: () => new MemoryStore(), log: () => {} });
+      expect(tally.failed).toBe(0);
+    } finally {
+      await purgeDb.close();
+    }
+    expect((await isolated.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { finished_at: now },
+    ]);
+    expect(await openRefundTasks()).toEqual([]);
   });
 });
