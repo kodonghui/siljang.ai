@@ -20,8 +20,9 @@ export const time = (v: string | null) => (v ? formatKoreanDateTime(v) : "아직
 export function InfoRows({ rows }: { rows: readonly [string, ReactNode][] }) {
   return (
     <dl className="order-info">
-      {rows.map(([label, value]) => (
-        <div key={label}>
+      {rows.map(([label, value], index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: 견적 항목 이름이 겹칠 수 있으며 순서대로 표시합니다.
+        <div key={`${label}-${index}`}>
           <dt>{label}</dt>
           <dd>{value ?? "—"}</dd>
         </div>
