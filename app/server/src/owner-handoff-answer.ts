@@ -58,7 +58,7 @@ interface Recipient {
   consultation_id: string;
 }
 
-async function lockHandoff(tx: ShopDb, id: string, owner: string) {
+export async function lockHandoff(tx: ShopDb, id: string, owner: string) {
   const recipient = await tx.found<Recipient>(
     `SELECT h.source_message_id,c.customer_id,c.id AS consultation_id FROM handoffs h
       JOIN consultations c ON c.shop_id=$1 AND c.id=h.consultation_id

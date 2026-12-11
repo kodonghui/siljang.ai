@@ -54,7 +54,7 @@ interface JoinedHandoff extends HandoffRow {
 }
 const ref = (id: string | null, no: string | null) =>
   id !== null && no !== null ? { orderId: id, orderNo: no } : null;
-export function ownerHandoffScope(r: AccessRequest): string {
+export function ownerHandoffScope(r: Pick<AccessRequest, "scope" | "req">): string {
   if (r.scope.via.kind !== "owner") throw new ApiError("not_found");
   const expected = r.req.header("X-Expected-Shop-Id");
   if (expected !== undefined && (!isUuid(expected) || expected.toLowerCase() !== r.scope.shopId))
