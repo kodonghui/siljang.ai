@@ -60,6 +60,9 @@ export interface OverdueDecision {
   readonly confirm: readonly ("overbooking" | "closed_day" | "past_cutoff")[];
 }
 
+const OWNER_CANCELLATION_TEMPLATE = "cancelled:no_payment:owner:v1";
+const AUTOMATIC_CANCELLATION_TEMPLATE = "cancelled:no_payment:v1";
+
 /** 사장님 선택과 픽업 자동 취소는 주문 잠금 뒤 같은 전이와 이벤트 키를 사용한다. */
 export async function cancelOverdueOrderInTransaction(
   db: ShopDb,
@@ -92,15 +95,22 @@ export async function cancelOverdueOrderInTransaction(
     return false;
   }
   if (choice) {
-    if (order.status === "cancelled" && order.cancel_kind === "no_payment")
-      throw new ApiError(
-        order.cancelled_at !== null && order.cancelled_at < order.pickup_at ? "already_decided" : "invalid_state",
+    if (order.status === "cancelled" && order.cancel_kind === "no_payment") {
+      // 픽업 뒤에도 사장님이 취소할 수 있으므로 시각만으로 자동 취소와 구분할 수 없다.
+      const ownerCancelled = await db.run(
+        "SELECT id FROM notifications WHERE shop_id=$1 AND order_id=$2 AND event_key=$3 AND kind='cancelled' AND template_key=$4",
+        [orderId, eventKeys.notice(orderId, "cancelled"), OWNER_CANCELLATION_TEMPLATE],
       );
+      throw new ApiError(
+        ownerCancelled.rowCount !== 0 || (order.cancelled_at !== null && order.cancelled_at < order.pickup_at)
+          ? "already_decided"
+          : "invalid_state",
+      );
+    }
     if (["confirmed", "received", "no_pickup"].includes(order.status)) throw new ApiError("version_conflict");
     if (String(order.lock_version) !== choice.input.baseRevision) throw new ApiError("version_conflict");
     // TASK-099에서 연장한다. 유효한 wait 요청도 지금은 요청 키를 소비하거나 상태를 바꾸지 않는다.
-    if (choice.input.decision === "wait" || order.status !== "payment_overdue" || order.pickup_at <= now)
-      throw new ApiError("invalid_state");
+    if (choice.input.decision === "wait" || order.status !== "payment_overdue") throw new ApiError("invalid_state");
   } else if (order.status !== "payment_overdue" || order.pickup_at > now) return false;
 
   const { allowed } = await db.found<{ allowed: boolean }>(
@@ -116,9 +126,16 @@ export async function cancelOverdueOrderInTransaction(
     db,
     "notifications",
     `INSERT INTO notifications (shop_id, event_key, customer_id, consultation_id, order_id, kind, template_key, body, status, created_at)
-     VALUES ($1, $2, $3, $4, $5, 'cancelled', 'cancelled:no_payment:v1', '결제 기한이 지나 주문이 취소됐어요', 'deferred', $6)
+     VALUES ($1, $2, $3, $4, $5, 'cancelled', $6, '결제 기한이 지나 주문이 취소됐어요', 'deferred', $7)
      ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-    [eventKeys.notice(orderId, "cancelled"), order.customer_id, order.consultation_id, orderId, now],
+    [
+      eventKeys.notice(orderId, "cancelled"),
+      order.customer_id,
+      order.consultation_id,
+      orderId,
+      choice ? OWNER_CANCELLATION_TEMPLATE : AUTOMATIC_CANCELLATION_TEMPLATE,
+      now,
+    ],
   );
   return true;
 }

@@ -272,6 +272,16 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
     }),
     ownStatus: 409,
   },
+  {
+    method: "POST",
+    path: "/owner/orders/:orderId/overdue-decision",
+    kind: "path",
+    request: (_own, target) => ({
+      url: `/owner/orders/${target.orderId}/overdue-decision`,
+      body: { baseRevision: "1", decision: "cancel" },
+    }),
+    ownStatus: 409,
+  },
   { method: "GET", path: "/owner/tasks", kind: "owner_tasks" },
   { method: "PATCH", path: "/owner/shop", kind: "shop_settings" },
   { method: "PUT", path: "/owner/shop/license", kind: "license_resubmission" },
