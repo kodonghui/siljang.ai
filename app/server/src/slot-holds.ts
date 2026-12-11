@@ -20,6 +20,8 @@ export interface OrderSlotInput {
 export interface HoldOrderSlotInput extends OrderSlotInput {
   readonly paymentRequestId: string;
   readonly ownerConfirmed?: boolean;
+  /** API-046은 실제 확인 사유까지 지정해 휴무일·마감을 섞지 않는다. */
+  readonly ownerConfirmationKinds?: readonly ("overbooking" | "closed_day")[];
   readonly expectedChangeRevision?: number;
 }
 export interface SlotResult {
@@ -111,7 +113,11 @@ export async function holdOrderSlotInTransaction(db: ShopDb, input: HoldOrderSlo
   await lockSlotDays(db, oldDay === undefined ? [targetDay] : [oldDay, targetDay]);
   const availability = await calendarSlotStatusAfterLock(db, targetDay, input.now);
   const ownerMayChoose = via.kind === "owner" && (difference || order.kind === "custom" || payment.kind === "reissue");
-  const choice = chooseSlot(availability, ownerMayChoose, input.ownerConfirmed, approval !== undefined);
+  const confirmed =
+    input.ownerConfirmed &&
+    (input.ownerConfirmationKinds === undefined ||
+      input.ownerConfirmationKinds.includes(availability.status === "day_off" ? "closed_day" : "overbooking"));
+  const choice = chooseSlot(availability, ownerMayChoose, confirmed, approval !== undefined);
   if (choice.kind !== "allowed") return choice;
   const overbooked = choice.overbooked;
   await ensureLockedCalendarDay(db, targetDay);

@@ -305,7 +305,7 @@ export async function deferredKakaoBatch(
         AND (reply_claim_until IS NULL OR reply_claim_until<=$5)`,
     [customerId, READABLE_CUSTOMER_NOTICE_KINDS, CUSTOMER_NOTICE_WHITESPACE, readAt],
   );
-  // 새 열이 필요한 유효한 차액만 뒤로 두어 정상 안내의 셋째 행까지 읽는다.
+  // 카드가 준비되지 않은 맞춤 새 금액 및 새 열이 필요한 유효한 차액은 뒤로 두어 정상 안내를 먼저 읽는다.
   const notices = await db.run<{ id: string; body: string; kind: string; template_key: string; created_order: string }>(
     `SELECT n.id, n.body,n.kind,n.template_key, (extract(epoch FROM n.created_at) * 1000000)::bigint::text AS created_order FROM notifications n
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=n.customer_id
@@ -318,7 +318,14 @@ export async function deferredKakaoBatch(
         AND (n.order_id IS NULL OR o.customer_id=n.customer_id)
         AND (n.kind<>'order_confirmed' OR o.status IN ('confirmed','received','no_pickup'))
         AND ${scheduledNoticeMeaningSql(5)} AND ${scheduledNoticeReadySql(5)}
-      ORDER BY CASE WHEN ${DIFFERENCE_NOTICE_SELECT_SQL} THEN false ELSE (n.kind='payment_request' AND EXISTS(
+      ORDER BY CASE WHEN n.kind='payment_request' AND o.kind='custom' AND o.status='awaiting_payment' AND EXISTS(
+        SELECT 1 FROM payment_requests pending_amount
+        WHERE pending_amount.shop_id=$1 AND pending_amount.order_id=n.order_id
+          AND n.event_key='notice:'||pending_amount.id::text||':payment_request'
+          AND pending_amount.kind IN ('first','reissue') AND pending_amount.status='open'
+          AND pending_amount.needs_amount_confirm AND pending_amount.amount_confirmed_at IS NULL
+          AND pending_amount.amount_card_id IS NULL AND pending_amount.issued_at<=$5 AND pending_amount.due_cap_at>$5
+      ) THEN true WHEN ${DIFFERENCE_NOTICE_SELECT_SQL} THEN false ELSE (n.kind='payment_request' AND EXISTS(
         SELECT 1 FROM payment_requests pp
         JOIN change_requests cr ON cr.shop_id=$1 AND cr.id=pp.change_request_id AND cr.order_id=pp.order_id
         JOIN confirm_cards k ON k.shop_id=$1 AND k.id=pp.amount_card_id AND k.order_id=pp.order_id

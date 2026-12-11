@@ -81,6 +81,12 @@ interface OwnerTaskListCase {
   readonly kind: "owner_tasks";
 }
 
+interface OwnerOrderListCase {
+  readonly method: "GET";
+  readonly path: "/owner/orders";
+  readonly kind: "owner_orders";
+}
+
 interface ShopSettingsCase {
   readonly method: "PATCH";
   readonly path: "/owner/shop";
@@ -171,6 +177,7 @@ export type CrossShopCase =
   | SkillCrossShopCase
   | OwnShopCase
   | OwnerTaskListCase
+  | OwnerOrderListCase
   | ShopSettingsCase
   | LicenseResubmissionCase
   | CalendarShopCase
@@ -247,6 +254,24 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
       }) as const,
   ),
   { method: "GET", path: "/owner/shop", kind: "self" },
+  { method: "GET", path: "/owner/orders", kind: "owner_orders" },
+  {
+    method: "GET",
+    path: "/owner/orders/:orderId",
+    kind: "path",
+    request: (_own, target) => ({ url: `/owner/orders/${target.orderId}` }),
+    ownStatus: 200,
+  },
+  {
+    method: "POST",
+    path: "/owner/orders/:orderId/custom-decision",
+    kind: "path",
+    request: (_own, target) => ({
+      url: `/owner/orders/${target.orderId}/custom-decision`,
+      body: { baseRevision: "1", decision: "accept" },
+    }),
+    ownStatus: 409,
+  },
   { method: "GET", path: "/owner/tasks", kind: "owner_tasks" },
   { method: "PATCH", path: "/owner/shop", kind: "shop_settings" },
   { method: "PUT", path: "/owner/shop/license", kind: "license_resubmission" },
@@ -1261,6 +1286,18 @@ export async function runCrossShopCase(env: CrossShopEnv, c: CrossShopCase): Pro
       await checkSkillChannel(env, c, db);
       return;
     }
+    if (c.kind === "owner_orders") {
+      const response = await env.app.request(
+        `/api/owner/orders?shopId=${env.b.shopId}&ownerId=${env.b.ownerId}`,
+        { headers: { ...env.as(env.a), "cf-connecting-ip": "203.0.113.24" } },
+        testEnv(),
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { items: { orderId: string }[] };
+      expect(body.items.map((row) => row.orderId)).toEqual([env.a.orderId]);
+      expect(JSON.stringify(body)).not.toContain(env.b.orderId);
+      return;
+    }
     if (c.kind === "owner_tasks") {
       const ids = [newUuid(), newUuid()];
       for (const [i, shop] of [env.a, env.b].entries())
@@ -1316,6 +1353,12 @@ export async function runCrossShopCase(env: CrossShopEnv, c: CrossShopCase): Pro
       ["없는 ID", missingIds()],
       ["다른 가게 ID(대문자)", upper(other)],
     ];
+    if (c.path === "/owner/orders/:orderId") {
+      await db.query(
+        "INSERT INTO business_calendars(shop_id,daily_capacity,order_cutoff_days,order_cutoff_time) VALUES($1,2,2,'18:00') ON CONFLICT DO NOTHING",
+        [env.a.shopId],
+      );
+    }
     if (c.kind === "path") {
       variants.push(["형식이 틀린 ID", malformedIds("not-a-uuid")], ["101자 ID", malformedIds("a".repeat(101))]);
     }
