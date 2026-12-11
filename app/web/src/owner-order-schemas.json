@@ -1247,6 +1247,401 @@
     "required": ["outcome", "paymentRequest", "payment", "order", "changeRequest"],
     "type": "object"
   },
+  "Refund": {
+    "additionalProperties": false,
+    "description": "정한 환불. order는 환불을 남긴 주문(재제작 주문의 취소·보상 환불은 원래 주문, 그 재제작 주문은 basis.remakeOrder, SPEC-060)",
+    "properties": {
+      "amount": {
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "basis": {
+        "$ref": "#/components/schemas/RefundBasis"
+      },
+      "calculatedAmount": {
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cause": {
+        "enum": [
+          "customer_cancel",
+          "shop_cancel",
+          "change_reduced",
+          "compensation",
+          "paid_after_cancel",
+          "over_received"
+        ],
+        "type": "string"
+      },
+      "decidedAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "decision": {
+        "enum": ["full", "partial", "none"],
+        "type": "string"
+      },
+      "method": {
+        "enum": ["bank_transfer", "card_cancel", null],
+        "type": ["string", "null"]
+      },
+      "order": {
+        "$ref": "#/components/schemas/OrderRef"
+      },
+      "overrideReason": {
+        "description": "계산값과 다르게 정한 사유. 같거나 보상이면 null",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "refundAccount": {
+        "additionalProperties": false,
+        "description": "환불받을 손님 계좌. 사장님 화면에서는 이 화면에만(R19). 운영자는 끝 4자리만 보고 사유를 적어 엶(API-077)",
+        "properties": {
+          "accountNumber": {
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[0-9-]+$",
+            "type": "string"
+          },
+          "bankName": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": ["string", "null"]
+          },
+          "holderName": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["bankName", "accountNumber", "holderName"],
+        "type": ["object", "null"]
+      },
+      "refundId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "revision": {
+        "description": "서버가 만든 버전 표시. 명령의 baseRevision에 그대로 보냄(DEC-05)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "sentAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      }
+    },
+    "required": [
+      "refundId",
+      "order",
+      "cause",
+      "decision",
+      "amount",
+      "calculatedAmount",
+      "basis",
+      "overrideReason",
+      "method",
+      "refundAccount",
+      "decidedAt",
+      "sentAt",
+      "revision"
+    ],
+    "type": "object"
+  },
+  "RefundBasis": {
+    "additionalProperties": false,
+    "description": "환불 계산 근거(SPEC-016, REQ-084). 사장님께 전부. 손님 취소의 차례: 바탕 = receivedAmount - excludedAmount → 고정 취소 수수료를 먼저 뺌(바탕보다 크면 0원) → 비율(tierRefundPct나 preProductionRefundPct)을 곱해 원 미만 버림 → 0원 이상 바탕 이하. 가게 사정 취소는 바탕 전액, 금액이 내려간 변경은 내려간 금액, 보상은 고른 금액",
+    "properties": {
+      "cancellationFeeKrw": {
+        "description": "먼저 뺀 고정 취소 수수료(손님 취소만, 그 밖은 0)",
+        "maximum": 10000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cancelledAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "clauseTitles": {
+        "items": {
+          "maxLength": 60,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 10,
+        "minItems": 0,
+        "type": "array"
+      },
+      "customMaterialOrderedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "excludedAmount": {
+        "description": "받은 금액에서 빼 바탕을 만든 금액: 이미 정한 환불 합계 + 따로 정할 환불의 계산값(아직 정하지 않은 금액이 내려간 변경·취소 뒤 들어온 입금·더 들어온 금액). 취소 뒤 들어온 입금·더 들어온 금액의 환불이면 그 결제 안내의 결제로 확인하지 않은 몫 가운데 앞 환불이 이미 셈한 몫(환불을 정한 뒤 같은 결제 안내에 또 들어온 입금, SPEC-016·071)",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "operatingRulesVersion": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "pickupBasisAt": {
+        "description": "단계별 환불의 남은 시간을 센 기준 픽업 일시(날짜를 바꾼 주문은 운영규정의 기준일에 따라 첫 버전이나 지금 픽업 일시). 단계 비율을 쓰지 않으면 null",
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "preProductionRefundPct": {
+        "description": "쓴 제작 전 취소 비율(맞춤 재료 주문·제작 시작 전 손님 취소, 단계별 환불이 없는 버전은 뒤에도). 아니면 null",
+        "maximum": 100,
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "productionStartedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "receivedAmount": {
+        "description": "받은 금액(REQ-165). 재제작 주문의 일이면 원래 주문의 받은 금액",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "remakeOrder": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OrderRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "재제작 주문의 취소·다시 신고의 보상이면 그 재제작 주문(시각과 픽업 일시는 이 주문 것). 돈과 환불은 원래 주문(SPEC-060). 아니면 null"
+      },
+      "tierRefundPct": {
+        "description": "쓴 단계별 환불 비율(맞춤 재료 주문·제작 시작 뒤 손님 취소). 아니면 null",
+        "maximum": 100,
+        "minimum": 0,
+        "type": ["integer", "null"]
+      }
+    },
+    "required": [
+      "operatingRulesVersion",
+      "clauseTitles",
+      "cancelledAt",
+      "customMaterialOrderedAt",
+      "productionStartedAt",
+      "tierRefundPct",
+      "preProductionRefundPct",
+      "pickupBasisAt",
+      "cancellationFeeKrw",
+      "receivedAmount",
+      "excludedAmount",
+      "remakeOrder"
+    ],
+    "type": "object"
+  },
+  "RefundInput": {
+    "additionalProperties": false,
+    "description": "주문의 baseRevision으로 정함. 같은 사유의 환불은 한 번(G2). 우리는 돈을 옮기지 않음(REQ-079). 경로의 주문이 재제작 주문이면 원래 주문의 돈으로 셈해 환불을 원래 주문에 남김(SPEC-060)",
+    "properties": {
+      "amount": {
+        "description": "none이면 0. 계산값보다 낮으면 필드 오류 below_calculated(REQ-170), 받은 금액 - 이미 정한 환불을 넘으면 exceeds_received",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer",
+        "x-corthex-column": "refunds.amount"
+      },
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "cause": {
+        "description": "손님 취소·가게 사정 취소·금액이 내려간 변경·취소 뒤 들어온 입금·더 들어온 금액(SPEC-071). 보상 환불은 API-065",
+        "enum": ["customer_cancel", "shop_cancel", "change_reduced", "paid_after_cancel", "over_received"],
+        "type": "string",
+        "x-corthex-column": "refunds.cause"
+      },
+      "changeRequestId": {
+        "description": "금액이 내려간 변경(cause가 change_reduced일 때 꼭)",
+        "format": "uuid",
+        "type": "string"
+      },
+      "decision": {
+        "description": "전액 환불·일부 환불·환불 없이 취소(계산값이 0원일 때만, REQ-170). 금액이 내려간 변경(change_reduced)은 차액 돌려주기라 partial(계산값 0원이면 none)만, full이면 필드 오류 not_allowed(SPEC-047)",
+        "enum": ["full", "partial", "none"],
+        "type": "string",
+        "x-corthex-column": "refunds.decision"
+      },
+      "overrideReason": {
+        "description": "계산값과 다른 금액(보상이 아니라 높은 금액만 됨)이면 꼭 1~200자(없으면 필드 오류 required, REQ-084). 같으면 보내지 않음",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string",
+        "x-corthex-column": "refunds.override_reason"
+      },
+      "paymentRequestId": {
+        "description": "돌려줄 들어온 입금의 결제 안내(cause가 paid_after_cancel·over_received일 때 꼭, SPEC-071)",
+        "format": "uuid",
+        "type": "string"
+      }
+    },
+    "required": ["baseRevision", "cause", "decision", "amount"],
+    "type": "object"
+  },
+  "RefundPreview": {
+    "additionalProperties": false,
+    "description": "환불 계산 미리보기. order는 돈을 받고 환불을 남길 주문(재제작 주문이면 원래 주문, 그 재제작 주문은 basis.remakeOrder)",
+    "properties": {
+      "basis": {
+        "$ref": "#/components/schemas/RefundBasis"
+      },
+      "calculatedAmount": {
+        "description": "가게 규칙의 계산값(maxAmount를 넘지 않음). 손님이 취소 카드에서 본 금액. 손님 취소는 바탕에서 수수료를 먼저 빼고(바탕보다 크면 0원) 비율을 곱해 원 미만 버림(basis, SPEC-016). 취소 뒤 들어온 입금·더 들어온 금액은 그 결제 안내에서 결제로 확인하지 않은 몫(들어온 금액 - 확인된 결제)에서 앞 환불이 셈한 몫(basis.excludedAmount)을 뺀 값. 환불을 정한 뒤 같은 결제 안내에 또 들어온 입금이면 새로 들어온 몫(SPEC-016·071)",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cause": {
+        "enum": [
+          "customer_cancel",
+          "shop_cancel",
+          "change_reduced",
+          "compensation",
+          "paid_after_cancel",
+          "over_received"
+        ],
+        "type": "string"
+      },
+      "confirmedAmount": {
+        "description": "확인된 결제의 합(결제 확인을 취소한 것은 빼고)",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maxAmount": {
+        "description": "정할 수 있는 가장 큰 금액(받은 금액 - 이미 정한 환불, REQ-165)",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "minAmount": {
+        "description": "정할 수 있는 가장 작은 금액 = 계산값(REQ-170). 낮으면 422 below_calculated",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "order": {
+        "$ref": "#/components/schemas/OrderRef"
+      },
+      "receivedAmount": {
+        "description": "받은 금액: 그 주문 결제 안내의 들어온 금액 합(REQ-165) = confirmedAmount + unconfirmedAmount",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "refundedAmount": {
+        "description": "이미 정한 환불의 합",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "unconfirmedAmount": {
+        "description": "결제로 확인하지 않은 들어온 금액: 맞추는 중의 들어온 금액, 안내 금액을 넘어 들어온 금액, 사장님이 들어왔다고 남긴 금액(SPEC-071)",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "order",
+      "cause",
+      "receivedAmount",
+      "confirmedAmount",
+      "unconfirmedAmount",
+      "refundedAmount",
+      "calculatedAmount",
+      "minAmount",
+      "maxAmount",
+      "basis"
+    ],
+    "type": "object"
+  },
+  "RefundResult": {
+    "additionalProperties": false,
+    "properties": {
+      "customerNotice": {
+        "description": "손님 안내: 보냄·다음 대화 때·없음(환불 없이 취소, 이미 표시한 보냄)",
+        "enum": ["sent", "deferred", "none"],
+        "type": "string"
+      },
+      "outcome": {
+        "description": "done: 바꿈, unchanged: 이미 그 상태라 아무것도 바꾸지 않음(DEC-03)",
+        "enum": ["done", "unchanged"],
+        "type": "string"
+      },
+      "refund": {
+        "$ref": "#/components/schemas/Refund"
+      }
+    },
+    "required": ["outcome", "refund", "customerNotice"],
+    "type": "object"
+  },
+  "RefundSentInput": {
+    "additionalProperties": false,
+    "description": "사장님이 반환한 뒤 '보냄'을 표시. 우리는 돈을 옮기지 않음(REQ-079)",
+    "properties": {
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "method": {
+        "enum": ["bank_transfer", "card_cancel"],
+        "type": "string",
+        "x-corthex-column": "refunds.method"
+      },
+      "refundAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "accountNumber": {
+            "description": "숫자와 '-', 숫자만 10~16자리. 데이터베이스에는 앱이 암호화한 값과 끝 4자리만 둠(REQ-191, refunds.refund_account_enc·refund_account_last4)",
+            "maxLength": 40,
+            "minLength": 10,
+            "pattern": "^-*([0-9]-*){10,16}$",
+            "type": "string"
+          },
+          "bankName": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": "string",
+            "x-corthex-column": "refunds.refund_bank_name"
+          },
+          "holderName": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": "string",
+            "x-corthex-column": "refunds.refund_holder_name"
+          }
+        },
+        "required": ["bankName", "accountNumber", "holderName"],
+        "type": ["object", "null"]
+      }
+    },
+    "required": ["baseRevision", "method"],
+    "type": "object"
+  },
   "RefundSummary": {
     "additionalProperties": false,
     "properties": {
