@@ -33,6 +33,13 @@ export type KakaoChangeRequestView =
   | { readonly state: "permission"; readonly reason: "not_accepting"; readonly contactPhone: string }
   | { readonly state: "error"; readonly reason: "retry_needed" | "server_error" };
 export const CHANGE_REQUESTED_TEXT = "변경을 요청했어요. 사장님이 보고 알려 드려요";
+export const CHANGE_CLARIFICATION_TEXT = {
+  changes: "바꾸려는 내용을 다시 말씀해 주세요",
+  order: "어느 주문을 바꾸려는지 주문번호를 다시 말씀해 주세요",
+  pickup: "픽업 날짜와 시간을 다시 말씀해 주세요",
+  extras: "더하는 옵션을 다시 말씀해 주세요",
+  options: "가격표의 옵션을 다시 확인해 주세요",
+} as const;
 const DECLINED = "알겠어요. 더 궁금한 것이 있으면 말씀해 주세요";
 export function changeRequestResultText(outcome: string | undefined): string | undefined {
   switch (outcome) {
