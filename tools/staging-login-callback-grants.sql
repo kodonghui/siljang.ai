@@ -322,3 +322,18 @@ GRANT EXECUTE ON FUNCTION public.close_owner_wait_tasks(uuid,text,uuid,timestamp
 GRANT SELECT (finished_at) ON orders TO :"runtime_role";
 GRANT SELECT (created_at, decided_at) ON change_requests TO :"runtime_role";
 GRANT SELECT (status, issue_details_id, reported_by) ON issue_reports TO :"runtime_role";
+
+-- TASK-083/084: 새 주문/첫 내용/결제 대기, 제출·카드 연결·한도 예외 소비만 연다.
+GRANT INSERT (shop_id,order_no,customer_id,consultation_id,draft_id,kind,status,price_list_id,
+  operating_rules_id,details_confirmed_at,terms_consented_at,pickup_at,pickup_day,amount,requested_at,updated_at) ON orders TO :"runtime_role";
+GRANT SELECT (id), INSERT (shop_id,order_id,version,source,quote_id,price_list_id,pickup_at,courier_pickup,
+  size_option_id,flavor_option_id,design_option_id,design_id,design_notes,lettering,colors,allergy_consent,
+  allergy_consent_version,allergy_consent_at,allergy_answer,excluded_ingredients,customer_name,customer_phone,amount,created_at)
+  ON order_details TO :"runtime_role";
+GRANT INSERT (shop_id,order_detail_id,price_list_id,option_id) ON order_detail_extras TO :"runtime_role";
+GRANT INSERT (shop_id,order_id,kind,event_key,amount,payment_account_id,card_payment_url,issued_at,due_at,due_cap_at)
+  ON payment_requests TO :"runtime_role";
+GRANT SELECT (allergy_consent_version), UPDATE (status) ON order_drafts TO :"runtime_role";
+GRANT UPDATE (order_id,order_version) ON confirm_cards TO :"runtime_role";
+GRANT UPDATE (limit_used_order_id) ON handoffs TO :"runtime_role";
+GRANT INSERT (shop_id,kind,count,created_at) ON ops_events TO :"runtime_role";

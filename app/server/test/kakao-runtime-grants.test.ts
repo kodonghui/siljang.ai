@@ -180,7 +180,7 @@ describeDb("스테이징 권한 파일로 제한한 카카오 실패 처리(TASK
     20_000,
   );
 
-  it("제한 역할에서 카드 생성·기한 지난 카드의 결과 기록을 하되 키·받는 사람·버전과 삭제는 막힘", async () => {
+  it("제한 역할에서 카드 생성·기한 지난 결과와 주문 연결만 허용하고 키·받는 사람·초안 버전과 삭제는 막힘", async () => {
     const target = await createShop(db, "제한 역할 확인 카드 가게");
     await issueTestBookingLink(db, target);
     await linkTestChannel(db, target.channelId);
@@ -204,8 +204,6 @@ describeDb("스테이징 권한 파일로 제한한 카카오 실패 처리(TASK
         "consultation_id",
         "shop_id",
         "kind",
-        "order_id",
-        "order_version",
         "draft_id",
         "draft_revision",
         "expires_at",
@@ -220,6 +218,15 @@ describeDb("스테이징 권한 파일로 제한한 카카오 실패 처리(TASK
           ).rows[0],
         ).toEqual({ allowed: false });
       }
+      for (const column of ["order_id", "order_version"])
+        expect(
+          (
+            await db.query("SELECT has_column_privilege($1,'public.confirm_cards',$2,'UPDATE') AS allowed", [
+              role,
+              column,
+            ])
+          ).rows[0],
+        ).toEqual({ allowed: true });
       expect(
         (await db.query("SELECT has_table_privilege($1,'public.confirm_cards','DELETE') AS allowed", [role])).rows[0],
       ).toEqual({ allowed: false });

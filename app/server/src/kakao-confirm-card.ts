@@ -3,7 +3,7 @@ import { type ConfirmCardAnswer, pressKakaoConfirmCardInTransaction, RETRY_NEEDE
 import { errorFields } from "./error-name";
 import { kakaoConfirmAnswerMessage } from "./kakao-order-request-message";
 import { kakaoReply } from "./kakao-reply";
-import type { KakaoSkillPayload } from "./kakao-skill-auth";
+import { type KakaoSkillPayload, kakaoReceiptKey } from "./kakao-skill-auth";
 import { kakaoContactPhone } from "./kakao-skill-store";
 import { fieldError } from "./problem";
 import type { ShopRequest } from "./routes";
@@ -34,6 +34,12 @@ export async function receiveKakaoConfirmCard(
   const request = r.kakaoSkill;
   if (request === undefined) throw new Error("authorized card request missing");
   try {
+    const receiptKey = await kakaoReceiptKey(
+      request.requestKeySecret,
+      { ...request.payload, utterance: `${input.cardKey}:${input.choice}` },
+      request.receivedAt,
+      "card",
+    );
     const answer = await r.db.transaction(async (tx) => {
       const shop = await tx.run<{ booking_issued_at: Date | null }>(
         "SELECT booking_issued_at FROM shops WHERE id=$1 FOR SHARE",
@@ -43,6 +49,8 @@ export async function receiveKakaoConfirmCard(
         tx,
         {
           ...input,
+          receiptKey,
+          friend: { value: request.payload.isFriend, at: request.receivedAt },
           channelId: request.channelId,
           userId: request.payload.userId,
           blockId: request.payload.blockId,
