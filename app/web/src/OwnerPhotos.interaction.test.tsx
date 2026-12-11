@@ -40,3 +40,32 @@ it.each([
     }),
   );
 });
+
+it("서명이 없는 사진 주소를 화면에서 사용하지 않는다", async () => {
+  const unsafeUrl = "https://files.example.org/photo";
+  const data = {
+    items: [],
+    candidates: [
+      {
+        source: "review_photo",
+        photoId: "550e8400-e29b-41d4-a716-446655440025",
+        url: unsafeUrl,
+        order: null,
+        consent: "consented",
+      },
+    ],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => json(url === "/api/owner/me" ? profile : data)),
+  );
+  render(
+    <MemoryRouter initialEntries={["/owner/portfolio"]}>
+      <Routes>
+        <Route path="/owner/*" element={<OwnerArea />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByRole("heading", { name: "문제가 생겼어요. 다시 시도해 주세요" })).toBeTruthy();
+  expect(document.querySelector(`img[src="${unsafeUrl}"]`)).toBeNull();
+});

@@ -1731,6 +1731,122 @@
     "required": ["items", "nextCursor"],
     "type": "object"
   },
+  "Portfolio": {
+    "additionalProperties": false,
+    "properties": {
+      "candidates": {
+        "description": "올릴 수 있는지 보이는 완성 사진·후기 사진. consented(동의하고 철회하지 않음)만 올릴 수 있음(REQ-209)",
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "consent": {
+              "enum": ["consented", "not_consented", "withdrawn"],
+              "type": "string"
+            },
+            "order": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OrderRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "30일 정리 뒤에는 주문 참조를 돌려주지 않음"
+            },
+            "photoId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "source": {
+              "enum": ["review_photo", "completion_photo"],
+              "type": "string"
+            },
+            "url": {
+              "description": "15분 사는 서명 주소. 저장 위치는 포함하지 않음(DEC-09)",
+              "format": "uri",
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          "required": ["source", "photoId", "url", "order", "consent"],
+          "type": "object"
+        },
+        "maxItems": 200,
+        "minItems": 0,
+        "type": "array"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/PortfolioItem"
+        },
+        "maxItems": 200,
+        "minItems": 0,
+        "type": "array"
+      }
+    },
+    "required": ["items", "candidates"],
+    "type": "object"
+  },
+  "PortfolioInput": {
+    "additionalProperties": false,
+    "properties": {
+      "photoId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "source": {
+        "enum": ["review_photo", "completion_photo"],
+        "type": "string"
+      }
+    },
+    "required": ["source", "photoId"],
+    "type": "object"
+  },
+  "PortfolioItem": {
+    "additionalProperties": false,
+    "properties": {
+      "photoId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "portfolioItemId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "publishedAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "source": {
+        "enum": ["review_photo", "completion_photo"],
+        "type": "string"
+      },
+      "url": {
+        "description": "15분 사는 서명 주소. 저장 위치는 포함하지 않음(DEC-09)",
+        "format": "uri",
+        "maxLength": 2048,
+        "type": "string"
+      }
+    },
+    "required": ["portfolioItemId", "source", "photoId", "url", "publishedAt"],
+    "type": "object"
+  },
+  "PortfolioResult": {
+    "additionalProperties": false,
+    "properties": {
+      "item": {
+        "$ref": "#/components/schemas/PortfolioItem"
+      },
+      "outcome": {
+        "description": "done: 바꿈, unchanged: 이미 그 상태라 아무것도 바꾸지 않음(DEC-03)",
+        "enum": ["done", "unchanged"],
+        "type": "string"
+      }
+    },
+    "required": ["outcome", "item"],
+    "type": "object"
+  },
   "Production": {
     "additionalProperties": false,
     "properties": {
@@ -2649,6 +2765,84 @@
       }
     },
     "required": ["refundId", "cause", "decision", "amount", "decidedAt", "sentAt"],
+    "type": "object"
+  },
+  "Review": {
+    "additionalProperties": false,
+    "properties": {
+      "body": {
+        "maxLength": 1000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "createdAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "order": {
+        "$ref": "#/components/schemas/OrderRef"
+      },
+      "photos": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "consent": {
+              "enum": ["consented", "not_consented", "withdrawn"],
+              "type": "string"
+            },
+            "inPortfolio": {
+              "type": "boolean"
+            },
+            "photoId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "url": {
+              "description": "15분 사는 서명 주소. 저장 위치는 포함하지 않음(DEC-09)",
+              "format": "uri",
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          "required": ["photoId", "url", "consent", "inPortfolio"],
+          "type": "object"
+        },
+        "maxItems": 5,
+        "minItems": 0,
+        "type": "array"
+      },
+      "reviewId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": ["reviewId", "order", "version", "body", "createdAt", "photos"],
+    "type": "object"
+  },
+  "ReviewList": {
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/Review"
+        },
+        "maxItems": 100,
+        "minItems": 0,
+        "type": "array"
+      },
+      "nextCursor": {
+        "maxLength": 200,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9_-]+$",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["items", "nextCursor"],
     "type": "object"
   }
 }

@@ -1,6 +1,5 @@
 import { type ApiResult, request } from "./api";
 import { INVALID_API_RESPONSE, isApiInteger, isApiObject } from "./api-response";
-import { photoUrl } from "./owner-order-detail-api";
 import schemas from "./owner-order-schemas.json";
 import type {
   CompensationInput,
@@ -12,6 +11,7 @@ import type {
 import { uuid } from "./owner-orders-api";
 import { parseProblem } from "./problems";
 import { type Schema, sanitize } from "./schema-response";
+import { signedPhoto } from "./signed-photo";
 
 export const issueReportHref = (id: string) => `/owner/issue-reports/${id}`;
 export const handoffHref = (id: string) => `/owner/handoffs/${id}`;
@@ -24,12 +24,6 @@ const missing = {
   problem: parseProblem({ code: "not_found" }, 404),
   retryAfterSeconds: null,
 } as const;
-
-function signedPhoto({ url }: { url: string }) {
-  if (!photoUrl(url)) return false;
-  const query = new URL(url).searchParams;
-  return /^[1-9][0-9]{0,11}$/.test(query.get("exp") ?? "") && /^[0-9a-f]{32,64}$/.test(query.get("sig") ?? "");
-}
 
 function verifiedReport(raw: unknown, id: string): IssueReport | null {
   const data = sanitize(raw, schemas.IssueReport as Schema, schemas);
