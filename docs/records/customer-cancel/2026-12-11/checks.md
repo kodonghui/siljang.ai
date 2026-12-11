@@ -48,6 +48,7 @@
 - 신규 `customer-cancel.test.ts` 21건 및 기존 `shop-cancel.test.ts` 33건(시험 변경 없음), `cancel-card-integration.test.ts` 24건, `cancel-card-source.test.ts` 3건, `kakao-http-contract.test.ts` 23건, `kakao-cancel-card-contract.test.ts` 1건: Test Files 6 passed, Tests 105 passed (105).
 - `kakao-ai-conversation.test.ts`의 자기 주문 취소, 다른 사용자 사정, 사정 없는 다른 사람 주문 취소: 3건 통과.
 - 빈 PostgreSQL 데이터베이스에 이행 79개 순차 적용. 05 규칙 시험: `rule_tests: 419 blocked, 0 not blocked`.
+- 첫 PR #394의 db CI는 D2(정규 스키마에 0079 함수 누락)와 D4(이에 따른 규칙 시험 실패)에서 실패. 원본 `db/schema.sql`의 0078 함수 정의를 0079와 같게 교체하고 05 생성기로 검사(바뀐 생성 파일 0개), 빈 스키마 적용에서도 419개 모두 통과.
 - WBS 검사: 검사 19개 · 오류 0. WBS 완료 표시는 병합과 실환경 확인 전이라 보류.
 
 ## 확인하지 않은 범위
