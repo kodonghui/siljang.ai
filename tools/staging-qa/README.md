@@ -22,7 +22,7 @@ node tools/staging-qa/consultation-flows.mjs --scenario allergy-accept
 node tools/staging-qa/consultation-flows.mjs --scenario order-limit-accept
 ```
 
-기본 대본은 12개 실행 시나리오, 실제 AI 메시지 또는 견적 수락 22차례입니다. 서울 시간 월요일 18시 전에는 마감일 시나리오(3차례)를 생략합니다. 카드 전용 블록·인계 조회·사장님 답변·다음 대화에서 대기 안내를 받는 모의 수신은 모델을 부르지 않습니다. 다음 차례의 최대 8회까지 고려하여 관찰 호출 40회를 넘기지 않도록 중단합니다. 누적 비용 30원 이상, 비용 미산정 호출 또는 요청 결과 미확인 시에도 추가 유료 요청을 중단합니다. 마지막 차례의 실제 비용은 미리 알 수 없어 30원은 절대 상한이 아닙니다. 같은 요청 키로만 pending을 재조회하며 카드 표시와 감사 임시 결과를 재전송에 저장하지 않으므로 관찰 결과를 확인할 수 없으면 통과로 표시하지 않습니다.
+기본 대본은 최대 15개 실행 시나리오, 실제 AI 메시지 또는 견적 수락 최대 32차례입니다. 서울 시간에 아직 픽업이 가능한 마감일이 없으면 마감일 주문 소비 대본을 생략합니다(월요일 휴무 제외). 카드 전용 블록·인계 조회·사장님 답변·다음 대화에서 대기 안내를 받는 모의 수신은 모델을 부르지 않습니다. 다음 차례의 최대 8회까지 고려하여 관찰 호출 40회를 넘기지 않도록 중단합니다. 누적 비용 30원 이상, 비용 미산정 호출 또는 요청 결과 미확인 시에도 추가 유료 요청을 중단합니다. 마지막 차례의 실제 비용은 미리 알 수 없어 30원은 절대 상한이 아닙니다. 같은 요청 키로만 pending을 재조회하며 카드 표시와 감사 임시 결과를 재전송에 저장하지 않으므로 관찰 결과를 확인할 수 없으면 통과로 표시하지 않습니다.
 
 출력은 시나리오, PASS/FAIL/SKIP, 관찰 상태·인계 사유·필드별 검증 결과, 호출 수와 비용을 탭으로 구분합니다. 주문 요약은 픽업 날짜와 시각, 나머지 개별 필드·버튼·채널 권유를 구분해 실패 항목의 이름만 표시합니다. 쿠키·원본 응답·시연 전용 카드 참조·전화번호를 출력하지 않습니다. 주문 요약의 전용 알레르기 답은 마스킹 표시로 확인하고 원문이 응답에 없는지도 검사합니다. FAIL 또는 실행 가능한 시나리오의 예산 중단/자료 부족은 종료 코드 1, 실행 불가능한 항목만 고르면 2, 실행한 항목 모두 통과하면 0입니다. SKIP은 수락 기준 통과가 아닙니다.
 
@@ -42,6 +42,9 @@ node tools/staging-qa/consultation-flows.mjs --scenario order-limit-accept
 | `non-friend-limit` | SPEC-022 #2/#5, SPEC-023 #5 | 비친구의 기존 섭취 문의와 별도 order_limit, 한도 도달·채널 추가, 거절 안내 1회와 주문 목록 불변 |
 | `order-limit-accept` | SPEC-023 #4 일부 | 한도 수락 24시간, 미사용 상태, 수락 안내 및 다른 키의 새 요약 카드 |
 | `refund-policy-question` | SPEC-028 사전 확인 | 제작 전 취소·전액 환불 규정 문의 |
+| `closed-day-consume` | SPEC-023 #3 · SPEC-030 | 마감일 수락, 실제 기본 주문 1건, 결제 기다림, 같은 카드 반복·날짜 예외 소비 (픽업 15시가 아직 지나지 않은 마감일만) |
+| `order-limit-consume` | SPEC-023 #4 · SPEC-029 #6 | 한도 인계·수락 새 카드, 실제 주문 1건, 같은 카드 반복·예외 소비, 다음 주문 요청의 새 한도 건 |
+| `order-summary-confirm` | SPEC-028 #3 · SPEC-029 #1 | 비친구 주문 1건, 결제 확인 전 문구·채널 권유, 같은 카드 반복 시 주문 수 불변 |
 
 중복 유료 호출을 줄이기 위해 이전 시나리오 이름도 별칭으로 받습니다: `handoff-detail`, `owner-answer`, `owner-answer-friend`는 unknown-question, `allergy-card-title`, `allergy-consent-content`, `allergy-ai-input`, `orderer-invalid-valid`, `orderer-other-user`, `order-summary`는 allergy-accept, `order-limit`, `order-limit-decline`은 non-friend-limit입니다. 전체 실행에서는 같은 대본을 한 번만 호출합니다.
 
@@ -49,10 +52,7 @@ node tools/staging-qa/consultation-flows.mjs --scenario order-limit-accept
 
 | 시나리오 | 남은 기준 | SKIP 이유 |
 | --- | --- | --- |
-| `closed-day-consume` | SPEC-023 #3 실제 주문 및 예외 1회 소비 | needs TASK-083/084 order creation |
-| `order-limit-consume` | SPEC-023 #4 실제 주문 및 예외 1회 소비 | needs TASK-083/084 order creation |
-| `allergy-production-list` | SPEC-075 #2 제작 목록 | needs TASK-083/084 order creation |
-| `order-summary-confirm` | SPEC-028 #3 비친구의 실제 주문 생성 | needs TASK-083/084 order creation |
+| `allergy-production-list` | SPEC-075 #2 제작 목록 | 결제 기다림까지만 가능한 API-087에는 제작 목록과 결제 확인 명령이 없음. 저장 주문 내용의 알레르기 답은 로컬 사장님 자료 읽기로 검증 |
 | `allergy-ai-input-100` | SPEC-075 #4 100개 합성 대화 전체 | 유료 호출 예산 40회; 실제 호출 표본 감사 및 기존 모의 개인정보 시험만 확인 가능 |
 | `order-summary-long-range` | SPEC-028 #2/#4 긴 정책과 범위 견적 | 고정 합성 자료의 정책은 짧고 고정가. 운영 설정을 변경하거나 별도 자료를 생성하지 않음 |
 

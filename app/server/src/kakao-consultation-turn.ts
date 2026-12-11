@@ -636,7 +636,7 @@ async function decideConsultation(
   // 날짜를 확인할 수 있다는 사실만으로 모델의 복합 문의 인계 제안을 취소하지 않는다.
   const scheduleOnly = question === "day" && calendarQuestionOnly(input.sourceText);
   const canAnswerScheduleOnly = (sameDayPolicy || canCheckDay) && calendarQuestionOnly(input.sourceText);
-  const reason =
+  let reason =
     inferredHandoff(input.sourceText) ??
     ((canAnswerScheduleOnly || ruleQuestion || photoQuestion) && output.handoff?.reason === "cannot_answer"
       ? undefined
@@ -669,13 +669,47 @@ async function decideConsultation(
     output.card.kind !== "order_request"
   )
     return { next: "model_reply" };
+  const current = await readConsultationDraft(db, input.consultationId);
+  const explicitDay = context.explicitOrder?.sourceFields?.pickup_day;
+  const orderDay =
+    typeof explicitDay === "string"
+      ? explicitDay
+      : explicitQuoteAcceptance(input.sourceText)
+        ? current?.pickup_day
+        : undefined;
+  const approvedDay = async (day: string | undefined) =>
+    day !== undefined &&
+    day === orderDay &&
+    (
+      await db.run(
+        `SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND requested_day=$3 AND reason='closed_day'
+       AND status='answered' AND day_decision='accepted' AND day_accept_expires_at>$4 AND day_used_order_id IS NULL LIMIT 1`,
+        [input.consultationId, day, input.now],
+      )
+    ).rowCount === 1;
+  // 마감일 추가 수락은 이 상담·이 날짜의 실제 주문 문장에만 적용한다.
+  // 수락 여부를 읽을 뿐, 사용 처리는 주문·자리 트랜잭션에서 한다.
+  if (
+    reason === "closed_day" &&
+    !ruleQuestion &&
+    !photoQuestion &&
+    !context.unverifiedProduct &&
+    (await approvedDay(orderDay ?? undefined))
+  ) {
+    reason = undefined;
+    const { handoff: _ignored, ...withoutHandoff } = output;
+    output = withoutHandoff;
+  }
   const order =
     reason === undefined &&
     !ruleQuestion &&
     !photoQuestion &&
     question !== "day" &&
-    (output.card?.kind === "order_request" || recoverExplicitOrder(context, output));
-  const current = await readConsultationDraft(db, input.consultationId);
+    (output.card?.kind === "order_request" ||
+      recoverExplicitOrder(context, output) ||
+      (explicitQuoteAcceptance(input.sourceText) &&
+        current?.pickup_day != null &&
+        (await approvedDay(current.pickup_day))));
   const inputs = quoteInputs(
     reason === undefined && !ruleQuestion && !photoQuestion ? context : { ...context, named: {} },
     output,
@@ -726,7 +760,8 @@ async function decideConsultation(
       : patchDay === day
         ? availabilityBeforeSave
         : await readPickupAvailability(db, patchDay, input.now);
-  if (patchAvailability !== undefined && patchAvailability.status !== "open") {
+  const patchApproved = patchAvailability?.status === "closed" && order && (await approvedDay(patchAvailability.day));
+  if (patchAvailability !== undefined && patchAvailability.status !== "open" && !patchApproved) {
     delete patch.pickup_day;
     delete patch.pickup_time;
   }
@@ -777,7 +812,7 @@ async function decideConsultation(
     if (saved.invalid === "옵션" && output.quote_request !== undefined) return escalate(db, input, "cannot_answer");
     return { text: withDraftNote(""), ...(correction === undefined ? {} : { askedFields: correction.askedFields }) };
   }
-  if (patchAvailability !== undefined && patchAvailability.status !== "open" && !sameDayPolicy) {
+  if (patchAvailability !== undefined && patchAvailability.status !== "open" && !patchApproved && !sameDayPolicy) {
     await recordConsultationTool(db, input, aiCallId, "check_day", patchAvailability.day, "ok");
     const insist = reason === "closed_day" && patchAvailability.status === "closed";
     return {
@@ -791,7 +826,7 @@ async function decideConsultation(
   if (reason === "closed_day" && day === undefined)
     return { text: "확인할 픽업 날짜를 알려 주세요.", askedFields: ["pickup_day"] };
   const pickupDay =
-    patchAvailability !== undefined && patchAvailability.status !== "open"
+    patchAvailability !== undefined && patchAvailability.status !== "open" && !patchApproved
       ? patchAvailability.day
       : order && reason !== "closed_day"
         ? saved.draft?.pickup_day
@@ -808,7 +843,11 @@ async function decideConsultation(
           : await readPickupAvailability(db, pickupDay, input.now);
   if (availability !== undefined) {
     await recordConsultationTool(db, input, aiCallId, "check_day", availability.day, "ok");
-    if (availability.status !== "open" && !sameDayPolicy) {
+    if (
+      availability.status !== "open" &&
+      !sameDayPolicy &&
+      !(availability.status === "closed" && order && (await approvedDay(availability.day)))
+    ) {
       const insist = reason === "closed_day" && availability.status === "closed";
       return {
         text: dayText(availability),
@@ -939,7 +978,13 @@ async function decideConsultation(
       text: [
         kakaoQuoteText(customerQuote(quote), zone, { renewed: order, custom: quote.orderKind === "custom" }),
         ...(order ? ["진행하시려면 “이 금액으로 주문할게요”라고 말씀해 주세요."] : []),
-        ...(availability === undefined ? [] : [dayText(availability)]),
+        ...(availability === undefined
+          ? []
+          : [
+              availability.status === "closed" && order && (await approvedDay(availability.day))
+                ? "사장님이 이 날짜의 주문을 추가로 받기로 했어요."
+                : dayText(availability),
+            ]),
       ].join("\n"),
       trace: `quote:${input.messageId}:${quote.id}`,
       ...(scheduleOnly && availability !== undefined ? { askWithoutDraft: true as const } : {}),

@@ -50,7 +50,6 @@ const window24 = (kind) => ["24h-acceptance-window", (state) => {
   return h?.[`${kind}Decision`] === "accepted" && h?.[`${kind}UsedOrder`] === null &&
     Date.parse(h?.[`${kind}AcceptExpiresAt`]) - Date.parse(h?.answeredAt) === 86_400_000;
 }];
-const noOrder = "needs TASK-083/084 order creation";
 const orderer = { customerName: "합성 주문자", customerPhone: "010-0000-0000" };
 const allergyAnswer = "QA전용알레르기표식";
 const consentContent = ["consent-card-content", (s) => has(out(s, "allergy_info")?.body, [
@@ -73,18 +72,20 @@ export function buildScenarios(now = new Date()) {
   const closedOffset = today.weekday !== 1 ? 0 : today.hour >= 18 ? 1 : null;
   const closedWord = closedOffset === 1 ? "내일" : "오늘";
   const pickup = kstDay(now, 4 + (kstDay(now, 4).weekday === 1 ? 1 : 0));
-  const [year, month, day] = pickup.date.split("-").map(Number);
-  const pickupText = `${year}년 ${month}월 ${day}일 오후 3시`;
   const draft = { pickupDay: pickup.date, pickupTime: "15:00", size: "1호", flavor: "생크림", lettering: "축하해" };
-  const orderStart = (required = true) => [
-    turn(`${pickupText} 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.`,
-      answered({ includes: ["35,000원", "이 금액으로 주문할게요"], draft })),
+  const orderStart = (required = true, wanted = pickup) => {
+    const [y,m,d]=wanted.date.split("-").map(Number);
+    const wantedText=`${y}년 ${m}월 ${d}일 오후 3시`;
+    const wantedDraft={...draft,pickupDay:wanted.date};
+    return [
+    turn(`${wantedText} 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.`,
+      answered({ includes: ["35,000원", "이 금액으로 주문할게요"], draft:wantedDraft })),
     card("quote_accept", null, required ? [consentContent] : [
       ["consent-disabled", (s) => eq(out(s, "allergy_info")?.buttons, ["알레르기 알려 주기"]) && draftState(s)?.allergyConsent === "not_required"],
-    ], { paid: true, expect: answered({ exactReply: "알레르기 정보", draft }), body: { latest: true, action: "quote_accept", allergyConsentRequired: required } }),
-  ];
-  const summary = (allergy, friend = true) => [
-    ["summary-pickup-date", (s) => out(s, "order_request")?.body.split("\n").some((line) => line.startsWith(`픽업 ${pickup.date} `))],
+    ], { paid: true, expect: answered({ exactReply: "알레르기 정보", draft:wantedDraft }), body: { latest: true, action: "quote_accept", allergyConsentRequired: required } }),
+  ]; };
+  const summary = (allergy, friend = true, wanted = pickup) => [
+    ["summary-pickup-date", (s) => out(s, "order_request")?.body.split("\n").some((line) => line.startsWith(`픽업 ${wanted.date} `))],
     ["summary-pickup-time", (s) => out(s, "order_request")?.body.split("\n").some((line) => line.startsWith("픽업 ") && line.endsWith(" 15:00"))],
     ...[
       ["size", "1호"], ["flavor", "생크림"], ["lettering", "문구 축하해"], ["color", "색 분홍"],
@@ -100,14 +101,37 @@ export function buildScenarios(now = new Date()) {
         s.outbound.at(-1)?.kind === "order_request" && !out(s, "order_request")?.body.includes("청약철회");
     }],
   ];
-  const declineAndOrderer = (friend = true) => [
+  const declineAndOrderer = (friend = true,wanted=pickup) => [
     card("allergy_decline", null, [outcome("allergy_declined"), validConsent("declined"), inputCard]),
-    card("orderer_submit", orderer, [outcome("orderer_saved"), savedOrderer, ...summary("알레르기 정보 동의 안 함", friend)]),
+    card("orderer_submit", orderer, [outcome("orderer_saved"), savedOrderer, ...summary("알레르기 정보 동의 안 함", friend,wanted)]),
   ];
   const limit = card("order_confirm", null, [outcome("order_limit_reached"), ["channel-add", (s) => s.outbound?.some((item) => item.channelAdd) === true]], {
     body: { latest: true, action: "order_confirm", limitFixture: true },
   });
   const limitFriend = { ...limit, checks: [outcome("order_limit_reached")] };
+  const addedOrder = (s,ctx) => s.orders?.filter(o=>!ctx.initialOrders?.includes(o.orderNo));
+  const exactlyOneOrder = ["one-new-order", (s,ctx) => {
+    const added=addedOrder(s,ctx);
+    return added?.length===1 && added[0].status==="awaiting_payment" && added[0].paymentStatus==="open" &&
+      /^[A-Z0-9]{6,8}$/.test(added[0].orderNo);
+  }];
+  const requested = (friend=true,fixture=false) => card("order_confirm",null,[
+    outcome("order_requested"),exactlyOneOrder,
+    ["not-confirmed",s=>text(s).includes("결제가 확인되면 확정돼요")],
+    ["channel-add",s=>s.outbound?.some(x=>x.channelAdd)===!friend],
+  ],{body:{latest:true,action:"order_confirm",...(fixture?{limitFixture:true}:{})}});
+  const replayOrder=card("order_confirm",null,[outcome("card_used"),exactlyOneOrder,["first-result",s=>text(s).includes("결제가 확인되면 확정돼요")]],{
+    body:ctx=>({action:"order_confirm",cardKey:ctx.cards.order_request}),
+  });
+  const consumed=(kind,reason)=>[`${kind}-exception-consumed`,(s,ctx)=>{
+    const h=s.handoffs?.find(x=>x.reason===reason && x.status==="answered");
+    return Boolean(h?.[`${kind}UsedOrder`]?.orderNo && ctx.newOrderNos?.includes(h[`${kind}UsedOrder`].orderNo));
+  }];
+  const tomorrow=kstDay(now,1);
+  const viableClosedOffset=today.weekday!==1 && today.hour<15?0:today.hour>=18 && tomorrow.weekday!==1?1:null;
+  const viableClosedDay=viableClosedOffset===null?null:kstDay(now,viableClosedOffset);
+  const viableClosedWord=viableClosedOffset===1?"내일":"오늘";
+
   return [
     {
       name: "unknown-question", spec: "SPEC-022 #1 (손님 안내·사유)", guest: 0,
@@ -211,10 +235,29 @@ export function buildScenarios(now = new Date()) {
       name: "refund-policy-question", spec: "SPEC-028 (요약 이전의 규정 문의만)", guest: 1,
       steps: [turn("제작 전 취소하면 환불 기준이 어떻게 되나요?", answered({ includes: ["제작을 시작하기 전에 취소하면", "결제 금액을 전액 환불해요"] }))],
     },
-    blocked("closed-day-consume", "SPEC-023 #3 (한 번의 실제 주문 생성/소비)", noOrder),
-    blocked("order-limit-consume", "SPEC-023 #4 (한 번의 실제 주문 생성/소비)", noOrder),
-    blocked("allergy-production-list", "SPEC-075 #2 (제작 목록)", noOrder),
-    blocked("order-summary-confirm", "SPEC-028 #3 (채널 추가 없이 실제 주문 생성)", noOrder),
+    viableClosedDay===null
+      ?blocked("closed-day-consume","SPEC-023 #3 (한 번의 실제 주문 생성/소비)","지금은 픽업 15시가 아직 지나지 않은 마감일(월요일 휴무 제외)이 합성 달력에 없음")
+      :{name:"closed-day-consume",spec:"SPEC-023 #3 · SPEC-030",guest:3,
+        steps:[
+          turn(`${viableClosedWord} 픽업 가능할까요?`,answered({includes:["그날은 마감됐어요."]})),
+          turn(`그래도 ${viableClosedWord}로 부탁해요.`,{...handed("closed_day"),includes:["그날은 마감됐어요.",HANDOFF_NOTE]}),
+          handoffs([details("closed_day")]),
+          owner("closed_day",{accept:true},[closed("sent"),window24("day")]),
+          ...orderStart(true,viableClosedDay),...declineAndOrderer(true,viableClosedDay),
+          requested(),replayOrder,handoffs([consumed("day","closed_day")]),
+        ]},
+    {name:"order-limit-consume",spec:"SPEC-023 #4 · SPEC-029 #6",guest:1,requiredAwaiting:"DEMO0001",
+      steps:[...orderStart(),...declineAndOrderer(),limitFriend,handoffs([details("order_limit")]),
+        owner("order_limit",{accept:true},[closed("sent"),window24("limit")]),
+        requested(true,true),replayOrder,handoffs([consumed("limit","order_limit")]),
+        ...orderStart(),...declineAndOrderer(),
+        card("order_confirm",null,[outcome("order_limit_reached"),exactlyOneOrder],{body:{latest:true,action:"order_confirm",limitFixture:true}}),
+        handoffs([["new-limit-handoff",s=>s.handoffs?.some(h=>h.reason==="order_limit"&&h.status==="open") &&
+          s.handoffs?.some(h=>h.reason==="order_limit"&&h.status==="answered"&&h.limitUsedOrder!==null)]])]},
+    blocked("allergy-production-list", "SPEC-075 #2 (제작 목록)",
+      "API-087의 주문 생성은 결제 기다림까지만 가능하고 사장님 제작 목록용 API·결제 확인 명령은 시연 API에 없음; 주문 내용 버전의 알레르기 저장은 로컬 제한 역할 시험으로 확인"),
+    {name:"order-summary-confirm",spec:"SPEC-028 #3 · SPEC-029 #1",guest:0,isFriend:false,
+      steps:[...orderStart(),...declineAndOrderer(false),requested(false),replayOrder]},
     blocked("allergy-ai-input-100", "SPEC-075 #4 (100개 대화 전체)", "유료 100개 대화는 호출 한도 40회 초과; allergy-accept에서 전용 입력 이후 실제 호출 표본을 감사"),
     blocked("order-summary-long-range", "SPEC-028 #2/#4", "고정 시연 자료의 규정은 짧고 고정가뿐; 1,400자 규정과 범위 견적 설정 불가",
       "1,400자 합성 규정 → 두 규정 글+요약, 조문 분리 없음; 맞춤 범위 견적 → 50,000~70,000원과 사장님 최종 금액 안내"),
@@ -321,6 +364,7 @@ export function evaluateResponse(step, state, context = { cards: {}, handoffs: [
 }
 
 function remember(state, context) {
+  if (Array.isArray(state?.orders)) context.newOrderNos=state.orders.filter(o=>!context.initialOrders?.includes(o.orderNo)).map(o=>o.orderNo);
   if (Array.isArray(state?.handoffs)) context.handoffs = state.handoffs;
   for (const item of Array.isArray(state?.outbound) ? state.outbound : []) {
     if (typeof item.cardKey === "string" && /^demo_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(item.cardKey)) context.cards[item.kind] = item.cardKey;
@@ -364,10 +408,11 @@ export async function runQa({ origin, cookie, scenarios, fetchImpl = fetch, slee
     let pass = true, scenarioCalls = 0, scenarioCost = 0, scenarioUnpriced = 0, uncertain = false;
     let sending = false;
     try {
-      const context = { cards: Object.create(null), handoffs: [] };
+      const context = { cards: Object.create(null), handoffs: [],initialOrders:[],newOrderNos:[] };
       const start = await client.command("new-consultation", { guest: scenario.guest, ...(scenario.isFriend === undefined ? {} : { isFriend: scenario.isFriend }) });
       requireState(start);
-      const orderNos = start.orders.map((order) => order.orderNo).sort().join("|");
+      context.initialOrders=start.orders.map(order=>order.orderNo);
+      const orderNos = [...context.initialOrders].sort().join("|");
       for (const [index, step] of scenario.steps.entries()) {
         if (step.paid && (calls + MAX_CALLS_PER_TURN > MAX_CALLS || costKrw >= MAX_COST_KRW)) {
           stopped = "비용/호출 예산 중단";

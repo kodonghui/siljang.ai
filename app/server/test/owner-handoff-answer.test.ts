@@ -291,7 +291,8 @@ describeDb("사장님 답변 API-042", () => {
       sourceMessageId: shop.messageId,
       draftId: shop.draftId,
     });
-    const press = (cardKey: string) => pressConfirmCard(scoped, { ...identity, cardKey, choice: "confirm", now });
+    const press = (cardKey: string, receiptKey?: string) =>
+      pressConfirmCard(scoped, { ...identity, cardKey, choice: "confirm", now, ...(receiptKey ? { receiptKey } : {}) });
     expect((await press(original.cardKey)).outcome).toBe("order_limit_reached");
     const { rows } = await db.db.query<{ id: string }>("SELECT id FROM handoffs WHERE shop_id=$1", [shop.shopId]);
     id = rows[0]?.id ?? "";
@@ -338,13 +339,20 @@ describeDb("사장님 답변 API-042", () => {
     expect(retry.rows[0]?.payload).toMatchObject({ retryHandoffId: id });
     // 다른 주문 요청이 예외를 먼저 쓴 뒤 새 카드를 눌러도 500 없이 다시 요청을 안내한다.
     await db.db.query("UPDATE handoffs SET limit_used_order_id=$2 WHERE id=$1", [id, shop.orderId]);
-    expect(await press(nextKey)).toMatchObject({
+    expect(await press(nextKey, "synthetic-card-receipt-after-approval")).toMatchObject({
       outcome: "order_limit_reached",
-      text: "결제를 기다리는 주문이 있어요. 주문을 다시 요청해 주시면 사장님께 여쭤볼게요",
+      text: expect.stringContaining("사장님이 확인한 뒤 알려 드릴게요"),
     });
     expect(
-      (await db.db.query("SELECT id FROM handoffs WHERE shop_id=$1 ORDER BY created_at", [shop.shopId])).rows,
-    ).toEqual([{ id }]);
+      (
+        await db.db.query("SELECT status,source_message_id FROM handoffs WHERE shop_id=$1 ORDER BY status", [
+          shop.shopId,
+        ])
+      ).rows,
+    ).toEqual([
+      { status: "answered", source_message_id: shop.messageId },
+      { status: "open", source_message_id: expect.not.stringMatching(shop.messageId) },
+    ]);
     expect(await press(nextKey)).toMatchObject({
       outcome: "card_used",
       firstResult: { outcome: "order_limit_reached" },
