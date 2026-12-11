@@ -13,6 +13,7 @@ const api = parse(readFileSync(new URL("../../../api/openapi.yaml", import.meta.
 const checker = readFileSync(new URL("../../../tools/corthex/page-check.js", import.meta.url), "utf8");
 const profile = api.paths["/owner/me"].get.responses[200].content["application/json"].examples.mvp.value;
 const list = api.paths["/owner/orders"].get.responses[200].content["application/json"].examples;
+const details = api.paths["/owner/orders/{orderId}"].get.responses[200].content["application/json"].examples;
 const traceId = "0123456789abcdef0123456789abcdef";
 const server = await createServer({
   root: WEB,
@@ -47,44 +48,101 @@ async function snap(page, state, width) {
   if (!pass) failed++;
 }
 try {
-  for (const width of [360, 1280]) {
-    for (const state of ["normal", "empty", "error", "loading", "permission", "stale"]) {
-      const context = await browser.newContext({
-        viewport: { width, height: 800 },
-        locale: "ko-KR",
-        serviceWorkers: "block",
-      });
-      const page = await context.newPage();
-      let release;
-      const gate = new Promise((resolve) => {
-        release = resolve;
-      });
-      try {
-        await page.route("**/api/owner/**", async (route) => {
-          const path = new URL(route.request().url()).pathname;
-          if (path.endsWith("/me")) return route.fulfill({ json: profile });
-          if (state === "loading") await gate;
-          if (state === "error" || state === "permission") {
-            const status = state === "error" ? 500 : 401;
-            return route.fulfill({
-              status,
-              json: { status, code: status === 500 ? "internal" : "unauthenticated", traceId },
-            });
-          }
-          return route.fulfill({ json: list[state === "empty" ? "empty" : "orders"].value });
+  if (process.argv.includes("--detail")) {
+    for (const width of [360, 1280]) {
+      for (const state of ["normal", "error", "loading", "permission", "stale"]) {
+        const context = await browser.newContext({
+          viewport: { width, height: 800 },
+          locale: "ko-KR",
+          serviceWorkers: "block",
         });
-        await page.goto(`${base}owner/orders`);
-        if (state === "permission") await page.waitForURL("**/owner/login");
-        else if (state === "loading") await page.locator(".owner-orders .ui-skeleton").waitFor();
-        else if (state === "empty") await page.getByText("조건에 맞는 주문이 없어요").waitFor();
-        else if (state === "error")
-          await page.getByText("문제가 생겼어요. 다시 시도해 주세요", { exact: true }).first().waitFor();
-        else await page.getByRole("link", { name: "K7Q3M9", exact: true }).first().waitFor({ state: "attached" });
-        if (state === "normal" && width === 360) await page.getByRole("button", { name: "필터", exact: true }).click();
-        await snap(page, `SCR-020#${state}`, width);
-      } finally {
-        release();
-        await context.close();
+        const page = await context.newPage();
+        const order = structuredClone(details.custom_requested.value);
+        if (state !== "stale")
+          for (const photo of order.referencePhotos) {
+            const url = new URL(photo.url);
+            url.searchParams.set("exp", String(Math.floor(Date.now() / 1000) + 900));
+            photo.url = url.href;
+          }
+        let release;
+        const gate = new Promise((resolve) => {
+          release = resolve;
+        });
+        try {
+          await page.route("https://files.siljang.example/**", (route) =>
+            route.fulfill({
+              contentType: "image/svg+xml",
+              body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#eee"/></svg>',
+            }),
+          );
+          await page.route("**/api/owner/**", async (route) => {
+            const path = new URL(route.request().url()).pathname;
+            if (path.endsWith("/me")) return route.fulfill({ json: profile });
+            if (state === "loading") await gate;
+            if (state === "error" || state === "permission") {
+              const status = state === "error" ? 404 : 401;
+              return route.fulfill({
+                status,
+                json: { status, code: status === 404 ? "not_found" : "unauthenticated", traceId },
+              });
+            }
+            return route.fulfill({ json: order });
+          });
+          await page.goto(`${base}owner/orders/${order.orderId}`);
+          if (state === "permission") await page.waitForURL("**/owner/login");
+          else if (state === "loading") await page.getByText("주문을 불러오고 있어요").waitFor({ state: "attached" });
+          else if (state === "error")
+            await page.getByRole("heading", { name: "찾을 수 없어요", exact: true }).waitFor();
+          else if (state === "stale") await page.getByRole("button", { name: "다시 불러오기" }).waitFor();
+          else await page.getByRole("heading", { name: order.orderNo }).waitFor();
+          await snap(page, `SCR-021#${state}`, width);
+        } finally {
+          release();
+          await context.close();
+        }
+      }
+    }
+  } else {
+    for (const width of [360, 1280]) {
+      for (const state of ["normal", "empty", "error", "loading", "permission", "stale"]) {
+        const context = await browser.newContext({
+          viewport: { width, height: 800 },
+          locale: "ko-KR",
+          serviceWorkers: "block",
+        });
+        const page = await context.newPage();
+        let release;
+        const gate = new Promise((resolve) => {
+          release = resolve;
+        });
+        try {
+          await page.route("**/api/owner/**", async (route) => {
+            const path = new URL(route.request().url()).pathname;
+            if (path.endsWith("/me")) return route.fulfill({ json: profile });
+            if (state === "loading") await gate;
+            if (state === "error" || state === "permission") {
+              const status = state === "error" ? 500 : 401;
+              return route.fulfill({
+                status,
+                json: { status, code: status === 500 ? "internal" : "unauthenticated", traceId },
+              });
+            }
+            return route.fulfill({ json: list[state === "empty" ? "empty" : "orders"].value });
+          });
+          await page.goto(`${base}owner/orders`);
+          if (state === "permission") await page.waitForURL("**/owner/login");
+          else if (state === "loading") await page.locator(".owner-orders .ui-skeleton").waitFor();
+          else if (state === "empty") await page.getByText("조건에 맞는 주문이 없어요").waitFor();
+          else if (state === "error")
+            await page.getByText("문제가 생겼어요. 다시 시도해 주세요", { exact: true }).first().waitFor();
+          else await page.getByRole("link", { name: "K7Q3M9", exact: true }).first().waitFor({ state: "attached" });
+          if (state === "normal" && width === 360)
+            await page.getByRole("button", { name: "필터", exact: true }).click();
+          await snap(page, `SCR-020#${state}`, width);
+        } finally {
+          release();
+          await context.close();
+        }
       }
     }
   }

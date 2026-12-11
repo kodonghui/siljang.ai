@@ -9,6 +9,7 @@ import { KakaoChannelSettings } from "./KakaoChannelSettings";
 import { LedgerScreen } from "./LedgerScreen";
 import { OperatingRulesEditor } from "./OperatingRulesEditor";
 import { OperatingRulesHistory } from "./OperatingRulesHistory";
+import { OwnerOrderDetailScreen } from "./OwnerOrderDetailScreen";
 import { OwnerOrdersScreen } from "./OwnerOrdersScreen";
 import { OwnerTasksScreen, type OwnerTaskTabFocusRequest } from "./OwnerTasksScreen";
 import {
@@ -85,9 +86,14 @@ export function OwnerArea() {
     { path: "/owner/consultations/:consultationId", caseSensitive: true, end: true },
     shopPath ?? "",
   );
-  const screenRoute = consultationRoute ? { Screen: ConsultationMessagesScreen } : (historyRoute ?? shopRoute);
+  const orderRoute = matchPath({ path: "/owner/orders/:orderId", caseSensitive: true, end: true }, shopPath ?? "");
+  const screenRoute = orderRoute
+    ? { Screen: OwnerOrderDetailScreen }
+    : consultationRoute
+      ? { Screen: ConsultationMessagesScreen }
+      : (historyRoute ?? shopRoute);
   const isConsultation = consultationRoute !== null;
-  const isOrders = shopPath === "/owner/orders";
+  const isOrders = shopPath === "/owner/orders" || orderRoute !== null;
   const history = historyRoute !== null;
   const [revision, setRevision] = useState(0);
   const visit = useMemo(() => ({ key: location.key, revision }), [location.key, revision]);
@@ -245,10 +251,11 @@ export function OwnerArea() {
             : {})}
           {...(historyRoute ? { version: historyRoute.version } : {})}
           {...(consultationRoute ? { consultationId: consultationRoute.params.consultationId ?? "" } : {})}
+          {...(orderRoute ? { orderId: orderRoute.params.orderId ?? "" } : {})}
           {...(shopPath === "/owner/payment-destination"
             ? { licenseStatus: candidate.shop.licenseStatus, onSaved: () => setRevision((r) => r + 1) }
             : {})}
-          key={identityKey}
+          key={orderRoute ? `${identityKey}/${location.pathname}` : identityKey}
           shopId={candidate.shop.shopId}
           shopName={candidate.shop.name}
           onNavigate={(href) => navigate(href)}
