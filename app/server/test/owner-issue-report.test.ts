@@ -455,6 +455,10 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
   it("SPEC-060 #1·#2 재제작은 확정 자리와 제작을 만들고 인도 뒤 원래 장부에만 기록한다", async () => {
     await issueTestBookingLink(db.db, shop);
     await db.db.query(
+      "INSERT INTO reference_photos(shop_id,draft_id,message_id,position,storage_key,content_type,byte_size) VALUES($1,$2,$3,1,'synthetic/remake-reference.png','image/png',10)",
+      [shop.shopId, shop.draftId, shop.messageId],
+    );
+    await db.db.query(
       "INSERT INTO ledger_links(shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref) VALUES($1,$2,'합성 장부','{}',$3)",
       [shop.shopId, newUuid(), newUuid()],
     );
@@ -473,6 +477,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     const outcome = (await created.json()) as { remakeOrder: { orderId: string; revision: string } };
     expectSchema("CompensationResult", outcome);
     const remakeId = outcome.remakeOrder.orderId;
+    const referencePhotos = [{ url: expect.stringContaining("/api/files/v1/") }];
     expect(outcome).toMatchObject({
       issueReport: { status: "closed", remakeOrder: { orderId: remakeId } },
       remakeOrder: {
@@ -484,11 +489,12 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
         paymentRequests: [],
         payments: [],
         refunds: [],
+        referencePhotos,
       },
     });
     const replay = await decide(id, body, key);
     expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
-    expect(await replay.json()).toEqual(outcome);
+    expect(await replay.json()).toEqual({ ...outcome, remakeOrder: { ...outcome.remakeOrder, referencePhotos } });
     await expectProblem(await decide(id, body), "already_decided");
     const day = await app().request(
       "https://siljang.example/api/owner/production-days/2026-12-04",
@@ -496,7 +502,16 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       testEnv(),
     );
     expect(day.status).toBe(200);
-    expect(await day.json()).toMatchObject({ items: [{ order: { orderId: remakeId }, isRemake: true }] });
+    expect(await day.json()).toMatchObject({
+      items: [{ order: { orderId: remakeId }, isRemake: true, summary: { referencePhotoCount: 1 } }],
+    });
+    const detail = await app().request(
+      `https://siljang.example/api/owner/orders/${remakeId}`,
+      { headers },
+      testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+    );
+    expect(detail.status, await detail.clone().text()).toBe(200);
+    expect(await detail.json()).toMatchObject({ referencePhotos });
     expect((await db.db.query("SELECT day::text,status FROM slot_holds WHERE order_id=$1", [remakeId])).rows).toEqual([
       { day: "2026-12-04", status: "fixed" },
     ]);
@@ -546,6 +561,34 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     );
     expect(repeated.status, await repeated.clone().text()).toBe(200);
     expect(await repeated.json()).toMatchObject({ remakeOrder: { remakeOf: { orderId: shop.orderId } } });
+  });
+
+  it("에스컬레이션 첫 신고와 주문자 신고를 재제작으로 닫으면 주문자에게 가게 픽업 일시를 한 번 안내한다", async () => {
+    await issueTestBookingLink(db.db, shop);
+    const primary = await post(await revision());
+    expect(primary.status).toBe(201);
+    const { issueReport } = (await primary.json()) as { issueReport: { issueReportId: string; revision: string } };
+    const linked = await compensationReport();
+    await db.db.query("UPDATE issue_reports SET follows_report_id=$1 WHERE id=$2", [
+      issueReport.issueReportId,
+      linked.id,
+    ]);
+    const saved = await decide(issueReport.issueReportId, {
+      baseRevision: issueReport.revision,
+      problemKind: "other",
+      compensation: "remake",
+      remakePickupAt: "2026-12-04T06:00:00Z",
+    });
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    expect(
+      (await db.db.query("SELECT kind,customer_id,body FROM notifications WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([
+      {
+        kind: "compensation",
+        customer_id: shop.customerId,
+        body: "문제 신고 결과 재제작이 정해졌어요. 새 픽업 일시: 2026-12-04 15:00",
+      },
+    ]);
   });
 
   it("재제작 픽업 일시와 휴무·수용 한도를 저장 전에 확인한다", async () => {

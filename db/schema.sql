@@ -8363,11 +8363,9 @@ BEGIN
   END IF;
   PERFORM public.complete_issue_compensation(p_shop,p_report,source.id,original.id,p_kind,'remake',
     NULL,NULL,NULL,new_order,target.reporter,p_at);
-  IF target.reporter='orderer' THEN
-    UPDATE public.notifications SET body='문제 신고 결과 재제작이 정해졌어요. 새 픽업 일시: '
-      ||to_char(p_pickup AT TIME ZONE zone,'YYYY-MM-DD HH24:MI')
-      WHERE shop_id=p_shop AND event_key='notice:'||p_report::text||':compensation';
-  END IF;
+  UPDATE public.notifications SET body='문제 신고 결과 재제작이 정해졌어요. 새 픽업 일시: '
+    ||to_char(p_pickup AT TIME ZONE zone,'YYYY-MM-DD HH24:MI')
+    WHERE shop_id=p_shop AND event_key='notice:'||p_report::text||':compensation' AND kind='compensation';
   RETURN QUERY SELECT 'done',new_order,NULL::text;
 END
 $remake$;

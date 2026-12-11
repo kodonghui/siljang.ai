@@ -53,10 +53,11 @@ export async function getProductionDay(r: AccessRequest): Promise<Response> {
           WHERE ex.shop_id=$1 AND ex.order_detail_id=d.id),'[]'::jsonb) AS extras,
         ${ALLERGY_ANSWER_SQL} AS allergy_answer,d.allergy_consent,nullif(d.excluded_ingredients,'') AS excluded_ingredients,
         (SELECT least(count(rp.id),${REFERENCE_PHOTO_LIMIT})::int FROM reference_photos rp
-          WHERE rp.shop_id=$1 AND rp.draft_id=o.draft_id) AS reference_photo_count,
+          WHERE rp.shop_id=$1 AND rp.draft_id=coalesce(o.draft_id,root.draft_id)) AS reference_photo_count,
         ${productionColumns("$4")}
       FROM orders o JOIN shops s ON s.id=$1 AND s.owner_id=$2
       JOIN order_details d ON d.shop_id=$1 AND d.order_id=o.id AND d.version=o.version
+      LEFT JOIN orders root ON root.shop_id=$1 AND root.id=o.remake_of_order_id AND root.personal_data_purged_at IS NULL
       LEFT JOIN price_options sz ON sz.shop_id=$1 AND sz.id=d.size_option_id AND sz.price_list_id=d.price_list_id
       LEFT JOIN price_options fl ON fl.shop_id=$1 AND fl.id=d.flavor_option_id AND fl.price_list_id=d.price_list_id
       LEFT JOIN price_options de ON de.shop_id=$1 AND de.id=d.design_option_id AND de.price_list_id=d.price_list_id
