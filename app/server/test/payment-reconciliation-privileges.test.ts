@@ -59,3 +59,63 @@ describeDb("0071 입금 대조 제한 함수 권한", () => {
     }
   }, 30000);
 });
+
+describeDb("0072 금액 불일치·대조 완료 제한 함수 권한", () => {
+  it("0071의 5인자 실행 권한을 보존하고 새 두 함수만 앱 역할에 허용한다", async () => {
+    const isolated = await isolatedTestDb({ lastMigration: 70 });
+    try {
+      await isolated.db
+        .transaction(async (tx) => {
+          await tx.query(`DO $$ DECLARE role_name text; BEGIN
+          FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role','siljang_runtime'] LOOP
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname=role_name) THEN EXECUTE format('CREATE ROLE %I',role_name); END IF;
+          END LOOP;
+        END $$;
+        ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC,anon,authenticated,service_role;`);
+          for (const file of ["0071_payment_reconciliation.sql", "0072_payment_mismatch.sql"])
+            await tx.query(readFileSync(new URL(`../../../db/migrations/${file}`, import.meta.url), "utf8"));
+          for (const [name, suffix, args, runtime] of [
+            ["confirm_first_payment", "", "NULL,NULL,NULL,NULL,NULL", true],
+            ["confirm_first_payment", ",text", "NULL,NULL,NULL,NULL,NULL,NULL::text", true],
+            ["mark_payment_mismatch", ",integer", "NULL,NULL,NULL,NULL,NULL,NULL::int", true],
+            ["lock_first_payment_for_reconciliation", ",text", "NULL,NULL,NULL,NULL,NULL,NULL::text", false],
+          ] as const) {
+            const fn = `public.${name}(uuid,uuid,uuid,integer,timestamptz${suffix})`;
+            expect(
+              (await tx.query("SELECT has_function_privilege('siljang_runtime',$1,'EXECUTE') AS allowed", [fn])).rows,
+            ).toEqual([{ allowed: runtime }]);
+            expect(
+              (
+                await tx.query(
+                  `SELECT count(*)::int AS n FROM pg_proc p,LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+            WHERE p.oid=$1::regprocedure AND a.grantee=0 AND a.privilege_type='EXECUTE'`,
+                  [fn],
+                )
+              ).rows,
+            ).toEqual([{ n: 0 }]);
+            for (const role of ["anon", "authenticated", "service_role", ...(runtime ? [] : ["siljang_runtime"])]) {
+              await tx.query("SAVEPOINT deny072");
+              try {
+                await tx.query(`SET LOCAL ROLE "${role}"`);
+                await expect(tx.query(`SELECT public.${name}(${args})`)).rejects.toMatchObject({ code: "42501" });
+              } finally {
+                await tx.query("ROLLBACK TO SAVEPOINT deny072");
+                await tx.query("RELEASE SAVEPOINT deny072");
+              }
+            }
+          }
+          await tx.query("SET LOCAL ROLE siljang_runtime");
+          expect((await tx.query("SELECT public.confirm_first_payment(NULL,NULL,NULL,NULL,NULL) AS id")).rows).toEqual([
+            { id: null },
+          ]);
+          throw new Error("rollback roles");
+        })
+        .catch((error) => {
+          if (error instanceof Error && error.message === "rollback roles") return;
+          throw error;
+        });
+    } finally {
+      await isolated.close();
+    }
+  }, 30000);
+});

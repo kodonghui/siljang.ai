@@ -181,3 +181,54 @@ export async function createOrderConfirmedNotice(
     ],
   );
 }
+
+/** SPEC-035: 들어온 금액은 손님 안내에 싣지 않는다. */
+export async function createPaymentMismatchNotice(
+  db: ShopDb,
+  paymentRequestId: string,
+  now: Date,
+  options: { readonly sendEnabled?: boolean } = {},
+): Promise<Once | null> {
+  const source = (
+    await db.run<{
+      customer_id: string;
+      consultation_id: string;
+      order_id: string;
+      channel_friend: boolean;
+      channel_status: string;
+      event_status: string;
+    }>(
+      `SELECT o.customer_id,o.consultation_id,o.id AS order_id,u.channel_friend,ch.status AS channel_status,ch.event_status
+       FROM payment_requests p JOIN orders o ON o.shop_id=$1 AND o.id=p.order_id
+       JOIN consultations c ON c.shop_id=$1 AND c.id=o.consultation_id AND c.customer_id=o.customer_id
+       JOIN customers u ON u.shop_id=$1 AND u.id=o.customer_id
+       JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id
+       WHERE p.shop_id=$1 AND p.id=$2 AND p.status='mismatch' AND o.status='awaiting_payment'
+         AND o.personal_data_purged_at IS NULL AND c.status<>'deleted'`,
+      [paymentRequestId],
+    )
+  ).rows[0];
+  if (!source) return null;
+  const send =
+    options.sendEnabled === true &&
+    source.channel_friend &&
+    source.channel_status === "linked" &&
+    source.event_status === "ready";
+  return insertOnce(
+    db,
+    "notifications",
+    `INSERT INTO notifications (shop_id, event_key, customer_id,consultation_id,order_id,kind,template_key,body,status,next_attempt_at,created_at)
+     VALUES ($1, $2, $3,$4,$5,'payment_mismatch','payment_mismatch:v1',$6,$7,$8,$9)
+     ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
+    [
+      eventKeys.notice(paymentRequestId, "payment_mismatch"),
+      source.customer_id,
+      source.consultation_id,
+      source.order_id,
+      "보내신 금액이 안내와 달라 사장님이 연락드릴게요",
+      send ? "pending" : "deferred",
+      send ? now : null,
+      now,
+    ],
+  );
+}

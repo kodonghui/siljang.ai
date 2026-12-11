@@ -78,7 +78,7 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureKinds: rea
     ]);
     if (locked.rowCount === 0) return;
   }
-  if (subject.kind === "payment_claim") {
+  if (["payment_claim", "payment_mismatch", "refund_decision"].includes(subject.kind)) {
     const recipient = await db.run(
       `SELECT c.id FROM consultations c JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
        WHERE c.shop_id=$1 AND c.id=$2 AND u.id=$3 FOR KEY SHARE OF c,u SKIP LOCKED`,

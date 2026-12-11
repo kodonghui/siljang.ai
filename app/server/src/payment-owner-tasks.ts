@@ -40,3 +40,37 @@ export async function createPaymentClaimTask(db: ShopDb, orderId: string, paymen
     [eventKeys.alert("new_task", task.id), task.id, now],
   );
 }
+
+/** SPEC-035·047: 정할 일만 남기고 결제 안내의 금액은 A29로 다시 읽는다. */
+export async function createPaymentReconciliationTask(
+  db: ShopDb,
+  kind: "payment_mismatch" | "refund_decision",
+  orderId: string,
+  paymentId: string,
+  now: Date,
+) {
+  const task = await insertOnce(
+    db,
+    "owner_tasks",
+    `INSERT INTO owner_tasks (shop_id, event_key, order_id,payment_request_id,kind,wait_status,wait_due_at,opened_at,detail)
+     VALUES ($1, $2, $3,$4,$5,'waiting',$6,$7,$8)
+     ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
+    [
+      eventKeys.task(kind, paymentId),
+      orderId,
+      paymentId,
+      kind,
+      await ownerWaitDue(db, now),
+      now,
+      kind === "refund_decision" ? { cause: "over_received" } : null,
+    ],
+  );
+  await insertOnce(
+    db,
+    "owner_alerts",
+    `INSERT INTO owner_alerts (shop_id, event_key, owner_task_id,kind,next_attempt_at,created_at)
+     VALUES ($1, $2, $3,'new_task',$4,$4)
+     ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
+    [eventKeys.alert("new_task", task.id), task.id, now],
+  );
+}

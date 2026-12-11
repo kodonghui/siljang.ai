@@ -371,3 +371,7 @@ GRANT EXECUTE ON FUNCTION public.close_reissued_payment_overdue_task(uuid,uuid,u
 -- TASK-095·097: 일반 결제 확인·미입금의 좁은 업무 함수만 실행한다.
 GRANT EXECUTE ON FUNCTION public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.reject_payment_claim(uuid,uuid,uuid,integer,timestamptz) TO :"runtime_role";
+
+-- TASK-096: 금액 불일치와 대조 완료만 추가로 연다. 내부 공통 잠금 함수는 열지 않는다.
+GRANT EXECUTE ON FUNCTION public.mark_payment_mismatch(uuid,uuid,uuid,integer,timestamptz,integer) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz,text) TO :"runtime_role";
