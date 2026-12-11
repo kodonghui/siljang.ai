@@ -109,19 +109,24 @@ export async function receiveRefundAccount(
 ): Promise<string> {
   const pending = await pendingRefundOrders(db, source.customerId, source.sourceAt);
   if (pending.length === 0) return NONE;
+  // 손님이 적은 번호를 전체 가게 주문 인덱스의 조건으로 사용하지 않는다. 자기 대기 주문과 재제작 번호만 비교한다.
+  const found = await db.run<{ root_id: string; order_no: string }>(
+    `SELECT coalesce(remake_of_order_id,id) AS root_id,order_no FROM orders
+      WHERE shop_id=$1 AND customer_id=$2 AND personal_data_purged_at IS NULL
+        AND (id=ANY($3::uuid[]) OR remake_of_order_id=ANY($3::uuid[]))`,
+    [source.customerId, pending.map((row) => row.id)],
+  );
+  const orderIds = new Map(found.rows.map((row) => [row.order_no, row.root_id]));
   // 원문에는 10~12자리 계좌도 주문번호 후보가 될 수 있으므로 마스킹한 현재 글에서만 찾는다.
-  const reference = kakaoOrderReference(source.sourceText);
+  // 영문 예금주 등은 실제 대기 주문번호와 일치하거나 '주문번호' 바로 뒤에 있을 때만 후보로 본다.
+  const reference = kakaoOrderReference(
+    source.sourceText,
+    (orderNo, start) => orderIds.has(orderNo) || /주문\s*번호\s*[:：#]?\s*$/u.test(source.sourceText.slice(0, start)),
+  );
   if (reference.kind === "ambiguous") return ORDER;
   let orderId: string | undefined;
   if (reference.kind === "explicit") {
-    // 손님이 적은 번호를 전체 가게 주문 인덱스의 조건으로 사용하지 않는다. 자기 대기 주문과 재제작 번호만 비교한다.
-    const found = await db.run<{ root_id: string; order_no: string }>(
-      `SELECT coalesce(remake_of_order_id,id) AS root_id,order_no FROM orders
-      WHERE shop_id=$1 AND customer_id=$2 AND personal_data_purged_at IS NULL
-        AND (id=ANY($3::uuid[]) OR remake_of_order_id=ANY($3::uuid[]))`,
-      [source.customerId, pending.map((row) => row.id)],
-    );
-    orderId = found.rows.find((row) => row.order_no === reference.orderNo)?.root_id;
+    orderId = orderIds.get(reference.orderNo);
     if (orderId === undefined || !pending.some((row) => row.id === orderId)) return NONE;
   } else {
     if (pending.length !== 1) return ORDER;

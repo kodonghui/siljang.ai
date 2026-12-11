@@ -699,7 +699,10 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
         .rows[0],
     ).toEqual({ order_id: shop.orderId, cancelled_order_id: remake });
     now = new Date(+now + 3000);
-    const intake = await customerConsume(needJob((await customerSend(`주문 REMAKE1 국민 ${ACCOUNT} 합성손님`)).job));
+    const intake = await customerConsume(needJob((await customerSend(`주문 REMAKE1 국민 ${ACCOUNT} MICHAEL`)).job), {
+      ...accountProposal(),
+      refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "MICHAEL" },
+    });
     expect(intake.replies.join("")).toContain("환불받을 계좌를 받았어요");
     expect((await accountRow(saved.refund.refundId))?.refund_account_last4).toBe("9012");
   });
@@ -1272,6 +1275,22 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
       expect(refundAccountAttempt(text, false)).toBe(false);
     },
   );
+  it.each(["", "메모 654321, 참고 REFERENCE, "])(
+    "TASK-125 대기 환불 하나에서 영문 예금주와 일치하지 않는 번호 후보를 무시한다(%s)",
+    async (prefix) => {
+      const f = await makeRefund();
+      const result = await customerConsume(needJob((await customerSend(`${prefix}국민 ${ACCOUNT} MICHAEL`)).job), {
+        ...accountProposal(),
+        refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "MICHAEL" },
+      });
+      expect(result.replies.join("")).toContain("환불받을 계좌를 받았어요");
+      expect((await accountRow(f.refundId))?.refund_account_last4).toBe("9012");
+      expect(
+        (await isolated.db.query("SELECT refund_holder_name FROM refunds WHERE id=$1", [f.refundId])).rows[0]
+          ?.refund_holder_name,
+      ).toBe("MICHAEL");
+    },
+  );
   it("TASK-125 지금 글의 실제 계좌 한 개와 은행·예금주가 없으면 재질문하고 과거·직접 친 표시자는 사용하지 않는다", async () => {
     const f = await makeRefund();
     const cases: readonly [string, AiTurnOutput][] = [
@@ -1362,7 +1381,13 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     );
     expect(explicit.replies.join("")).toContain("환불받을 계좌를 남길 환불이 없어요");
     now = new Date(+now + 3000);
-    const wrong = await customerConsume(needJob((await customerSend(`주문 NONE1234 국민 ${ACCOUNT} 합성손님`)).job));
+    const wrong = await customerConsume(
+      needJob((await customerSend(`주문번호: NONE1234 국민 ${ACCOUNT} MICHAEL`)).job),
+      {
+        ...accountProposal(),
+        refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "MICHAEL" },
+      },
+    );
     expect(wrong.replies.join("")).toContain("환불받을 계좌를 남길 환불이 없어요");
     expect((await accountRow(f.refundId))?.refund_account_enc).toBeNull();
     const otherShop = await createShop(isolated.db, "합성 다른 가게");
@@ -1376,7 +1401,7 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     );
     now = new Date(+now + 3000);
     const crossShop = await customerConsume(
-      needJob((await customerSend(`주문 ${otherOrderNo} 국민 ${ACCOUNT} 합성손님`)).job),
+      needJob((await customerSend(`주문번호 ${otherOrderNo} 국민 ${ACCOUNT} 합성손님`)).job),
     );
     const lastReply = (body: string) => JSON.parse(body).template.outputs.at(-1);
     expect(lastReply(crossShop.replies.join(""))).toEqual(lastReply(wrong.replies.join("")));
@@ -1416,12 +1441,33 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
       );
     });
     now = new Date(+now + 3000);
-    const unresolved = await customerConsume(needJob((await customerSend(`국민 ${ACCOUNT} 합성손님`)).job));
+    const englishHolder = {
+      ...accountProposal(),
+      refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "MICHAEL" },
+    };
+    const unresolved = await customerConsume(
+      needJob((await customerSend(`국민 ${ACCOUNT} MICHAEL`)).job),
+      englishHolder,
+    );
     expect(unresolved.replies.join("")).toContain("어느 주문의 환불인가요");
     expect((await accountRow(f.refundId))?.refund_account_enc).toBeNull();
     expect((await accountRow(refund))?.refund_account_enc).toBeNull();
+    const firstNumber = (
+      await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId])
+    ).rows[0]?.order_no;
     now = new Date(+now + 3000);
-    const resolved = await customerConsume(needJob((await customerSend(`주문 SECOND12 국민 ${ACCOUNT} 합성손님`)).job));
+    const ambiguous = await customerConsume(
+      needJob((await customerSend(`${firstNumber}, SECOND12 국민 ${ACCOUNT} MICHAEL`)).job),
+      englishHolder,
+    );
+    expect(ambiguous.replies.join("")).toContain("어느 주문의 환불인가요");
+    expect((await accountRow(f.refundId))?.refund_account_enc).toBeNull();
+    expect((await accountRow(refund))?.refund_account_enc).toBeNull();
+    now = new Date(+now + 3000);
+    const resolved = await customerConsume(
+      needJob((await customerSend(`second12 국민 ${ACCOUNT} MICHAEL`)).job),
+      englishHolder,
+    );
     expect(resolved.replies.join("")).toContain("환불받을 계좌를 받았어요");
     expect((await accountRow(f.refundId))?.refund_account_enc).toBeNull();
     expect((await accountRow(refund))?.refund_account_last4).toBe("9012");
