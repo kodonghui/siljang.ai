@@ -196,3 +196,74 @@ it("신고 전환 뒤 탭에 돌아오면 최신 에스컬레이션 건을 표�
   expect(await screen.findByText("다른 곳에서 답을 보냈어요.")).toBeTruthy();
   expect(screen.queryByLabelText("답")).toBeNull();
 });
+
+it.each(["연결 오류", "5xx", "필드 오류"])("답 전송의 %s 뒤에도 저장한 신고와 그 버전을 유지한다", async (failure) => {
+  const before = { ...example(handoffPath, "other_user_reported"), issueReport: null, revision: "before-issue" };
+  const order = example("/owner/orders/{orderId}", "confirmed");
+  const issued = { ...report(), order: before.order };
+  const shown = {
+    ...before,
+    revision: "after-issue",
+    issueReport: {
+      issueReportId: issued.issueReportId,
+      status: issued.status,
+      late: true,
+      reportedAt: issued.reportedAt,
+    },
+  };
+  const requests: { baseRevision: string; text: string; key: string | null }[] = [];
+  open(`/owner/handoffs/${before.handoffId}`, (path, init) => {
+    if (path.endsWith("/issue-report")) return json({ outcome: "done", issueReport: issued, handoff: shown }, 201);
+    if (path.endsWith("/answer")) {
+      const { baseRevision, text } = JSON.parse(String(init?.body));
+      requests.push({ baseRevision, text, key: new Headers(init?.headers).get("Idempotency-Key") });
+      if (requests.length === 1) {
+        if (failure === "연결 오류") throw new TypeError("합성 연결 오류");
+        return failure === "5xx"
+          ? problem("internal", 503)
+          : problem("validation_failed", 422, { errors: [{ field: "/text", code: "too_long" }] });
+      }
+      return json({
+        outcome: "done",
+        delivery: "sent",
+        handoff: {
+          ...shown,
+          status: "answered",
+          answerText: text,
+          answeredAt: issued.reportedAt,
+          issueReport: { ...shown.issueReport, status: "closed" },
+        },
+      });
+    }
+    return path.includes("handoffs")
+      ? json(before)
+      : json({ ...order, orderId: before.order.orderId, status: "received", paymentRequests: [] });
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "이 주문의 문제 신고로 남기기" }));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "문제 신고로 남기기" }));
+  const reportLink = () => screen.getByRole("link", { name: "문제 신고 보기" });
+  await screen.findByRole("link", { name: "문제 신고 보기" });
+  const originalText = "문제 신고를 확인했어요.";
+  const answer = screen.getByLabelText("답") as HTMLTextAreaElement;
+  fireEvent.change(answer, { target: { value: originalText } });
+  fireEvent.click(button("보내기"));
+  if (failure === "필드 오류") {
+    await screen.findAllByText("입력한 내용을 확인해 주세요");
+    expect(answer.getAttribute("aria-invalid")).toBe("true");
+  } else await screen.findByRole("button", { name: "다시 시도" });
+  expect(reportLink().getAttribute("href")).toBe(`/owner/issue-reports/${issued.issueReportId}`);
+  expect(screen.queryByRole("button", { name: "이 주문의 문제 신고로 남기기" })).toBeNull();
+  expect(answer.value).toBe(originalText);
+  if (failure === "필드 오류") {
+    fireEvent.change(answer, { target: { value: "확인했어요." } });
+    fireEvent.click(button("보내기"));
+  } else fireEvent.click(button("다시 시도"));
+  await screen.findAllByText("손님에게 보냈어요");
+  expect(screen.queryByLabelText("답")).toBeNull();
+  expect(reportLink().getAttribute("href")).toBe(`/owner/issue-reports/${issued.issueReportId}`);
+  expect(screen.getByText(/^닫힘 ·/)).toBeTruthy();
+  expect(requests.map(({ baseRevision }) => baseRevision)).toEqual(["after-issue", "after-issue"]);
+  expect(requests[0]?.key).toBeTruthy();
+  if (failure === "필드 오류") expect(requests[1]?.key).not.toBe(requests[0]?.key);
+  else expect(requests[1]).toEqual(requests[0]);
+});
