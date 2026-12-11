@@ -4035,3 +4035,5 @@ CI의 철회 카드 권한 반례를 고친 뒤 제한 역할 주문 조회 6개
 ### 2026-12-11 · TASK-111 합성 화면 시험
 
 로컬 Vite와 API-045 계약 합성 응답의 Chromium 360·1280 normal·error·loading·permission(로그인 이동)·stale(사진 만료) page-check 10건 통과. 가로 넘침·44px 미달 0. 취소 명령의 confirm·submitting·done은 API-048(TASK-131) 범위로 미검증. 실환경 및 독립 검토 미실행.
+
+1280의 결제·제작·변경/신고/환불 탭을 직접 누르고 검사한 3건도 통과했습니다. 총 13건.
