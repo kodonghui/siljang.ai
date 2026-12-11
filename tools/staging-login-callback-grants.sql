@@ -451,3 +451,7 @@ GRANT EXECUTE ON FUNCTION public.report_issue_from_handoff(uuid,uuid,uuid,text,t
 -- TASK-141: 보상 결정과 접속기록 대상 조회만 허용한다.
 GRANT EXECUTE ON FUNCTION public.issue_compensation_subjects(uuid,uuid,uuid),
   public.decide_owner_issue_compensation(uuid,uuid,uuid,text,text,text,integer,text,text,integer,boolean,timestamptz) TO :"runtime_role";
+
+-- TASK-142: 신고 보상의 재제작 생성만 제한 함수로 실행한다.
+GRANT EXECUTE ON FUNCTION public.decide_owner_issue_remake(uuid,uuid,uuid,text,text,timestamptz,text[],text,timestamptz)
+  TO :"runtime_role";
