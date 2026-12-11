@@ -260,11 +260,19 @@ export function OwnerIssueReportScreen(props: Props) {
   const [stale, setStale] = useState<string | null>(null);
   const [deniedRevision, setDeniedRevision] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<CompensationInput | null>(null);
-  const read = useVersionedRead((signal) => fetchIssueReport(id, props.shopId, signal), {
-    sessionChecking: blocked,
-    onSessionExpired: props.onSessionExpired,
-    onRegisterShop: props.onRegisterShop,
-  });
+  const read = useVersionedRead<IssueReport>(
+    async (signal) => {
+      const completed = command.state.kind === "done";
+      const response = await fetchIssueReport(id, props.shopId, signal);
+      if (completed && response.ok && !signal.aborted) command.reset();
+      return response;
+    },
+    {
+      sessionChecking: blocked,
+      onSessionExpired: props.onSessionExpired,
+      onRegisterShop: props.onRegisterShop,
+    },
+  );
   const zoneRead = useVersionedRead((signal) => fetchWorkTimeZone(props.shopId, signal), {
     sessionChecking: blocked || compensation !== "remake",
     onSessionExpired: props.onSessionExpired,

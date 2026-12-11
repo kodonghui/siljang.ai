@@ -56,11 +56,23 @@ export function OwnerHandoffScreen(props: Props) {
   const [stale, setStale] = useState<string | null>(null);
   const [invalidRevision, setInvalidRevision] = useState<string | null>(null);
   const { onSessionExpired, onRegisterShop, onNavigate } = props;
-  const read = useVersionedRead((signal) => fetchHandoff(id, props.shopId, signal), {
-    sessionChecking: blocked,
-    onSessionExpired,
-    onRegisterShop,
-  });
+  const read = useVersionedRead<Handoff>(
+    async (signal) => {
+      const reported = report.state.kind === "done";
+      const answered = answer.state.kind === "done";
+      const response = await fetchHandoff(id, props.shopId, signal);
+      if (response.ok && !signal.aborted) {
+        if (reported) report.reset();
+        if (answered) answer.reset();
+      }
+      return response;
+    },
+    {
+      sessionChecking: blocked,
+      onSessionExpired,
+      onRegisterShop,
+    },
+  );
   const base = read.result?.response.ok ? read.result.response.data : null;
   const report = useCommand(
     (input: IssueFromHandoffInput, key) =>
@@ -275,10 +287,7 @@ export function OwnerHandoffScreen(props: Props) {
                         key={line.photos[0]?.url ?? ""}
                         photos={line.photos}
                         refresh={() => {
-                          if (busy || uncertain) return;
-                          resetReport();
-                          resetAnswer();
-                          refresh();
+                          if (!busy && !uncertain) refresh();
                         }}
                       />
                     ) : null}

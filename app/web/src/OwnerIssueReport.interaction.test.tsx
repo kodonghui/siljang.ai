@@ -131,3 +131,68 @@ it("인도 전 주문에는 문제 신고 전환을 표시하지 않는다", asy
   await screen.findByLabelText("답");
   expect(screen.queryByRole("button", { name: "이 주문의 문제 신고로 남기기" })).toBeNull();
 });
+
+it("보상 저장 뒤 탭에 돌아오면 최신 사진과 연결 신고를 표시한다", async () => {
+  const original = report();
+  const closed = { ...original, status: "closed", compensation: "none", problemKind: "other" };
+  const nextId = "550e8400-e29b-41d4-a716-446655440024";
+  const newPhoto = `https://files.siljang.example/v1/new-photo?exp=2147483647&sig=${"a".repeat(64)}`;
+  let latest = original;
+  open(`/owner/issue-reports/${original.issueReportId}`, (path, init) => {
+    if (init?.method === "POST") {
+      latest = {
+        ...closed,
+        photos: [{ url: newPhoto }],
+        followUps: [{ issueReportId: nextId, reportedAt: original.reportedAt }],
+      };
+      return json({ outcome: "done", issueReport: closed, remakeOrder: null, refund: null });
+    }
+    return path.includes("issue-reports") ? json(latest) : problem("not_found", 404);
+  });
+  fireEvent.click(await screen.findByRole("radio", { name: "그 밖" }));
+  fireEvent.click(screen.getByRole("radio", { name: "보상 없음" }));
+  fireEvent.click(button("보상 정하기"));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "보상 정하기" }));
+  await screen.findByRole("heading", { name: "보상 없이 닫았어요" });
+  expect(screen.queryByRole("heading", { name: "이어진 신고" })).toBeNull();
+  fireEvent(document, new Event("visibilitychange"));
+  expect(await screen.findByRole("heading", { name: "이어진 신고" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "손님 사진 1" }).getAttribute("src")).toBe(newPhoto);
+});
+
+it("신고 전환 뒤 탭에 돌아오면 최신 에스컬레이션 건을 표시한다", async () => {
+  const handoff = { ...example(handoffPath, "other_user_reported"), issueReport: null };
+  const order = example("/owner/orders/{orderId}", "confirmed");
+  const issued = { ...report(), order: handoff.order };
+  const shown = {
+    ...handoff,
+    issueReport: {
+      issueReportId: issued.issueReportId,
+      status: issued.status,
+      late: false,
+      reportedAt: issued.reportedAt,
+    },
+  };
+  let latest = handoff;
+  open(`/owner/handoffs/${handoff.handoffId}`, (path, init) => {
+    if (init?.method === "POST") {
+      latest = {
+        ...shown,
+        status: "answered",
+        answeredAt: issued.reportedAt,
+        answerText: "다른 곳에서 답을 보냈어요.",
+      };
+      return json({ outcome: "done", issueReport: issued, handoff: shown }, 201);
+    }
+    return path.includes("handoffs")
+      ? json(latest)
+      : json({ ...order, orderId: handoff.order.orderId, status: "received", paymentRequests: [] });
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "이 주문의 문제 신고로 남기기" }));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "문제 신고로 남기기" }));
+  await screen.findByRole("link", { name: "문제 신고 보기" });
+  expect(screen.getByLabelText("답")).toBeTruthy();
+  fireEvent(document, new Event("visibilitychange"));
+  expect(await screen.findByText("다른 곳에서 답을 보냈어요.")).toBeTruthy();
+  expect(screen.queryByLabelText("답")).toBeNull();
+});
