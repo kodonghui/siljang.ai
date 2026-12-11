@@ -306,8 +306,6 @@ export interface ChangeSlotInput extends OrderSlotInput {
   readonly changeRequestId: string;
   readonly expectedChangeRevision?: number;
   readonly ownerConfirmed?: boolean;
-  /** API-046은 실제 확인 사유까지 지정해 휴무일·마감을 섞지 않는다. */
-  readonly ownerConfirmationKinds?: readonly ("overbooking" | "closed_day")[];
 }
 export interface ChangeSlotResult {
   readonly kind: "fixed" | "existing" | "day_full" | "confirmation_required" | "stale" | "not_applicable";
@@ -451,8 +449,6 @@ export async function applyDifferenceSlotInTransaction(
 
 export interface RemakeSlotInput extends OrderSlotInput {
   readonly ownerConfirmed?: boolean;
-  /** API-046은 실제 확인 사유까지 지정해 휴무일·마감을 섞지 않는다. */
-  readonly ownerConfirmationKinds?: readonly ("overbooking" | "closed_day")[];
 }
 export function reserveRemakeSlot(db: ShopRequestDb, input: RemakeSlotInput): Promise<ChangeSlotResult> {
   return db.transaction((tx) => reserveRemakeSlotInTransaction(tx, input));
