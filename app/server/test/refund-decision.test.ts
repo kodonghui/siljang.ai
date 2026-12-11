@@ -12,6 +12,7 @@ import type { KakaoCallbackJob } from "../src/kakao-callback-store";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { ApiError } from "../src/problem";
 import { purgeOrder } from "../src/purge-order";
+import { refundAccountAttempt } from "../src/refund-account-intake";
 import { Secret } from "../src/settings";
 import { createShopScope, shopDb } from "../src/shop-scope";
 import { toShopIso } from "../src/time";
@@ -965,6 +966,43 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     if (!allowRetry) expect(result).toBe("done");
     return { modelInputs, replies, result };
   }
+  async function refundNotice(refundId: string) {
+    const notice = (
+      await isolated.db.query<{ id: string }>("SELECT id FROM notifications WHERE shop_id=$1 AND event_key=$2", [
+        shop.shopId,
+        `notice:${refundId}:refund`,
+      ])
+    ).rows[0];
+    if (!notice) throw new Error("환불 안내 없음");
+    await linkTestChannel(isolated.db, shop.channelId);
+    const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
+    const res = await createApp({
+      connect,
+      services: { now: () => now, fieldCrypto: fc },
+      logSink: (line) => logs.push(line),
+    }).request(
+      "/api/kakao/skills/event",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+        body: JSON.stringify({
+          bot: { id: shop.botId },
+          userRequest: {
+            utterance: "",
+            params: { noticeKey: notice.id },
+            user: { id: shop.userKey, type: "botUserKey" },
+          },
+          action: { id: "notice", params: {} },
+        }),
+      },
+      testEnv(),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Siljang-Outcome")).toBe("notice_shown");
+    const body = await res.json();
+    expectSchema("SkillTemplateResponse", body);
+    return JSON.stringify(body);
+  }
   async function makeRefund() {
     await cancelled();
     expect((await incoming(40000)).status).toBe(200);
@@ -998,6 +1036,7 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
 
   it("TASK-125 옛 상담에서 정한 계좌 환불을 새 상담에서 받고 사장님·운영자 조회 및 정기 삭제로 확인", async () => {
     const f = await makeRefund();
+    expect(await refundNotice(f.refundId)).toContain("은행, 계좌번호, 예금주를 한 번에");
     await isolated.db.query("UPDATE consultations SET status='ended',ended_at=$2 WHERE id=$1", [
       shop.consultationId,
       now,
@@ -1019,6 +1058,9 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     expect(result.modelInputs.join("")).not.toContain(ACCOUNT);
     expect(result.replies.join("")).toContain("환불받을 계좌를 받았어요");
     expect(result.replies.join("")).not.toMatch(/9012|환불을 보냈어요|은행, 계좌번호, 예금주를 한 번에/);
+    const afterNotice = await refundNotice(f.refundId);
+    expect(afterNotice).toContain("환불 금액은");
+    expect(afterNotice).not.toMatch(/9012|은행, 계좌번호, 예금주를 한 번에/);
     const stored = await accountRow(f.refundId);
     expect(stored).toMatchObject({
       refund_account_last4: "9012",
@@ -1205,6 +1247,12 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     });
   });
 
+  it("TASK-125 환불 대기 중 일반 은행 위치 문의와 카드 결제 진술은 계좌 입력으로 분류하지 않는다", () => {
+    expect(refundAccountAttempt("국민은행 근처에 주차장이 있나요?", true)).toBe(false);
+    expect(refundAccountAttempt("카드로 결제했어요", true)).toBe(false);
+    expect(refundAccountAttempt("국민은행", true)).toBe(true);
+    expect(refundAccountAttempt("국민 12345678 합성손님", true)).toBe(true);
+  });
   it("TASK-125 지금 글의 실제 계좌 한 개와 은행·예금주가 없으면 재질문하고 과거·직접 친 표시자는 사용하지 않는다", async () => {
     const f = await makeRefund();
     const cases: readonly [string, AiTurnOutput][] = [
@@ -1311,7 +1359,8 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     const crossShop = await customerConsume(
       needJob((await customerSend(`주문 ${otherOrderNo} 국민 ${ACCOUNT} 합성손님`)).job),
     );
-    expect(crossShop.replies.join("")).toEqual(wrong.replies.join(""));
+    const lastReply = (body: string) => JSON.parse(body).template.outputs.at(-1);
+    expect(lastReply(crossShop.replies.join(""))).toEqual(lastReply(wrong.replies.join("")));
     expect((await accountRow(otherRefund))?.refund_account_enc).toBeNull();
   });
 

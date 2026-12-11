@@ -3536,6 +3536,18 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([]);
   });
 
+  it.each(["환불을 보냈어요.", "환불을 결정했어요.", "환불 계좌를 받았어요."])(
+    "TASK-125: 일반 상담의 근거 없는 환불 확정·보냄·계좌 접수 답을 거절한다: %s",
+    async (reply) => {
+      await send(newUuid(), "합성 문의예요.");
+      const ai = consultationModel({ reply });
+      const logs: string[] = [];
+      const callback = await consume(required(jobs[0]), ai, {}, (line) => logs.push(line));
+      expect(ai.call).toHaveBeenCalledTimes(2);
+      expect(String(required(callback.mock.calls[0])[1]?.body)).not.toContain(reply);
+      expect(logs.map((line) => JSON.parse(line).code)).toContain("ai_output_rejected");
+    },
+  );
   it("예약 확정 표현을 다시 써도 거절되면 API-070의 정상 답변으로 집계하지 않는다", async () => {
     await send(newUuid(), "내 케이크 주문을 확인해 주세요.");
     const ai = consultationModel({ reply: "예약이 확정됐어요." });

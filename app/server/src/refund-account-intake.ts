@@ -41,15 +41,17 @@ function accountPlaceholders(text: string): readonly string[] {
 
 /** 기존 마스킹 판정을 사용한다. 카드 결제라고 알리는 일반 문장에는 새 처리를 하지 않는다. */
 export function refundAccountAttempt(text: string, waiting: boolean): boolean {
+  if (accountPlaceholders(text).length > 0) return true;
+  const explicitRefund = /환불.{0,12}계좌|계좌.{0,12}환불/u.test(text);
+  const numbers = [...text.matchAll(maskedValuePlaceholderPattern()), ...text.matchAll(/\p{Nd}+/gu)];
+  if (explicitRefund && numbers.length > 0) return true;
+  if (!waiting) return false;
   return (
-    accountPlaceholders(text).length > 0 ||
-    /환불.{0,12}계좌|계좌.{0,12}환불/u.test(text) ||
-    (waiting &&
-      (/(?:예금주|은행|뱅크|계좌.*(?:[0-9]|\[))/u.test(text) ||
-        [...text.matchAll(maskedValuePlaceholderPattern())].some((m) =>
-          bankContext(text, m.index, m.index + m[0].length),
-        ) ||
-        /^\s*(?:\[(?:전화번호|카드번호|긴숫자)[0-9]{1,3}\]\s*|[\p{Nd}\s-]+)+$/u.test(text)))
+    explicitRefund ||
+    /예금주|계좌.*(?:[0-9]|\[)/u.test(text) ||
+    numbers.some((m) => bankContext(text, m.index, m.index + m[0].length)) ||
+    (/^[가-힣A-Za-z]{1,30}[.!]?$/u.test(text.trim()) && bankContext(text, text.length, text.length)) ||
+    /^\s*(?:\[(?:전화번호|카드번호|긴숫자)[0-9]{1,3}\]\s*|[\p{Nd}\s-]+)+$/u.test(text)
   );
 }
 
@@ -102,12 +104,14 @@ export async function receiveRefundAccount(
   if (reference.kind === "ambiguous") return ORDER;
   let orderId: string | undefined;
   if (reference.kind === "explicit") {
-    const found = await db.run<{ root_id: string }>(
-      `SELECT coalesce(remake_of_order_id,id) AS root_id FROM orders
-      WHERE shop_id=$1 AND customer_id=$2 AND order_no=$3 AND personal_data_purged_at IS NULL`,
-      [source.customerId, reference.orderNo],
+    // 손님이 적은 번호를 전체 가게 주문 인덱스의 조건으로 사용하지 않는다. 자기 대기 주문과 재제작 번호만 비교한다.
+    const found = await db.run<{ root_id: string; order_no: string }>(
+      `SELECT coalesce(remake_of_order_id,id) AS root_id,order_no FROM orders
+      WHERE shop_id=$1 AND customer_id=$2 AND personal_data_purged_at IS NULL
+        AND (id=ANY($3::uuid[]) OR remake_of_order_id=ANY($3::uuid[]))`,
+      [source.customerId, pending.map((row) => row.id)],
     );
-    orderId = found.rows[0]?.root_id;
+    orderId = found.rows.find((row) => row.order_no === reference.orderNo)?.root_id;
     if (orderId === undefined || !pending.some((row) => row.id === orderId)) return NONE;
   } else {
     if (pending.length !== 1) return ORDER;
