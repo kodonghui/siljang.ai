@@ -9,16 +9,16 @@ import {
 } from "./api-response";
 
 export const ORDER_STATUS = {
-  requested: "요청",
-  awaiting_payment: "결제 대기",
+  requested: "주문 요청",
+  awaiting_payment: "결제 기다림",
   payment_overdue: "결제 기한 지남",
-  confirmed: "확정",
+  confirmed: "주문 확정",
   received: "받음",
   no_pickup: "미수령",
   rejected: "거절",
   cancelled: "취소",
 } as const;
-export const ORDER_KIND = { standard: "기본 디자인", custom: "맞춤" } as const;
+export const ORDER_KIND = { standard: "기본 디자인 주문", custom: "맞춤 주문" } as const;
 export const PAYMENT_STATUS = {
   open: "결제 대기",
   claimed: "결제 확인 요청",
