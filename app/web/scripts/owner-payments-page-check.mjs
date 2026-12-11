@@ -218,6 +218,10 @@ try {
             return new Set([...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => rect.top)).size;
           });
           if (lines > 2) throw new Error(`입금자 30자: ${lines}줄`);
+          const starts = await page
+            .locator(".payment-info .order-info dd")
+            .evaluateAll((cells) => cells.map((cell) => Math.round(cell.getBoundingClientRect().left)));
+          if (new Set(starts).size !== 1) throw new Error(`입금 대조 값의 시작 위치 불일치: ${starts.join(",")}`);
         }
         await snap(page, "SCR-029", state, width);
       } finally {
