@@ -134,6 +134,113 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     return ((await res.json()) as { revision: string }).revision;
   }
 
+  async function compensationReport() {
+    const id = newUuid();
+    await db.db.transaction(async (tx) => {
+      const details = newUuid();
+      const card = newUuid();
+      await tx.query(
+        `INSERT INTO issue_details(id,shop_id,consultation_id,order_id,description,status)
+         VALUES($1,$2,$3,$4,'합성 신고 내용','reported')`,
+        [details, shop.shopId, shop.consultationId, shop.orderId],
+      );
+      await tx.query(
+        `INSERT INTO confirm_cards(id,shop_id,consultation_id,customer_id,order_id,kind,payload,created_at,expires_at,card_key,order_version)
+         VALUES($1,$2,$3,$4,$5,'issue_report','{}',$6::timestamptz-interval '1 minute',$6,$1::uuid::text,1)`,
+        [card, shop.shopId, shop.consultationId, shop.customerId, shop.orderId, NOW],
+      );
+      await tx.query(
+        `INSERT INTO issue_reports(id,shop_id,order_id,issue_details_id,card_id,late,reported_at)
+         VALUES($1,$2,$3,$4,$5,false,$6)`,
+        [id, shop.shopId, shop.orderId, details, card, NOW],
+      );
+      await tx.query("UPDATE orders SET finished_at=NULL WHERE id=$1", [shop.orderId]);
+      await tx.query("UPDATE handoffs SET status='closed_no_answer',closed_at=$2 WHERE id=$1", [handoffId, NOW]);
+      await tx.query(
+        `INSERT INTO owner_tasks(shop_id,issue_report_id,event_key,kind,opened_at,wait_due_at,wait_status)
+         VALUES($1,$2,$2::uuid::text,'issue_report',$3,$3,'waiting')`,
+        [shop.shopId, id, NOW],
+      );
+    });
+    const shown = await get(id);
+    expect(shown.status).toBe(200);
+    return { id, baseRevision: ((await shown.json()) as { revision: string }).revision };
+  }
+
+  const decide = (id: string, body: object, key: string | null = newRequestKey(), client = app()) =>
+    client.request(
+      `https://siljang.example/api/owner/issue-reports/${id}/compensation`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/json",
+          ...(key === null ? {} : { "Idempotency-Key": key }),
+        },
+        body: JSON.stringify(body),
+      },
+      testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+    );
+
+  it("API-065의 환불은 받은 금액을 사용하고 같은 키로 재생한다", async () => {
+    const { id, baseRevision } = await compensationReport();
+    await db.db.query("UPDATE payment_requests SET arrived_amount=45000 WHERE id=$1", [shop.paymentRequestId]);
+    const body = { baseRevision, problemKind: "other", compensation: "partial_refund", refundAmount: 20000 };
+    const key = newRequestKey();
+    const saved = await decide(id, body, key);
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    const result = await saved.json();
+    expectSchema("CompensationResult", result);
+    expect(result).toMatchObject({
+      issueReport: { status: "closed", paidAmount: 45000 },
+      refund: { cause: "compensation", amount: 20000, calculatedAmount: 20000, basis: { receivedAmount: 45000 } },
+    });
+    const replayed = await decide(id, body, key);
+    expect(replayed.headers.get("Idempotency-Replayed")).toBe("true");
+    expect(await replayed.json()).toEqual(result);
+    await expectProblem(await decide(id, { ...body, refundAmount: 21000 }, key), "idempotency_key_reused");
+    await expectProblem(await decide(id, body), "already_decided");
+    expect((await db.db.query("SELECT id FROM refunds WHERE issue_report_id=$1", [id])).rowCount).toBe(1);
+  });
+
+  it("API-065의 확인과 가게 범위, 연결 신고 닫기 및 종료 시각 복원을 확인한다", async () => {
+    const { id, baseRevision } = await compensationReport();
+    const follow = await compensationReport();
+    await db.db.query("UPDATE issue_reports SET follows_report_id=$2 WHERE id=$1", [follow.id, id]);
+    const body = { baseRevision, problemKind: "spoiled", compensation: "none" };
+    await expectProblem(await decide(id, body, undefined, app(false)), "unauthenticated");
+    await expectProblem(await decide("wrong-id", body), "not_found");
+    await expectProblem(
+      await decide(id, body, undefined, app(true, await createShop(db.db, "다른 합성 가게"))),
+      "not_found",
+    );
+    await expectProblem(await decide(id, body, null), "validation_failed");
+    await expectProblem(await decide(id, { ...body, baseRevision: "old" }), "version_conflict");
+    expect(await expectProblem(await decide(id, body), "confirmation_required")).toMatchObject({
+      confirm: [{ kind: "no_compensation_standard" }],
+    });
+    const confirmed = { ...body, confirm: ["no_compensation_standard"] };
+    await expectProblem(await decide(id, confirmed), "validation_failed");
+    const input = { ...confirmed, noCompensationReason: "합성 사유" };
+    await expectProblem(await decide(id, input, undefined, app(true, shop, failingAccessInsert(runtime))), "internal");
+    const saved = await decide(id, input);
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    expectSchema("CompensationResult", await saved.json());
+    await expectProblem(await decide(follow.id, { ...body, baseRevision: follow.baseRevision }), "already_decided");
+    expect((await db.db.query("SELECT status FROM issue_reports WHERE id=$1", [follow.id])).rows).toEqual([
+      { status: "closed" },
+    ]);
+    expect(
+      (await db.db.query("SELECT id FROM owner_tasks WHERE shop_id=$1 AND closed_at IS NULL", [shop.shopId])).rowCount,
+    ).toBe(0);
+    expect((await db.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { finished_at: NOW },
+    ]);
+    expect((await db.db.query("SELECT kind,body FROM notifications WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+      { kind: "compensation", body: "문제 신고 처리가 끝났어요." },
+    ]);
+  });
+
   it("201 접수, 200 상세와 재요청, 사장님만·기한은 건 시각·별도 알림 없음 (A38)", async () => {
     const key = newRequestKey();
     const before = await revision();
