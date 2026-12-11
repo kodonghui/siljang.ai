@@ -28,6 +28,7 @@ import {
   demoHandoffs,
   demoOutbound,
   demoPresentation,
+  demoShowPaymentClaim,
   guestKey,
   setDemoFriend,
   withDemoLimitFixture,
@@ -245,6 +246,14 @@ export const operatorDemoRoutes = [
                 await setDemoFriend(db, input.guest, input.isFriend ?? true);
                 subjects = customers;
                 observation = { guestState: await demoGuestState(db, input.guest) };
+              } else if (input.kind === "card-action" && input.action === "payment_claim_show") {
+                if (await demoAiPending(db)) throw new ApiError("invalid_state");
+                const shown = await demoShowPaymentClaim(db, input, now);
+                subjects = await demoSubjects(db, guestKey(input.guest));
+                result = { outcome: shown.outcome };
+                resultCode = shown.outcome;
+                resultRef = { guest: input.guest };
+                observation = { guestState: await demoGuestState(db, input.guest), outbound: shown.outbound };
               } else if (message || input.kind === "card-action") {
                 if (await demoAiPending(db)) throw new ApiError("invalid_state");
                 const secret = c.get("settings").secrets.REQUEST_HASH_KEY;

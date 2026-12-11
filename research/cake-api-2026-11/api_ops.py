@@ -1574,7 +1574,7 @@ op(id="API-086", method="post", path="/operator/demo/message", op="sendOperatorD
 
 op(id="API-087", method="post", path="/operator/demo/card-action", op="pressOperatorDemoCard", tag="운영자",
    summary="합성 손님의 확인 카드와 전용 입력", spec=["SPEC-071", "SPEC-072", "SPEC-075", "SPEC-028"], auth="operator", staging=True, idem=True,
-   desc="스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 기존 실제 AI 상담을 사용한다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.",
+   desc="스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 기존 실제 AI 상담을 사용한다. 결제 확인 카드 표시는 현재 상담의 합성 주문 하나로 모델 없이 준비하며 버튼과 입금자 입력은 기존 카드 처리기로 넘긴다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.",
    body="OperatorDemoCardActionInput", body_examples={"decline": {"guest": 0, "latest": True, "action": "allergy_decline"}},
    ok=[(200, "OperatorDemoCardActionState", {"declined": {"seeded": True, "shopId": "de000000-0000-4000-8000-000000000001",
        "orders": [], "deposits": [], "realAiAvailable": True, "result": {"outcome": "allergy_declined"}, "outbound": []}})],

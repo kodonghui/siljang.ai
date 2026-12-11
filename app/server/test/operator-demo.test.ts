@@ -11,6 +11,12 @@ it("API-087 입력 계약이 카드 참조·동작별 필드·한도 설정의 �
   const base = { guest: 0, latest: true };
   const cases: [object, boolean][] = [
     [{ ...base, action: "quote_accept" }, true],
+    [{ ...base, action: "payment_claim_show" }, true],
+    [{ guest: 0, cardKey: ref, action: "payment_claim_show" }, false],
+    [{ ...base, action: "payment_claim_confirm" }, true],
+    [{ ...base, action: "payment_claim_depositor", fields: { depositorName: "합성 입금자" } }, true],
+    [{ ...base, action: "payment_claim_confirm", fields: { depositorName: "합성 입금자" } }, false],
+
     [{ guest: 0, cardKey: ref, action: "quote_accept" }, false],
     [{ guest: 0, cardKey: ref, action: "order_cancel" }, true],
     [{ guest: 0, cardKey: "invalid raw key", action: "order_cancel" }, false],
@@ -626,6 +632,41 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     }
   });
 
+  it("API-087: 모델 없이 결제 확인 카드를 표시하고 같은 처리기로 입금 알림을 한 번 저장한다", async () => {
+    await ok(await post("seed"));
+    try {
+      const shown = await ok(await post("card-action", { guest: 1, latest: true, action: "payment_claim_show" }));
+      expect(shown).toMatchObject({
+        result: { outcome: "card_shown" },
+        outbound: [
+          expect.objectContaining({
+            kind: "payment_claim",
+            cardKey: expect.stringMatching(/^demo_/),
+            buttons: ["결제 확인 요청", "입금자 이름이 달라요", "안 할래요"],
+          }),
+        ],
+      });
+      const cardKey = (shown as unknown as { outbound: { cardKey: string }[] }).outbound[0]?.cardKey;
+      const body = { guest: 1, cardKey, action: "payment_claim_depositor", fields: { depositorName: "합성 입금자" } };
+      const result = await ok(await post("card-action", body));
+      expect(result).toMatchObject({
+        result: { outcome: "payment_claimed" },
+        orders: expect.arrayContaining([
+          expect.objectContaining({ orderNo: "DEMO0001", status: "payment_overdue", paymentStatus: "claimed" }),
+        ]),
+      });
+      expect(await ok(await post("card-action", body))).toMatchObject({ result: { outcome: "card_used" } });
+      const saved = await isolated.db.query(
+        `SELECT p.status,p.depositor_name,p.paid_at,
+        (SELECT count(*)::int FROM owner_tasks t WHERE t.shop_id=p.shop_id AND t.payment_request_id=p.id AND t.kind='payment_claim') AS tasks
+        FROM payment_requests p JOIN orders o ON o.shop_id=p.shop_id AND o.id=p.order_id WHERE p.shop_id=$1 AND o.order_no='DEMO0001'`,
+        [DEMO_SHOP_ID],
+      );
+      expect(saved.rows).toEqual([{ status: "claimed", depositor_name: "합성 입금자", paid_at: null, tasks: 1 }]);
+    } finally {
+      await ok(await post("clear"));
+    }
+  });
   it("AI 호출 없이 생성한 실제 시연 주문은 사전합성 자료와 함께 안전하게 정리한다", async () => {
     await ok(await post("seed"));
     try {
