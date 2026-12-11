@@ -422,3 +422,8 @@ GRANT EXECUTE ON FUNCTION public.owner_change_wait_deadline(uuid,uuid),
 GRANT EXECUTE ON FUNCTION public.expire_difference_payment(uuid,uuid,timestamptz),
   public.decline_difference_payment(uuid,uuid,uuid,uuid,timestamptz),
   public.reconcile_difference_payment(uuid,uuid,uuid,integer,timestamptz,text,integer,text) TO :"runtime_role";
+
+-- TASK-133: 제작 revision 계산 및 제한 명령. 제작과 되돌림 이력에 직접 쓰기 권한은 주지 않는다.
+GRANT EXECUTE ON FUNCTION public.production_revision(xid,integer),
+  public.change_production_mark(uuid,uuid,uuid,text,text,boolean),
+  public.clear_demo_with_production_undos(uuid,timestamptz) TO :"runtime_role";

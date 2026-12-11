@@ -1376,8 +1376,9 @@ SELECT pg_temp.expect_fail('A27 인도한 주문을 미수령으로', 'orders_pr
 SELECT pg_temp.expect_fail('SPEC-055 폐기한 케이크를 인도함', 'productions_discard_chk', ARRAY[$$
   UPDATE productions SET no_pickup_at = now(), discarded_at = now() WHERE id = 'f0000000-0000-0000-0000-000000000001'$$]);
 SELECT pg_temp.expect_fail('SPEC-051 5분 지나 되돌림', 'production_undos_window_chk', ARRAY[$$
-  INSERT INTO production_undos (shop_id, production_id, mark, marked_at, undone_at)
-  VALUES ('a2000000-0000-0000-0000-000000000001', 'f0000000-0000-0000-0000-000000000003', 'production_started', now() - interval '6 minutes', now())$$]);
+  INSERT INTO production_undos (shop_id, production_id, order_id, mark, marked_at, undone_at)
+  VALUES ('a2000000-0000-0000-0000-000000000001', 'f0000000-0000-0000-0000-000000000003',
+    'd0000000-0000-0000-0000-000000000003', 'production_started', now() - interval '6 minutes', now())$$]);
 SELECT pg_temp.expect_fail('SPEC-062 주문마다 지금 후기 둘', 'reviews_one_current_per_order', ARRAY[$$
   INSERT INTO reviews (shop_id, order_id, version, body) VALUES ('a2000000-0000-0000-0000-000000000001', 'd0000000-0000-0000-0000-000000000001', 2, '또 씀')$$]);
 SELECT pg_temp.expect_fail('REQ-209 사진 없는 포트폴리오 항목', 'portfolio_items_one_photo_chk', ARRAY[$$

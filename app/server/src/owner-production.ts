@@ -35,11 +35,11 @@ export function productionUndoableUntilSql(now: "$3" | "$4"): string {
       THEN greatest(prod.custom_material_ordered_at,prod.production_started_at,prod.completed_at)+interval '5 minutes' ELSE NULL END`;
 }
 
-/** 제작 행의 xmin은 표시·되돌리기 등 제작 행이 쓰일 때 달라진다. 주문 상태와 버전은 별도로 확인해야 한다. */
+/** 제작 행이 쓰이거나 주문 내용이 바뀌면 revision이 달라진다. 주문 상태는 따로 확인한다. */
 export function productionColumns(now: "$3" | "$4"): string {
   return `prod.id AS production_id,prod.needs_custom_material,prod.custom_material_ordered_at,prod.production_started_at,
     prod.completed_at,prod.changed_after_start,prod.handed_over_at,prod.handover_kind,prod.no_pickup_at,prod.discarded_at,
-    prod.xmin::text AS revision,${productionUndoableUntilSql(now)} AS undoable_until,
+    public.production_revision(prod.xmin,o.version) AS revision,${productionUndoableUntilSql(now)} AS undoable_until,
     coalesce((SELECT jsonb_agg(jsonb_build_object('storage_key',cp.storage_key,'consent',
       CASE WHEN pc.withdrawn_at IS NOT NULL THEN 'withdrawn' WHEN pc.consented THEN 'consented' ELSE 'not_consented' END)
       ORDER BY cp.position,cp.id)

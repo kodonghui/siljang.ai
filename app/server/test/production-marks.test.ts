@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
 import { showConfirmCard } from "../src/confirm-card-store";
 import { eventKeys } from "../src/event-keys";
@@ -172,7 +173,7 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     expect(marked.revision).not.toBe(before.revision);
     expect(marked.revision).toMatch(/^[A-Za-z0-9._-]{1,64}$/);
     expect(marked[field]).toBeTypeOf("string");
-    expect(Date.parse(marked[field] ?? "")).toBeGreaterThanOrEqual(started - 1);
+    expect(Date.parse(marked[field] ?? "")).toBeGreaterThanOrEqual(Math.floor(started / 1000) * 1000);
     expect(Date.parse(marked[field] ?? "")).toBeLessThanOrEqual(Date.now());
     const same = await mark(kind, before.revision, false, key);
     expect(same.headers.get("idempotency-replayed")).toBe("true");
@@ -183,9 +184,11 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     expect(undone[field]).toBeNull();
     expect(await result(await mark(kind, marked.revision, true, undoKey))).toEqual(undone);
     expect(await result(await mark(kind, marked.revision, true), "unchanged")).toEqual(undone);
-    expect(await undos()).toMatchObject([
-      { mark: kind, production_id: marked.productionId, marked_at: new Date(marked[field] ?? "") },
-    ]);
+    const history = await undos();
+    expect(history).toMatchObject([{ mark: kind, production_id: marked.productionId }]);
+    const original = history[0]?.marked_at.getTime();
+    expect(original).toBeGreaterThanOrEqual(started - 1);
+    expect(Math.floor(original / 1000) * 1000).toBe(Date.parse(marked[field] ?? ""));
     expect(
       (await isolated.db.query(`SELECT ${column} AS marked FROM productions WHERE order_id=$1`, [shop.orderId])).rows,
     ).toEqual([{ marked: null }]);
@@ -248,17 +251,246 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
 
   it("되돌림을 남기고 결제 확인을 취소한 뒤 다시 확인하면 새 제작에서 이어감", async () => {
     await ok(await pay());
-    const first = await result(await mark("production_started", (await detail()).revision));
+    const key = newRequestKey();
+    const prior = (await detail()).revision;
+    const first = await result(await mark("production_started", prior, false, key));
     await result(await mark("production_started", first.revision, true));
     expect(await ok(await voidPayment())).toMatchObject({ order: { status: "awaiting_payment" } });
     expect(await detail()).toBeNull();
     await ok(await pay("3"));
     const second = await result(await mark("production_started", (await detail()).revision));
     expect(second.productionId).not.toBe(first.productionId);
+    await expectProblem(await mark("production_started", prior, false, key), "not_found");
     await result(await mark("production_started", second.revision, true));
     expect(await undos()).toMatchObject([
       { production_id: first.productionId },
       { production_id: second.productionId },
     ]);
   });
+
+  it("사진이 남은 완성 표시는 되돌리지 않음", async () => {
+    await ok(await pay());
+    const completed = await result(await mark("completed", (await detail()).revision));
+    await isolated.db.query(
+      `INSERT INTO completion_photos(shop_id,production_id,position,storage_key,content_type,byte_size)
+       VALUES($1,$2,1,'synthetic/completed.jpg','image/jpeg',1)`,
+      [shop.shopId, completed.productionId],
+    );
+    await expectProblem(await mark("completed", completed.revision, true), "invalid_state");
+    expect(await undos()).toEqual([]);
+    expect((await detail()).completedAt).toBe(completed.completedAt);
+  });
+
+  it("함수를 직접 실행해도 다른 사장님, 낡은 revision과 만료를 거절하고 직접 쓰기를 막음", async () => {
+    await ok(await pay());
+    await isolated.db.query(
+      "UPDATE productions SET production_started_at=clock_timestamp()-interval '6 minutes' WHERE order_id=$1",
+      [shop.orderId],
+    );
+    const production = await detail();
+    const db = connect();
+    const direct = async (ownerId: string, revision: string, undo = true) =>
+      (
+        await db.query("SELECT public.change_production_mark($1,$2,$3,$4,'production_started',$5) AS code", [
+          shop.shopId,
+          shop.orderId,
+          ownerId,
+          revision,
+          undo,
+        ])
+      ).rows;
+    try {
+      expect(await direct(newUuid(), production.revision)).toEqual([{ code: "not_found" }]);
+      expect(await direct(shop.ownerId, "old")).toEqual([{ code: "version_conflict" }]);
+      expect(await direct(shop.ownerId, production.revision)).toEqual([{ code: "undo_window_passed" }]);
+      await expect(
+        db.query("UPDATE productions SET production_started_at=NULL WHERE id=$1", [production.productionId]),
+      ).rejects.toMatchObject({ code: "42501" });
+      await expect(db.query("INSERT INTO production_undos DEFAULT VALUES")).rejects.toMatchObject({ code: "42501" });
+    } finally {
+      await db.close();
+    }
+    expect(await undos()).toEqual([]);
+  });
+
+  it.each(markers.slice(0, 2))("%s: 취소 카드가 표시·되돌림 앞의 환불액으로 취소되지 않음", async (kind) => {
+    await ok(await pay());
+    await isolated.db.query(
+      "INSERT INTO refund_tiers(shop_id,operating_rules_id,hours_before_min,refund_pct) VALUES($1,$2,0,50)",
+      [shop.shopId, shop.operatingRulesId],
+    );
+    const other = kind === "production_started" ? "custom_material_ordered" : "production_started";
+    const before = await card("cancel");
+    expect(before.cancel?.refund?.amount).toBe(35000);
+    const marked = await result(await mark(kind, (await detail()).revision));
+    const shown = await confirmCard(before.cardKey);
+    expect(shown.headers.get("Siljang-Outcome")).toBe("card_stale");
+    expect(JSON.stringify(await shown.json())).toContain("17,500원");
+    const both = await result(await mark(other, marked.revision));
+    const one = await result(await mark(other, both.revision, true));
+    const later = await card("cancel");
+    expect(later.cancel?.refund?.amount).toBe(17500);
+    await result(await mark(kind, one.revision, true));
+    const restored = await confirmCard(later.cardKey);
+    expect(restored.headers.get("Siljang-Outcome")).toBe("card_stale");
+    expect(JSON.stringify(await restored.json())).toContain("35,000원");
+    expect((await isolated.db.query("SELECT status FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { status: "confirmed" },
+    ]);
+  });
+
+  async function applyAfterLock(action: () => Promise<unknown>, attempted: () => Promise<Response>) {
+    // 별도 트랜잭션이 주문 행을 잠근 동안 두 명령이 모두 락 대기에 들어갔는지 확인한다.
+    const db = isolated.connect();
+    const holding = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const blocker = db
+      .transaction(async (tx) => {
+        await tx.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [shop.orderId]);
+        holding.resolve();
+        await release.promise;
+      })
+      .finally(() => db.close());
+    const waiters = async (count: number) =>
+      vi.waitFor(
+        async () => {
+          const waiting = await isolated.db.query(
+            "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'",
+          );
+          expect(waiting.rowCount).toBeGreaterThanOrEqual(count);
+        },
+        { timeout: 3000, interval: 20 },
+      );
+    let first: Promise<unknown> | undefined;
+    let second: Promise<Response> | undefined;
+    try {
+      await holding.promise;
+      first = action();
+      await waiters(1);
+      second = attempted();
+      await waiters(2);
+    } finally {
+      release.resolve();
+      await blocker;
+      await first;
+    }
+    if (!second) throw new Error("제작 명령이 시작되지 않음");
+    const result = await second;
+    expect(
+      (await isolated.db.query("SELECT deadlocks::int FROM pg_stat_database WHERE datname=current_database()")).rows,
+    ).toEqual([{ deadlocks: 0 }]);
+    return result;
+  }
+
+  it.each([false, true].flatMap((undo) => ["customer", "shop", "void"].map((op) => ({ undo, op }))))(
+    "$op 취소와 제작 명령(되돌리기=$undo)이 같은 주문 잠금에서 직렬화",
+    async ({ undo, op }) => {
+      await ok(await pay());
+      const kind = "production_started";
+      const initial = await detail();
+      const production = undo ? await result(await mark(kind, initial.revision)) : initial;
+      const cancelCard = op === "customer" ? await card("cancel") : undefined;
+      const order = await ok(await owner(`orders/${shop.orderId}`));
+      const after = await applyAfterLock(
+        async () => {
+          if (cancelCard) {
+            expect((await confirmCard(cancelCard.cardKey)).headers.get("Siljang-Outcome")).toBe("order_cancelled");
+          } else if (op === "shop") {
+            await ok(
+              await owner(`orders/${shop.orderId}/shop-cancel`, { baseRevision: order.revision, reason: "합성 취소" }),
+            );
+          } else if (undo) {
+            await expectProblem(await voidPayment(), "invalid_state");
+          } else {
+            await ok(await voidPayment());
+          }
+        },
+        () => mark(kind, production.revision, undo),
+      );
+      if (op === "void" && undo) {
+        await result(after);
+        expect(await undos()).toHaveLength(1);
+      } else {
+        await expectProblem(after, op === "void" ? "not_found" : "invalid_state");
+        expect(await undos()).toEqual([]);
+      }
+    },
+  );
+
+  it.each([false, true].flatMap((undo) => ["same", "up"].map((direction) => ({ undo, direction }))))(
+    "$direction 변경 반영은 옛 revision의 제작 명령(되돌리기=$undo)을 막음",
+    async ({ undo, direction }) => {
+      await ok(await pay());
+      const kind = "production_started";
+      const initial = await detail();
+      const before = undo ? await result(await mark(kind, initial.revision)) : initial;
+      const request = await card("change_request");
+      expect((await confirmCard(request.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
+      const changeId = (await isolated.db.query("SELECT id FROM change_requests WHERE order_id=$1", [shop.orderId]))
+        .rows[0]?.id;
+      expect((await detail()).revision).toBe(before.revision);
+      const accept = () =>
+        owner(`change-requests/${changeId}/decision`, {
+          decision: "accept",
+          baseRevision: "1",
+          amountDirection: direction,
+          ...(direction === "up" ? { amountDifference: 5000 } : {}),
+        });
+      let apply = accept;
+      if (direction === "up") {
+        const accepted = await ok(await accept());
+        expect(accepted.changeRequest.status).toBe("awaiting_difference");
+        expect((await detail()).revision).toBe(before.revision);
+        apply = () =>
+          owner(`payment-requests/${accepted.paymentRequest.paymentRequestId}/reconciliation`, {
+            result: "received",
+            baseRevision: "1",
+          });
+      }
+      const after = await applyAfterLock(
+        async () => {
+          await ok(await apply());
+        },
+        () => mark(kind, before.revision, undo),
+      );
+      await expectProblem(after, "version_conflict");
+      const current = await detail();
+      expect(current.revision).not.toBe(before.revision);
+      const pickup = (await isolated.db.query("SELECT pickup_day::text AS day FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0]?.day;
+      const day = await ok(await owner(`production-days/${pickup}`), "ProductionDay");
+      expect(day.items[0]?.production.revision).toBe(current.revision);
+      const updated = await result(await mark(kind, current.revision, undo));
+      if (undo) expect(updated).toMatchObject({ productionStartedAt: null, changedAfterStart: true });
+    },
+  );
+});
+
+describeDb("0084 제작 되돌림 역채움", () => {
+  it("0083 이력을 같은 가게 주문과 연결하고 원래 제작 ID를 보존", async () => {
+    const isolated = await isolatedTestDb({ lastMigration: 83 });
+    try {
+      const shop = await createShop(isolated.db, "합성 이행");
+      const production = newUuid();
+      await isolated.db.query("INSERT INTO productions(id,shop_id,order_id) VALUES($1,$2,$3)", [
+        production,
+        shop.shopId,
+        shop.orderId,
+      ]);
+      await isolated.db.query(
+        `INSERT INTO production_undos(shop_id,production_id,mark,marked_at,undone_at)
+         VALUES($1,$2,'production_started',now()-interval '1 minute',now())`,
+        [shop.shopId, production],
+      );
+      await isolated.db.query(
+        readFileSync(new URL("../../../db/migrations/0084_production_marks.sql", import.meta.url), "utf8"),
+      );
+      await isolated.db.query("DELETE FROM productions WHERE id=$1", [production]);
+      expect((await isolated.db.query("SELECT shop_id,order_id,production_id FROM production_undos")).rows).toEqual([
+        { shop_id: shop.shopId, order_id: shop.orderId, production_id: production },
+      ]);
+    } finally {
+      await isolated.close();
+    }
+  }, 30000);
 });
