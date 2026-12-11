@@ -1,4 +1,4 @@
-/** SPEC-034·035·036: 일반 결제의 사장님 입금 대조 트랜잭션. */
+/** SPEC-034·035·036·071: 사장님 입금 대조 트랜잭션. */
 
 import { createOrderConfirmedNotice, createPaymentMismatchNotice } from "./customer-notice-store";
 import { eventKeys } from "./event-keys";
@@ -151,7 +151,8 @@ export async function reconcilePaymentInTransaction(
   if (
     input.result === "arrived" ||
     (input.result === "not_received" &&
-      (payment.status === "closed" || (payment.status === "expired" && order.status === "cancelled")))
+      (payment.status === "closed" ||
+        (payment.status === "expired" && (order.status === "cancelled" || payment.kind === "difference"))))
   ) {
     if (String(payment.version) !== input.baseRevision) throw new ApiError("version_conflict");
     if (

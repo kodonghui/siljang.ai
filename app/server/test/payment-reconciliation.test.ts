@@ -1785,7 +1785,10 @@ describeDb("TASK-095·096·097 입금 대조", () => {
   it("SPEC-071 #4: 확인된 결제에 더 들어와도 결제 자체와 주문 revision은 유지", async () => {
     await success(await decide());
     const key = newRequestKey();
-    await success(await arrived(36000, "2", key));
+    const orderBefore = (
+      await isolated.db.query("SELECT lock_version,updated_at FROM orders WHERE id=$1", [shop.orderId])
+    ).rows;
+    await success(await arrived(36000, "2", key, shop.paymentRequestId, new Date(+now + 1)));
     const task = (await openRefundTasks())[0];
     expect(task).toMatchObject({ detail: { cause: "over_received" }, payment_request_id: shop.paymentRequestId });
     const replay = await arrived(36000, "2", key);
@@ -1797,7 +1800,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       calculatedAmount: 36000,
     });
     await expectProblem(await arrived(1, "2"), "version_conflict");
-    await success(await arrived(1000, "3"));
+    await success(await arrived(1000, "3", newRequestKey(), shop.paymentRequestId, new Date(+now + 2)));
     expect(await openRefundTasks()).toEqual([task]);
     expect(await previewIncoming("over_received")).toMatchObject({ calculatedAmount: 37000 });
     expect(await state()).toMatchObject({ lock_version: 2, payments: 1, notices: 1, writes: 1, arrived_amount: 72000 });
@@ -1813,6 +1816,12 @@ describeDb("TASK-095·096·097 입금 대조", () => {
         )
       ).rows,
     ).toEqual([{ n: 1 }]);
+    expect(
+      (await isolated.db.query("SELECT lock_version,updated_at FROM orders WHERE id=$1", [shop.orderId])).rows,
+    ).toEqual(orderBefore);
+    expect(
+      (await isolated.db.query("SELECT arrived_at FROM payment_requests WHERE id=$1", [shop.paymentRequestId])).rows,
+    ).toEqual([{ arrived_at: new Date(+now + 2) }]);
   });
   it("SPEC-071 #5: 불일치 취소 환불 뒤 추가 입금은 새 초과 몫", async () => {
     await cancelledIncoming("shop", { mismatch: 30000 });
