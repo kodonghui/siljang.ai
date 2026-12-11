@@ -37,7 +37,7 @@ import { listConsultationMessages } from "./owner-consultation-messages";
 import { decideOwnerCustomOrder } from "./owner-custom-decision";
 import { answerOwnerHandoff } from "./owner-handoff-answer";
 import { getOwnerHandoff } from "./owner-handoff-detail";
-import { getOwnerIssueReport, reportOwnerIssueFromHandoff } from "./owner-issue-report";
+import { decideOwnerIssueCompensation, getOwnerIssueReport, reportOwnerIssueFromHandoff } from "./owner-issue-report";
 import {
   createOwnerLogin,
   deleteOwnerLogin,
@@ -193,6 +193,13 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("GET", "/owner/handoffs/:handoffId", "owner", "API-041", getOwnerHandoff),
   accessRoute("POST", "/owner/handoffs/:handoffId/answer", "owner", "API-042", answerOwnerHandoff),
   accessRoute("GET", "/owner/issue-reports/:issueReportId", "owner", "API-064", getOwnerIssueReport),
+  accessRoute(
+    "POST",
+    "/owner/issue-reports/:issueReportId/compensation",
+    "owner",
+    "API-065",
+    decideOwnerIssueCompensation,
+  ),
   accessRoute("POST", "/owner/handoffs/:handoffId/issue-report", "owner", "API-083", reportOwnerIssueFromHandoff),
   accessRoute("GET", "/owner/tasks", "owner", "API-040", listOwnerTasks),
   accessRoute("GET", "/owner/change-requests/:changeRequestId", "owner", "API-062", getOwnerChangeRequest),

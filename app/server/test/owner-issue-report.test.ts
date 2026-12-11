@@ -134,7 +134,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     return ((await res.json()) as { revision: string }).revision;
   }
 
-  async function compensationReport() {
+  async function compensationReport(orderId = shop.orderId) {
     const id = newUuid();
     await db.db.transaction(async (tx) => {
       const details = newUuid();
@@ -142,19 +142,19 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       await tx.query(
         `INSERT INTO issue_details(id,shop_id,consultation_id,order_id,description,status)
          VALUES($1,$2,$3,$4,'합성 신고 내용','reported')`,
-        [details, shop.shopId, shop.consultationId, shop.orderId],
+        [details, shop.shopId, shop.consultationId, orderId],
       );
       await tx.query(
         `INSERT INTO confirm_cards(id,shop_id,consultation_id,customer_id,order_id,kind,payload,created_at,expires_at,card_key,order_version)
          VALUES($1,$2,$3,$4,$5,'issue_report','{}',$6::timestamptz-interval '1 minute',$6,$1::uuid::text,1)`,
-        [card, shop.shopId, shop.consultationId, shop.customerId, shop.orderId, NOW],
+        [card, shop.shopId, shop.consultationId, shop.customerId, orderId, NOW],
       );
       await tx.query(
         `INSERT INTO issue_reports(id,shop_id,order_id,issue_details_id,card_id,late,reported_at)
          VALUES($1,$2,$3,$4,$5,false,$6)`,
-        [id, shop.shopId, shop.orderId, details, card, NOW],
+        [id, shop.shopId, orderId, details, card, NOW],
       );
-      await tx.query("UPDATE orders SET finished_at=NULL WHERE id=$1", [shop.orderId]);
+      await tx.query("UPDATE orders SET finished_at=NULL WHERE id=$1", [orderId]);
       await tx.query("UPDATE handoffs SET status='closed_no_answer',closed_at=$2 WHERE id=$1", [handoffId, NOW]);
       await tx.query(
         `INSERT INTO owner_tasks(shop_id,issue_report_id,event_key,kind,opened_at,wait_due_at,wait_status)
@@ -167,7 +167,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     return { id, baseRevision: ((await shown.json()) as { revision: string }).revision };
   }
 
-  const decide = (id: string, body: object, key: string | null = newRequestKey(), client = app()) =>
+  const decide = async (id: string, body: object, key: string | null = newRequestKey(), client = app()) =>
     client.request(
       `https://siljang.example/api/owner/issue-reports/${id}/compensation`,
       {
@@ -187,6 +187,8 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     await db.db.query("UPDATE payment_requests SET arrived_amount=45000 WHERE id=$1", [shop.paymentRequestId]);
     const body = { baseRevision, problemKind: "other", compensation: "partial_refund", refundAmount: 20000 };
     const key = newRequestKey();
+    await expectProblem(await decide(id, body, key, app(true, shop, failingAccessInsert(runtime))), "internal");
+    expect((await db.db.query("SELECT id FROM refunds WHERE issue_report_id=$1", [id])).rowCount).toBe(0);
     const saved = await decide(id, body, key);
     expect(saved.status, await saved.clone().text()).toBe(200);
     const result = await saved.json();
@@ -239,6 +241,243 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     expect((await db.db.query("SELECT kind,body FROM notifications WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
       { kind: "compensation", body: "문제 신고 처리가 끝났어요." },
     ]);
+  });
+
+  it("재제작 신고는 원래 주문을 다시 열고 그 주문에만 보상 환불을 기록한다", async () => {
+    const remake = newUuid();
+    await db.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,kind,status,price_list_id,operating_rules_id,
+          pickup_at,pickup_day,amount,remake_of_order_id,confirmed_at,finished_at)
+         SELECT $2,shop_id,'REMAKE65',customer_id,consultation_id,kind,status,price_list_id,operating_rules_id,
+          pickup_at,pickup_day,0,id,confirmed_at,finished_at FROM orders WHERE id=$1`,
+        [shop.orderId, remake],
+      );
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,price_list_id,pickup_at,size_option_id,flavor_option_id,
+          allergy_consent,allergy_consent_version,allergy_consent_at,amount)
+         SELECT shop_id,$2,1,'remake',price_list_id,pickup_at,size_option_id,flavor_option_id,
+          allergy_consent,allergy_consent_version,allergy_consent_at,0 FROM order_details WHERE order_id=$1 AND version=1`,
+        [shop.orderId, remake],
+      );
+      await tx.query(
+        `INSERT INTO productions(shop_id,order_id,completed_at,handed_over_at,handover_kind,created_at)
+         SELECT shop_id,$2,completed_at,handed_over_at,handover_kind,created_at FROM productions WHERE order_id=$1`,
+        [shop.orderId, remake],
+      );
+    });
+    const { id, baseRevision } = await compensationReport(remake);
+    expect((await db.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { finished_at: null },
+    ]);
+    const saved = await decide(id, {
+      baseRevision,
+      problemKind: "other",
+      compensation: "partial_refund",
+      refundAmount: 20000,
+    });
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    const result = await saved.json();
+    expectSchema("CompensationResult", result);
+    expect(result).toMatchObject({
+      issueReport: { order: { orderId: remake }, paidAmount: 35000 },
+      refund: { order: { orderId: shop.orderId }, amount: 20000, basis: { remakeOrder: { orderId: remake } } },
+    });
+    expect((await db.db.query("SELECT order_id FROM refunds WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+      { order_id: shop.orderId },
+    ]);
+  });
+
+  it("미결정 입금 환불과 보상 전액 환불이 경합해도 주문의 원금을 넘지 않는다", async () => {
+    const { id, baseRevision } = await compensationReport();
+    await db.db.query("UPDATE payment_requests SET arrived_amount=45000 WHERE id=$1", [shop.paymentRequestId]);
+    await db.db.query(
+      `INSERT INTO owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,wait_status,wait_due_at,opened_at,detail)
+       VALUES($1,$2,$3,$4,'refund_decision','waiting',$5,$5,'{"cause":"over_received"}')`,
+      [shop.shopId, newUuid(), shop.orderId, shop.paymentRequestId, NOW],
+    );
+    await db.db.query(
+      "INSERT INTO ledger_links(shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref) VALUES($1,$2,'합성 장부','{}',$3)",
+      [shop.shopId, newUuid(), newUuid()],
+    );
+    const revision = await db.db.query<{ lock_version: number }>("SELECT lock_version FROM orders WHERE id=$1", [
+      shop.orderId,
+    ]);
+    const normalRefund = app().request(
+      `https://siljang.example/api/owner/orders/${shop.orderId}/refunds`,
+      {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": newRequestKey() },
+        body: JSON.stringify({
+          baseRevision: String(revision.rows[0]?.lock_version),
+          cause: "over_received",
+          paymentRequestId: shop.paymentRequestId,
+          decision: "full",
+          amount: 10000,
+        }),
+      },
+      testEnv(),
+    );
+    const [general, compensation] = await Promise.all([
+      normalRefund,
+      decide(id, { baseRevision, problemKind: "other", compensation: "full_refund" }),
+    ]);
+    expect(compensation.status, await compensation.clone().text()).toBe(200);
+    expect([201, 409]).toContain(general.status);
+    const outcome = await compensation.json();
+    expectSchema("CompensationResult", outcome);
+    expect(outcome).toMatchObject({ refund: { decision: "full", amount: general.status === 201 ? 35000 : 45000 } });
+    expect(
+      (await db.db.query("SELECT sum(amount)::int AS amount FROM refunds WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ amount: 45000 }]);
+    expect(
+      (await db.db.query("SELECT id FROM ledger_writes WHERE shop_id=$1 AND event_kind='refund'", [shop.shopId]))
+        .rowCount,
+    ).toBe(general.status === 201 ? 2 : 1);
+    const late = await compensationReport();
+    const noBalance = await expectProblem(
+      await decide(late.id, {
+        baseRevision: late.baseRevision,
+        problemKind: "other",
+        compensation: "full_refund",
+      }),
+      "validation_failed",
+    );
+    expect(noBalance.errors).toEqual([{ field: "/refundAmount", code: "exceeds_received" }]);
+  });
+
+  it("그 밖의 보상은 비공개 메모를 안내에 싣지 않고 뒤에 온 신고는 따로 결정한다", async () => {
+    const { id, baseRevision } = await compensationReport();
+    const input = {
+      baseRevision,
+      problemKind: "foreign_matter",
+      compensation: "other_compensation",
+      otherCompensationAmount: 30000,
+    };
+    await expectProblem(await decide(id, input), "validation_failed");
+    const saved = await decide(id, { ...input, otherCompensationNote: "합성 메모" });
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    const result = await saved.json();
+    expectSchema("CompensationResult", result);
+    expect(result).toMatchObject({
+      issueReport: { otherCompensationNote: "합성 메모", otherCompensationAmount: 30000 },
+      refund: null,
+    });
+    expect((await db.db.query("SELECT body FROM notifications WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+      { body: "사장님이 직접 연락해 보상을 처리해 드려요" },
+    ]);
+    expect((await db.db.query("SELECT id FROM ledger_writes WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(0);
+    const late = await compensationReport();
+    const revision = await db.db.query<{ revision: string }>(
+      "UPDATE issue_reports SET follows_report_id=$2 WHERE id=$1 RETURNING xmin::text AS revision",
+      [late.id, id],
+    );
+    const next = await decide(late.id, {
+      baseRevision: revision.rows[0]?.revision,
+      problemKind: "other",
+      compensation: "none",
+    });
+    expect(next.status, await next.clone().text()).toBe(200);
+  });
+
+  it("에스컬레이션에서 등록한 신고는 안내 없이 닫아 두 손님을 접속기록에 남긴다", async () => {
+    const response = await post(await revision());
+    expect(response.status).toBe(201);
+    const { issueReport } = (await response.json()) as { issueReport: { issueReportId: string; revision: string } };
+    const body = { baseRevision: issueReport.revision, problemKind: "other", compensation: "full_refund" };
+    const key = newRequestKey();
+    for (const action of ["change", "read"]) {
+      const saved = await decide(issueReport.issueReportId, body, key);
+      expect(saved.status, await saved.clone().text()).toBe(200);
+      const audit = (
+        await db.db.query("SELECT subject_ids FROM access_logs WHERE shop_id=$1 AND api_id='API-065' AND action=$2", [
+          shop.shopId,
+          action,
+        ])
+      ).rows;
+      expect(audit).toEqual([{ subject_ids: expect.arrayContaining([shop.customerId, guestId]) }]);
+    }
+    expect((await db.db.query("SELECT id FROM notifications WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(0);
+    expect((await db.db.query("SELECT status FROM handoffs WHERE id=$1", [handoffId])).rows).toEqual([
+      { status: "open" },
+    ]);
+  });
+
+  it("진행 중인 요청 키와 재제작 분기는 신고 업무를 바꾸지 않는다", async () => {
+    const { id, baseRevision } = await compensationReport();
+    const body = { baseRevision, problemKind: "other", compensation: "none" };
+    const key = newRequestKey();
+    await claimRequestKey(
+      db.db,
+      { actor: { kind: "owner", id: shop.ownerId }, requestKey: key },
+      "API-065",
+      await requestHash(new Secret(TEST_HASH_KEY), "API-065", [id], body),
+    );
+    await expectProblem(await decide(id, body, key), "request_in_progress");
+    await expectProblem(
+      await decide(id, { ...body, compensation: "remake", remakePickupAt: "2026-12-01T15:00:00+09:00" }),
+      "invalid_state",
+    );
+    expect((await db.db.query("SELECT status FROM issue_reports WHERE id=$1", [id])).rows).toEqual([
+      { status: "reported" },
+    ]);
+    expect((await db.db.query("SELECT id FROM notifications WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(0);
+  });
+
+  it("개인정보 정리는 진행 중인 보상 결정을 건너뛰고 결정 시각부터 30일을 판정한다", async () => {
+    const { id, baseRevision } = await compensationReport();
+    let entered!: () => void;
+    let release!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const releasePromise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const paused: DbConnector = (url) => {
+      const conn = runtime(url);
+      return {
+        query: (sql, params) => conn.query(sql, params),
+        transaction: (fn) =>
+          conn.transaction((tx) =>
+            fn({
+              async query(sql, params) {
+                if (sql.includes("INSERT INTO access_logs")) {
+                  entered();
+                  await releasePromise;
+                }
+                return tx.query(sql, params);
+              },
+            }),
+          ),
+        abort: () => conn.abort(),
+        close: () => conn.close(),
+      };
+    };
+    const result = decide(
+      id,
+      { baseRevision, problemKind: "other", compensation: "none" },
+      undefined,
+      app(true, shop, paused),
+    );
+    const scope = createShopScope(shop.shopId, { kind: "job", job: "purge" });
+    const purge = (at: Date) => shopRequestDb(scope, db.db).transaction((tx) => purgeOrder(tx, shop.orderId, at));
+    const cutoff = new Date(+NOW + 30 * 86400_000);
+    try {
+      await Promise.race([
+        enteredPromise,
+        result.then((res) => {
+          throw new Error(`decision finished early: ${res.status}`);
+        }),
+      ]);
+      expect(await purge(cutoff)).toBe(0);
+    } finally {
+      release();
+    }
+    expect((await result).status).toBe(200);
+    expect(await purge(new Date(+cutoff - 1))).toBe(0);
+    expect(await purge(cutoff)).toBe(1);
+    await expectProblem(await decide(id, { baseRevision, problemKind: "other", compensation: "none" }), "not_found");
   });
 
   it("201 접수, 200 상세와 재요청, 사장님만·기한은 건 시각·별도 알림 없음 (A38)", async () => {

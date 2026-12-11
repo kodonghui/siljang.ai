@@ -447,3 +447,7 @@ GRANT EXECUTE ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid
 -- TASK-140 사장님 신고 상세와 에스컬레이션 건 전환
 GRANT EXECUTE ON FUNCTION public.read_owner_issue_report(uuid,uuid,uuid) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.report_issue_from_handoff(uuid,uuid,uuid,text,timestamptz) TO :"runtime_role";
+
+-- TASK-141: 보상 결정과 접속기록 대상 조회만 허용한다.
+GRANT EXECUTE ON FUNCTION public.issue_compensation_subjects(uuid,uuid,uuid),
+  public.decide_owner_issue_compensation(uuid,uuid,uuid,text,text,text,integer,text,text,integer,boolean,timestamptz) TO :"runtime_role";
