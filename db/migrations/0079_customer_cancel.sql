@@ -191,7 +191,8 @@ BEGIN
   p := public.cancel_order_payment(p_shop,p_order,o.status);
   RETURN jsonb_build_object('revision',o.lock_version,'payment',CASE WHEN p.id IS NULL THEN NULL ELSE
     jsonb_build_object('id',p.id,'status',p.status,'version',p.version,'amount',p.amount,
-      'dueAt',p.due_at,'dueCapAt',p.due_cap_at,'claim',public.cancel_order_has_claim(p_shop,p_order,p)) END);
+      'dueAt',p.due_at,'dueCapAt',p.due_cap_at,'arrivedAmount',p.arrived_amount,
+      'claim',public.cancel_order_has_claim(p_shop,p_order,p)) END);
 END
 $cancel_source$;
 

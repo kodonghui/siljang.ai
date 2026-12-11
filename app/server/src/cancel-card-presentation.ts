@@ -23,6 +23,7 @@ interface LockedCancelSource {
     readonly dueAt: string;
     readonly dueCapAt: string;
     readonly claim: boolean;
+    readonly arrivedAmount: number | null;
   } | null;
 }
 
@@ -60,7 +61,7 @@ export async function readPreparedCancelCard(
   );
   if (locked.source === null) return { available: false, text: "지금은 할 수 없어요: 지금 취소할 수 없는 주문이에요" };
   const { revision, payment } = locked.source;
-  const claimed = payment?.claim === true;
+  const claimed = payment?.claim === true && payment.arrivedAmount === null;
   const claimId = claimed ? payment.id : null;
   let funds: Awaited<ReturnType<typeof readRefundLedger>>;
   try {
@@ -112,6 +113,7 @@ export async function readPreparedCancelCard(
             version: payment.version,
             amount: payment.amount,
             claim: payment.claim,
+            arrivedAmount: payment.arrivedAmount,
             dueAt: payment.dueAt,
             dueCapAt: payment.dueCapAt,
             dueElapsed: input.now >= new Date(payment.dueAt),
