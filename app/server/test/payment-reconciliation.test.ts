@@ -2442,7 +2442,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       calculatedAmount: 40000,
     });
   });
-  it("SPEC-071 #4: 확인된 결제에 더 들어와도 결제 자체와 주문 revision은 유지", async () => {
+  it("SPEC-071 #4: 확인된 결제는 유지하고 추가 입금 때 주문 revision을 올림", async () => {
     await syntheticOrderAmount(36000);
     await success(await decide());
     const key = newRequestKey();
@@ -2464,7 +2464,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     await success(await arrived(1000, "3", newRequestKey(), shop.paymentRequestId, new Date(+now + 2)));
     expect(await openRefundTasks()).toEqual([task]);
     expect(await previewIncoming("over_received")).toMatchObject({ calculatedAmount: 37000 });
-    expect(await state()).toMatchObject({ lock_version: 2, payments: 1, notices: 1, writes: 1, arrived_amount: 73000 });
+    expect(await state()).toMatchObject({ lock_version: 4, payments: 1, notices: 1, writes: 1, arrived_amount: 73000 });
     expect(await success(await arrived(36000, "2", key))).toMatchObject({
       outcome: "done",
       paymentRequest: { arrivedAmount: 73000, revision: "4" },
@@ -2479,7 +2479,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     ).toEqual([{ n: 1 }]);
     expect(
       (await isolated.db.query("SELECT lock_version,updated_at FROM orders WHERE id=$1", [shop.orderId])).rows,
-    ).toEqual(orderBefore);
+    ).toEqual([{ lock_version: orderBefore[0].lock_version + 2, updated_at: new Date(+now + 2) }]);
     expect(
       (await isolated.db.query("SELECT arrived_at FROM payment_requests WHERE id=$1", [shop.paymentRequestId])).rows,
     ).toEqual([{ arrived_at: new Date(+now + 2) }]);
@@ -2573,7 +2573,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     ]);
     await success(await arrived(1000, "1", newRequestKey(), id));
     expect(await previewIncoming("over_received", id)).toMatchObject({ receivedAmount: 36000, calculatedAmount: 1000 });
-    expect(await state()).toMatchObject({ status: "confirmed", lock_version: 2, payments: 1 });
+    expect(await state()).toMatchObject({ status: "confirmed", lock_version: 3, payments: 1 });
   });
   it("384에서 만든 열린 초과 환불 업무를 그대로 재사용", async () => {
     await success(

@@ -386,3 +386,9 @@ GRANT EXECUTE ON FUNCTION public.record_unmatched_payment(uuid,uuid,uuid,integer
 
 -- TASK-101: 제작 전 결제 확인 취소 함수만 실행.
 GRANT EXECUTE ON FUNCTION public.void_first_payment(uuid,uuid,uuid,integer,timestamptz,text) TO :"runtime_role";
+
+-- TASK-123: 환불 결정/보냄의 제한 함수. 계좌 암호문은 API-060의 전용 조회만 사용한다.
+GRANT SELECT (cancelled_order_id) ON refunds TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.decide_order_refund(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,integer,jsonb,text,integer,integer,timestamptz),
+  public.mark_order_refund_sent(uuid,uuid,text,text,text,text,text,text,timestamptz),
+  public.read_order_refund(uuid,uuid), public.read_order_refund_account(uuid,uuid) TO :"runtime_role";

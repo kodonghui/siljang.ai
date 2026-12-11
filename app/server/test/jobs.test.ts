@@ -104,6 +104,7 @@ describe("서버 안의 일 등록부(06 10절과 견줌)", () => {
       "owner_wait",
       "payment_due",
       "purge",
+      "refund_send_realert",
     ]);
     const waitSources = [
       "owner_task_wait",
@@ -133,6 +134,7 @@ describe("서버 안의 일 등록부(06 10절과 견줌)", () => {
       },
       { name: "day_before_notice", every: "minute", sources: ["order_day_before"], handler: { mode: "transaction" } },
       { name: "purge", every: "day", handler: { mode: "sweep" } },
+      { name: "refund_send_realert", every: "minute", sources: ["refund_send_wait"], handler: { mode: "transaction" } },
     ]);
     const handler: ItemHandler = { mode: "transaction", run: async () => {} };
     const cutoff = (_s: DueSourceName, now: Date) => new Date(now.getTime() - 7 * 86_400_000);
