@@ -243,6 +243,9 @@ it("준비된 주문 요청 카드는 모델 없이 제출하고 마스킹된 �
 });
 
 it.each([
+  ["새 금액 카드 보기", { action: "amount_confirm_show" }],
+  ["이 금액으로 할게요", { action: "amount_confirm_confirm" }],
+  ["안 할래요", { action: "amount_confirm_decline" }],
   ["결제 확인 카드 보기", { action: "payment_claim_show" }],
   ["결제 확인 요청", { action: "payment_claim_confirm" }],
   ["합성 입금자 이름으로 요청", { action: "payment_claim_depositor", fields: { depositorName: "합성 입금자" } }],

@@ -43,6 +43,7 @@ export interface DeferredKakaoMessage {
   readonly closedDayCheck?: { readonly day: string; readonly status: string };
   /** 재견적 안내 한 번만 전하고 실제 새 카드 안내는 보류한다. */
   readonly retryQuoteCardId?: string;
+  readonly repeatAmountNotice?: true;
 }
 
 /** 실제 콜백 소비자만 만드는 전송 기한 안의 임시 소유 표지. 손님/AI 입력으로 받지 않는다. */
@@ -96,8 +97,8 @@ export async function deferredKakaoBatch(
   if (
     (
       await db.run(
-        `SELECT id FROM notifications WHERE shop_id=$1 AND customer_id=$2 AND status='deferred'
-    AND sent_at IS NULL AND reply_claim_until>$3 LIMIT 1`,
+        `SELECT id FROM notifications WHERE shop_id=$1 AND customer_id=$2
+    AND reply_claim_until>$3 LIMIT 1`,
         [customerId, readAt],
       )
     ).rowCount > 0
@@ -305,26 +306,33 @@ export async function deferredKakaoBatch(
         AND (reply_claim_until IS NULL OR reply_claim_until<=$5)`,
     [customerId, READABLE_CUSTOMER_NOTICE_KINDS, CUSTOMER_NOTICE_WHITESPACE, readAt],
   );
-  // 금액 카드는 결제 안내 자체를 전한 것이 아니다. 카드 만료/버전 변경 뒤에는 다음 대화가 새 전달 기회다.
-  await db.run(
-    `UPDATE notifications n SET status='deferred',sent_at=NULL,next_attempt_at=NULL,reply_claim_id=NULL,reply_claim_until=NULL
-      FROM orders o JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id
-      LEFT JOIN confirm_cards k ON k.shop_id=$1 AND k.id=p.amount_card_id
-      WHERE n.shop_id=$1 AND n.customer_id=$2 AND n.kind='payment_request' AND n.status IN ('sent','delivered_on_reply')
-        AND n.order_id=o.id AND o.shop_id=$1 AND o.customer_id=$2 AND o.personal_data_purged_at IS NULL
-        AND n.event_key='notice:'||p.id::text||':payment_request' AND p.status='open'
-        AND p.needs_amount_confirm AND p.amount_confirmed_at IS NULL AND p.issued_at<=$3 AND p.due_cap_at>$3
-        AND (k.id IS NULL OR k.used_at IS NOT NULL OR k.expires_at<=$3 OR k.order_version<>o.version)
-        AND (p.kind='difference' OR (o.kind='custom' AND o.status='awaiting_payment'))`,
-    [customerId, readAt],
-  );
+  // 이미 전달된 안내의 시각은 API-043에서 고정된다. 만료 카드만 재표시 대상으로 읽는다.
   // 카드가 준비되지 않은 맞춤 새 금액 및 새 열이 필요한 유효한 차액은 뒤로 두어 정상 안내를 먼저 읽는다.
-  const notices = await db.run<{ id: string; body: string; kind: string; template_key: string; created_order: string }>(
-    `SELECT n.id, n.body,n.kind,n.template_key, (extract(epoch FROM n.created_at) * 1000000)::bigint::text AS created_order FROM notifications n
+  const notices = await db.run<{
+    id: string;
+    body: string;
+    kind: string;
+    template_key: string;
+    created_order: string;
+    repeat_amount: boolean;
+  }>(
+    `SELECT n.id, n.body,n.kind,n.template_key,n.sent_at IS NOT NULL AS repeat_amount, (extract(epoch FROM n.created_at) * 1000000)::bigint::text AS created_order FROM notifications n
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=n.customer_id
       JOIN shops s ON s.id=$1
       LEFT JOIN orders o ON o.shop_id=$1 AND o.id=n.order_id
-      WHERE n.shop_id = $1 AND n.customer_id = $2 AND n.status = 'deferred' AND n.sent_at IS NULL
+      WHERE n.shop_id = $1 AND n.customer_id = $2 AND (
+        (n.status='deferred' AND n.sent_at IS NULL)
+        OR (n.status IN ('sent','delivered_on_reply') AND n.kind='payment_request' AND EXISTS(
+          SELECT 1 FROM payment_requests refresh_payment
+          LEFT JOIN confirm_cards refresh_card ON refresh_card.shop_id=$1 AND refresh_card.id=refresh_payment.amount_card_id
+          WHERE refresh_payment.shop_id=$1 AND refresh_payment.order_id=o.id
+            AND n.event_key='notice:'||refresh_payment.id::text||':payment_request'
+            AND refresh_payment.status='open' AND refresh_payment.needs_amount_confirm AND refresh_payment.amount_confirmed_at IS NULL
+            AND refresh_payment.issued_at<=$5 AND refresh_payment.due_cap_at>$5
+            AND (refresh_card.id IS NULL OR refresh_card.used_at IS NOT NULL OR refresh_card.expires_at<=$5
+              OR refresh_card.order_version<>o.version
+              OR (refresh_card.created_at>n.sent_at AND NOT (refresh_card.payload ? 'amountDeliveredAt')))
+        )))
         AND (n.reply_claim_until IS NULL OR n.reply_claim_until<=$5)
         AND n.kind=ANY($4::text[]) AND c.status<>'deleted' AND o.personal_data_purged_at IS NULL
         AND (n.scheduled_for IS NULL OR n.scheduled_for<=$5)
@@ -385,6 +393,7 @@ export async function deferredKakaoBatch(
       id: row.id,
       text: row.body,
       source: "notification",
+      ...(row.repeat_amount ? { repeatAmountNotice: true as const } : {}),
       at: BigInt(row.created_order),
       blocked: contents === null,
       ...(retryQuoteCardId === undefined ? {} : { retryQuoteCardId }),
@@ -444,9 +453,18 @@ export async function deferredKakaoBatch(
     if (row.source === "notification" && options.callbackClaim !== undefined) {
       const claimed = await db.run(
         `UPDATE notifications SET reply_claim_id=$4,reply_claim_until=$5
-        WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND status='deferred' AND sent_at IS NULL
+        WHERE shop_id=$1 AND id=$2 AND customer_id=$3
+          AND ((NOT $7::boolean AND status='deferred' AND sent_at IS NULL)
+            OR ($7::boolean AND status IN ('sent','delivered_on_reply') AND sent_at IS NOT NULL))
           AND (reply_claim_until IS NULL OR reply_claim_until<=$6)`,
-        [row.id, customerId, options.callbackClaim.id, options.callbackClaim.until, readAt],
+        [
+          row.id,
+          customerId,
+          options.callbackClaim.id,
+          options.callbackClaim.until,
+          readAt,
+          row.repeatAmountNotice === true,
+        ],
       );
       if (claimed.rowCount !== 1) throw new Error("deferred notification claim changed");
     }
@@ -454,6 +472,7 @@ export async function deferredKakaoBatch(
       id: row.id,
       text: row.text,
       source: row.source,
+      ...(row.repeatAmountNotice ? { repeatAmountNotice: true as const } : {}),
       ...(row.source === "notification" && options.callbackClaim !== undefined
         ? { callbackClaim: options.callbackClaim }
         : {}),
@@ -514,18 +533,71 @@ export async function validateDeferredKakaoCallback(
       `SELECT n.id FROM notifications n
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=n.customer_id
       JOIN shops s ON s.id=$1 LEFT JOIN orders o ON o.shop_id=$1 AND o.id=n.order_id
-      WHERE n.shop_id=$1 AND n.customer_id=$2 AND n.id=$3 AND n.body=$4 AND n.status='deferred' AND n.sent_at IS NULL
+      WHERE n.shop_id=$1 AND n.customer_id=$2 AND n.id=$3 AND n.body=$4
+        AND ((NOT $9::boolean AND n.status='deferred' AND n.sent_at IS NULL)
+          OR ($9::boolean AND n.status IN ('sent','delivered_on_reply') AND n.sent_at IS NOT NULL))
         AND n.reply_claim_id=$6 AND n.reply_claim_until=$7 AND n.reply_claim_until>$5
         AND n.kind=ANY($8::text[]) AND c.status<>'deleted' AND o.personal_data_purged_at IS NULL
         AND (n.order_id IS NULL OR o.customer_id=n.customer_id)
         AND (n.kind<>'order_confirmed' OR o.status IN ('confirmed','received','no_pickup'))
         AND (n.scheduled_for IS NULL OR n.scheduled_for<=$5)
         AND ${scheduledNoticeMeaningSql(5)} AND ${scheduledNoticeReadySql(5)}`,
-      [customerId, row.id, row.text, at, claim.id, claim.until, READABLE_CUSTOMER_NOTICE_KINDS],
+      [
+        customerId,
+        row.id,
+        row.text,
+        at,
+        claim.id,
+        claim.until,
+        READABLE_CUSTOMER_NOTICE_KINDS,
+        row.repeatAmountNotice === true,
+      ],
     );
     if (valid.rowCount !== 1) return false;
+    const amount = row.contents?.find(
+      (c) => typeof c !== "string" && c.kind === "payment_notice" && c.view.state === "amount-confirm",
+    );
+    if (
+      amount &&
+      typeof amount !== "string" &&
+      amount.kind === "payment_notice" &&
+      amount.view.state === "amount-confirm"
+    ) {
+      const current = await db.run(
+        `SELECT p.id FROM notifications n JOIN orders o ON o.shop_id=$1 AND o.id=n.order_id
+        JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id AND n.event_key='notice:'||p.id::text||':payment_request'
+        JOIN confirm_cards k ON k.shop_id=$1 AND k.id=p.amount_card_id AND k.order_id=o.id AND k.order_version=o.version
+        WHERE n.shop_id=$1 AND n.id=$2 AND n.customer_id=$3 AND k.customer_id=$3 AND k.card_key=$4
+         AND k.used_at IS NULL AND k.expires_at>$5 AND p.status='open' AND p.needs_amount_confirm
+         AND p.amount_confirmed_at IS NULL AND p.due_cap_at>$5`,
+        [row.id, customerId, amount.view.cardKey, at],
+      );
+      if (current.rowCount !== 1) return false;
+    }
   }
   return true;
+}
+
+/** 새 금액 카드 전송의 성공만 기록한다. 첫 알림 시간은 바꾸지 않는다. */
+async function markAmountCardDelivery(db: ShopDb, customerId: string, row: DeferredKakaoMessage, at: Date) {
+  const amount = row.contents?.find(
+    (c) => typeof c !== "string" && c.kind === "payment_notice" && c.view.state === "amount-confirm",
+  );
+  if (
+    !amount ||
+    typeof amount === "string" ||
+    amount.kind !== "payment_notice" ||
+    amount.view.state !== "amount-confirm"
+  )
+    return;
+  const marked = await db.run(
+    `UPDATE confirm_cards k SET payload=jsonb_set(k.payload,'{amountDeliveredAt}',to_jsonb($5::timestamptz))
+    FROM payment_requests p JOIN notifications n ON n.shop_id=$1 AND n.event_key='notice:'||p.id::text||':payment_request'
+    WHERE k.shop_id=$1 AND p.shop_id=$1 AND k.id=p.amount_card_id AND n.id=$2 AND n.customer_id=$3
+      AND k.customer_id=$3 AND k.card_key=$4 AND k.kind='amount_confirm'`,
+    [row.id, customerId, amount.view.cardKey, at],
+  );
+  if (marked.rowCount !== 1) throw new Error("amount card delivery changed");
 }
 
 /** 발신 성공/응답 생성의 트랜잭션 안에서만 이전 답의 전달 표시를 바꾼다. */
@@ -537,6 +609,18 @@ export async function markDeferredKakaoMessages(
 ): Promise<void> {
   for (const row of previous) {
     if (row.source === "notification") {
+      if (row.repeatAmountNotice) {
+        const released = await db.run(
+          `UPDATE notifications SET reply_claim_id=NULL,reply_claim_until=NULL
+          WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND kind='payment_request' AND status IN ('sent','delivered_on_reply')
+          AND sent_at IS NOT NULL AND (($5::uuid IS NULL AND (reply_claim_until IS NULL OR reply_claim_until<=$4))
+            OR (reply_claim_id=$5 AND reply_claim_until=$6 AND reply_claim_until>$4))`,
+          [row.id, customerId, at, row.callbackClaim?.id ?? null, row.callbackClaim?.until ?? null],
+        );
+        if (released.rowCount !== 1) throw new Error("amount repeat changed before delivery");
+        await markAmountCardDelivery(db, customerId, row, at);
+        continue;
+      }
       if (row.retryQuoteCardId !== undefined) {
         // 안내를 실제로 전한 뒤에만 재견적 권유를 표시한다. 카드 안내의 발송 상태·시각은 그대로 둔다.
         const released = await db.run(
@@ -576,6 +660,7 @@ export async function markDeferredKakaoMessages(
       );
       if (marked.rowCount !== 1) throw new Error("deferred notification changed before delivery");
       await recordPaymentNoticeDelivery(db, row.id, customerId, at);
+      await markAmountCardDelivery(db, customerId, row, at);
       continue;
     }
     const marked = await db.run<DeliveredConsultationText>(

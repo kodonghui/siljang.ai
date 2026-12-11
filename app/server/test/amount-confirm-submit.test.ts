@@ -151,7 +151,7 @@ describeDb("TASK-103 새 금액 확인", () => {
       const body = await r.json();
       expectSchema("SkillTemplateResponse", body);
       const text = JSON.stringify(body);
-      expect(text,JSON.stringify(logs)).toContain("이 금액으로 할게요");
+      expect(text, JSON.stringify(logs)).toContain("이 금액으로 할게요");
       expect(text).toContain("안 할래요");
       expect(text).not.toContain(ACCOUNT);
       expect(text).not.toContain(LINK);
@@ -192,8 +192,9 @@ describeDb("TASK-103 새 금액 확인", () => {
     expect(r.headers.get("Siljang-Outcome"), JSON.stringify(logs)).toBe("amount_declined");
     expect(await state()).toMatchObject({ status: "closed", amount_declined_at: NOW, amount_confirmed_at: null });
     expect(
-      (await isolated.db.query("SELECT status,cancel_kind FROM orders WHERE id=$1", [shop.orderId])).rows[0],
-    ).toEqual({ status: "cancelled", cancel_kind: "customer" });
+      (await isolated.db.query("SELECT status,cancel_kind,finished_at FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0],
+    ).toEqual({ status: "cancelled", cancel_kind: "customer", finished_at: NOW });
     expect(
       (await isolated.db.query("SELECT status FROM slot_holds WHERE order_id=$1", [shop.orderId])).rows[0],
     ).toEqual({ status: "released" });
@@ -272,6 +273,9 @@ describeDb("TASK-103 새 금액 확인", () => {
     clock = first.expires_at;
     const fresh = await shown();
     expect(fresh.card_key).not.toBe(first.card_key);
+    expect((await isolated.db.query("SELECT sent_at FROM notifications WHERE id=$1", [noticeId])).rows[0]).toEqual({
+      sent_at: NOW,
+    });
     expect(await state()).toMatchObject({ delivered_at: null, due_at: CAP });
     const reply = await call("card", first.card_key);
     expect(reply.headers.get("Siljang-Outcome")).toBe("card_expired");
@@ -369,6 +373,96 @@ describeDb("TASK-103 새 금액 확인", () => {
       await connection.close();
     }
   });
+  it("계좌 표시가 실패하면 금액 확인과 카드 소비도 되돌린다", async () => {
+    const c = await shown("event");
+    const decrypt = vi.spyOn(fc, "open").mockRejectedValue(new Error("synthetic display failure"));
+    try {
+      expect((await call("card", c.card_key)).headers.get("Siljang-Outcome")).toBe("retry_needed");
+      expect(await state()).toMatchObject({ amount_confirmed_at: null, delivered_at: null, due_at: CAP });
+      expect(
+        (await isolated.db.query("SELECT used_at FROM confirm_cards WHERE card_key=$1", [c.card_key])).rows[0],
+      ).toEqual({ used_at: null });
+      expect(JSON.stringify(logs)).not.toContain(ACCOUNT);
+      expect(JSON.stringify(logs)).not.toContain(LINK);
+    } finally {
+      decrypt.mockRestore();
+    }
+    expect((await call("card", c.card_key)).headers.get("Siljang-Outcome")).toBe("amount_confirmed");
+  });
+  it("아직 전달하지 않은 카드의 실패 뒤 다시 전할 때 새 30분을 준다", async () => {
+    const first = await shown("event");
+    clock = new Date(NOW.getTime() + 5 * 60000);
+    const fresh = await shown();
+    expect(fresh.card_key).not.toBe(first.card_key);
+    expect(fresh.created_at).toEqual(clock);
+    expect(fresh.expires_at).toEqual(new Date(clock.getTime() + 30 * 60000));
+    expect(await state()).toMatchObject({ due_at: CAP, delivered_at: null });
+  });
+  it.each(["held", "wrong_time", "wrong_close_reason", "wrong_kind", "future_task", "arrived", "no_decline"] as const)(
+    "제한 취소 함수의 전제 하나가 어긋나면 모든 업무 기록을 보존한다(%s)",
+    async (mode) => {
+      await isolated.db.transaction(async (tx) => {
+        await tx.query(
+          "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason=$3,amount_declined_at=$4 WHERE id=$1",
+          [
+            shop.paymentRequestId,
+            NOW,
+            mode === "wrong_close_reason" ? "change_closed" : "order_cancelled",
+            mode === "no_decline" ? null : NOW,
+          ],
+        );
+        if (mode !== "held")
+          await tx.query(
+            "UPDATE slot_holds SET status='released',release_reason='order_cancelled',released_at=$2 WHERE order_id=$1",
+            [shop.orderId, NOW],
+          );
+        if (mode === "wrong_kind")
+          await tx.query("UPDATE orders SET kind='standard',accepted_at=NULL,accepted_version=NULL WHERE id=$1", [
+            shop.orderId,
+          ]);
+        if (mode === "future_task")
+          await tx.query(
+            "INSERT INTO owner_tasks(shop_id,order_id,kind,event_key,opened_at) VALUES($1,$2,'payment_overdue',$3,$4)",
+            [
+              shop.shopId,
+              shop.orderId,
+              eventKeys.task("payment_overdue", shop.orderId),
+              new Date(NOW.getTime() + 1000),
+            ],
+          );
+        if (mode === "arrived")
+          await tx.query("UPDATE payment_requests SET arrived_amount=10000,arrived_at=$2 WHERE id=$1", [
+            shop.paymentRequestId,
+            NOW,
+          ]);
+        const before = (
+          await tx.query("SELECT status,cancel_kind,cancelled_at,finished_at,lock_version FROM orders WHERE id=$1", [
+            shop.orderId,
+          ])
+        ).rows[0];
+        await tx.query(`SET LOCAL ROLE "${role}"`);
+        expect(
+          (
+            await tx.query("SELECT public.finish_declined_amount($1,$2,$3,$4) AS allowed", [
+              shop.shopId,
+              shop.orderId,
+              shop.paymentRequestId,
+              mode === "wrong_time" ? new Date(NOW.getTime() + 1) : NOW,
+            ])
+          ).rows[0],
+        ).toEqual({ allowed: false });
+        await tx.query("RESET ROLE");
+        expect(
+          (
+            await tx.query("SELECT status,cancel_kind,cancelled_at,finished_at,lock_version FROM orders WHERE id=$1", [
+              shop.orderId,
+            ])
+          ).rows[0],
+        ).toEqual(before);
+        expect((await tx.query("SELECT id FROM ledger_rows WHERE order_id=$1", [shop.orderId])).rows).toHaveLength(0);
+      });
+    },
+  );
   it("#3: 차액 거절은 새로운 자리만 해제하고 기존 주문·금액·버전을 남긴다", async () => {
     const paymentId = newUuid(),
       paidId = newUuid(),

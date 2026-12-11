@@ -18,7 +18,12 @@ export interface AmountCardRow {
   expires_at: Date;
   used_at: Date | null;
   outcome: string | null;
-  payload: { paymentRequestId?: string; result?: { outcome: string; text: string } };
+  payload: {
+    amountPrepared?: boolean;
+    amountDeliveredAt?: string;
+    paymentRequestId?: string;
+    result?: { outcome: string; text: string };
+  };
 }
 interface Target {
   id: string;
@@ -26,6 +31,9 @@ interface Target {
   consultation_id: string;
   card_id: string | null;
   card_block_id: string | null;
+  notice_status: string;
+  notice_sent_at: Date | null;
+  reply_claim_until: Date | null;
   order_version: number;
 }
 interface LockedPayment {
@@ -92,6 +100,19 @@ function awaiting(p: LockedPayment, at: Date): boolean {
   );
 }
 
+/** 결제 확인 요청의 소스도 주문을 잡기 전에 새 금액 카드의 잠금 순서를 지킨다. */
+export async function lockAmountCardBeforeOrder(
+  db: ShopDb,
+  input: { orderId: string; customerId: string; consultationId: string },
+) {
+  await db.run(
+    `SELECT k.id FROM confirm_cards k JOIN payment_requests p ON p.shop_id=$1 AND p.amount_card_id=k.id AND p.order_id=k.order_id
+    WHERE k.shop_id=$1 AND k.order_id=$2 AND k.customer_id=$3 AND k.consultation_id=$4 AND k.kind='amount_confirm'
+      AND p.status='open' AND p.needs_amount_confirm AND p.amount_confirmed_at IS NULL ORDER BY k.id FOR UPDATE OF k`,
+    [input.orderId, input.customerId, input.consultationId],
+  );
+}
+
 /** 손님 → 기존 카드 → 주문 → 결제. 카드 수락 시점에는 만들지 않는다. */
 export async function prepareAmountCardForNotice(
   db: ShopDb,
@@ -108,7 +129,7 @@ export async function prepareAmountCardForNotice(
     return;
   const target = (
     await db.run<Target>(
-      `SELECT p.id,p.order_id,p.amount_card_id AS card_id,o.consultation_id,o.version AS order_version,ch.card_block_id
+      `SELECT p.id,p.order_id,p.amount_card_id AS card_id,o.consultation_id,o.version AS order_version,ch.card_block_id,n.status AS notice_status,n.sent_at AS notice_sent_at,n.reply_claim_until
        FROM notifications n JOIN orders o ON o.shop_id=$1 AND o.id=n.order_id AND o.customer_id=n.customer_id
        JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id AND n.event_key='notice:'||p.id::text||':payment_request'
        JOIN customers u ON u.shop_id=$1 AND u.id=o.customer_id
@@ -129,9 +150,20 @@ export async function prepareAmountCardForNotice(
             [target.card_id, customerId, target.consultation_id, target.order_id],
           )
         ).rows[0];
+  const reusable =
+    previous &&
+    !(
+      previous.payload.amountPrepared &&
+      !previous.payload.amountDeliveredAt &&
+      target.notice_status === "deferred" &&
+      target.notice_sent_at === null &&
+      (target.reply_claim_until === null || target.reply_claim_until <= now) &&
+      previous.created_at < now
+    );
   if (preview) {
     // 후보 계산용 키는 전송하지 않는다. 선택된 안내만 실제 카드 행을 만든다.
     if (
+      reusable &&
       previous &&
       previous.order_version === target.order_version &&
       previous.used_at === null &&
@@ -140,7 +172,7 @@ export async function prepareAmountCardForNotice(
     )
       return { card_key: previous.card_key, card_block_id: target.card_block_id, expires_at: previous.expires_at };
     return {
-      card_key: `preview_${target.id.replaceAll("-", "")}`,
+      card_key: `preview_${crypto.randomUUID().replaceAll("-", "")}`,
       card_block_id: target.card_block_id,
       expires_at: cardExpiresAt(now),
     };
@@ -155,6 +187,7 @@ export async function prepareAmountCardForNotice(
   )
     return;
   if (
+    reusable &&
     previous &&
     previous.order_version === p.order_version &&
     (previous.payload.paymentRequestId === undefined || previous.payload.paymentRequestId === p.id) &&
@@ -181,7 +214,7 @@ export async function prepareAmountCardForNotice(
       cardKey,
       target.order_id,
       p.order_version,
-      JSON.stringify({ paymentRequestId: p.id }),
+      JSON.stringify({ paymentRequestId: p.id, amountPrepared: true }),
       now,
       expiry,
     ],

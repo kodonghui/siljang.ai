@@ -6,7 +6,7 @@ import {
   pressAllergyCard,
   readAllergyCardDelivery,
 } from "./allergy-card-store";
-import { type AmountCardRow, pressAmountCardInTransaction } from "./amount-confirm";
+import { type AmountCardRow, lockAmountCardBeforeOrder, pressAmountCardInTransaction } from "./amount-confirm";
 import { type CancelCardSource, readPreparedCancelCard } from "./cancel-card-presentation";
 import { type ChangeCardSource, type ChangeRequestStatus, readPreparedChangeCard } from "./change-card-presentation";
 import { cardExpiresAt, judgeCardPress, NOT_YOURS, RETRY_NEEDED } from "./confirm-card";
@@ -358,6 +358,12 @@ async function readSource(
       : null;
   }
   if (input.orderId === undefined || input.draftId !== undefined) return null;
+  if (input.kind === "payment_claim")
+    await lockAmountCardBeforeOrder(db, {
+      orderId: pathId(input.orderId),
+      customerId: input.customerId,
+      consultationId: input.consultationId,
+    });
   const order = await db.run<{ id: string; version: number; order_no: string; amount: number; pickup_day: string }>(
     skipLockedOrder
       ? "SELECT id,version,order_no,amount,pickup_day::text FROM orders WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND (consultation_id=$4 OR $5::boolean) AND personal_data_purged_at IS NULL FOR UPDATE SKIP LOCKED"
