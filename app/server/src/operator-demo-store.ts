@@ -11,9 +11,8 @@ import {
   DEMO_SHOP_ID,
   demoResetPrecheckDetail,
 } from "./demo-config";
-import { DUE_SOURCES } from "./due-sources";
-import { eventKeys } from "./event-keys";
 import { demoAiPending } from "./operator-demo-ai";
+import { cancelOverdueOrderInTransaction, expirePaymentInTransaction } from "./payment-overdue";
 import { ApiError } from "./problem";
 import type { ShopDb } from "./shop-scope";
 
@@ -105,41 +104,21 @@ export async function runJob(db: ShopDb, job: Job, now: Date) {
 
 async function expireDemoPayments(db: ShopDb, now: Date): Promise<number> {
   if (db.scope.shopId !== DEMO_SHOP_ID) throw new ApiError("not_found");
-  const due = await db.run<{ id: string; order_id: string }>(
-    `SELECT p.id, p.order_id FROM payment_requests p
+  const due = await db.run<{ id: string }>(
+    `SELECT p.id FROM payment_requests p
        JOIN orders o ON o.shop_id=$1 AND o.id=p.order_id
-       WHERE p.shop_id=$1 AND p.status='open' AND p.kind<>'difference' AND p.due_at<=$2
-         AND o.status='awaiting_payment'
+       WHERE p.shop_id=$1 AND p.kind<>'difference' AND o.status IN ('awaiting_payment','payment_overdue')
+         AND ((p.status='open' AND p.due_at<=$2) OR (p.status='claimed' AND p.due_cap_at<=$2))
        ORDER BY p.due_at,p.id LIMIT 20`,
     [now],
   );
   let changed = 0;
-  for (const item of due.rows) {
-    const order = await db.run(
-      "SELECT id FROM orders WHERE shop_id=$1 AND id=$2 AND status='awaiting_payment' FOR UPDATE SKIP LOCKED",
-      [item.order_id],
-    );
-    if (order.rowCount !== 1 || (await db.run(DUE_SOURCES.payment_due.claim, [item.id, now])).rowCount !== 1) continue;
-    await db.run(
-      `UPDATE payment_requests SET status='expired',expired_at=$3,version=version+1
-       WHERE shop_id=$1 AND id=$2`,
-      [item.id, now],
-    );
-    await db.run(`UPDATE orders SET status='payment_overdue',lock_version=lock_version+1 WHERE shop_id=$1 AND id=$2`, [
-      item.order_id,
-    ]);
-    await db.run(
-      `UPDATE slot_holds SET status='released',released_at=$4,release_reason='payment_overdue'
-       WHERE shop_id=$1 AND order_id=$2 AND payment_request_id=$3 AND status='held'`,
-      [item.order_id, item.id, now],
-    );
-    await db.run(
-      `INSERT INTO owner_tasks(shop_id,kind,event_key,order_id,payment_request_id,opened_at)
-       VALUES($1,'payment_overdue',$2,$3,$4,$5) ON CONFLICT(shop_id,event_key) DO NOTHING`,
-      [eventKeys.task("payment_overdue", item.id), item.order_id, item.id, now],
-    );
-    changed += 1;
-  }
+  for (const item of due.rows) if (await expirePaymentInTransaction(db, item.id, now)) changed += 1;
+  const pickups = await db.run<{ id: string }>(
+    "SELECT id FROM orders WHERE shop_id=$1 AND status='payment_overdue' AND pickup_at<=$2 ORDER BY pickup_at,id LIMIT 20",
+    [now],
+  );
+  for (const item of pickups.rows) if (await cancelOverdueOrderInTransaction(db, item.id, now)) changed += 1;
   return changed;
 }
 

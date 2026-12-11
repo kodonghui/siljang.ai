@@ -57,5 +57,5 @@ export function ownerWaitDelayMeaningSql(at: string): string {
       AND wait_task.id=substring(n.event_key FROM '^notice:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):delay_notice$')::uuid AND wait_task.wait_status='late'
       AND wait_consultation.id=n.consultation_id AND wait_consultation.customer_id=n.customer_id
       AND (${OWNER_WAIT_ACTIVE_SQL})
-      AND (NOT ${OWNER_WAIT_CLOSURE_ENABLED} OR coalesce((${OWNER_WAIT_END_SQL})>${at},true))))`;
+      AND ((NOT ${OWNER_WAIT_CLOSURE_ENABLED} AND (wait_task.kind<>'payment_claim' OR wait_payment.kind='difference')) OR coalesce((${OWNER_WAIT_END_SQL})>${at},true))))`;
 }

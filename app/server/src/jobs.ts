@@ -15,6 +15,7 @@ import type { DueSourceName } from "./due-sources";
 import type { JobHandler, RunnableJob } from "./job-runner";
 import { createOwnerWaitHandler } from "./owner-wait-job";
 import { HANDOFF_WAIT_MS, OWNER_WAIT_CLOSURE_ENABLED } from "./owner-wait-subject";
+import { paymentOverdueHandler } from "./payment-overdue";
 import { runPurge } from "./purge-runner";
 
 export type JobCadence =
@@ -69,8 +70,8 @@ export const JOBS: readonly JobEntry[] = [
     name: "payment_due",
     task: "TASK-098",
     runs: MINUTE,
-    sources: ["payment_due"],
-    note: "결제 기한이 지난 첫 결제·다시 낸 결제 안내. 확인 요청의 상한은 owner_wait에서 처리함",
+    sources: ["payment_due", "payment_overdue_pickup"],
+    note: "결제 기한이 지난 첫 결제·다시 낸 결제 안내. 확인 요청의 상한은 owner_wait에서 처리함. 픽업 일시까지 고르지 않은 주문은 자동 취소",
   },
   {
     spec: "SPEC-044",
@@ -174,7 +175,7 @@ export interface JobHandlerEntry {
 export function ownerWaitJobHandler(closureEnabled = OWNER_WAIT_CLOSURE_ENABLED): JobHandlerEntry {
   return {
     handler: createOwnerWaitHandler(closureEnabled),
-    sources: closureEnabled ? OWNER_WAIT_SOURCES : ["owner_task_wait"],
+    sources: closureEnabled ? OWNER_WAIT_SOURCES : ["owner_task_wait", "payment_claim_cap"],
     ...(closureEnabled
       ? {
           cutoff: (source: DueSourceName, now: Date) =>
@@ -189,6 +190,7 @@ export const JOB_HANDLERS: Readonly<Record<JobName, JobHandlerEntry>> = {
   consultation_idle: { handler: consultationIdleHandler },
   day_before_notice: { handler: dayBeforeNoticeHandler },
   owner_wait: ownerWaitJobHandler(),
+  payment_due: { handler: paymentOverdueHandler },
   purge: { handler: { mode: "sweep", run: (db, ctx) => runPurge(db, ctx) } },
 };
 

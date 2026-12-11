@@ -154,7 +154,7 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     }
   });
 
-  it("기본 등록부는 기한 닫힘 실행을 모두 제외하고 지연 안내만 남긴다", async () => {
+  it("기본 등록부는 결제 확인 상한만 활성화하고 다른 닫힘 실행을 보류한다", async () => {
     const { id, task } = await openHandoff();
     const jobs = runnableJobs().filter((job) => job.name === "owner_wait");
     await runDueJobs({ db: isolated.db, jobs, now: WEEK, log: () => {} });
@@ -162,7 +162,7 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     expect((await isolated.db.query("SELECT status FROM handoffs WHERE id=$1", [id])).rows[0]?.status).toBe("open");
     expect(await notices()).toEqual([expect.objectContaining({ kind: "delay_notice" })]);
     expect(await alerts()).toHaveLength(1);
-    expect(jobs[0]?.sources).toEqual(["owner_task_wait"]);
+    expect(jobs[0]?.sources).toEqual(["owner_task_wait", "payment_claim_cap"]);
   });
 
   it("#1 답하는 시간을 다음 날에 이어 세고 설정 변경 전의 값을 사용한다", async () => {

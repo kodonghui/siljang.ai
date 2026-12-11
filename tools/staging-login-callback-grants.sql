@@ -354,3 +354,6 @@ GRANT UPDATE (accepted_at,accepted_version,rejected_at,reject_reason,amount,vers
 GRANT SELECT (price_list_id,allergy_consent_version,allergy_consent_at), INSERT (amount_change_reason) ON order_details TO :"runtime_role";
 GRANT INSERT (requested_amount,needs_amount_confirm) ON payment_requests TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.close_answered_custom_order_tasks(uuid,uuid,timestamptz) TO :"runtime_role";
+
+-- TASK-098: 기한 지남 주문의 취소·할 일 종료·장부 대기만 제한 함수에 위임한다.
+GRANT EXECUTE ON FUNCTION public.cancel_unpaid_overdue_order(uuid,uuid,timestamptz) TO :"runtime_role";

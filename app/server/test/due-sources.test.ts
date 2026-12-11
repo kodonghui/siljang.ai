@@ -51,7 +51,8 @@ describe("찾는 곳과 05 인덱스", () => {
       const idx = indexes.get(s.index);
       expect(idx?.table).toBe(s.table);
       // 마감을 캘린더·운영규정으로 계산하는 두 경로는 열린 행의 부분 인덱스를 사용한다.
-      if (name !== "custom_order_wait_end" && name !== "change_wait_end") expect(idx?.columns).toBe(s.dueColumn);
+      if (name !== "custom_order_wait_end" && name !== "change_wait_end" && name !== "payment_overdue_pickup")
+        expect(idx?.columns).toBe(s.dueColumn);
       const own = (where as string).replaceAll(/\bt\./g, "");
       const predicate = idx?.predicate as string;
       expect(own === predicate || own.startsWith(`${predicate} AND `), own).toBe(true);
@@ -63,7 +64,12 @@ describe("찾는 곳과 05 인덱스", () => {
       const conditionWithShopLock =
         name === "ledger_write" || name === "ledger_audit"
           ? claimCondition.replace("s.ledger_write_enabled)", "s.ledger_write_enabled FOR SHARE OF s SKIP LOCKED)")
-          : claimCondition;
+          : name === "payment_due" || name === "payment_claim_cap"
+            ? claimCondition.replace(
+                "claim_order.personal_data_purged_at IS NULL)",
+                "claim_order.personal_data_purged_at IS NULL FOR UPDATE OF claim_order SKIP LOCKED)",
+              )
+            : claimCondition;
       expect(s.claim).toBe(
         `SELECT t.id FROM ${s.table} t WHERE t.shop_id = $1 AND t.id = $2 AND ${conditionWithShopLock} AND t.${s.dueColumn} <= $3 FOR UPDATE SKIP LOCKED`,
       );

@@ -5,6 +5,8 @@ import { createApp } from "../src/app";
 import { pressConfirmCard, showConfirmCard } from "../src/confirm-card-store";
 import { pgConnector } from "../src/db";
 import { handoffRevision } from "../src/handoff-revision";
+import { runDueJobs } from "../src/job-runner";
+import { runnableJobs } from "../src/jobs";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { ownerProductionOrder, writeOrderLedgerData } from "../src/order-output";
 import { answerHandoffInTransaction } from "../src/owner-handoff-answer";
@@ -277,6 +279,27 @@ describeDb("TASK-083/084 실제 주문 요청", () => {
     expect(
       (await isolated.db.query("SELECT reason FROM handoffs WHERE consultation_id=$1", [shop.consultationId])).rows,
     ).toEqual([{ reason: "order_limit" }]);
+  });
+  it("TASK-098 일반 기한 실행 뒤 같은 손님이 추가 수락 없이 새 주문을 요청할 수 있다", async () => {
+    await isolated.db.query("UPDATE shops SET awaiting_payment_limit=1 WHERE id=$1", [shop.shopId]);
+    expect((await press((await show()).cardKey)).outcome).toBe("order_limit_reached");
+    await isolated.db.query(
+      "UPDATE payment_requests SET issued_at=$2,delivered_at=$2,due_at=$3,due_cap_at=$3 WHERE id=$1",
+      [shop.paymentRequestId, new Date(+now - 13 * 3600000), now],
+    );
+    const db = pgConnector(new Secret(runtimeUrl));
+    const summary = await runDueJobs({
+      db,
+      jobs: runnableJobs().filter((j) => j.name === "payment_due"),
+      now,
+      log: () => {},
+    }).finally(() => db.close());
+    expect(summary.jobs.payment_due?.failed).toBe(0);
+    expect((await isolated.db.query("SELECT status FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { status: "payment_overdue" },
+    ]);
+    expect((await press((await show()).cardKey)).outcome).toBe("order_requested");
+    expect((await saved()).rowCount).toBe(1);
   });
   it("한도 0이면 기존 주문이 있어도 새 주문을 받는다", async () => {
     await isolated.db.query("UPDATE shops SET awaiting_payment_limit=0 WHERE id=$1", [shop.shopId]);

@@ -8,8 +8,8 @@ import {
   OWNER_WAIT_END_SQL,
   OWNER_WAIT_SUBJECT_SQL,
 } from "./owner-wait-subject";
+import { expirePaymentInTransaction } from "./payment-overdue";
 import type { ShopDb } from "./shop-scope";
-import { expireOrderSlotInTransaction } from "./slot-holds";
 
 interface Recipient {
   customer_id: string;
@@ -18,6 +18,8 @@ interface Recipient {
 }
 interface WaitingSubject extends Recipient {
   active: boolean | null;
+  kind: string;
+  payment_kind: string | null;
   ends_at: Date | null;
   handoff_id: string | null;
   answered_at: Date | null;
@@ -55,7 +57,7 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureEnabled: b
   const subject = (
     await db.run<WaitingSubject>(
       `SELECT wait_consultation.customer_id,wait_consultation.id AS consultation_id,CASE WHEN wait_order.customer_id=wait_consultation.customer_id THEN wait_order.id END AS order_id,
-       (${OWNER_WAIT_ACTIVE_SQL}) AS active, (${OWNER_WAIT_END_SQL}) AS ends_at,
+       wait_task.kind, wait_payment.kind AS payment_kind, (${OWNER_WAIT_ACTIVE_SQL}) AS active, (${OWNER_WAIT_END_SQL}) AS ends_at,
        wait_handoff.id AS handoff_id,wait_handoff.answered_at
        ${OWNER_WAIT_SUBJECT_SQL} AND wait_task.id=$2`,
       [taskId],
@@ -66,7 +68,12 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureEnabled: b
     return;
   }
   // 어떤 소스가 먼저 실행되어도 닫는 시각에는 지연 안내를 만들지 않는다.
-  if (closureEnabled && subject.ends_at !== null && subject.ends_at <= now) return;
+  if (
+    (closureEnabled || (subject.kind === "payment_claim" && subject.payment_kind !== "difference")) &&
+    subject.ends_at !== null &&
+    subject.ends_at <= now
+  )
+    return;
   // 닫힘 처리가 주문을 잡고 할 일을 기다릴 수 있으므로 안내의 외래 키 잠금은 기다리지 않는다.
   if (subject.order_id !== null) {
     const locked = await db.run("SELECT id FROM orders WHERE shop_id=$1 AND id=$2 FOR KEY SHARE SKIP LOCKED", [
@@ -161,43 +168,15 @@ async function closeChange(db: ShopDb, id: string, now: Date) {
   if (recipient) await notice(db, recipient, id, now, "change");
 }
 
-async function closePaymentClaim(db: ShopDb, id: string, now: Date) {
-  // 결제 확인 경로는 주문부터 잠근다. 실행기가 이미 결제 안내를 잡았으므로 주문 잠금을 기다리지 않는다.
-  const order = (
-    await db.run<{ id: string }>(
-      `SELECT o.id FROM orders o JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id
-       WHERE o.shop_id=$1 AND p.id=$2 AND o.status IN ('awaiting_payment','payment_overdue') AND o.personal_data_purged_at IS NULL
-       FOR UPDATE OF o SKIP LOCKED`,
-      [id],
-    )
-  ).rows[0];
-  if (!order) return;
-  const result = await expireOrderSlotInTransaction(db, { orderId: order.id, paymentRequestId: id, now });
-  if (result.kind !== "expired") return;
-  await closeWaitTasks(db, "payment_claim", id, now);
-  const task = await insertOnce(
-    db,
-    "owner_tasks",
-    `INSERT INTO owner_tasks (shop_id, event_key, order_id, payment_request_id, kind, opened_at)
-     VALUES ($1, $2, $3, $4, 'payment_overdue', $5)
-     ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-    [eventKeys.task("payment_overdue", id), order.id, id, now],
-  );
-  await insertOnce(
-    db,
-    "owner_alerts",
-    `INSERT INTO owner_alerts (shop_id, event_key, owner_task_id, kind, next_attempt_at, created_at)
-     VALUES ($1, $2, $3, 'new_task', $4, $4)
-     ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-    [eventKeys.alert("new_task", task.id), task.id, now],
-  );
-}
-
 export function createOwnerWaitHandler(closureEnabled: boolean): TransactionHandler {
   return {
     mode: "transaction",
     async run(db, item, { now }) {
       if (item.source === "owner_task_wait") return markLate(db, item.id, now, closureEnabled);
+      if (item.source === "payment_claim_cap") {
+        await expirePaymentInTransaction(db, item.id, now);
+        return;
+      }
       if (!closureEnabled) return;
       switch (item.source) {
         case "handoff_open":
@@ -206,8 +185,6 @@ export function createOwnerWaitHandler(closureEnabled: boolean): TransactionHand
           return closeCustomOrder(db, item.id, now);
         case "change_wait_end":
           return closeChange(db, item.id, now);
-        case "payment_claim_cap":
-          return closePaymentClaim(db, item.id, now);
         default:
           throw new Error("unexpected owner wait source");
       }
