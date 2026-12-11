@@ -466,6 +466,8 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       remakePickupAt: "2026-12-04T15:00:00+09:00",
     };
     const key = newRequestKey();
+    await expectProblem(await decide(id, body, key, app(true, shop, failingAccessInsert(runtime))), "internal");
+    expect((await db.db.query("SELECT id FROM orders WHERE remake_of_order_id=$1", [shop.orderId])).rowCount).toBe(0);
     const created = await decide(id, body, key);
     expect(created.status, await created.clone().text()).toBe(200);
     const outcome = (await created.json()) as { remakeOrder: { orderId: string; revision: string } };
@@ -487,6 +489,7 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     const replay = await decide(id, body, key);
     expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
     expect(await replay.json()).toEqual(outcome);
+    await expectProblem(await decide(id, body), "already_decided");
     const day = await app().request(
       "https://siljang.example/api/owner/production-days/2026-12-04",
       { headers },
@@ -533,13 +536,27 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
       (await db.db.query("SELECT id FROM notifications WHERE shop_id=$1 AND kind='review_request'", [shop.shopId]))
         .rowCount,
     ).toBe(0);
+    const later = new Date();
+    const second = await compensationReport(remakeId, later);
+    const repeated = await decide(
+      second.id,
+      { ...body, baseRevision: second.baseRevision, remakePickupAt: new Date(+later + 5 * 86_400_000).toISOString() },
+      undefined,
+      app(true, shop, runtime, later),
+    );
+    expect(repeated.status, await repeated.clone().text()).toBe(200);
+    expect(await repeated.json()).toMatchObject({ remakeOrder: { remakeOf: { orderId: shop.orderId } } });
   });
 
   it("재제작 픽업 일시와 휴무·수용 한도를 저장 전에 확인한다", async () => {
     await issueTestBookingLink(db.db, shop);
+    await db.db.query("INSERT INTO calendar_days(shop_id,day,closed,capacity) VALUES($1,'2026-12-04',true,1)", [
+      shop.shopId,
+    ]);
     await db.db.query(
-      "INSERT INTO calendar_days(shop_id,day,closed,manually_closed_at) VALUES($1,'2026-12-04',true,$2)",
-      [shop.shopId, NOW],
+      `INSERT INTO slot_holds(shop_id,day,order_id,hold_key,status,fixed_at)
+       VALUES($1,'2026-12-04',$2,$3,'fixed',$4)`,
+      [shop.shopId, shop.orderId, newUuid(), NOW],
     );
     const { id, baseRevision } = await compensationReport();
     const body = {
@@ -568,7 +585,12 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     const saved = await decide(id, { ...body, confirm: ["closed_day", "overbooking"] }, key);
     expect(saved.status, await saved.clone().text()).toBe(200);
     expect(
-      (await db.db.query("SELECT status,overbooked FROM slot_holds WHERE shop_id=$1", [shop.shopId])).rows,
+      (
+        await db.db.query("SELECT status,overbooked FROM slot_holds WHERE shop_id=$1 AND order_id<>$2", [
+          shop.shopId,
+          shop.orderId,
+        ])
+      ).rows,
     ).toEqual([{ status: "fixed", overbooked: true }]);
   });
 
