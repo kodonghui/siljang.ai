@@ -1,0 +1,356 @@
+import { type ReactNode, useEffect, useId, useState } from "react";
+import { useLocation } from "react-router";
+import { InfoRows, OrderContent, OrderPhotos, orderStatusText, QuoteSummary, time } from "./OwnerOrderParts";
+import { awaitingAmount, quoteText } from "./owner-order-detail-api";
+import type { Order } from "./owner-order-types";
+import { money, ORDER_KIND, orderHref, PAYMENT_STATUS } from "./owner-orders-api";
+import { classify } from "./problems";
+import { Button, LoadFailure, OwnerLayout, Skeleton } from "./ui";
+import { type OwnerOrderProps, useOwnerOrder } from "./useOwnerOrder";
+import "./owner-order-detail.css";
+
+const SECTIONS = ["주문 내용", "결제", "제작", "변경·신고·환불"] as const;
+function useDesktop() {
+  const [wide, setWide] = useState(
+    () => typeof window.matchMedia === "function" && window.matchMedia("(min-width: 1260px)").matches,
+  );
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(min-width: 1260px)");
+    const change = () => setWide(media.matches);
+    media.addEventListener("change", change);
+    change();
+    return () => media.removeEventListener("change", change);
+  }, []);
+  return wide;
+}
+function DetailSection({
+  wide,
+  selected,
+  index,
+  id,
+  children,
+}: {
+  wide: boolean;
+  selected: number;
+  index: number;
+  id: string;
+  children: ReactNode;
+}) {
+  return wide ? (
+    <section
+      className="order-section"
+      role="tabpanel"
+      id={`${id}-panel-${index}`}
+      aria-labelledby={`${id}-tab-${index}`}
+      hidden={selected !== index}
+    >
+      <h2>{SECTIONS[index]}</h2>
+      {children}
+    </section>
+  ) : (
+    <details open className="order-section">
+      <summary>{SECTIONS[index]}</summary>
+      {children}
+    </details>
+  );
+}
+
+function DetailSections({ order, at, read }: { order: Order; at: number; read: () => void }) {
+  const [version, setVersion] = useState(order.version);
+  const [history, setHistory] = useState(false);
+  const [tab, setTab] = useState(0);
+  const wide = useDesktop();
+  const sectionId = useId();
+  const current = order.details.find((d) => d.version === order.version) ?? order.details[0];
+  const selected = order.details.find((d) => d.version === version) ?? current;
+  if (!current || !selected) return null;
+  const paymentKinds = { first: "첫 결제", reissue: "결제 안내 다시 보냄", difference: "차액" };
+  const changes = {
+    requested: "요청",
+    awaiting_difference: "차액 기다림",
+    applied: "반영",
+    rejected: "거절",
+    closed_no_difference: "차액 없어 닫힘",
+    closed_by_cancel: "취소되어 닫힘",
+    closed_no_answer: "답 없어 닫힘",
+  };
+  const issue = { reported: "신고", decided: "결정", closed: "닫힘" };
+  const refund = { full: "전액", partial: "일부", none: "환불 없음" };
+  const production = order.production;
+  return (
+    <>
+      {wide ? (
+        <div role="tablist" aria-label="주문 상세 구역" className="order-detail-tabs">
+          {SECTIONS.map((name, index) => (
+            <Button
+              key={name}
+              role="tab"
+              id={`${sectionId}-tab-${index}`}
+              aria-selected={tab === index}
+              aria-controls={`${sectionId}-panel-${index}`}
+              tabIndex={tab === index ? 0 : -1}
+              onClick={() => setTab(index)}
+              onKeyDown={(event) => {
+                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                event.preventDefault();
+                const next =
+                  event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? SECTIONS.length - 1
+                      : (index + (event.key === "ArrowLeft" ? -1 : 1) + SECTIONS.length) % SECTIONS.length;
+                setTab(next);
+                document.getElementById(`${sectionId}-tab-${next}`)?.focus();
+              }}
+            >
+              {name}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+      <DetailSection wide={wide} selected={tab} index={0} id={sectionId}>
+        <InfoRows
+          rows={[
+            ["요청 시각", time(order.requestedAt)],
+            ["수락 시각", time(order.acceptedAt)],
+            ["확정 시각", time(order.confirmedAt)],
+            ...(order.rejectedAt ? [["거절 시각", time(order.rejectedAt)] as [string, string]] : []),
+            ...(order.rejectReason ? [["거절 사유", order.rejectReason] as [string, string]] : []),
+            ...(order.cancelledAt ? [["취소·닫힌 시각", time(order.cancelledAt)] as [string, string]] : []),
+            ...(order.cancelReason ? [["취소 사유", order.cancelReason] as [string, string]] : []),
+          ]}
+        />
+        {order.details.length > 1 ? <Button onClick={() => setHistory((v) => !v)}>이전 버전 보기</Button> : null}
+        {history ? (
+          <label className="order-version">
+            주문 내용 버전
+            <select
+              aria-label="주문 내용 버전"
+              value={selected.version}
+              onChange={(e) => setVersion(Number(e.target.value))}
+            >
+              {order.details.map((d) => (
+                <option key={d.version} value={d.version}>
+                  {d.version} 버전 · {time(d.createdAt)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        <OrderContent
+          key={selected.version}
+          detail={selected}
+          {...(selected.version !== current?.version ? { compare: current } : {})}
+        />
+        <OrderPhotos photos={order.referencePhotos} at={at} onRefresh={read} />
+        <QuoteSummary quote={order.quote} day={order.day} />
+      </DetailSection>
+      <DetailSection wide={wide} selected={tab} index={1} id={sectionId}>
+        {!order.paymentRequests.length ? (
+          <p>아직 없어요</p>
+        ) : (
+          order.paymentRequests.map((p) => (
+            <div className="order-subrecord" key={p.paymentRequestId}>
+              <InfoRows
+                rows={[
+                  ["종류", paymentKinds[p.kind]],
+                  ["상태", PAYMENT_STATUS[p.status]],
+                  ["금액", money(p.amount)],
+                  ["요청한 견적", p.requestedQuote ? `${quoteText(p.requestedQuote)} → ${money(p.amount)}` : "—"],
+                  [
+                    "전해진 시각",
+                    p.amountDeclinedAt
+                      ? "손님이 취소함 · 새 금액을 받지 않음"
+                      : awaitingAmount(p)
+                        ? "손님 확인 기다림"
+                        : p.deliveredAt
+                          ? time(p.deliveredAt)
+                          : "아직 못 전함",
+                  ],
+                  ["결제 기한", time(p.dueAt)],
+                  ["결제 기한 상한", time(p.dueCapAt)],
+                ]}
+              />
+            </div>
+          ))
+        )}
+        <h3>확인된 결제</h3>
+        {order.payments.length ? (
+          order.payments.map((p) => (
+            <InfoRows
+              key={p.paymentId}
+              rows={[
+                ["금액", money(p.amount)],
+                ["확인 시각", time(p.confirmedAt)],
+                ["상태", p.voidedAt ? `무효 · ${time(p.voidedAt)}` : "확인됨"],
+              ]}
+            />
+          ))
+        ) : (
+          <p>아직 없어요</p>
+        )}
+      </DetailSection>
+      <DetailSection wide={wide} selected={tab} index={2} id={sectionId}>
+        {production ? (
+          <>
+            <InfoRows
+              rows={[
+                ["맞춤 재료 주문", time(production.customMaterialOrderedAt)],
+                ["제작 시작", time(production.productionStartedAt)],
+                ["완성", time(production.completedAt)],
+                ["제작 뒤 변경", production.changedAfterStart ? "있음" : "없음"],
+                ["전달", time(production.handedOverAt)],
+              ]}
+            />
+            <OrderPhotos photos={production.completionPhotos} at={at} onRefresh={read} label="완성 사진" />
+          </>
+        ) : (
+          <p>아직 없어요</p>
+        )}
+      </DetailSection>
+      <DetailSection wide={wide} selected={tab} index={3} id={sectionId}>
+        <h3>변경 요청</h3>
+        {order.changeRequests.length ? (
+          order.changeRequests.map((p) => (
+            <InfoRows
+              key={p.changeRequestId}
+              rows={[
+                ["상태", changes[p.status]],
+                ["버전", p.baseVersion],
+                ["요청 시각", time(p.createdAt)],
+              ]}
+            />
+          ))
+        ) : (
+          <p>아직 없어요</p>
+        )}
+        <h3>문제 신고</h3>
+        {order.issueReports.length ? (
+          order.issueReports.map((p) => (
+            <InfoRows
+              key={p.issueReportId}
+              rows={[
+                ["상태", issue[p.status]],
+                ["신고 시각", time(p.reportedAt)],
+                ["기한 경과", p.late ? "예" : "아니요"],
+              ]}
+            />
+          ))
+        ) : (
+          <p>아직 없어요</p>
+        )}
+        <h3>환불</h3>
+        {order.refunds.length ? (
+          order.refunds.map((p) => (
+            <InfoRows
+              key={p.refundId}
+              rows={[
+                ["결정", refund[p.decision]],
+                ["금액", money(p.amount)],
+                ["결정 시각", time(p.decidedAt)],
+                ["송금 시각", time(p.sentAt)],
+              ]}
+            />
+          ))
+        ) : (
+          <p>아직 없어요</p>
+        )}
+      </DetailSection>
+    </>
+  );
+}
+export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
+  const location = useLocation();
+  const id = props.orderId ?? location.pathname.split("/")[3] ?? "";
+  const read = useOwnerOrder(props, id);
+  const o = read.order;
+  const go = (href: string) => props.onNavigate(href);
+  return (
+    <OwnerLayout
+      screen="SCR-021"
+      title="주문 상세"
+      back="/owner/orders"
+      shopName={read.blocked ? "" : props.shopName}
+      busy={read.loading}
+      onNavigate={(href, e) => {
+        e.preventDefault();
+        if (!read.loading) go(href);
+      }}
+    >
+      <section className="owner-orders owner-order-detail" aria-label="주문 상세">
+        {read.loading ? (
+          <>
+            <Skeleton rows={2} label="주문을 불러오고 있어요" />
+            {["주문 내용", "결제", "제작", "변경·신고·환불"].map((title) => (
+              <section key={title} className="order-section">
+                <h2>{title}</h2>
+                <Skeleton />
+              </section>
+            ))}
+          </>
+        ) : read.failure ? (
+          <LoadFailure
+            failure={classify(read.failure.status, read.failure.problem, read.failure.retryAfterSeconds)}
+            onRetry={() => void read.read()}
+            notFoundAction={<Button onClick={() => go("/owner/orders")}>주문 목록으로</Button>}
+          />
+        ) : o ? (
+          <>
+            <div className="order-section order-detail-heading">
+              <h2>{o.orderNo}</h2>
+              <p>{ORDER_KIND[o.kind]}</p>
+              <dl className="order-summary-grid">
+                <div>
+                  <dt>상태</dt>
+                  <dd>
+                    <span className="order-status">{orderStatusText(o)}</span>
+                  </dd>
+                </div>
+                <div>
+                  <dt>픽업 일시</dt>
+                  <dd>{time(o.pickupAt)}</dd>
+                </div>
+                <div>
+                  <dt>금액</dt>
+                  <dd>{money(o.amount)}</dd>
+                </div>
+                <div>
+                  <dt>버전</dt>
+                  <dd>{o.version}</dd>
+                </div>
+              </dl>
+              {o.cancelledAt ? <p>닫힌 시각 {time(o.cancelledAt)}</p> : null}
+              {o.remakeOf ? (
+                <p>
+                  <strong>재제작</strong> ·{" "}
+                  <a
+                    className="order-link"
+                    href={orderHref(o.remakeOf)}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      if (o.remakeOf) go(orderHref(o.remakeOf));
+                    }}
+                  >
+                    원래 주문 {o.remakeOf.orderNo}
+                  </a>
+                </p>
+              ) : null}
+              {o.kind === "custom" && o.status === "requested" ? (
+                <Button kind="primary" onClick={() => go(`${orderHref(o)}/custom-decision`)}>
+                  맞춤 주문 검토
+                </Button>
+              ) : null}
+              <Button onClick={() => go(`/owner/consultations/${o.consultationId}`)}>상담 대화 보기</Button>
+            </div>
+            <DetailSections key={o.revision} order={o} at={read.at} read={() => void read.read()} />
+          </>
+        ) : null}
+        {props.logoutFailure ? <LoadFailure failure={props.logoutFailure} onRetry={props.onLogout} /> : null}
+        <Button disabled={read.loading} onClick={props.onLogout}>
+          로그아웃
+        </Button>
+      </section>
+    </OwnerLayout>
+  );
+}
