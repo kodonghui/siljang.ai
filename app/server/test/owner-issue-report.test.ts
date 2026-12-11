@@ -407,6 +407,32 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     ]);
   });
 
+  it("첫 에스컬레이션 신고와 주문자 신고를 닫으면 주문자 상담에 보상 안내 한 건을 남긴다", async () => {
+    const primary = await post(await revision());
+    expect(primary.status).toBe(201);
+    const { issueReport } = (await primary.json()) as { issueReport: { issueReportId: string; revision: string } };
+    const first = await compensationReport();
+    const second = await compensationReport();
+    await db.db.query("UPDATE issue_reports SET follows_report_id=$1 WHERE id IN ($2,$3)", [
+      issueReport.issueReportId,
+      first.id,
+      second.id,
+    ]);
+    const saved = await decide(issueReport.issueReportId, {
+      baseRevision: issueReport.revision,
+      problemKind: "other",
+      compensation: "none",
+    });
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    expect(
+      (await db.db.query("SELECT kind,customer_id,consultation_id FROM notifications WHERE shop_id=$1", [shop.shopId]))
+        .rows,
+    ).toEqual([{ kind: "compensation", customer_id: shop.customerId, consultation_id: shop.consultationId }]);
+    expect(
+      (await db.db.query("SELECT id FROM issue_reports WHERE shop_id=$1 AND status='closed'", [shop.shopId])).rowCount,
+    ).toBe(3);
+  });
+
   it("진행 중인 요청 키와 재제작 분기는 신고 업무를 바꾸지 않는다", async () => {
     const { id, baseRevision } = await compensationReport();
     const body = { baseRevision, problemKind: "other", compensation: "none" };

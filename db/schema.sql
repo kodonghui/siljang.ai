@@ -8170,7 +8170,7 @@ BEGIN
       ELSE coalesce(detail,'{}'::jsonb)||jsonb_build_object('resolution','첫 신고와 함께 처리') END
     WHERE shop_id=p_shop AND kind='issue_report' AND closed_at IS NULL
       AND (issue_report_id=p_report OR issue_report_id=ANY(closed_reports));
-  IF p_reporter='orderer' THEN
+  IF p_reporter='orderer' OR cardinality(closed_reports)>0 THEN
     notice_body := CASE p_compensation
       WHEN 'other_compensation' THEN '사장님이 직접 연락해 보상을 처리해 드려요'
       WHEN 'remake' THEN '문제 신고 결과 재제작이 정해졌어요.'
@@ -8184,7 +8184,10 @@ BEGIN
       FROM public.issue_reports r
       JOIN public.issue_details i ON i.shop_id=r.shop_id AND i.id=r.issue_details_id
       JOIN public.orders o ON o.shop_id=r.shop_id AND o.id=r.order_id
-      WHERE r.shop_id=p_shop AND r.id=p_report;
+      JOIN public.consultations c ON c.shop_id=i.shop_id AND c.id=i.consultation_id AND c.customer_id=o.customer_id
+      WHERE r.shop_id=p_shop AND (r.id=p_report OR r.id=ANY(closed_reports)) AND r.reported_by='orderer'
+      ORDER BY (r.id=p_report) DESC,r.reported_at,r.id
+      LIMIT 1;
   END IF;
 
   UPDATE public.orders SET finished_at=NULL,lock_version=lock_version+1,updated_at=p_at
