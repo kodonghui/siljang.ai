@@ -85,6 +85,7 @@ export type KakaoCustomerNoticeDisplayView =
       readonly mode: "ask";
       readonly orderNo: string;
       readonly photos: readonly { readonly url: string; readonly altText: string }[];
+      readonly compact?: true;
       readonly cardKey: string;
       readonly blockId: string;
       readonly expiresAt: string;
@@ -301,14 +302,16 @@ export function kakaoCustomerNoticeMessage(view: KakaoCustomerNoticeView): Kakao
     };
   });
   const title = `사진 게시 동의 · ${orderNo(view.orderNo)}`;
+  const changeText = "바꾸고 싶으시면 말씀해 주세요";
   const description = [
+    ...(view.compact ? [changeText] : []),
     "언제든 철회할 수 있으니, 이 사진을 가게 포트폴리오와 예약 링크 페이지에 올려도 될지 알려 주세요",
     `${date(view.expiresAt, view.timeZone).time}까지 눌러 주세요`,
   ].join("\n");
   if ([...title, ...description].length > 400) throw new RangeError("invalid photo consent description");
   return body([
     { carousel: { type: "basicCard", items } },
-    simple("바꾸고 싶으시면 말씀해 주세요"),
+    ...(view.compact ? [] : [simple(changeText)]),
     {
       textCard: {
         title,

@@ -122,6 +122,7 @@ import { KAKAO_HANDOFF_TEXT } from "../src/kakao-reply";
 import { readDemoAiResult } from "../src/operator-demo-ai";
 import { demoCardInput, demoMaskedText, demoPresentation } from "../src/operator-demo-consultation";
 import { type OrderCardQuote, readPreparedOrderSummary } from "../src/order-card-presentation";
+import { deleteQueuedFile } from "../src/purge-files";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
@@ -131,6 +132,7 @@ import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
 import { seedOperatorSession } from "./support/operator";
 import { createShop, snapshotShop } from "./support/shops";
+import { MemoryStore } from "./support/storage";
 
 it("장부 이행 0057·0058 뒤의 다음 번호를 시연 이행에 사용한다", () => {
   const files = readdirSync(new URL("../../../db/migrations/", import.meta.url));
@@ -436,6 +438,52 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       }
       expect((await ok(await post("clear"))).seeded).toBe(false);
     }
+  });
+
+  it("TASK-135: 시연 초기화는 사진·동의·포트폴리오를 지우고 기존 파일 삭제로 넘긴다", async () => {
+    await ok(await post("seed"));
+    const storage = new MemoryStore();
+    const key = `shops/${DEMO_SHOP_ID}/completion_photo/${newUuid()}`;
+    await storage.put(key, Uint8Array.of(1), "image/jpeg");
+    const photo = (
+      await isolated.db.query<{ id: string; order_id: string }>(
+        `WITH chosen AS (
+        SELECT id,order_id FROM productions WHERE shop_id=$1 AND completed_at IS NOT NULL ORDER BY id LIMIT 1
+      ), saved AS (
+        INSERT INTO completion_photos(shop_id,production_id,position,storage_key,content_type,byte_size)
+        SELECT $1,id,1,$2,'image/jpeg',1 FROM chosen RETURNING id
+      ) SELECT saved.id,chosen.order_id FROM saved CROSS JOIN chosen`,
+        [DEMO_SHOP_ID, key],
+      )
+    ).rows[0];
+    if (photo === undefined) throw new Error("missing synthetic completed order");
+    await isolated.db.query(
+      `WITH saved AS (
+        INSERT INTO photo_consents(shop_id,order_id,scope,completion_photo_id,consented,publishable)
+          VALUES($1,$2,'completion_photo',$3,true,true) RETURNING id
+      ) INSERT INTO portfolio_items(shop_id,photo_consent_id,completion_photo_id) SELECT $1,id,$3 FROM saved`,
+      [DEMO_SHOP_ID, photo.order_id, photo.id],
+    );
+    expect((await ok(await post("clear"))).seeded).toBe(false);
+    for (const [table, column] of [
+      ["completion_photos", "id"],
+      ["photo_consents", "completion_photo_id"],
+      ["portfolio_items", "completion_photo_id"],
+    ])
+      expect(
+        (await isolated.db.query(`SELECT id FROM ${table} WHERE shop_id=$1 AND ${column}=$2`, [DEMO_SHOP_ID, photo.id]))
+          .rowCount,
+      ).toBe(0);
+    const deletion = (
+      await isolated.db.query<{ id: string }>(
+        "SELECT id FROM file_deletions WHERE shop_id=$1 AND source='completion_photo' AND storage_key=$2",
+        [DEMO_SHOP_ID, key],
+      )
+    ).rows[0];
+    if (!deletion) throw new Error("missing synthetic file deletion");
+    const purge = shopRequestDb(createShopScope(DEMO_SHOP_ID, { kind: "job", job: "purge" }), isolated.db);
+    expect(await deleteQueuedFile(purge, storage, deletion.id, now)).toBe("deleted");
+    expect(storage.keys()).toHaveLength(0);
   });
 
   it("초기화 중 예상 밖 데이터베이스 오류는 내부 정보 없는 500을 반환한다", async () => {

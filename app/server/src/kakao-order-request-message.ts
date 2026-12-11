@@ -253,6 +253,7 @@ export function kakaoConfirmAnswerMessage(answer: ConfirmCardAnswer) {
         : "내용이 바뀌었어요. 새 카드에서 눌러 주세요",
       answer.card,
     ]);
+  if (answer.firstResult?.outcome === "photo_consent_saved") return template([answer.firstResult.text]);
   return template([
     answer.text,
     ...(answer.firstResult === undefined ? [] : [answer.firstResult.text]),

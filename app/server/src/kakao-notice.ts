@@ -1,4 +1,5 @@
 /** API-073의 일반 안내 읽기. 스킬 응답 생성은 발송 결과 확인과 구분한다. */
+import { completionPhotoSigner, prepareCompletionPhotoNotice } from "./completion-photo-card";
 import {
   customerNoticeContents,
   LimitRetryCardNeedsQuote,
@@ -39,6 +40,22 @@ export async function receiveKakaoNotice(r: ShopRequest): Promise<Response> {
   ).rows[0];
   if (!row?.body.trim()) return kakaoReply(r, "notice_gone");
   return r.db.transaction(async (tx) => {
+    if (row.kind === "completion_photo") {
+      // 이월 응답과 같은 손님 잠금을 잡고 현재 안내를 다시 확인한다.
+      await tx.found("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE", [row.customer_id]);
+      const sign = completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin);
+      if (sign === undefined) throw new Error("completion photo signer unavailable");
+      const contents = await prepareCompletionPhotoNotice(
+        tx,
+        { noticeId: key, customerId: row.customer_id, now: r.services.now(), sign },
+        "event",
+      );
+      if (!contents?.length) return kakaoReply(r, "notice_gone");
+      return r.json(kakaoConsultationMessage({ state: "normal", contents }), 200, {
+        "Siljang-Outcome": "notice_shown",
+        "Cache-Control": "no-store",
+      });
+    }
     let contents: Awaited<ReturnType<typeof customerNoticeContents>>;
     try {
       contents = await customerNoticeContents(

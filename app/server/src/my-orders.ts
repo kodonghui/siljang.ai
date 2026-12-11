@@ -1,3 +1,4 @@
+import { completionPhotoSigner } from "./completion-photo-card";
 /** SPEC-040: 손님의 현재 주문만 읽고 모델을 사용하지 않는다. */
 import type { KakaoDisclosurePolicy } from "./kakao-ai-disclosure";
 import { deferredKakaoBatch, deferredKakaoTexts, markDeferredKakaoMessages } from "./kakao-deferred";
@@ -178,6 +179,7 @@ async function replyView(
         now,
         allowFullOrderCard: true,
         fields: () => r.services.fieldCrypto(),
+        photoSigner: completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin),
         allergyConsentRequired: r.services.allergyConsentRequired,
       });
   const texts = deferredKakaoTexts(previous.messages);

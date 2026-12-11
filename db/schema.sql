@@ -1108,6 +1108,7 @@ CREATE TABLE completion_photos (
   content_type   text NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png', 'image/heic', 'image/webp')), -- 사진 종류
   byte_size      integer NOT NULL CHECK (byte_size BETWEEN 1 AND 20971520), -- 크기(20MB까지)
   created_at     timestamptz NOT NULL DEFAULT now(),     -- 올린 시각
+  upload_digest text UNIQUE CHECK (upload_digest ~ '^[0-9a-f]{64}$'), -- 같은 임시 완성 사진을 두 명령에서 쓰지 않게 하는 SHA-256
   CONSTRAINT completion_photos_shop_scope UNIQUE (shop_id, id),
   CONSTRAINT completion_photos_production_fk FOREIGN KEY (shop_id, production_id) REFERENCES productions (shop_id, id) ON DELETE RESTRICT,
   CONSTRAINT completion_photos_position_uq UNIQUE (production_id, position)
@@ -1298,6 +1299,7 @@ CREATE TABLE notifications (
   created_at       timestamptz NOT NULL DEFAULT now(),   -- 만든 시각
   reply_claim_id   uuid,                                 -- 콜백으로 전송 중인 안내의 임시 선점 표지. 업무 ID가 아니며 전달/해제 때 비움
   reply_claim_until timestamptz,                         -- 콜백 선점 기한. 이 동안 전날 안내 본문 갱신과 다른 전달은 기다림
+  completion_photo_ids uuid[] CHECK (completion_photo_ids IS NULL OR (kind='completion_photo' AND cardinality(completion_photo_ids) BETWEEN 1 AND 5 AND array_position(completion_photo_ids,NULL) IS NULL)), -- 완성 사진 안내를 만들 때 첨부한 사진 ID와 순서
   CONSTRAINT notifications_reply_claim_chk CHECK ((reply_claim_id IS NULL) = (reply_claim_until IS NULL) AND (reply_claim_until IS NULL OR isfinite(reply_claim_until))),
   CONSTRAINT notifications_customer_fk FOREIGN KEY (shop_id, customer_id) REFERENCES customers (shop_id, id) ON DELETE RESTRICT,
   CONSTRAINT notifications_consultation_fk FOREIGN KEY (shop_id, consultation_id, customer_id) REFERENCES consultations (shop_id, id, customer_id) ON DELETE RESTRICT, -- 안내할 상담과 그 상담의 손님(설계 재검토 M17)
@@ -1746,7 +1748,7 @@ CREATE TABLE file_deletions (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- 지울 파일 ID
   shop_id        uuid NOT NULL REFERENCES shops (id) ON DELETE RESTRICT, -- 어느 가게의 사진 파일인지
   storage_key    text NOT NULL,                            -- 저장소에서 지울 사진 파일의 저장 위치. 지운 참고 사진·신고 사진 또는 바꾼 옛 영업 신고증 사진. 사진의 내용·손님 정보는 두지 않음
-  source         text NOT NULL CHECK (source IN ('reference_photo', 'issue_photo', 'license_photo', 'review_photo')), -- 지운 참고·신고 사진과 옛 신고증 또는 중단된 후기 사진 올리기(SPEC-065)
+  source         text NOT NULL CHECK (source IN ('reference_photo', 'issue_photo', 'license_photo', 'review_photo') OR (source='completion_photo' AND shop_id='de000000-0000-4000-8000-000000000001')), -- 지운 참고·신고 사진, 옛 신고증, 중단된 후기 사진 또는 초기화한 시연 완성 사진
   queued_at      timestamptz NOT NULL DEFAULT now(),       -- 사진 행을 지우거나 신고증 사진을 바꾼 트랜잭션의 시각. 그 트랜잭션에서 이 행을 넣음(5절 E24)
   attempts       integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 10000), -- 저장소에서 지우려다 실패한 횟수. 지우면 이 행을 지움
   last_tried_at  timestamptz,                              -- 마지막으로 지우려다 실패한 시각. 다음 날 지우기가 다시 지움
@@ -7571,7 +7573,15 @@ AS $demo_clear$
 DECLARE demo_shop constant uuid := 'de000000-0000-4000-8000-000000000001';
 BEGIN
   IF public.operator_demo_lock(p_operator) THEN
+    PERFORM 1 FROM public.shops WHERE id=demo_shop FOR NO KEY UPDATE;
     PERFORM 1 FROM public.orders WHERE shop_id=demo_shop ORDER BY id FOR UPDATE;
+    DELETE FROM public.portfolio_items WHERE shop_id=demo_shop AND completion_photo_id IS NOT NULL;
+    DELETE FROM public.photo_consents WHERE shop_id=demo_shop AND scope='completion_photo';
+    WITH removed AS (
+      DELETE FROM public.completion_photos WHERE shop_id=demo_shop RETURNING storage_key
+    )
+    INSERT INTO public.file_deletions(shop_id,storage_key,source,queued_at)
+      SELECT demo_shop,storage_key,'completion_photo',p_at FROM removed ON CONFLICT(storage_key) DO NOTHING;
     DELETE FROM public.production_undos WHERE shop_id=demo_shop;
   END IF;
   RETURN public.operator_demo_fixtures(p_operator,NULL,p_at,true);
@@ -8281,6 +8291,7 @@ COMMENT ON COLUMN completion_photos.storage_key IS '저장 위치';
 COMMENT ON COLUMN completion_photos.content_type IS '사진 종류';
 COMMENT ON COLUMN completion_photos.byte_size IS '크기(20MB까지)';
 COMMENT ON COLUMN completion_photos.created_at IS '올린 시각';
+COMMENT ON COLUMN completion_photos.upload_digest IS '같은 임시 완성 사진을 두 명령에서 쓰지 않게 하는 SHA-256';
 COMMENT ON COLUMN reviews.id IS '후기 버전 ID';
 COMMENT ON COLUMN reviews.shop_id IS '가게';
 COMMENT ON COLUMN reviews.order_id IS '받은 주문(REQ-095)';
@@ -8370,6 +8381,7 @@ COMMENT ON COLUMN notifications.fail_code IS '카카오가 받지 않거나 전�
 COMMENT ON COLUMN notifications.created_at IS '만든 시각';
 COMMENT ON COLUMN notifications.reply_claim_id IS '콜백으로 전송 중인 안내의 임시 선점 표지. 업무 ID가 아니며 전달/해제 때 비움';
 COMMENT ON COLUMN notifications.reply_claim_until IS '콜백 선점 기한. 이 동안 전날 안내 본문 갱신과 다른 전달은 기다림';
+COMMENT ON COLUMN notifications.completion_photo_ids IS '완성 사진 안내를 만들 때 첨부한 사진 ID와 순서';
 COMMENT ON COLUMN ledger_links.id IS '장부 연결 ID';
 COMMENT ON COLUMN ledger_links.shop_id IS '가게';
 COMMENT ON COLUMN ledger_links.provider IS '장부 종류(첫 버전은 구글 시트)';
@@ -8492,7 +8504,7 @@ COMMENT ON COLUMN access_logs.accessed_at IS '접속 일시. 2년이 지나면 �
 COMMENT ON COLUMN file_deletions.id IS '지울 파일 ID';
 COMMENT ON COLUMN file_deletions.shop_id IS '어느 가게의 사진 파일인지';
 COMMENT ON COLUMN file_deletions.storage_key IS '저장소에서 지울 사진 파일의 저장 위치. 지운 참고 사진·신고 사진 또는 바꾼 옛 영업 신고증 사진. 사진의 내용·손님 정보는 두지 않음';
-COMMENT ON COLUMN file_deletions.source IS '지운 참고·신고 사진과 옛 신고증 또는 중단된 후기 사진 올리기(SPEC-065)';
+COMMENT ON COLUMN file_deletions.source IS '지운 참고·신고 사진, 옛 신고증, 중단된 후기 사진 또는 초기화한 시연 완성 사진';
 COMMENT ON COLUMN file_deletions.queued_at IS '사진 행을 지우거나 신고증 사진을 바꾼 트랜잭션의 시각. 그 트랜잭션에서 이 행을 넣음(5절 E24)';
 COMMENT ON COLUMN file_deletions.attempts IS '저장소에서 지우려다 실패한 횟수. 지우면 이 행을 지움';
 COMMENT ON COLUMN file_deletions.last_tried_at IS '마지막으로 지우려다 실패한 시각. 다음 날 지우기가 다시 지움';

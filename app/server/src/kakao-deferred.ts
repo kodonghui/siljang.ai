@@ -1,4 +1,6 @@
 import { readPickupAvailability } from "./booking-capacity";
+import { type CompletionPhotoSigner, prepareCompletionPhotoNotice } from "./completion-photo-card";
+import { completionPhotoMeaningSql } from "./completion-photo-notice";
 import { type ConfirmCardView, readConfirmCardDelivery } from "./confirm-card-store";
 import {
   CUSTOMER_NOTICE_WHITESPACE,
@@ -86,6 +88,7 @@ export async function deferredKakaoBatch(
     /** 현재 결과를 따로 보존할 수 있는 호출자만 세 칸의 주문 카드를 통째로 소비한다. */
     readonly allowFullOrderCard?: boolean;
     readonly fields?: (() => FieldCrypto) | undefined;
+    readonly photoSigner?: CompletionPhotoSigner | undefined;
     readonly callbackClaim?: DeferredKakaoCallbackClaim;
     readonly allergyConsentRequired?: boolean | undefined;
   } = {},
@@ -309,10 +312,12 @@ export async function deferredKakaoBatch(
   await db.run(
     `UPDATE notifications n SET status='dropped',next_attempt_at=NULL,reply_claim_id=NULL,reply_claim_until=NULL FROM shops s
       WHERE n.shop_id=$1 AND n.customer_id=$2 AND n.status='deferred' AND n.sent_at IS NULL
-        AND n.kind IN ('day_before','review_request') AND s.id=$1
+        AND n.kind IN ('day_before','review_request','completion_photo') AND s.id=$1
         AND (n.reply_claim_until IS NULL OR n.reply_claim_until<=$3)
-        AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.shop_id=$1 AND o.id=n.order_id
-          AND o.personal_data_purged_at IS NULL AND ${scheduledNoticeMeaningSql(3)})`,
+        AND NOT EXISTS(SELECT 1 FROM orders o
+          JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=n.customer_id
+          WHERE o.shop_id=$1 AND o.id=n.order_id AND o.personal_data_purged_at IS NULL AND ${scheduledNoticeMeaningSql(3)}
+          AND ${completionPhotoMeaningSql("$3")})`,
     [customerId, options.now ?? new Date()],
   );
   // 표시할 본문이 없는 일반 안내는 닫는다. 결제 안내는 표시 자료를 따로 읽으므로 본문으로 판단하지 않는다.
@@ -356,6 +361,7 @@ export async function deferredKakaoBatch(
         AND (n.order_id IS NULL OR o.customer_id=n.customer_id)
         AND ${currentConfirmationNoticeSql}
         AND ${scheduledNoticeMeaningSql(5)} AND ${scheduledNoticeReadySql(5)}
+        AND ${completionPhotoMeaningSql("$5")}
       ORDER BY CASE WHEN n.kind='payment_request' AND o.kind='custom' AND o.status='awaiting_payment' AND EXISTS(
         SELECT 1 FROM payment_requests pending_amount
         WHERE pending_amount.shop_id=$1 AND pending_amount.order_id=n.order_id
@@ -389,13 +395,24 @@ export async function deferredKakaoBatch(
     let contents: readonly KakaoMessageContent[] | null;
     let retryQuoteCardId: string | undefined;
     try {
-      contents = await customerNoticeContents(
-        db,
-        { id: row.id, customerId, kind: row.kind, body: row.body, templateKey: row.template_key },
-        options.now ?? new Date(),
-        options.fields,
-        true,
-      );
+      if (row.kind === "completion_photo") {
+        if (options.photoSigner === undefined) continue;
+        contents = await prepareCompletionPhotoNotice(
+          db,
+          { noticeId: row.id, customerId, now: readAt, sign: options.photoSigner },
+          "reply",
+          true,
+        );
+        if (contents === null) continue;
+      } else {
+        contents = await customerNoticeContents(
+          db,
+          { id: row.id, customerId, kind: row.kind, body: row.body, templateKey: row.template_key },
+          readAt,
+          options.fields,
+          true,
+        );
+      }
     } catch (error) {
       if (error instanceof LimitRetryCardNeedsQuote && !error.prompted) {
         contents = [error.text];
@@ -493,6 +510,25 @@ export async function deferredKakaoBatch(
       for (const kept of selected) merger.append(deferredContents(kept));
       merger.append(deferredContents(row));
     }
+    if (
+      row.source === "notification" &&
+      options.photoSigner !== undefined &&
+      row.contents?.some(
+        (content) =>
+          typeof content !== "string" && content.kind === "customer_notice" && content.view.state === "photo-consent",
+      )
+    ) {
+      const contents = await prepareCompletionPhotoNotice(
+        db,
+        { noticeId: row.id, customerId, now: readAt, sign: options.photoSigner },
+        "reply",
+      );
+      merger.reset();
+      for (const kept of selected) merger.append(deferredContents(kept));
+      if (contents === null) continue;
+      row = { ...row, contents };
+      merger.append(contents);
+    }
     if (row.source === "notification" && options.callbackClaim !== undefined) {
       const claimed = await db.run(
         `UPDATE notifications SET reply_claim_id=$4,reply_claim_until=$5
@@ -584,7 +620,8 @@ export async function validateDeferredKakaoCallback(
         AND (n.order_id IS NULL OR o.customer_id=n.customer_id)
         AND ${currentConfirmationNoticeSql}
         AND (n.scheduled_for IS NULL OR n.scheduled_for<=$5)
-        AND ${scheduledNoticeMeaningSql(5)} AND ${scheduledNoticeReadySql(5)}`,
+        AND ${scheduledNoticeMeaningSql(5)} AND ${scheduledNoticeReadySql(5)}
+        AND ${completionPhotoMeaningSql("$5")}`,
       [
         customerId,
         row.id,
@@ -760,6 +797,7 @@ export async function replyWithDeferredKakaoMessages(
   policy?: KakaoDisclosurePolicy,
   fields?: () => FieldCrypto,
   allergyConsentRequired = true,
+  photoSigner?: CompletionPhotoSigner,
 ): Promise<Response> {
   return db.transaction(async (tx) => {
     const customer = await tx.run("SELECT id FROM customers WHERE shop_id = $1 AND id = $2 FOR UPDATE", [customerId]);
@@ -779,6 +817,7 @@ export async function replyWithDeferredKakaoMessages(
       allowFullOrderCard: true,
       fields,
       allergyConsentRequired,
+      photoSigner,
     });
     const texts = deferredKakaoTexts(pending.messages);
     const rendered = renderDeferredKakaoReply(texts, render, pending.currentBlocked);
