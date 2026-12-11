@@ -1089,6 +1089,8 @@ async function processVerifiedCard(
         paymentRequestId: initial.payload.paymentClaimBinding.paymentRequestId,
         customerId: input.customerId,
         consultationId: input.consultationId,
+        cardId: initial.id,
+        now: input.now,
       });
       if (rejected) return rejected;
     }

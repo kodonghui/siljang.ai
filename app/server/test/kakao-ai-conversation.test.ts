@@ -150,9 +150,36 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     if (value === null || value === undefined) throw new Error("합성 시험 자료가 없어요");
     return value;
   }
-  it("결제 확인 카드는 모델 출력 뒤 이름을 붙여 전송하고 AI 입력·메시지·카드 저장에는 이름이 없음", async () => {
+  it("결제 확인 카드는 모델 출력 뒤 이름을 붙이며 AI 입력·메시지·카드에 이름과 옛 거절 결과가 없음", async () => {
     const name = "합성결제표시전용손님";
     await isolated.db.query("UPDATE order_details SET customer_name=$2 WHERE order_id=$1", [shop.orderId, name]);
+    const internalMarker = "synthetic_old_rejection";
+    // 항목 539: 실제 거절·확인 취소 뒤 나감으로 돌아온 합성 안내를 준비한다.
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE payment_requests SET claimed_at=$2,claim_rejected_at=$3,depositor_name=$4 WHERE id=$1", [
+        shop.paymentRequestId,
+        new Date(+now - 2000),
+        new Date(+now - 1500),
+        name,
+      ]);
+      await tx.query(
+        "INSERT INTO payments(shop_id,order_id,payment_request_id,amount,confirmed_at,voided_at,void_reason) SELECT shop_id,order_id,id,amount,$2,$3,'합성 확인 취소' FROM payment_requests WHERE id=$1",
+        [shop.paymentRequestId, new Date(+now - 1000), new Date(+now - 500)],
+      );
+      await tx.query(
+        "INSERT INTO owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,wait_status,wait_due_at,opened_at,closed_at,detail) VALUES($1,$2,$3,$4,'payment_claim','answered',$5,$6,$7,$8)",
+        [
+          shop.shopId,
+          `task:payment_claim:${shop.paymentRequestId}`,
+          shop.orderId,
+          shop.paymentRequestId,
+          now,
+          new Date(+now - 2000),
+          new Date(+now - 1500),
+          { result: "not_received", cause: internalMarker },
+        ],
+      );
+    });
     const ai = model();
     const original = required(ai.call.getMockImplementation());
     ai.call.mockImplementationOnce(async (input) => {
@@ -165,12 +192,17 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const body = String(required(callback.mock.calls[0])[1]?.body);
     expect(body).toContain(name);
     expect(body).toContain("입금자 이름이 달라요");
+    expect(body).not.toMatch(/not_received|synthetic_old_rejection/);
     expect(JSON.stringify(required(ai.call.mock.calls[0])[0].messages)).not.toContain(name);
+    expect(JSON.stringify(required(ai.call.mock.calls[0])[0].messages)).not.toMatch(
+      /not_received|synthetic_old_rejection/,
+    );
     const saved = await isolated.db.query(
       "SELECT payload::text AS value FROM confirm_cards WHERE shop_id=$1 UNION ALL SELECT body_masked FROM messages WHERE shop_id=$1",
       [shop.shopId],
     );
     expect(JSON.stringify(saved.rows)).not.toContain(name);
+    expect(JSON.stringify(saved.rows)).not.toMatch(/not_received|synthetic_old_rejection/);
     expect(ai.call).toHaveBeenCalledOnce();
   });
   function consultationModel(output: AiTurnOutput) {

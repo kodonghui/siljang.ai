@@ -2393,6 +2393,10 @@ SELECT pg_temp.expect_left('들어온 입금 함수는 필수 인자 빠짐을 �
 SELECT pg_temp.expect_left('결제 확인 취소 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.void_first_payment(uuid,uuid,uuid,integer,timestamptz,text)'::regprocedure$$,'true/true/true');
 SELECT pg_temp.expect_left('결제 확인 취소 함수는 필수 인자 빠짐을 거절',$$SELECT (public.void_first_payment(NULL,NULL,NULL,NULL,NULL,NULL) IS NULL)::text$$,'true');
 
+-- 항목 539: 확인 취소 뒤 재요청 제한 함수.
+SELECT pg_temp.expect_left('재확인 요청 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.reclaim_payment_claim(uuid,uuid,uuid,integer,uuid,uuid,timestamptz,text,boolean)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('재확인 요청 함수는 필수 인자 빠짐을 거절',$$SELECT public.reclaim_payment_claim(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)::text$$,'false');
+
 -- 결과
 SELECT count(*) FILTER (WHERE ok) AS blocked, count(*) FILTER (WHERE NOT ok) AS not_blocked FROM rule_results \gset
 SELECT name, detail FROM rule_results WHERE NOT ok ORDER BY name;
