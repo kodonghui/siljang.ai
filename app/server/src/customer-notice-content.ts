@@ -208,6 +208,10 @@ export async function customerNoticeContents(
     };
   }
   if (payment.needs_amount_confirm && payment.amount_confirmed_at === null) {
+    // TASK-092는 새 금액 확인 필요와 안내 대기까지만 기록한다. SPEC-076 카드 준비 전에는
+    // 안내를 전한 것으로 소비하거나 계좌를 열지 않고 다음 대화에서 다시 시도한다.
+    if (payment.kind !== "difference" && payment.amount_card_id === null)
+      throw new CustomerNoticeTemporarilyUnavailable();
     const card =
       payment.amount_card_id === null
         ? undefined

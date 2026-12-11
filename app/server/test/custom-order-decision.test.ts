@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { sealAccountNumber } from "../src/account-number";
 import { createApp } from "../src/app";
-import { customerNoticeContents } from "../src/customer-notice-content";
+import { readPickupAvailability } from "../src/booking-capacity";
+import { CustomerNoticeTemporarilyUnavailable, customerNoticeContents } from "../src/customer-notice-content";
 import { pgConnector } from "../src/db";
 import { runDueJobs } from "../src/job-runner";
 import { JOB_HANDLERS, ownerWaitJobHandler, runnableJobs } from "../src/jobs";
@@ -168,6 +169,16 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
       paymentRequest: { amount: 35000 },
     });
     expect(await counts()).toMatchObject({ holds: 1, payments: 1, notices: 1, closed: 1 });
+    const day = (
+      await isolated.db.query<{ day: string }>("SELECT pickup_day::text AS day FROM orders WHERE id=$1", [shop.orderId])
+    ).rows[0]?.day;
+    if (!day) throw new Error("missing pickup day");
+    expect(
+      await shopRequestDb(
+        createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }),
+        isolated.db,
+      ).transaction((tx) => readPickupAvailability(tx, day, now)),
+    ).toMatchObject({ status: "closed" });
     expect(
       (await isolated.db.query("SELECT overbooked FROM slot_holds WHERE order_id=$1", [shop.orderId])).rows[0],
     ).toEqual({ overbooked: true });
@@ -285,10 +296,14 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
     });
     const payment = (result as { paymentRequest: { dueAt: string; dueCapAt: string } }).paymentRequest;
     expect(payment.dueAt).toBe(payment.dueCapAt);
-    const contents = await noticeContent(() => {
-      throw new Error("must not decrypt account");
-    });
-    expect(JSON.stringify(contents)).not.toContain("accountNumber");
+    await expect(
+      noticeContent(() => {
+        throw new Error("must not decrypt account");
+      }),
+    ).rejects.toBeInstanceOf(CustomerNoticeTemporarilyUnavailable);
+    expect(
+      (await isolated.db.query("SELECT status,sent_at FROM notifications WHERE order_id=$1", [shop.orderId])).rows,
+    ).toEqual([{ status: "deferred", sent_at: null }]);
     expect(await counts()).toMatchObject({ holds: 1, payments: 1, notices: 1, closed: 1 });
   });
   it("가게 경계·취소·버전·입력·접속기록 실패는 상태를 바꾸지 않는다", async () => {
@@ -410,5 +425,70 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
     } finally {
       await runtime.close();
     }
+  });
+  it("#7부터 견적·참고 사진 두 장·남은 자리 두 개를 사장님 상세에서 확인한다", async () => {
+    await display("from", 50000);
+    await isolated.db.query("UPDATE business_calendars SET daily_capacity=2 WHERE shop_id=$1", [shop.shopId]);
+    for (const position of [1, 2])
+      await isolated.db.query(
+        "INSERT INTO reference_photos(shop_id,draft_id,message_id,position,storage_key,content_type,byte_size) VALUES($1,$2,$3,$4,$5,'image/png',123)",
+        [shop.shopId, shop.draftId, shop.messageId, position, `synthetic/reference-${position}.png`],
+      );
+    const app = createApp({
+      connect: () => pgConnector(new Secret(url)),
+      scopes: { owner: async () => createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }) },
+      services: { now: () => now, fieldCrypto: fc },
+      logSink: () => {},
+    });
+    const response = await app.request(
+      `https://siljang.example/api/owner/orders/${shop.orderId}`,
+      { headers: { "cf-connecting-ip": "203.0.113.24" } },
+      testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+    );
+    expect(response.status, await response.clone().text()).toBe(200);
+    const body = await response.json();
+    expectSchema("Order", body);
+    expect(body).toMatchObject({
+      kind: "custom",
+      status: "requested",
+      quote: { amount: 50000, displayKind: "from" },
+      referencePhotos: [
+        { url: expect.stringContaining("/api/files/v1/") },
+        { url: expect.stringContaining("/api/files/v1/") },
+      ],
+      day: { remaining: 2 },
+    });
+    expect(await counts()).toMatchObject({ status: "requested", holds: 0, payments: 0, notices: 0, closed: 0 });
+  });
+  it("확정 견적을 같은 금액으로 바꾸어 수락하면 버전과 요청 견적을 추가하지 않는다", async () => {
+    const body = await success(
+      await call({ ...accept, decision: "accept_with_amount", amount: 35000, amountChangeReason: "합성" }),
+    );
+    expect(body).toMatchObject({
+      order: { version: 1 },
+      paymentRequest: { requestedQuote: null, needsAmountConfirm: false },
+    });
+  });
+  it("범위 위 끝을 넘으면 손님 확인으로 수락한다", async () => {
+    await display("range", 35000, 50000);
+    const body = await success(
+      await call({ ...accept, decision: "accept_with_amount", amount: 50001, amountChangeReason: "합성" }),
+    );
+    expect(body).toMatchObject({
+      paymentRequest: {
+        needsAmountConfirm: true,
+        requestedQuote: { displayKind: "range", amount: 35000, amountMax: 50000 },
+      },
+    });
+  });
+
+  it("확정 견적은 더 낮은 금액으로 수락 가능", async () => {
+    const body = await success(
+      await call({ ...accept, decision: "accept_with_amount", amount: 30000, amountChangeReason: "합성 할인" }),
+    );
+    expect(body).toMatchObject({
+      order: { version: 2, amount: 30000 },
+      paymentRequest: { needsAmountConfirm: false, requestedQuote: { displayKind: "fixed", amount: 35000 } },
+    });
   });
 });

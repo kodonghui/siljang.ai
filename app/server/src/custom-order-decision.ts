@@ -64,7 +64,7 @@ export async function decideCustomOrderInTransaction(
     throw new ApiError("order_cancelled");
   }
   if (o.accepted_at !== null || o.rejected_at !== null) throw new ApiError("already_decided");
-  if (o.status !== "requested") throw new ApiError("invalid_state");
+  if (o.status !== "requested" || o.version !== 1) throw new ApiError("invalid_state");
   if (String(o.lock_version) !== input.baseRevision) throw new ApiError("version_conflict");
 
   await lockCalendarSettingsForRead(db);
@@ -74,11 +74,12 @@ export async function decideCustomOrderInTransaction(
   const cap = paymentDueCapAt(cutoff, o.pickup_at, now);
 
   if (input.decision === "reject") {
-    await db.run(
+    const rejected = await db.run(
       `UPDATE orders SET status='rejected',rejected_at=$3,reject_reason=$4,lock_version=lock_version+1,updated_at=$3
-      WHERE shop_id=$1 AND id=$2`,
-      [id, now, input.rejectReason ?? null],
+      WHERE shop_id=$1 AND id=$2 AND status='requested' AND lock_version=$5`,
+      [id, now, input.rejectReason ?? null, o.lock_version],
     );
+    if (rejected.rowCount !== 1) throw new Error("order changed after lock");
     const body = input.rejectReason?.trim()
       ? `사장님이 맞춤 주문을 받기 어렵다고 답했어요. 사유: ${input.rejectReason}`
       : "사장님이 맞춤 주문을 받기 어렵다고 답했어요";
@@ -128,11 +129,12 @@ export async function decideCustomOrderInTransaction(
     );
   }
   // 먼저 수락한 버전을 연결해야 결제 안내와 가예약의 업무 제약을 만족한다.
-  await db.run(
+  const accepted = await db.run(
     `UPDATE orders SET status='awaiting_payment',accepted_at=$3,accepted_version=$4,version=$4,amount=$5,
-    lock_version=lock_version+1,updated_at=$3 WHERE shop_id=$1 AND id=$2`,
-    [id, now, version, amount],
+    lock_version=lock_version+1,updated_at=$3 WHERE shop_id=$1 AND id=$2 AND status='requested' AND lock_version=$6`,
+    [id, now, version, amount, o.lock_version],
   );
+  if (accepted.rowCount !== 1) throw new Error("order changed after lock");
   const account = await db.found<{ id: string; card_payment_url: string | null }>(
     "SELECT id,card_payment_url FROM payment_accounts WHERE shop_id=$1 AND retired_at IS NULL FOR SHARE",
   );
