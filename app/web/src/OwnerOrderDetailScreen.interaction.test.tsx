@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { OwnerArea } from "./OwnerArea";
+import type { Order } from "./owner-order-types";
 
 const api = parse(readFileSync(resolve(process.cwd(), "../../api/openapi.yaml"), "utf8"));
 const examples = api.paths["/owner/orders/{orderId}"].get.responses;
@@ -125,7 +126,9 @@ const cancelPreview =
     .shop_cancel.value;
 const cancelError = (status: number, code: string, extra = {}) =>
   json({ status, code, traceId: "0123456789abcdef0123456789abcdef", ...extra }, status);
-function setupCancel(options: { outcome?: string; target?: boolean; preview?: unknown; first?: () => Response } = {}) {
+function setupCancel(
+  options: { outcome?: string; target?: boolean; preview?: unknown; first?: () => Response; photo?: boolean } = {},
+) {
   let current = example("confirmed");
   const initial = current;
   let login = true;
@@ -135,7 +138,7 @@ function setupCancel(options: { outcome?: string; target?: boolean; preview?: un
     if (url.includes("/tasks?"))
       return json({
         items:
-          options.target && current.status === "cancelled"
+          options.target && current.status === "cancelled" && current.refunds.length === 0
             ? [
                 {
                   taskId: "11111111-1111-4111-8111-111111111111",
@@ -165,6 +168,7 @@ function setupCancel(options: { outcome?: string; target?: boolean; preview?: un
         return r;
       }
       const result = structuredClone(cancelExamples[options.outcome ?? "cancelled_unpaid"].value);
+      if (options.photo) result.order.referencePhotos = example("custom_requested").referencePhotos;
       current = result.order;
       return json(result);
     }
@@ -172,7 +176,14 @@ function setupCancel(options: { outcome?: string; target?: boolean; preview?: un
   });
   vi.stubGlobal("fetch", mock);
   open(initial.orderId);
-  return { posts, initial, mock };
+  return {
+    posts,
+    initial,
+    mock,
+    updateOrder: (update: (o: Order) => Order) => {
+      current = update(current);
+    },
+  };
 }
 async function openCancel(reason = "합성 사유") {
   fireEvent.click(await screen.findByRole("button", { name: "가게 사정 취소" }));
@@ -224,6 +235,45 @@ it.each([
   expect(window.location.href).not.toContain("합성 사유");
   expect(JSON.stringify(window.localStorage)).not.toContain("합성 사유");
   expect(JSON.stringify(window.sessionStorage)).not.toContain("합성 사유");
+});
+it.each([false, true])("취소 결과 뒤 사진 재조회는 최신 주문을 반영한다 (환불 변경 %s)", async (refunded) => {
+  const { posts, updateOrder } = setupCancel({ outcome: "cancelled_paid", target: true, photo: true });
+  fireEvent.click((await openCancel()).getByRole("button", { name: "취소하기" }));
+  await banner("취소했어요. 받은 금액의 환불을 정해 주세요");
+  const reload = await screen.findByRole("button", { name: "다시 불러오기" });
+  const refundId = "11111111-1111-4111-8111-111111111112";
+  const url = new URL("https://files.siljang.example/v1/photo");
+  url.searchParams.set("exp", String(Math.floor(Date.now() / 1000) + 900));
+  updateOrder((order) => ({
+    ...order,
+    referencePhotos: [{ url: url.href }],
+    ...(refunded
+      ? {
+          revision: "after-refund",
+          refunds: [
+            {
+              refundId,
+              cause: "shop_cancel",
+              decision: "full",
+              amount: 36000,
+              decidedAt: "2026-11-14T10:00:00+09:00",
+              sentAt: null,
+              cancelledOrderId: order.orderId,
+            },
+          ],
+        }
+      : {}),
+  }));
+  fireEvent.click(reload);
+  const img = await screen.findByRole("img", { name: "참고 사진 1" });
+  expect(img.getAttribute("src")).toBe(url.href);
+  if (refunded) {
+    expect(screen.getByRole("link", { name: "환불 보내기" }).getAttribute("href")).toBe(`/owner/refunds/${refundId}`);
+    await banner("취소했어요. 손님에게 안내를 전할게요");
+    expect(screen.queryByRole("button", { name: "환불 결정" })).toBeNull();
+  } else await banner("취소했어요. 받은 금액의 환불을 정해 주세요");
+  expect(screen.queryByRole("button", { name: "가게 사정 취소" })).toBeNull();
+  expect(posts).toHaveLength(1);
 });
 it.each([
   ["version_conflict", "그 사이 바뀌었어요. 지금 상태를 확인해 주세요"],
