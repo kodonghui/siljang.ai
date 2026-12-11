@@ -62,6 +62,9 @@ export const ERRORS = {
   auth_unavailable: { status: 503, title: "로그인 서비스에 연결하지 못했어요. 잠시 뒤 다시 해 주세요" },
 } as const satisfies Record<string, { readonly status: number; readonly title: string }>;
 
+/** API-046의 마감 오류는 요청 키 재전달에서도 같은 고정 설명을 쓴다. */
+export const CUSTOM_ORDER_NO_ANSWER_DETAIL = "답 없어 닫혔어요";
+
 export type ErrorCode = keyof typeof ERRORS;
 
 export const ERROR_CODES = Object.keys(ERRORS) as ErrorCode[];

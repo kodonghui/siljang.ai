@@ -142,6 +142,11 @@ async function lockSettings(db: ShopDb, exclusive: boolean): Promise<void> {
   else await db.run("SELECT pg_advisory_xact_lock_shared(hashtextextended($1::text, 41027))");
 }
 
+/** 주문 마감과 자리 판정을 같은 설정으로 읽는 트랜잭션의 공유 잠금. */
+export function lockCalendarSettingsForRead(db: ShopDb): Promise<void> {
+  return lockSettings(db, false);
+}
+
 async function lockDay(db: ShopDb, day: string): Promise<void> {
   await lockSettings(db, false);
   await db.run("SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 41029))", [day]);

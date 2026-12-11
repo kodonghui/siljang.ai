@@ -21,7 +21,14 @@ import type { Context } from "hono";
 import type { HonoEnv } from "./app";
 import type { Queryable, RequestDb } from "./db";
 import { demoResetBlockDetail, demoResetBlockReason } from "./demo-config";
-import { ApiError, ERRORS, type ErrorCode, fieldError, problemResponse } from "./problem";
+import {
+  ApiError,
+  CUSTOM_ORDER_NO_ANSWER_DETAIL,
+  ERRORS,
+  type ErrorCode,
+  fieldError,
+  problemResponse,
+} from "./problem";
 import type { Secret } from "./settings";
 
 export const REQUEST_KEY_HEADER = "Idempotency-Key";
@@ -231,7 +238,12 @@ function isErrorCode(code: string): code is ErrorCode {
 function replayedResponse(c: Context<HonoEnv>, stored: StoredResult, body: unknown): Response {
   if (stored.status >= 400) {
     if (!isErrorCode(stored.code)) throw new TypeError("stored error code is not in the contract");
-    const detail = stored.code === "demo_reset_blocked" ? demoResetBlockDetail(stored.ref.demoResetBlock) : undefined;
+    const detail =
+      stored.code === "demo_reset_blocked"
+        ? demoResetBlockDetail(stored.ref.demoResetBlock)
+        : stored.code === "invalid_state" && stored.ref.customOrderNoAnswer === 1
+          ? CUSTOM_ORDER_NO_ANSWER_DETAIL
+          : undefined;
     return problemResponse(stored.code, c.get("traceId"), pathOf(c), detail === undefined ? {} : { detail }, {
       [REPLAYED_HEADER]: "true",
     });
@@ -286,13 +298,18 @@ export async function runCommand(c: Context<HonoEnv>, spec: CommandSpec): Promis
   } catch (err) {
     if (err instanceof LostClaimError) throw new ApiError("request_in_progress");
     if (err instanceof ApiError && isStoredError(err.code)) {
-      // 롤백한 명령은 상태와 오류 코드만 남긴다. 시연 초기화는 허용 목록에 있는 사유 코드만 추가로 보존한다.
+      // 롤백한 명령은 상태와 오류 코드만 남긴다. 시연 초기화·맞춤 주문 마감은 허용 목록의 고정 사유 코드만 보존한다.
       const demoResetBlock = err.code === "demo_reset_blocked" ? demoResetBlockReason(err.extras.detail) : undefined;
+      const customOrderNoAnswer =
+        spec.command === "API-046" &&
+        err.code === "invalid_state" &&
+        err.extras.detail === CUSTOM_ORDER_NO_ANSWER_DETAIL;
       try {
         await completeRequestKey(db, id, token, {
           status: ERRORS[err.code].status,
           code: err.code,
-          ref: demoResetBlock === undefined ? {} : { demoResetBlock },
+          ref:
+            demoResetBlock !== undefined ? { demoResetBlock } : customOrderNoAnswer ? { customOrderNoAnswer: 1 } : {},
         });
       } catch (e) {
         if (e instanceof LostClaimError) throw new ApiError("request_in_progress");

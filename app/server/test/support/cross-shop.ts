@@ -262,6 +262,16 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
     request: (_own, target) => ({ url: `/owner/orders/${target.orderId}` }),
     ownStatus: 200,
   },
+  {
+    method: "POST",
+    path: "/owner/orders/:orderId/custom-decision",
+    kind: "path",
+    request: (_own, target) => ({
+      url: `/owner/orders/${target.orderId}/custom-decision`,
+      body: { baseRevision: "1", decision: "accept" },
+    }),
+    ownStatus: 409,
+  },
   { method: "GET", path: "/owner/tasks", kind: "owner_tasks" },
   { method: "PATCH", path: "/owner/shop", kind: "shop_settings" },
   { method: "PUT", path: "/owner/shop/license", kind: "license_resubmission" },
