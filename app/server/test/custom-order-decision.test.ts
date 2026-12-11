@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { sealAccountNumber } from "../src/account-number";
 import { createApp } from "../src/app";
 import { readPickupAvailability } from "../src/booking-capacity";
-import { CustomerNoticeTemporarilyUnavailable, customerNoticeContents } from "../src/customer-notice-content";
+import { customerNoticeContents } from "../src/customer-notice-content";
 import { pgConnector } from "../src/db";
 import { runDueJobs } from "../src/job-runner";
 import { JOB_HANDLERS, ownerWaitJobHandler, runnableJobs } from "../src/jobs";
@@ -318,14 +318,38 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
     });
     const payment = (result as { paymentRequest: { dueAt: string; dueCapAt: string } }).paymentRequest;
     expect(payment.dueAt).toBe(payment.dueCapAt);
-    await expect(
-      noticeContent(() => {
-        throw new Error("must not decrypt account");
+    const beforeCard = await isolated.db.query(
+      "SELECT amount_card_id,amount_confirmed_at,delivered_at FROM payment_requests WHERE order_id=$1",
+      [shop.orderId],
+    );
+    expect(beforeCard.rows).toEqual([{ amount_card_id: null, amount_confirmed_at: null, delivered_at: null }]);
+    const preview = await noticeContent(() => {
+      throw new Error("must not decrypt account");
+    });
+    expect(preview).toEqual([
+      expect.objectContaining({
+        kind: "payment_notice",
+        view: expect.objectContaining({
+          state: "amount-confirm",
+          kind: "custom",
+          requestedQuote: { displayKind: "fixed", amount: 50000, amountMax: null },
+          amount: 55000,
+          reason: "합성",
+          cardKey: expect.any(String),
+        }),
       }),
-    ).rejects.toBeInstanceOf(CustomerNoticeTemporarilyUnavailable);
+    ]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT amount_card_id,amount_confirmed_at,delivered_at FROM payment_requests WHERE order_id=$1",
+          [shop.orderId],
+        )
+      ).rows,
+    ).toEqual([{ amount_card_id: expect.any(String), amount_confirmed_at: null, delivered_at: null }]);
     expect(
       (await isolated.db.query("SELECT status,sent_at FROM notifications WHERE order_id=$1", [shop.orderId])).rows,
-    ).toEqual([{ status: "deferred", sent_at: null }]);
+    ).toEqual([{ status: "pending", sent_at: null }]);
     expect(await counts()).toMatchObject({ holds: 1, payments: 1, notices: 1, closed: 1 });
   });
   it.each(["normal", "expired", "callback_failed"] as const)(
