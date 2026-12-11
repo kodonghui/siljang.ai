@@ -1,0 +1,103 @@
+// @vitest-environment happy-dom
+import {readFileSync} from "node:fs";
+import {resolve} from "node:path";
+import {cleanup,fireEvent,render,screen,waitFor,within} from "@testing-library/react";
+import {MemoryRouter,Route,Routes} from "react-router";
+import {afterEach,beforeEach,expect,it,vi} from "vitest";
+import {parse} from "yaml";
+import {OwnerArea} from "./OwnerArea";
+
+const api=parse(readFileSync(resolve(process.cwd(),"../../api/openapi.yaml"),"utf8"));
+const readExamples=api.paths["/owner/orders/{orderId}"].get.responses;
+const commandExamples=api.paths["/owner/orders/{orderId}/custom-decision"].post.responses;
+const profile=api.paths["/owner/me"].get.responses[200].content["application/json"].examples.mvp.value;
+const ex=(name:string)=>structuredClone(readExamples[200].content["application/json"].examples[name].value);
+const result=(name:string)=>structuredClone(commandExamples[200].content["application/json"].examples[name].value);
+const json=(v:unknown,status=200)=>new Response(JSON.stringify(v),{status});
+const traceId="0123456789abcdef0123456789abcdef";
+const err=(status:number,code:string,extra={})=>json({status,code,traceId,...extra},status);
+let order=ex("custom_requested");
+let readError:Response|null;
+let posts:{key:string|null;body:Record<string,unknown>}[];
+let post:(n:number)=>Promise<Response>|Response;
+beforeEach(()=>{
+ order=ex("custom_requested");readError=null;posts=[];
+ post=()=>json(result("accepted"));
+ vi.stubGlobal("fetch",vi.fn(async(input:unknown,init?:RequestInit)=>{
+   if(String(input)==="/api/owner/me")return json(profile);
+   if(init?.method==="POST"){
+     posts.push({key:new Headers(init.headers).get("Idempotency-Key"),body:JSON.parse(String(init.body))});
+     return post(posts.length);
+   }
+   return readError?.clone()??json(order);
+ }));
+});
+afterEach(()=>{cleanup();for(const node of document.querySelectorAll("[data-announcer]"))node.remove();vi.unstubAllGlobals()});
+function open(){
+ return render(<MemoryRouter initialEntries={[`/owner/orders/${order.orderId}/custom-decision`]}><Routes><Route path="/owner/login" element={<h1>로그인</h1>}/><Route path="/owner/*" element={<OwnerArea/>}/></Routes></MemoryRouter>);
+}
+async function chooseAmount(){
+ await screen.findByLabelText("최종 금액");
+ fireEvent.change(screen.getByLabelText("최종 금액"),{target:{value:"75000"}});
+ fireEvent.change(screen.getByLabelText("금액 변경 사유"),{target:{value:"장식 추가"}});
+ fireEvent.click(screen.getByRole("button",{name:"금액 변경 수락",exact:true}));
+ const dialog=await screen.findByRole("dialog");
+ fireEvent.click(within(dialog).getByRole("button",{name:"수락하기"}));
+}
+it("API-045 custom_requested: 부터 견적은 최종 금액 전용",async()=>{
+ open();await screen.findByText("70,000원부터");
+ expect(screen.queryByRole("button",{name:"수락",exact:true})).toBeNull();
+ fireEvent.change(screen.getByLabelText("최종 금액"),{target:{value:"75000"}});
+ expect(screen.getByText("손님에게 75,000원 결제 안내가 가요. 보신 금액 70,000원보다 높아 손님이 먼저 확인해요")).toBeTruthy();
+});
+it.each(["confirmed","changed","remake","custom_no_answer"])("API-045 %s",async(name)=>{
+ order=ex(name);open();
+ await screen.findByText(name==="custom_no_answer"?"답 없어 닫힘":"이미 처리됐어요",{exact:true});
+ expect(screen.queryByRole("button",{name:"거절",exact:true})).toBeNull();
+});
+it.each([[401,"unauthenticated","로그인"],[404,"not_found","찾을 수 없어요"],[500,"internal","문제가 생겼어요. 다시 시도해 주세요"]] as const)("API-045 %s",async(status,code,label)=>{
+ readError=err(status,code);open();await screen.findByText(label);
+});
+it("API-046 accepted: 금액 확인을 기다리는 성공",async()=>{
+ open();await chooseAmount();
+ await screen.findByText("수락했어요. 손님이 새 금액을 확인하면 결제 안내가 가요");
+ expect(posts[0]?.body).toMatchObject({baseRevision:order.revision,decision:"accept_with_amount",amount:75000,amountChangeReason:"장식 추가"});
+});
+it("API-046 rejected: 거절 안내 확인 후 전송",async()=>{
+ post=()=>json(result("rejected"));open();
+ fireEvent.click(await screen.findByRole("button",{name:"거절",exact:true}));
+ fireEvent.click(screen.getByRole("button",{name:"거절하기",exact:true}));
+ expect(posts.length).toBe(0);
+ fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button",{name:"거절하기"}));
+ await screen.findByText("거절했어요. 손님에게 알렸어요");
+ expect(posts[0]?.body.decision).toBe("reject");
+});
+it.each([[401,"unauthenticated","로그인"],[404,"not_found","찾을 수 없어요"],[500,"internal","문제가 생겼어요. 다시 시도해 주세요"],[422,"validation_failed","입력한 내용을 확인해 주세요"],[422,"idempotency_key_reused","다시 시도해 주세요"]] as const)("API-046 %s %s",async(status,code,label)=>{
+ post=()=>err(status,code,code==="validation_failed"?{errors:[{field:"/amount",code:"below_quote_min"}]}:{});open();await chooseAmount();
+ await screen.findByText(label);
+ if(code==="validation_failed")expect(screen.getByText("견적의 아래 끝(70,000원)보다 낮게 정할 수 없어요")).toBeTruthy();
+});
+it.each([["version_conflict","그 사이 바뀌었어요. 지금 상태를 확인해 주세요"],["already_decided","이미 처리됐어요"],["order_cancelled","그 사이 주문이 취소됐어요"],["invalid_state","지금 상태에서는 할 수 없어요"]])("API-046 %s 최신 조회",async(code,label)=>{
+ post=()=>{order=result("accepted").order;return err(409,code)};
+ open();await chooseAmount();
+ await screen.findByText(label,{exact:true});
+ await waitFor(()=>expect(screen.queryByRole("button",{name:"금액 변경 수락",exact:true})).toBeNull());
+ expect(posts.length).toBe(1);
+ expect(vi.mocked(fetch).mock.calls.filter(c=>String(c[0]).endsWith(order.orderId)).length).toBeGreaterThanOrEqual(2);
+});
+it.each([["overbooking","그날 남은 자리가 없어요. 추가로 받을까요?"],["closed_day","휴무일이에요. 이날로 정할까요?"]])("API-046 confirmation_required %s 같은 키",async(kind,label)=>{
+ post=n=>n===1?err(409,"confirmation_required",{confirm:[{kind}]}):json(result("accepted"));
+ open();await chooseAmount();
+ const dialog=await screen.findByRole("dialog");
+ await within(dialog).findByText(label);
+ fireEvent.click(within(dialog).getByRole("button",{name:"추가로 받기"}));
+ await screen.findByText("수락했어요. 손님이 새 금액을 확인하면 결제 안내가 가요");
+ expect(posts).toHaveLength(2);expect(posts[1]?.key).toBe(posts[0]?.key);
+ expect(posts[1]?.body.confirm).toEqual([kind]);
+});
+it("API-046 request_in_progress 자동 동일 키 재전송",async()=>{
+ post=n=>n===1?err(409,"request_in_progress"):json(result("accepted"));
+ open();await chooseAmount();await screen.findByText("처리하고 있어요. 잠시 뒤 다시 확인해 주세요");
+ await screen.findByText("수락했어요. 손님이 새 금액을 확인하면 결제 안내가 가요",{}, {timeout:3000});
+ expect(posts).toHaveLength(2);expect(posts[1]).toEqual(posts[0]);
+});
