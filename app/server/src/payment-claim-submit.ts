@@ -126,7 +126,7 @@ export async function readRejectedClaimReplay(
   input: { orderId: string; paymentRequestId: string; customerId: string; consultationId: string },
 ) {
   const order = await db.run(
-    "SELECT id FROM orders WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND consultation_id=$4 AND personal_data_purged_at IS NULL FOR UPDATE",
+    "SELECT id FROM orders WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND consultation_id=$4 AND personal_data_purged_at IS NULL FOR UPDATE SKIP LOCKED",
     [input.orderId, input.customerId, input.consultationId],
   );
   if (order.rowCount !== 1) return undefined;

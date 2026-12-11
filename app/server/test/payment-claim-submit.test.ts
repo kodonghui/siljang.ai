@@ -244,7 +244,7 @@ describeDb("TASK-094 실제 API-071 결제 확인 요청", () => {
     const [, r1, r2] = await Promise.all([expiry(clock), call(c.cardKey), call(d.cardKey)]);
     const outcomes = [r1.headers.get("Siljang-Outcome"), r2.headers.get("Siljang-Outcome")];
     if (!outcomes.includes("payment_claimed")) {
-      expect(outcomes).toEqual(["card_stale", "card_stale"]);
+      expect(outcomes.every((value) => value === "card_stale" || value === "retry_needed")).toBe(true);
       await outcome(await call((await show()).cardKey), "payment_claimed");
     }
     expect(await payment()).toMatchObject({ status: "claimed", claimed_at: clock });
@@ -340,10 +340,14 @@ describeDb("TASK-094 실제 API-071 결제 확인 요청", () => {
       })
       .finally(() => connection.close());
     await ready;
-    const press = call(card.cardKey);
-    release();
-    const [, response] = await Promise.all([cancel, press]);
-    await outcome(response, "not_allowed_now");
+    try {
+      // 주문이 실제로 잠긴 동안 카드 요청은 역순 잠금을 기다리지 않는다.
+      await outcome(await call(card.cardKey), "retry_needed");
+    } finally {
+      release();
+      await cancel;
+    }
+    await outcome(await call(card.cardKey), "not_allowed_now");
     expect(await payment()).toMatchObject({ status: "closed", claimed_at: null });
     expect(await slot()).toEqual({ status: "released" });
     expect(await tasks()).toEqual([]);

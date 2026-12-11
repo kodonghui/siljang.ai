@@ -295,6 +295,7 @@ async function readSource(
   input: ShowConfirmCard,
   knownBlockId?: string,
   deferUnreadablePaymentClaim = false,
+  skipLockedOrder = false,
 ): Promise<Source | null> {
   if (!CUSTOMER_COMMAND_KINDS.includes(input.kind)) throw new TypeError("unsupported card kind");
   const blockId =
@@ -354,7 +355,9 @@ async function readSource(
   }
   if (input.orderId === undefined || input.draftId !== undefined) return null;
   const order = await db.run<{ id: string; version: number; order_no: string; amount: number; pickup_day: string }>(
-    "SELECT id,version,order_no,amount,pickup_day::text FROM orders WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND (consultation_id=$4 OR $5::boolean) AND personal_data_purged_at IS NULL FOR UPDATE",
+    skipLockedOrder
+      ? "SELECT id,version,order_no,amount,pickup_day::text FROM orders WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND (consultation_id=$4 OR $5::boolean) AND personal_data_purged_at IS NULL FOR UPDATE SKIP LOCKED"
+      : "SELECT id,version,order_no,amount,pickup_day::text FROM orders WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND (consultation_id=$4 OR $5::boolean) AND personal_data_purged_at IS NULL FOR UPDATE",
     [
       pathId(input.orderId),
       input.customerId,
@@ -1048,6 +1051,7 @@ async function processVerifiedCard(
   if (orderer !== undefined && depositor === undefined) return NOT_YOURS;
   if (depositor !== undefined && initial.kind !== "payment_claim") return NOT_YOURS;
   if (initial.kind === "payment_claim") {
+    // 카드를 먼저 잡는다. 주문 정리·기한 실행기가 주문을 잡고 카드를 기다리는 동안 역순 대기하지 않는다.
     initial = await tx.found<CardRow>("SELECT * FROM confirm_cards WHERE shop_id=$1 AND id=$2 FOR UPDATE", [
       initial.id,
     ]);
@@ -1091,7 +1095,7 @@ async function processVerifiedCard(
       ? {}
       : { quoteSourceMessageId: initial.payload.quoteSourceMessageId }),
   };
-  let source = await readSource(tx, target, knownBlockId);
+  let source = await readSource(tx, target, knownBlockId, false, initial.kind === "payment_claim");
   const quoteMessageId = initial.payload.quoteSourceMessageId ?? initial.payload.sourceMessageId;
   if (execute === undefined && source === null && initial.kind === "order_request" && initial.draft_id !== null) {
     const recovery = await recoverOrderPrerequisites(tx, input, initial, allergy?.consentRequired ?? true);
@@ -1123,8 +1127,6 @@ async function processVerifiedCard(
   const unavailable = unavailablePressAnswer(initial, source);
   if (unavailable !== undefined) return unavailable;
   if (source === null) return RETRY_NEEDED;
-  if (source.paymentClaim?.available === true && source.paymentClaim.binding.awaitingDelivery)
-    return { outcome: "not_allowed_now", text: CLAIM_NOT_DELIVERED };
   const card = await tx.found<CardRow>("SELECT * FROM confirm_cards WHERE shop_id=$1 AND id=$2 FOR UPDATE", [
     initial.id,
   ]);
@@ -1169,6 +1171,9 @@ async function processVerifiedCard(
     return replaceCard(tx, card, target, source, verdict === "expired" ? "expired" : "stale");
   }
 
+  // 교체/만료 응답은 기존 카드 규칙을 유지하지만 실제 요청은 전해진 안내만 받는다.
+  if (source.paymentClaim?.available === true && source.paymentClaim.binding.awaitingDelivery)
+    return { outcome: "not_allowed_now", text: CLAIM_NOT_DELIVERED };
   if (invalidDepositor && depositor !== undefined)
     return {
       outcome: "input_invalid",
@@ -1687,7 +1692,7 @@ async function replayCardReplacement(
       ? {}
       : { quoteSourceMessageId: current.payload.quoteSourceMessageId }),
   };
-  let source = await readSource(tx, target, knownBlockId);
+  let source = await readSource(tx, target, knownBlockId, false, initial.kind === "payment_claim");
   const quoteMessageId = current.payload.quoteSourceMessageId ?? current.payload.sourceMessageId;
   if (
     source === null &&
