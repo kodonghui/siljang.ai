@@ -1,4 +1,134 @@
 {
+  "ChangeRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "amountDelta": {
+        "description": "수락한 금액 차이: 사장님이 고른 방향과 양수 차이 금액으로 서버가 셈(올라감 +, 내려감 -, 그대로 0, DEC-23). 답하기 전은 null",
+        "maximum": 10000000,
+        "minimum": -10000000,
+        "type": ["integer", "null"]
+      },
+      "appliedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "appliedVersion": {
+        "maximum": 2147483647,
+        "minimum": 2,
+        "type": ["integer", "null"]
+      },
+      "baseVersion": {
+        "description": "손님 카드에 묶였던 주문 버전",
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "changeDeadlineAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "changeRequestId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "changes": {
+        "$ref": "#/components/schemas/ChangeSet"
+      },
+      "closedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "createdAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "decidedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "differencePayment": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/PaymentRequest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "needsOwnerDay": {
+        "description": "새 날이 휴무·마감이라 받을지 사장님이 정함",
+        "type": "boolean"
+      },
+      "newPickupAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "order": {
+        "$ref": "#/components/schemas/OrderRef"
+      },
+      "orderAmount": {
+        "description": "지금 주문 버전의 금액(원, 재제작 주문은 0). 변경 요청 화면이 수락 전 결과 한 줄의 새 금액(지금 금액에 고른 방향과 차이 금액을 더하거나 뺌)과 내려감의 한도(지금 금액 이하)를 보임(SPEC-042)",
+        "maximum": 10000000,
+        "minimum": 0,
+        "type": "integer",
+        "x-corthex-column": "order_details.amount"
+      },
+      "orderVersion": {
+        "description": "지금 주문 버전. 다르면 반영하지 않음(REQ-133)",
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "rejectReason": {
+        "maxLength": 200,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "revision": {
+        "description": "변경 요청의 잠금 번호(change_requests.lock_version)로 만든 revision. 쓸 때마다 바뀜(DEC-05, 설계 재검토 H12)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "status": {
+        "description": "요청됨·차액 결제 기다림(손님의 새 금액 확인과 차액 맞추는 중을 포함하고 differencePayment의 상태로 가름)·반영됨·거절됨·차액 없어 닫힘(차액 결제 기한 지남·손님이 새 금액을 받지 않음·변경 닫기)·주문 취소로 닫힘·답 없어 닫힘(1-5)",
+        "enum": [
+          "requested",
+          "awaiting_difference",
+          "applied",
+          "rejected",
+          "closed_no_difference",
+          "closed_by_cancel",
+          "closed_no_answer"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "changeRequestId",
+      "order",
+      "baseVersion",
+      "orderVersion",
+      "orderAmount",
+      "changes",
+      "newPickupAt",
+      "needsOwnerDay",
+      "status",
+      "amountDelta",
+      "rejectReason",
+      "changeDeadlineAt",
+      "decidedAt",
+      "appliedVersion",
+      "appliedAt",
+      "closedAt",
+      "createdAt",
+      "differencePayment",
+      "revision"
+    ],
+    "type": "object"
+  },
   "ChangeRequestSummary": {
     "additionalProperties": false,
     "properties": {
@@ -29,6 +159,61 @@
       }
     },
     "required": ["changeRequestId", "status", "baseVersion", "createdAt"],
+    "type": "object"
+  },
+  "ChangeSet": {
+    "additionalProperties": false,
+    "description": "바꾸려는 내용(옵션은 이름). 서버가 그 주문의 가격표 버전에서 찾음",
+    "minProperties": 1,
+    "properties": {
+      "colors": {
+        "maxLength": 100,
+        "minLength": 0,
+        "type": "string"
+      },
+      "courierPickup": {
+        "type": "boolean"
+      },
+      "design": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": "string"
+      },
+      "designNotes": {
+        "maxLength": 500,
+        "minLength": 0,
+        "type": "string"
+      },
+      "extras": {
+        "items": {
+          "maxLength": 30,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 20,
+        "minItems": 0,
+        "type": "array"
+      },
+      "flavor": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": "string"
+      },
+      "lettering": {
+        "maxLength": 50,
+        "minLength": 0,
+        "type": "string"
+      },
+      "pickupAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "size": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
     "type": "object"
   },
   "IssueReportSummary": {
@@ -743,6 +928,27 @@
     ],
     "type": "object"
   },
+  "PaymentRequestList": {
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/PaymentRequest"
+        },
+        "maxItems": 100,
+        "minItems": 0,
+        "type": "array"
+      },
+      "nextCursor": {
+        "maxLength": 200,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9_-]+$",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["items", "nextCursor"],
+    "type": "object"
+  },
   "Production": {
     "additionalProperties": false,
     "properties": {
@@ -955,6 +1161,90 @@
       "validUntil",
       "quotedAt"
     ],
+    "type": "object"
+  },
+  "ReconciliationInput": {
+    "additionalProperties": false,
+    "properties": {
+      "arrivedAmount": {
+        "description": "이번에 들어온 금액. arrived만. 그 결제 안내에 이미 남긴 들어온 금액에 더하고, 더한 합은 안내 금액의 10배까지(넘으면 422 out_of_range, SPEC-071)",
+        "maximum": 100000000,
+        "minimum": 1,
+        "type": "integer",
+        "x-corthex-column": "payment_requests.arrived_amount"
+      },
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "mismatchAmount": {
+        "description": "들어온 금액. mismatch만, 안내 금액의 10배까지",
+        "maximum": 100000000,
+        "minimum": 1,
+        "type": "integer",
+        "x-corthex-column": "payment_requests.mismatch_amount"
+      },
+      "resolution": {
+        "description": "대조 완료의 사유. resolved만",
+        "enum": ["shortfall_paid", "excess_returned"],
+        "type": "string",
+        "x-corthex-column": "payments.resolution"
+      },
+      "result": {
+        "description": "입금됨(SPEC-034)·미입금·금액 불일치(SPEC-035)·대조 완료·들어옴(닫힘·기한 지남 결제 안내에 들어온 입금, SPEC-071)·결제 확인 취소(SPEC-070)·변경 닫기(맞추는 중인 차액 결제만: 변경 요청을 차액 없어 닫힘으로 두고 들어온 금액은 '더 들어온 금액' 환불로, SPEC-035, REQ-235)",
+        "enum": ["received", "not_received", "mismatch", "resolved", "arrived", "void", "close_change"],
+        "type": "string"
+      },
+      "voidReason": {
+        "description": "결제 확인을 취소한 사유. void만, 제작 시작 전(REQ-169)",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string",
+        "x-corthex-column": "payments.void_reason"
+      }
+    },
+    "required": ["baseRevision", "result"],
+    "type": "object"
+  },
+  "ReconciliationResult": {
+    "additionalProperties": false,
+    "properties": {
+      "changeRequest": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ChangeRequest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "order": {
+        "$ref": "#/components/schemas/Order"
+      },
+      "outcome": {
+        "description": "paid_after_cancel: 그 사이 주문이 취소돼 확정하지 않고 환불 정할 일을 남김(SPEC-036)",
+        "enum": ["done", "unchanged", "paid_after_cancel"],
+        "type": "string"
+      },
+      "payment": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Payment"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "paymentRequest": {
+        "$ref": "#/components/schemas/PaymentRequest"
+      }
+    },
+    "required": ["outcome", "paymentRequest", "payment", "order", "changeRequest"],
     "type": "object"
   },
   "RefundSummary": {

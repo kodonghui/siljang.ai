@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract API-045 and API-046 response contracts for the owner screens."""
+"""Extract API-045, API-046 and API-057~059 response contracts for the owner screens."""
 import json
 import subprocess
 from pathlib import Path
@@ -40,7 +40,7 @@ def ts(value):
         return f"({ts(value['items'])})[]"
     return {"string":"string", "integer":"number", "number":"number", "boolean":"boolean","null":"null"}[kind]
 
-for name in ("Order", "OrderCommandResult"):
+for name in ("Order", "OrderCommandResult", "PaymentRequestList", "ReconciliationInput", "ReconciliationResult"):
     add(name)
 out = root / "app/web/src"
 schema = out / "owner-order-schemas.json"

@@ -153,3 +153,58 @@ export type IssueReportSummary = {
   reportedAt: string;
 };
 export type OrderCommandResult = { outcome: "done" | "unchanged"; order: Order; paymentRequest: PaymentRequest | null };
+export type PaymentRequestList = { items: PaymentRequest[]; nextCursor: string | null };
+export type ReconciliationInput = {
+  baseRevision: string;
+  result: "received" | "not_received" | "mismatch" | "resolved" | "arrived" | "void" | "close_change";
+  mismatchAmount?: number;
+  arrivedAmount?: number;
+  voidReason?: string;
+  resolution?: "shortfall_paid" | "excess_returned";
+};
+export type ReconciliationResult = {
+  outcome: "done" | "unchanged" | "paid_after_cancel";
+  paymentRequest: PaymentRequest;
+  payment: Payment | null;
+  order: Order;
+  changeRequest: ChangeRequest | null;
+};
+export type ChangeRequest = {
+  changeRequestId: string;
+  order: OrderRef;
+  baseVersion: number;
+  orderVersion: number;
+  orderAmount: number;
+  changes: ChangeSet;
+  newPickupAt: string | null;
+  needsOwnerDay: boolean;
+  status:
+    | "requested"
+    | "awaiting_difference"
+    | "applied"
+    | "rejected"
+    | "closed_no_difference"
+    | "closed_by_cancel"
+    | "closed_no_answer";
+  amountDelta: number | null;
+  rejectReason: string | null;
+  changeDeadlineAt: string;
+  decidedAt: string | null;
+  appliedVersion: number | null;
+  appliedAt: string | null;
+  closedAt: string | null;
+  createdAt: string;
+  differencePayment: PaymentRequest | null;
+  revision: string;
+};
+export type ChangeSet = {
+  size?: string;
+  flavor?: string;
+  design?: string;
+  extras?: string[];
+  designNotes?: string;
+  lettering?: string;
+  colors?: string;
+  pickupAt?: string;
+  courierPickup?: boolean;
+};

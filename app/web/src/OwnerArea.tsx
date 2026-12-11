@@ -12,6 +12,8 @@ import { OperatingRulesHistory } from "./OperatingRulesHistory";
 import { OwnerCustomDecisionScreen } from "./OwnerCustomDecisionScreen";
 import { OwnerOrderDetailScreen } from "./OwnerOrderDetailScreen";
 import { OwnerOrdersScreen } from "./OwnerOrdersScreen";
+import { OwnerPaymentScreen } from "./OwnerPaymentScreen";
+import { OwnerPaymentsScreen } from "./OwnerPaymentsScreen";
 import { OwnerTasksScreen, type OwnerTaskTabFocusRequest } from "./OwnerTasksScreen";
 import {
   fetchOwner,
@@ -37,6 +39,7 @@ const shopScreens = [
   // 보류 중에도 사유와 수정 경로를 찾는 읽기 전용 목록은 연다. 로그인 기본 착지는 그대로다.
   { path: OWNER_HOME, Screen: OwnerTasksScreen, checkDestination: false },
   { path: "/owner/orders", Screen: OwnerOrdersScreen, checkDestination: false },
+  { path: "/owner/payment-requests", Screen: OwnerPaymentsScreen, checkDestination: false },
   { path: "/owner/shop", Screen: ShopSettings, checkDestination: false },
   { path: "/owner/ledger", Screen: LedgerScreen, checkDestination: false },
   { path: "/owner/shop/license", Screen: ShopLicense, checkDestination: false },
@@ -93,13 +96,23 @@ export function OwnerArea() {
   );
   const orderRoute =
     customRoute ?? matchPath({ path: "/owner/orders/:orderId", caseSensitive: true, end: true }, shopPath ?? "");
-  const screenRoute = orderRoute
-    ? { Screen: customRoute ? OwnerCustomDecisionScreen : OwnerOrderDetailScreen }
-    : consultationRoute
-      ? { Screen: ConsultationMessagesScreen }
-      : (historyRoute ?? shopRoute);
+  const paymentRoute = matchPath(
+    { path: "/owner/payment-requests/:paymentRequestId", caseSensitive: true, end: true },
+    shopPath ?? "",
+  );
+  const screenRoute = paymentRoute
+    ? { Screen: OwnerPaymentScreen }
+    : orderRoute
+      ? { Screen: customRoute ? OwnerCustomDecisionScreen : OwnerOrderDetailScreen }
+      : consultationRoute
+        ? { Screen: ConsultationMessagesScreen }
+        : (historyRoute ?? shopRoute);
   const isConsultation = consultationRoute !== null;
-  const isOrders = shopPath === "/owner/orders" || orderRoute !== null;
+  const isOrders =
+    shopPath === "/owner/orders" ||
+    orderRoute !== null ||
+    shopPath === "/owner/payment-requests" ||
+    paymentRoute !== null;
   const history = historyRoute !== null;
   const [revision, setRevision] = useState(0);
   const visit = useMemo(() => ({ key: location.key, revision }), [location.key, revision]);
@@ -258,10 +271,11 @@ export function OwnerArea() {
           {...(historyRoute ? { version: historyRoute.version } : {})}
           {...(consultationRoute ? { consultationId: consultationRoute.params.consultationId ?? "" } : {})}
           {...(orderRoute ? { orderId: orderRoute.params.orderId ?? "" } : {})}
+          {...(paymentRoute ? { paymentRequestId: paymentRoute.params.paymentRequestId ?? "" } : {})}
           {...(shopPath === "/owner/payment-destination"
             ? { licenseStatus: candidate.shop.licenseStatus, onSaved: () => setRevision((r) => r + 1) }
             : {})}
-          key={orderRoute ? `${identityKey}/${location.pathname}` : identityKey}
+          key={orderRoute || paymentRoute ? `${identityKey}/${location.pathname}` : identityKey}
           shopId={candidate.shop.shopId}
           shopName={candidate.shop.name}
           onNavigate={(href) => navigate(href)}

@@ -172,6 +172,9 @@ function DetailSections({ order, at, read }: { order: Order; at: number; read: (
                   ["결제 기한 상한", time(p.dueCapAt)],
                 ]}
               />
+              <a className="order-link" href={`/owner/payment-requests/${p.paymentRequestId}`}>
+                입금 대조
+              </a>
             </div>
           ))
         )}
