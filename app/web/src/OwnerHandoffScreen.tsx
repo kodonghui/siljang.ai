@@ -125,7 +125,7 @@ export function OwnerHandoffScreen(props: Props) {
       if (code === "invalid_state" && reportFailure) setInvalidRevision(openingRevision ?? base?.revision ?? null);
       setStale(STALE[code]);
       setOpeningRevision(null);
-      resetReport();
+      if (reportFailure) resetReport();
       resetAnswer();
       deferOrder();
       refresh("stale");
@@ -181,7 +181,7 @@ export function OwnerHandoffScreen(props: Props) {
   }
   function sendAnswer() {
     if (!handoff || !answerEnabled || busy || uncertain || !text.trim()) return;
-    report.reset();
+    if (reportFailure) report.reset();
     setOpeningRevision(null);
     setStale(null);
     answer.submit({ baseRevision: handoff.revision, text });
@@ -228,7 +228,7 @@ export function OwnerHandoffScreen(props: Props) {
                 답이 없어 닫혔어요
               </Banner>
             ) : null}
-            {!openDialog ? reportStatus : null}
+            {!openDialog && !answerResult ? reportStatus : null}
             {report.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
             <section className="order-section">
               <h2>받은 질문</h2>
