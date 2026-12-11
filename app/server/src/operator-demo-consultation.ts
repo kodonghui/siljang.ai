@@ -213,7 +213,7 @@ export async function demoPresentation(db: ShopDb, outputs: readonly KakaoMessag
         ? maskOrderSummaryObservation(card.description, source)
         : kind === "payment_claim"
           ? demoMaskedText(
-              card.description.replace(/\n입금자 [\s\S]*?\(주문자 이름\)/, "\n입금자 [MASKED](주문자 이름)"),
+              card.description.replace(/\n입금자 [\s\S]*\(주문자 이름\)(?=\n)/, "\n입금자 [MASKED](주문자 이름)"),
             )
           : demoMaskedText(card.description);
     const buttons = card.buttons.map((button) => ({ label: demoMaskedText(button.label), action: button.action }));

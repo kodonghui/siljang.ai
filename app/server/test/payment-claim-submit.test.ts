@@ -8,8 +8,8 @@ import { runDueJobs } from "../src/job-runner";
 import { runnableJobs } from "../src/jobs";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { Secret } from "../src/settings";
-import { createShopScope, shopRequestDb } from "../src/shop-scope";
-import { expireOrderSlotInTransaction } from "../src/slot-holds";
+import { createShopScope, shopDb, shopRequestDb } from "../src/shop-scope";
+import { expireOrderSlotInTransaction, releaseCancelledOrderSlotsInTransaction } from "../src/slot-holds";
 import { expectSchema } from "./support/contract";
 import { describeDb, newUuid, TEST_DATABASE_URL, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { isolatedTestDb } from "./support/isolated-db";
@@ -194,6 +194,15 @@ describeDb("TASK-094 실제 API-071 결제 확인 요청", () => {
     await waitRun(CAP);
     expect(await alerts()).toHaveLength(3);
   });
+  it("같은 결제의 서로 다른 카드도 한 번만 요청을 남긴다", async () => {
+    const a = await show(),
+      b = await show();
+    await outcome(await call(a.cardKey), "payment_claimed");
+    expect(await outcome(await call(b.cardKey), "not_allowed_now")).toContain("이미 사장님께 알렸어요");
+    expect(await tasks()).toHaveLength(1);
+    expect(await alerts()).toHaveLength(1);
+    expect(await payment()).toMatchObject({ status: "claimed", version: 2 });
+  });
   it("#2 전용 블록 입금자 이름, 잘못된 입력은 쓰지 않음", async () => {
     const card = await show();
     await outcome(await call(card.cardKey, { depositor: " " }), "input_invalid");
@@ -218,6 +227,10 @@ describeDb("TASK-094 실제 API-071 결제 확인 요청", () => {
     );
     expect(await alerts()).toHaveLength(1);
     expect(await tasks()).toHaveLength(1);
+    const contact = (
+      await isolated.db.query<{ contact_phone: string }>("SELECT contact_phone FROM shops WHERE id=$1", [shop.shopId])
+    ).rows[0]?.contact_phone;
+    expect(await outcome(await call(card.cardKey), "not_allowed_now")).toContain(contact);
   });
   it("두 카드·결제 기한 뒤 경합: 새 자리 없이 한 요청만", async () => {
     const a = await show(),
@@ -244,10 +257,95 @@ describeDb("TASK-094 실제 API-071 결제 확인 요청", () => {
       shop.paymentRequestId,
     ]);
     const card = await show();
-    await outcome(await call(card.cardKey), "not_allowed_now");
+    expect(await outcome(await call(card.cardKey), "not_allowed_now")).toContain("결제 안내가 아직 전해지지 않았어요");
+    await isolated.db.query("UPDATE payment_requests SET delivered_at=$2,due_at=$3 WHERE id=$1", [
+      shop.paymentRequestId,
+      NOW,
+      DUE,
+    ]);
     clock = CAP;
-    await outcome(await call(card.cardKey), "not_allowed_now");
+    expect(await outcome(await call(card.cardKey), "not_allowed_now")).toContain(
+      "결제 기한이 지나 사장님이 확인하고 있어요",
+    );
     expect(await payment()).toMatchObject({ status: "open", claimed_at: null });
+    expect(await tasks()).toEqual([]);
+  });
+  it("새 금액 확인 전에는 예전 카드로 요청할 수 없다", async () => {
+    const card = await show();
+    await isolated.db.query(
+      "UPDATE payment_requests SET amount=36000,requested_amount=35000,needs_amount_confirm=true,delivered_at=NULL,due_at=due_cap_at,version=version+1 WHERE id=$1",
+      [shop.paymentRequestId],
+    );
+    expect(await outcome(await call(card.cardKey), "not_allowed_now")).toContain("새 금액을 먼저 확인해 주세요");
+    expect(await payment()).toMatchObject({ status: "open", claimed_at: null, depositor_name: null });
+    expect(await tasks()).toEqual([]);
+  });
+  it("가게가 바꾼 기다림 설정은 요청을 남길 때 적용한다", async () => {
+    await isolated.db.query("UPDATE shops SET owner_wait_minutes=60 WHERE id=$1", [shop.shopId]);
+    await outcome(await call((await show()).cardKey), "payment_claimed");
+    expect(await tasks()).toEqual([expect.objectContaining({ wait_due_at: new Date("2026-11-18T00:30:00Z") })]);
+    await isolated.db.query("UPDATE shops SET owner_wait_minutes=180 WHERE id=$1", [shop.shopId]);
+    expect(await tasks()).toEqual([expect.objectContaining({ wait_due_at: new Date("2026-11-18T00:30:00Z") })]);
+  });
+  it("할 일 뒤 알림 쓰기 실패는 카드와 결제까지 되돌리고 재시도는 한 번만 남긴다", async () => {
+    const card = await show();
+    await isolated.db.query(`REVOKE INSERT ON owner_alerts FROM "${role}"`);
+    try {
+      await outcome(await call(card.cardKey), "retry_needed");
+      expect(await payment()).toMatchObject({
+        status: "open",
+        claimed_at: null,
+        claim_card_id: null,
+        depositor_name: null,
+      });
+      expect(await tasks()).toEqual([]);
+      expect(await alerts()).toEqual([]);
+      expect(
+        (await isolated.db.query("SELECT used_at FROM confirm_cards WHERE card_key=$1", [card.cardKey])).rows,
+      ).toEqual([{ used_at: null }]);
+    } finally {
+      await isolated.db.query(`GRANT INSERT ON owner_alerts TO "${role}"`);
+    }
+    await outcome(await call(card.cardKey), "payment_claimed");
+    expect(await tasks()).toHaveLength(1);
+    expect(await alerts()).toHaveLength(1);
+  });
+  it("주문 취소가 먼저 주문 잠금을 잡으면 결제 확인 요청은 남기지 않는다", async () => {
+    const card = await show();
+    const connection = isolated.connect();
+    let locked!: () => void, release!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // 취소 업무 전체는 후속 TASK의 범위. 같은 주문→결제 잠금 아래 취소 전이와 실제 자리 함수로 경합을 구성한다.
+    const cancel = connection
+      .transaction(async (tx) => {
+        await tx.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [shop.orderId]);
+        await tx.query("SELECT id FROM payment_requests WHERE id=$1 FOR UPDATE", [shop.paymentRequestId]);
+        locked();
+        await resume;
+        await tx.query(
+          "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason='order_cancelled',version=version+1 WHERE id=$1",
+          [shop.paymentRequestId, NOW],
+        );
+        await tx.query(
+          "UPDATE orders SET status='cancelled',cancel_kind='customer',cancelled_at=$2,finished_at=$2,lock_version=lock_version+1 WHERE id=$1",
+          [shop.orderId, NOW],
+        );
+        const shopTx = shopDb(createShopScope(shop.shopId, { kind: "job", job: "owner_wait" }), tx);
+        await releaseCancelledOrderSlotsInTransaction(shopTx, { orderId: shop.orderId, now: NOW });
+      })
+      .finally(() => connection.close());
+    await ready;
+    const press = call(card.cardKey);
+    release();
+    const [, response] = await Promise.all([cancel, press]);
+    await outcome(response, "not_allowed_now");
+    expect(await payment()).toMatchObject({ status: "closed", claimed_at: null });
+    expect(await slot()).toEqual({ status: "released" });
     expect(await tasks()).toEqual([]);
   });
   it("API-071 401, 422와 다른 손님의 일반 카드 거절", async () => {

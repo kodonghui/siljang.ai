@@ -78,19 +78,20 @@ export async function readPaymentClaimSource(
     return { available: false, text: "지금은 할 수 없어요: 변경 요청이 닫혀 차액 결제를 요청할 수 없어요" };
   if (row.status === "paid") return { available: false, text: "지금은 할 수 없어요: 이미 결제가 확인됐어요" };
   if (row.claim_rejected_at !== null) return { available: false, text: rejectedClaimText(row.contact_phone) };
+  if (
+    row.status === "closed" ||
+    (row.kind === "difference"
+      ? row.order_status !== "confirmed"
+      : !["awaiting_payment", "payment_overdue"].includes(row.order_status))
+  )
+    return { available: false, text: "지금은 할 수 없어요: 열린 결제 안내가 없어요" };
+  if (input.now !== undefined && row.due_cap_at <= input.now) return { available: false, text: CLAIM_CAP_PASSED };
   if (row.claimed_at !== null || row.status === "claimed")
     return { available: false, text: "지금은 할 수 없어요: 이미 결제 확인을 요청했어요. 이미 사장님께 알렸어요" };
   if (row.kind === "difference" && (row.status !== "open" || row.change_status !== "awaiting_difference"))
     return { available: false, text: "지금은 할 수 없어요: 차액 결제를 기다리는 변경 요청이 없어요" };
   if (!["open", "expired"].includes(row.status))
     return { available: false, text: "지금은 할 수 없어요: 열린 결제 안내가 없어요" };
-  if (
-    row.kind === "difference"
-      ? row.order_status !== "confirmed"
-      : !["awaiting_payment", "payment_overdue"].includes(row.order_status)
-  )
-    return { available: false, text: "지금은 할 수 없어요: 열린 결제 안내가 없어요" };
-  if (input.now !== undefined && row.due_cap_at <= input.now) return { available: false, text: CLAIM_CAP_PASSED };
   if (row.needs_amount_confirm && row.amount_confirmed_at === null) {
     const unavailable = { available: false, text: "지금은 할 수 없어요: 새 금액을 먼저 확인해 주세요" } as const;
     if (input.now === undefined) return unavailable;
