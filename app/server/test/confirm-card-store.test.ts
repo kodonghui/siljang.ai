@@ -172,11 +172,40 @@ describeDb("손님 확인 카드 저장과 한 번 실행(TASK-081)", () => {
     expect((await press(card.cardKey)).outcome).toBe("order_cancelled");
   });
   it("실행기가 아직 연결되지 않으면 재시도 안내이고 카드를 소비하지 않음", async () => {
-    const card = await show();
+    // TASK-122에서 취소 실행기가 연결되었으므로 아직 쓰기가 없는 변경 카드로 공통 규칙을 검사한다.
+    const payment = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE payment_requests SET status='paid',paid_at=$2,arrived_at=$2,arrived_amount=amount WHERE id=$1",
+        [shop.paymentRequestId, NOW],
+      );
+      await tx.query(
+        "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,$5)",
+        [payment, shop.shopId, shop.orderId, shop.paymentRequestId, NOW],
+      );
+      await tx.query("UPDATE orders SET status='confirmed',confirmed_at=$2,confirmed_payment_id=$3 WHERE id=$1", [
+        shop.orderId,
+        NOW,
+        payment,
+      ]);
+    });
+    const card = await showConfirmCard(scoped(), {
+      ...identity(),
+      kind: "change_request",
+      orderId: shop.orderId,
+      proposedChanges: { lettering: "합성 문구 변경" },
+      now: NOW,
+    });
     expect(
       (await pressConfirmCard(scoped(), { ...identity(), cardKey: card.cardKey, choice: "confirm", now: NOW })).outcome,
     ).toBe("retry_needed");
-    expect((await press(card.cardKey)).outcome).toBe("order_cancelled");
+    expect(
+      (await isolated.db.query("SELECT used_at FROM confirm_cards WHERE card_key=$1", [card.cardKey])).rows,
+    ).toEqual([{ used_at: null }]);
+    expect(
+      (await press(card.cardKey, "confirm", async () => ({ outcome: "change_requested", text: "변경을 요청했어요" })))
+        .outcome,
+    ).toBe("change_requested");
   });
   it("사용한 카드의 초안이 제출된 뒤에도 처음 결과로 답하고 다시 실행하지 않음", async () => {
     await isolated.db.query("UPDATE order_drafts SET status='active' WHERE id=$1", [shop.draftId]);

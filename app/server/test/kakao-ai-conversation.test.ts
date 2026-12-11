@@ -381,6 +381,56 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(replies[0]).toEqual(replies[1]);
   });
 
+  it("API-070 자기 주문 취소를 제안하면 실제 저장 카드만 표시하고 아직 취소하지 않는다", async () => {
+    const number = required(
+      (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0],
+    ).order_no;
+    const received = await send(shop.userKey, `${number} 주문 취소해 주세요. 합성 개인 사유입니다`);
+    expect(received.status).toBe(200);
+    expect(received.headers.get("Siljang-Outcome")).toBe("callback_pending");
+    const cb = await consume(
+      required(jobs[0]),
+      consultationModel({ reply: "확인할게요", card: { kind: "cancel", order_no: number } }),
+    );
+    const displayed = String(required(cb.mock.calls[0])[1]?.body);
+    expect(displayed).toContain("주문 취소하기");
+    expect(displayed).toContain("결제 전이라 환불할 금액이 없어요");
+    expect(displayed).not.toContain("합성 개인 사유");
+    const rows = await isolated.db.query("SELECT kind,order_id,used_at,payload FROM confirm_cards WHERE shop_id=$1", [
+      shop.shopId,
+    ]);
+    expect(rows.rows).toEqual([expect.objectContaining({ kind: "cancel", order_id: shop.orderId, used_at: null })]);
+    expect(JSON.stringify(rows.rows)).not.toContain("합성 개인 사유");
+    expect((await isolated.db.query("SELECT status FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { status: "awaiting_payment" },
+    ]);
+  });
+
+  it("다른 사람이 주문한 사정을 말할 때에만 기존 other_user 이관을 쓴다", async () => {
+    const number = required(
+      (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0],
+    ).order_no;
+    const body: string[] = [];
+    for (const value of [number, "ZZZZZZZZ"]) {
+      jobs.length = 0;
+      await send(newUuid(), `친구가 주문한 ${value} 주문을 취소해 주세요`, true);
+      const job = required(jobs[0]);
+      const callback = await consume(
+        job,
+        consultationModel({ reply: "확인할게요", card: { kind: "cancel", order_no: value } }),
+      );
+      body.push(String(required(callback.mock.calls[0])[1]?.body));
+      expect(
+        (await isolated.db.query("SELECT reason,order_id FROM handoffs WHERE source_message_id=$1", [job.messageId]))
+          .rows,
+      ).toEqual([{ reason: "other_user", order_id: value === number ? shop.orderId : null }]);
+      expect(body.at(-1)).not.toContain(value);
+    }
+    expect(body[0]).toEqual(body[1]);
+  });
+
   it.each(["친구가 사준 케이크에서 쉰 냄새가 나요", "지인이 사준 케이크에서 쉰 냄새가 나요"])(
     "선물 표현이 없거나 주문번호가 없어도 문제 제기는 인계한다: %s",
     async (text) => {

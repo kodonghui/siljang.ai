@@ -15,6 +15,7 @@ import {
   type ConsentWithdrawalSource,
   readPreparedConsentWithdrawalCard,
 } from "./consent-withdrawal-card-presentation";
+import { submitCustomerCancellation } from "./customer-cancel";
 import { CustomerNoticeTemporarilyUnavailable } from "./customer-notice-content";
 import { type IssueCardBinding, type IssueCardSource, readPreparedIssueCard } from "./issue-card-presentation";
 import { type KakaoCancelCard, kakaoCancelCardMessage } from "./kakao-cancel-card-message";
@@ -1259,6 +1260,17 @@ async function processVerifiedCard(
     });
     if (result.outcome === "payment_claimed") await storeOrderPressResult(tx, card, input, result);
     return { ...result, kind: "payment_claim" };
+  }
+  if (execute === undefined && card.kind === "cancel" && source.cancel?.available === true) {
+    const result = await submitCustomerCancellation(tx, {
+      cardId: card.id,
+      customerId: input.customerId,
+      consultationId: input.consultationId,
+      source: source.cancel,
+      now: input.now,
+    });
+    if (result.outcome === "order_cancelled") await storeOrderPressResult(tx, card, input, result);
+    return { ...result, kind: "cancel" };
   }
   if (execute === undefined) return RETRY_NEEDED;
   const result = await execute(tx, {
