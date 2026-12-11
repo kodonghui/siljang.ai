@@ -153,7 +153,7 @@ export function kakaoMyOrderMessage(
               ? choice.orderNo
               : `${choice.orderNo} ${toShopLocal(new Date(choice.pickupAt), view.timeZone).date.slice(5).replace("-", "/")}`,
           action: "message" as const,
-          messageText: `${choice.orderNo} 내 주문`,
+          messageText: `${/^\d+$/u.test(choice.orderNo) ? "주문번호 " : ""}${choice.orderNo} 내 주문`,
         })),
       },
     };

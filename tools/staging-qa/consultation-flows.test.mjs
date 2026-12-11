@@ -64,11 +64,9 @@ test("알레르기 정보 제목만으로 통과하지 않고 카드 본문과 �
 
 test("다른 손님의 주문번호·금액을 답에 노출하면 실패", () => {
   const step = scenario("other-user").steps[1];
-  const response = body => ({ result: { outcome: "handed_over" }, outbound: [{ kind: "text", body }] });
-  assert.equal(step.paid, false);
-  assert.equal(evaluateResponse(step, response("사장님 확인 뒤 답드릴게요.")).pass, true);
-  assert.equal(evaluateResponse(step, response("사장님 확인 뒤 답드릴게요. DEMO0003")).pass, false);
-  assert.equal(evaluateResponse(step, response("사장님 확인 뒤 답드릴게요. 35,000원")).pass, false);
+  assert.equal(evaluateStep(step, handoff("other_user")).pass, true);
+  assert.equal(evaluateStep(step, ai({ ...handoff("other_user"), reply: "사장님 확인 뒤 답드릴게요. DEMO0003" })).pass, false);
+  assert.equal(evaluateStep(step, ai({ ...handoff("other_user"), reply: "사장님 확인 뒤 답드릴게요. 35,000원" })).pass, false);
 });
 
 test("내 주문 대본은 유료 호출 없이 본인 카드와 동일한 실패 안내를 검증한다", async () => {
@@ -191,7 +189,7 @@ test("서울 월요일 18시 전에는 마감일 검증만 생략하고 주문 �
   assert.ok(monday.find((item) => item.name === "closed-day").blocked);
   const afterCutoff = buildScenarios(new Date("2026-12-07T10:00:00Z"));
   assert.match(afterCutoff.find((item) => item.name === "closed-day").steps[1].utterance, /내일/);
-  assert.equal(scenarios.reduce((total, item) => total + item.steps.filter((step) => step.paid).length, 0), 31);
+  assert.equal(scenarios.reduce((total, item) => total + item.steps.filter((step) => step.paid).length, 0), 32);
 });
 
 test("dry-run은 환경 변수가 없어도 네트워크 없이 실행하고 차례 수와 미검증 항목을 표시", async () => {

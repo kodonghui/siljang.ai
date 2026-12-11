@@ -14,37 +14,42 @@ import type { ShopRequest } from "./routes";
 import { type ShopDb, withShopSavepoint } from "./shop-scope";
 
 type Receipt = Extract<InboundReceipt, { kind: "received" }>;
-type Intent = { readonly reference: KakaoOrderReference; readonly circumstances: boolean };
+type Intent = { readonly reference: KakaoOrderReference };
+
+// 문장 전체가 읽기 문의일 때만 모델 예약 전에 처리한다. 변경·취소·신고,
+// 새 주문의 항목 및 선물 사정은 원래 상담 경로가 처리한다.
+const lookupVerb = String.raw`(?:보기|조회(?:해\s*(?:줘(?:요)?|주세요))?|확인(?:해\s*(?:줘(?:요)?|주세요)|\s*부탁드려요)?|보여\s*(?:줘(?:요)?|주세요|주실래요|주시겠어요)|알려\s*(?:줘(?:요)?|주세요|주실래요|주시겠어요)|볼래요|볼\s*수\s*있나요|뭐(?:예요|야))`;
+const lookupSubject = String.raw`(?:(?:내|제|저의|제가\s*(?:한|요청한))\s*주문(?:\s*(?:번호|내역|상태))?|주문\s*(?:번호|내역|상태))`;
+const lookupTail = String.raw`(?:${lookupSubject}|(?:주문\s*)?(?:상태|내역))(?:(?:을|를|이|가)?\s*${lookupVerb})?|${lookupVerb}`;
+const listQuestion = new RegExp(String.raw`^${lookupSubject}(?:(?:을|를|이|가)?\s*${lookupVerb})?$`, "u");
+const prefixedNumber = new RegExp(
+  String.raw`^주문\s*번호\s*[:#]?\s*([0-9A-Za-z]{1,20})(?:\s+(?:${lookupTail}))?$`,
+  "u",
+);
+const numberedQuestion = new RegExp(String.raw`^([0-9A-Za-z]{6,12})\s+(?:${lookupTail})$`, "u");
 
 export function myOrderIntent(text: string): Intent | null {
-  const parsed = kakaoOrderReference(text);
-  const reference: KakaoOrderReference =
-    parsed.kind === "none" && /주문\s*번호\s*[:#]?\s*[0-9A-Za-z]/u.test(text) ? { kind: "ambiguous" } : parsed;
-  const orderLike = Array.from(text.matchAll(/(?<![0-9A-Za-z])[0-9A-Za-z]{6,12}(?![0-9A-Za-z])/g)).some(
-    (match) => /[0-9]/u.test(match[0]) || match[0] === match[0].toUpperCase(),
-  );
-  const relation = /선물|받았|받은|주문한\s*사람|다른\s*사람|친구|지인|가족|사준/u.test(text);
-  const issue =
-    /상했|상해|상한|상하|상함|변질|이물|머리카락|아프|썩|벌레|곰팡|파손|깨졌|녹았|쉰\s*냄새|이상한\s*냄새|맛이\s*이상|틀렸|틀려|누락|빠졌|(?:사진|문구|색깔|색상|크기|디자인).{0,16}(?:다르|달라|틀리|틀렸)/u.test(
-      text,
-    );
-  const gift =
-    /선물(?:로)?\s*받(?:았|은|아서|아\s*가)|(?:친구|지인|가족|다른\s*사람)(?:가|이)\s*(?:주문한|주문했|사준)/u.test(
-      text,
-    );
-  const circumstances = ((relation || (reference.kind === "explicit" && orderLike)) && issue) || gift;
-  const own = /(?:내|제|저의|제가\s*한|제가\s*요청한|받은)\s*주문|주문\s*(?:번호|내역|상태|조회|확인)/u.test(text);
-  const action = /주문(?:을|의)?\s*(?:취소해|취소하고|취소할|변경해|변경하고|변경할|신고|바꾸|보여|볼래)/u.test(text);
-  const bareNumber = /^(?:[0-9A-Z]{6,12}|(?=[0-9A-Za-z]*[0-9])[0-9A-Za-z]{6,12})$/u.test(text.trim());
-  const numberedRequest =
-    reference.kind !== "none" &&
-    (orderLike || own || action) &&
-    /주문|취소|변경|바꾸|신고|철회|픽업|결제|입금|받은|선물|알려|보여|찾아|봐\s*주/u.test(text);
-  const generalPolicy =
-    reference.kind === "none" && !own && /(?:규정|정책|취소하면|취소할 때|변경하면|변경할 때)/u.test(text);
-  return !generalPolicy && (own || action || bareNumber || numberedRequest || circumstances)
-    ? { reference, circumstances }
-    : null;
+  const whole = text
+    .trim()
+    .replace(/[.?!。？！]+$/gu, "")
+    .trim();
+  const prefixed = prefixedNumber.exec(whole)?.[1];
+  if (prefixed !== undefined) {
+    const reference = kakaoOrderReference(prefixed);
+    return { reference: reference.kind === "none" ? { kind: "ambiguous" } : reference };
+  }
+  if (listQuestion.test(whole)) return { reference: { kind: "none" } };
+  const numbered = numberedQuestion.exec(whole)?.[1];
+  // 숫자로만 된 번호는 주문번호 표시가 있을 때만 받는다. 선택 버튼도 같은 표시를 사용한다.
+  if (
+    numbered !== undefined &&
+    /[A-Za-z]/u.test(numbered) &&
+    (/[0-9]/u.test(numbered) || /주문/u.test(whole.slice(numbered.length)))
+  )
+    return { reference: kakaoOrderReference(numbered) };
+  if (/^[0-9A-Za-z]{6,12}$/u.test(whole) && /[A-Za-z]/u.test(whole) && /[0-9]/u.test(whole))
+    return { reference: kakaoOrderReference(whole) };
+  return null;
 }
 
 interface OwnOrder {
@@ -216,7 +221,7 @@ export async function receiveMyOrder(
     await rememberQuestion(tx, r, receipt, false);
     return kakaoReply(r, "rate_limited", { silent: receipt.limit === "silent" });
   }
-  const { reference, circumstances } = intent;
+  const { reference } = intent;
   // 주문번호가 SQL의 조건이나 인자로 들어가지 않으므로 가게 번호 인덱스에서 남의 주문을 조회하지 않는다.
   const own = (
     await tx.run<OwnOrder>(
@@ -229,37 +234,21 @@ export async function receiveMyOrder(
   const visible = own.filter((order) => order.personal_data_purged_at === null);
   const archived =
     selected?.personal_data_purged_at != null || (reference.kind === "none" && !visible.length && own.length > 0);
-  const otherCircumstance = circumstances && !selected;
-  const handoff = async (reason: "cannot_answer" | "other_user", relatedOrderId?: string) => {
+  const handoff = async () => {
     await rememberQuestion(tx, r, receipt, true);
     return replyKakaoHandoffInTransaction(
       tx,
       receipt,
       r.services.now(),
       (previous, handoffText) => kakaoReply(r, "handed_over", { previous, handoffText }),
-      reason,
+      "cannot_answer",
       policy,
       () => r.services.fieldCrypto(),
       simulation,
       r.services.allergyConsentRequired,
-      relatedOrderId,
     );
   };
-  if (archived) return handoff("cannot_answer");
-  if (otherCircumstance) {
-    // SPEC-022: 사정을 말한 경우에 한해 사장님 건에 연결할 ID만 찾는다.
-    // 이 결과로 손님 표시·스킬 결과를 바꾸지 않는다.
-    const related =
-      reference.kind === "explicit"
-        ? (
-            await tx.run<{ id: string }>(
-              "SELECT id FROM orders WHERE shop_id=$1 AND order_no=$2 AND personal_data_purged_at IS NULL",
-              [reference.orderNo],
-            )
-          ).rows[0]?.id
-        : undefined;
-    return handoff("other_user", related);
-  }
+  if (archived) return handoff();
   if (reference.kind === "ambiguous" || (reference.kind === "explicit" && !selected)) {
     await rememberQuestion(tx, r, receipt, false);
     return replyView(tx, r, receipt, { state: "error", reason: "not_found" });
@@ -283,7 +272,7 @@ export async function receiveMyOrder(
     return replyView(tx, r, receipt, { state: "empty" });
   }
   const summary = await ownSummary(tx, receipt.customerId, target.id, r.services.now());
-  if (!summary) return handoff("cannot_answer");
+  if (!summary) return handoff();
   await rememberQuestion(tx, r, receipt, false);
   return replyView(tx, r, receipt, { state: "normal", order: summary, actions: false });
 }

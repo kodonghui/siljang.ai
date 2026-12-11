@@ -101,6 +101,36 @@ describeDb("TASK-105 SPEC-040 서버 내 주문", () => {
     expectSchema("SkillResponse", body);
     return { outcome: response.headers.get("Siljang-Outcome"), body };
   }
+  it.each([
+    "주문 변경할게요 2호로 해주세요",
+    "제 주문은 1호 생크림이에요",
+    "제가 한 주문 문구를 축하해로 바꿔주세요",
+    "주문 확인 부탁드려요 1호로요",
+    "20261220 픽업 주문하고 싶어요",
+    "HAPPY2026 문구로 주문할게요",
+    "LETTER 케이크 주문",
+    "친구가 사준 케이크가 예뻐서 저도 주문하고 싶어요",
+    "선물로 받은 케이크가 예뻐서요 같은 걸로 주문할게요",
+    "남자친구 선물인데 색깔이 사진과 다르게 나올 수도 있나요?",
+    "지인 선물용인데 크기가 달라도 되나요",
+    "받은 사진이랑 색상이 다르면 어떡해요",
+    "20261220",
+    "LETTER",
+    "LETTER 알려줘",
+    "내 주문이",
+    "주문을 취소해 주세요",
+    "K7Q3M9 주문 취소해 주세요",
+    "K7Q3M9 주문 변경해 주세요",
+    "K7Q3M9 주문 신고할게요",
+    "선물 받은 K7Q3M9 케이크가 상했어요",
+  ])("초안과 일반 상담은 기존 모델 예약 경로를 유지한다: %s", async (text) => {
+    const response = await send(text, newUuid());
+    expect({ intent: myOrderIntent(text), outcome: response.outcome }).toEqual({
+      intent: null,
+      outcome: "callback_pending",
+    });
+    expect(enqueue).toHaveBeenCalledOnce();
+  });
   it("다른 손님·없는 주문·다른 가게 번호는 같은 고정 응답과 기록, 인계·AI 0건 (#1)", async () => {
     const other = await createShop(isolated.db, "다른 합성 가게");
     await isolated.db.query("UPDATE orders SET order_no='OTHER007' WHERE id=$1", [other.orderId]);
@@ -109,7 +139,7 @@ describeDb("TASK-105 SPEC-040 서버 내 주문", () => {
     const lookups = [];
     for (const number of ["K7Q3M9", "ZZZZZZZZ", "OTHER007"]) {
       orderQueries.length = 0;
-      results.push(await send(`${number} 주문 취소해 주세요`, user));
+      results.push(await send(`${number} 내 주문`, user));
       lookups.push([...orderQueries]);
       expect(orderQueries.some((q) => q.sql.includes("FROM orders WHERE shop_id=$1 AND customer_id=$2"))).toBe(true);
       expect(orderQueries.some((q) => q.params?.includes(number))).toBe(false);
@@ -141,24 +171,6 @@ describeDb("TASK-105 SPEC-040 서버 내 주문", () => {
     });
     const duplicate = await send("내 주문", user);
     expect(duplicate).toMatchObject({ outcome: "duplicate", body: { template: { outputs: [] } } });
-    expect(enqueue).not.toHaveBeenCalled();
-  });
-  it("사정을 말하면 같은 안내, 관련 주문은 사장님 인계에만 기록 (#2)", async () => {
-    const user = newUuid();
-    const found = await send("선물 받은 K7Q3M9 케이크가 상했어요", user, false);
-    const missing = await send("선물 받은 ZZZZZZZZ 케이크가 상했어요", user, false);
-    expect(found).toEqual(missing);
-    expect(found.outcome).toBe("handed_over");
-    expect(JSON.stringify(found.body)).toContain("사장님 확인");
-    expect(JSON.stringify(found.body)).not.toContain("K7Q3M9");
-    const rows = await isolated.db.query(
-      "SELECT reason,order_id FROM handoffs WHERE shop_id=$1 ORDER BY order_id NULLS LAST",
-      [shop.shopId],
-    );
-    expect(rows.rows).toEqual([
-      { reason: "other_user", order_id: shop.orderId },
-      { reason: "other_user", order_id: null },
-    ]);
     expect(enqueue).not.toHaveBeenCalled();
   });
   it("실제로 보관 처리한 본인 주문은 목록에도 카드에도 없고 사장님께 인계 (#3)", async () => {
@@ -195,7 +207,7 @@ describeDb("TASK-105 SPEC-040 서버 내 주문", () => {
         [shop.quoteId, next.quote, next.draft],
       );
       await tx.query(
-        "INSERT INTO orders SELECT (jsonb_populate_record(NULL::orders,to_jsonb(o)||jsonb_build_object('id',$2::uuid,'draft_id',$3::uuid,'order_no','SECOND12'))).* FROM orders o WHERE o.id=$1",
+        "INSERT INTO orders SELECT (jsonb_populate_record(NULL::orders,to_jsonb(o)||jsonb_build_object('id',$2::uuid,'draft_id',$3::uuid,'order_no','12345678'))).* FROM orders o WHERE o.id=$1",
         [shop.orderId, next.order, next.draft],
       );
       await tx.query(
@@ -208,16 +220,16 @@ describeDb("TASK-105 SPEC-040 서버 내 주문", () => {
     expect(selection.body).toMatchObject({
       template: {
         quickReplies: expect.arrayContaining([
-          expect.objectContaining({ messageText: "SECOND12 내 주문" }),
+          expect.objectContaining({ messageText: "주문번호 12345678 내 주문" }),
           expect.objectContaining({ messageText: "K7Q3M9 내 주문" }),
         ]),
       },
     });
     expect(JSON.stringify(selection.body)).not.toContain(next.order);
-    const picked = await send("SECOND12 내 주문");
-    expect(JSON.stringify(picked.body)).toContain("내 주문 · SECOND12");
+    const picked = await send("주문번호 12345678 내 주문");
+    expect(JSON.stringify(picked.body)).toContain("내 주문 · 12345678");
     expect(JSON.stringify(picked.body)).not.toContain("K7Q3M9");
-    const outsider = await send("SECOND12 내 주문", newUuid());
+    const outsider = await send("주문번호 12345678 내 주문", newUuid());
     expect(outsider.outcome).toBe("answered");
     expect(JSON.stringify(outsider.body)).toContain("찾을 수 없는 주문");
     expect(enqueue).not.toHaveBeenCalled();
@@ -312,8 +324,12 @@ it.each([
   "K7Q3M9",
   "주문번호 abc123",
   "K7Q3M9 알려주세요",
-  "선물 받은 케이크가 상했어요",
-  "선물 받은 K7Q3M9 주문을 확인해 주세요",
+  "내 주문 보여줘",
+  "주문 내역 조회",
+  "주문번호 K7Q3M9 상태 알려줘",
+  "주문번호 12345678",
+  "K7Q3M9 내 주문",
+  "주문번호 12345678 내 주문",
 ])("내 주문 문의를 서버에서 처리한다: %s", (text) => {
   expect(myOrderIntent(text)).not.toBeNull();
 });

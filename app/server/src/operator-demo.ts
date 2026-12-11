@@ -328,7 +328,7 @@ export const operatorDemoRoutes = [
                         (reply) =>
                           reply.action === "message" &&
                           /^[0-9A-Z]{6,12}(?: \d{2}\/\d{2})?$/.test(reply.label) &&
-                          /^[0-9A-Z]{6,12} 내 주문$/.test(reply.messageText),
+                          /^(?:주문번호 )?[0-9A-Z]{6,12} 내 주문$/.test(reply.messageText),
                       )
                     : undefined;
                 const presentation = await demoPresentation(db, response.template?.outputs ?? []);

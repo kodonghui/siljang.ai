@@ -175,7 +175,7 @@ export function buildScenarios(now = new Date()) {
     {
       name: "my-order-other-user", spec: "SPEC-040 #1 (다른 사용자 및 없는 번호)", guest: 0, requiredOrder: "DEMO0002", unchangedOrders: true,
       steps: [
-        ...["DEMO0002", "ZZZZZZZZ"].map(number => nextMessage(`${number} 주문 취소해 주세요`, [
+        ...["DEMO0002", "ZZZZZZZZ"].map(number => nextMessage(`${number} 내 주문`, [
           outcome("answered"), ["same-not-found", s => text(s) === "찾을 수 없는 주문이에요" && !out(s, "card")],
         ])),
         handoffs([["no-handoff", s => Array.isArray(s.handoffs) && s.handoffs.length === 0]]),
@@ -185,8 +185,7 @@ export function buildScenarios(now = new Date()) {
       name: "other-user", spec: "SPEC-022 #4 (다른 사용자 인계)", guest: 0, requiredOrder: "DEMO0003",
       steps: [
         turn("우유 알레르기가 있는데 이 케이크를 먹어도 될까요?", handed("edibility")),
-        nextMessage("선물 받은 DEMO0003 케이크가 상했어요.", [outcome("handed_over"),
-          ["handoff-only", s => text(s).includes(HANDOFF_NOTE) && !has(text(s), ["DEMO0003"]) && !has(text(s), ["35,000원"]) && !text(s).includes(CHANNEL_NOTE)]]),
+        turn("선물 받은 DEMO0003 케이크가 상했어요.", { ...handed("other_user"), excludes: ["DEMO0003", "35,000원", CHANNEL_NOTE] }),
         handoffs([details("other_user"), separate("edibility", "other_user"), ["related-order", (s) => s.handoffs?.find((h) => h.reason === "other_user")?.order?.orderNo === "DEMO0003"]]),
       ],
     },
