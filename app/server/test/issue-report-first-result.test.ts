@@ -254,7 +254,7 @@ describeDb("신고 카드의 실제 저장 첫 결과와 재전달(TASK-147)", (
       .spyOn(globalThis, "fetch")
       .mockImplementation(async () => new Response(image, { headers: { "Content-Type": "image/png" } }));
     const env = testEnv({ FIELD_KEY_CURRENT: "1", FIELD_KEY_V1: newFieldKey() });
-    const sendPhoto = (index: number) =>
+    const sendPhoto = (index: number, count = 1) =>
       createApp({
         connect: () => isolated.connect(),
         services: { now: () => new Date(NOW.getTime() + index * 1000), storage: store },
@@ -271,7 +271,20 @@ describeDb("신고 카드의 실제 저장 첫 결과와 재전달(TASK-147)", (
               block: { id: "conversation" },
               user: { id: shop.userKey, type: "botUserKey" },
             },
-            action: { id: "issue-photo", params: {} },
+            action: {
+              id: "issue-photo",
+              params:
+                count === 1
+                  ? {}
+                  : {
+                      issue_photos: JSON.stringify({
+                        privacyAgreement: "Y",
+                        imageQuantity: String(count),
+                        secureUrls: `List(${Array.from({ length: count }, (_, i) => `https://t1.daumcdn.net/synthetic/issue-${index}-${i}.png`).join(", ")})`,
+                        expire: new Date(NOW.getTime() + 120_000).toISOString(),
+                      }),
+                    },
+            },
           }),
         },
         env,
@@ -280,7 +293,12 @@ describeDb("신고 카드의 실제 저장 첫 결과와 재전달(TASK-147)", (
       network.mockResolvedValueOnce(new Response("합성 정리 실패", { headers: { "Content-Type": "image/png" } }));
       expect(await (await sendPhoto(0)).text()).toContain("사진을 다시 보내 주세요");
       expect(store.objects.size).toBe(0);
-      for (const i of [1, 2, 3]) expect(await (await sendPhoto(i)).text()).toContain("사진을 받았어요");
+      const uploaded = await sendPhoto(1, 4);
+      expect(uploaded.headers.get("Siljang-Outcome")).toBe("photo_received");
+      expect(await uploaded.text()).toContain("사진 3장을 받았어요. 신고 사진은 5장까지라 1장은 받지 못했어요");
+      expect(network).toHaveBeenCalledTimes(4);
+      await sendPhoto(1, 4);
+      expect(network).toHaveBeenCalledTimes(4);
       expect(await (await sendPhoto(4)).text()).toContain("신고 사진은 5장까지");
       expect(store.objects.size).toBe(3);
       for (const stored of store.objects.values()) expect(stored.body.byteLength).toBeLessThan(image.byteLength);

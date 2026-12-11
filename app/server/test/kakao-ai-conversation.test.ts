@@ -495,6 +495,9 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const first = String(required(reply.mock.calls[0])[1]?.body);
     expect(first).toContain("어떤 문제가 있었는지 설명해 주세요. 사진이 있으면 함께 보내 주세요");
     expect(first).not.toMatch(/부주의|책임|환불|재제작|권리|기한/u);
+    expect(
+      (await isolated.db.query("SELECT description FROM issue_details WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ description: "케이크가 무너졌어요, 환불돼요?" }]);
 
     jobs.length = 0;
     await send(shop.userKey, "하루가 지났는데 신고돼요?", true);
@@ -516,20 +519,27 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(card).not.toMatch(/부주의|책임|환불|재제작|권리|기한/u);
   });
 
-  it("먹고 아프면 진료 안내를 보내고 같은 상담 건강 알림은 한 번만 만든다", async () => {
-    await confirmIssueOrder("received");
-    for (const description of ["케이크 먹고 배가 아파요", "먹고 구토가 나왔어요"]) {
-      jobs.length = 0;
-      await send(shop.userKey, description, true);
-      const callback = await consume(required(jobs[0]), consultationModel({ reply: "괜찮아요." }));
-      const body = String(required(callback.mock.calls[0])[1]?.body);
-      expect(body).toContain("몸이 불편하시면 병원 진료를 먼저 받으세요");
-      expect(body).not.toContain("괜찮아요");
-    }
-    expect((await isolated.db.query("SELECT kind FROM owner_alerts WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
-      { kind: "health_concern" },
-    ]);
-  });
+  it.each(["received", "confirmed"] as const)(
+    "먹고 아프면 진료 안내를 보내고 같은 상담 건강 알림은 한 번만 만든다 (%s)",
+    async (status) => {
+      await confirmIssueOrder(status);
+      for (const description of ["케이크 먹고 배가 아파요", "먹고 구토가 나왔어요"]) {
+        jobs.length = 0;
+        await send(shop.userKey, description, true);
+        const callback = await consume(required(jobs[0]), consultationModel({ reply: "괜찮아요." }));
+        const body = String(required(callback.mock.calls[0])[1]?.body);
+        expect(body).toContain("몸이 불편하시면 병원 진료를 먼저 받으세요");
+        expect(body).not.toContain("괜찮아요");
+      }
+      expect(
+        (
+          await isolated.db.query("SELECT kind FROM owner_alerts WHERE shop_id=$1 AND kind='health_concern'", [
+            shop.shopId,
+          ])
+        ).rows,
+      ).toEqual([{ kind: "health_concern" }]);
+    },
+  );
 
   it("선물 받은 다른 손님 주문의 사정은 일반 건과 별도 인계하고 주문을 손님에게 숨긴다", async () => {
     const order = (

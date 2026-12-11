@@ -82,7 +82,11 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
     if (kind !== "message" || request.status !== "linked") {
       return kakaoReply(r, "not_accepting", { contactPhone: await kakaoContactPhone(r.db) });
     }
-    if (!simulation && isKakaoPhotoUtterance(request.payload.utterance)) return await receiveKakaoReferencePhoto(r);
+    if (
+      !simulation &&
+      (request.payload.action.params.issue_photos !== undefined || isKakaoPhotoUtterance(request.payload.utterance))
+    )
+      return await receiveKakaoReferencePhoto(r);
     const queue = simulation ? undefined : r.services.kakaoCallbackQueue;
     const disclosurePolicy = simulation
       ? undefined

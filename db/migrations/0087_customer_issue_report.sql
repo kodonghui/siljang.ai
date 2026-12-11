@@ -92,7 +92,7 @@ $report_issue$;
 REVOKE ALL ON FUNCTION public.submit_customer_issue(uuid,uuid,uuid,uuid,uuid,uuid,timestamptz) FROM PUBLIC;
 
 CREATE FUNCTION public.attach_customer_issue_photo(p_shop uuid, p_customer uuid, p_consultation uuid,
-  p_details uuid, p_message uuid, p_key text, p_content_type text, p_byte_size integer)
+  p_details uuid, p_message uuid, p_index integer, p_key text, p_content_type text, p_byte_size integer)
 RETURNS boolean
 LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path = pg_catalog AS $issue_photo$
 DECLARE
@@ -103,13 +103,13 @@ BEGIN
     AND c.id=m.consultation_id AND c.customer_id=p_customer AND c.status NOT IN ('ended','deleted','dropped')
   WHERE m.shop_id=p_shop AND m.id=p_message AND m.consultation_id=p_consultation AND m.direction='inbound'
     AND m.trace_id='kakao-issue-photo:'||p_message::text AND m.kakao_callback_enc IS NOT NULL FOR UPDATE OF c;
-  IF NOT FOUND OR p_key<>'shops/'||p_shop::text||'/issue/'||p_message::text||'/1' THEN RETURN false; END IF;
+  IF NOT FOUND OR p_index NOT BETWEEN 1 AND 5 OR p_key<>'shops/'||p_shop::text||'/issue/'||p_message::text||'/'||p_index::text THEN RETURN false; END IF;
   PERFORM o.id FROM public.orders o JOIN public.issue_details i ON i.shop_id=o.shop_id AND i.order_id=o.id
   WHERE o.shop_id=p_shop AND o.customer_id=p_customer AND o.status='received' AND o.personal_data_purged_at IS NULL
     AND i.id=p_details AND i.consultation_id=p_consultation AND i.status='collecting'
     AND i.content_purged_at IS NULL FOR UPDATE OF o,i;
   IF NOT FOUND THEN RETURN false; END IF;
-  IF EXISTS (SELECT 1 FROM public.issue_photos ip WHERE ip.shop_id=p_shop AND ip.message_id=p_message) THEN
+  IF EXISTS (SELECT 1 FROM public.issue_photos ip WHERE ip.shop_id=p_shop AND ip.message_id=p_message AND ip.storage_key=p_key) THEN
     RETURN true;
   END IF;
   SELECT min(slot) INTO next_position FROM generate_series(1,5) slot WHERE NOT EXISTS (
@@ -121,4 +121,4 @@ BEGIN
   RETURN true;
 END
 $issue_photo$;
-REVOKE ALL ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid,uuid,text,text,integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid,uuid,integer,text,text,integer) FROM PUBLIC;

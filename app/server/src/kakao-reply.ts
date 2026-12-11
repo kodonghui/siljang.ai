@@ -74,7 +74,13 @@ export function kakaoReply(
     readonly repeatReviewText?: string;
   } = {},
 ): Response {
-  const headers = { "Siljang-Outcome": outcome, "Cache-Control": "no-store" };
+  const skillOutcome =
+    outcome === "issue_photo_full" || outcome === "issue_photo_order_needed"
+      ? "photo_rejected"
+      : outcome === "issue_photo_retry"
+        ? "photo_download_failed"
+        : outcome;
+  const headers = { "Siljang-Outcome": skillOutcome, "Cache-Control": "no-store" };
   if (outcome === "callback_pending") {
     return r.json(kakaoConsultationMessage({ state: "loading" }), 200, headers);
   }

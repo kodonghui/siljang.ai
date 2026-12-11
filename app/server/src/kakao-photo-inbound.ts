@@ -7,9 +7,11 @@ import {
   releaseKakaoCallback,
 } from "./kakao-callback-store";
 import { deferredKakaoBatch, deferredKakaoTexts, renderDeferredKakaoReply } from "./kakao-deferred";
+import { issuePhotosReceived } from "./kakao-photo-context";
 import { kakaoPhotoUrl } from "./kakao-photo-download";
 import { runKakaoPhotoTurn, storeKakaoPhotoContext } from "./kakao-photo-turn";
 import { kakaoReply } from "./kakao-reply";
+import { kakaoReviewPhotoUrls } from "./kakao-review-photos";
 import { receiveAndHandleKakaoMessage } from "./kakao-skill-store";
 import { referencePhotoRoom } from "./photo-count";
 import type { ShopRequest } from "./routes";
@@ -29,31 +31,44 @@ export async function receiveKakaoReferencePhoto(r: ShopRequest): Promise<Respon
   const started = performance.now();
   const left = () =>
     Math.max(0, Math.min(SKILL_WORK_MS - (performance.now() - started), r.kakaoSkillTimeLeft?.() ?? Infinity));
-  const url = kakaoPhotoUrl(request.payload.utterance.trim());
+  const plugin = request.payload.action.params.issue_photos;
+  const imageUrl = kakaoPhotoUrl(request.payload.utterance.trim());
+  const urls =
+    plugin === undefined
+      ? imageUrl === null
+        ? "photo_rejected"
+        : [imageUrl.toString()]
+      : kakaoReviewPhotoUrls(plugin, request.receivedAt);
   const queue = r.services.kakaoCallbackQueue;
   const callback = queue === undefined ? null : kakaoCallback(request.payload.callbackUrl, request.receivedAt);
   const prepared = await receiveAndHandleKakaoMessage(r.db, request, "text", async (tx, receipt) => {
     if (receipt.kind === "not_accepting") return kakaoReply(r, receipt.kind, { contactPhone: receipt.contactPhone });
     if (receipt.kind === "duplicate") return kakaoReply(r, receipt.kind);
     await tx.run("UPDATE messages SET body_masked='[사진]' WHERE shop_id=$1 AND id=$2", [receipt.messageId]);
-    const issue =
-      receipt.limit === "ok" && url !== null
-        ? await readCollectingIssue(tx, receipt.customerId, receipt.consultationId)
-        : undefined;
-    if (
-      receipt.limit !== "ok" ||
-      url === null ||
-      (issue === undefined ? (await referencePhotoRoom(tx, receipt.consultationId)) < 1 : issue.photo_count >= 5)
-    ) {
+    const reject = async (
+      outcome:
+        | "photo_rejected"
+        | "rate_limited"
+        | "issue_photo_retry"
+        | "issue_photo_full"
+        | "issue_photo_order_needed",
+      text?: string,
+    ) => {
       await tx.run("UPDATE messages SET kind='photo' WHERE shop_id=$1 AND id=$2", [receipt.messageId]);
-      return receipt.limit !== "ok"
-        ? kakaoReply(r, "rate_limited", { silent: receipt.limit === "silent" })
-        : kakaoReply(r, issue === undefined ? "photo_rejected" : "issue_photo_full");
-    }
-    if (issue?.order_id === null) {
-      await tx.run("UPDATE messages SET kind='photo' WHERE shop_id=$1 AND id=$2", [receipt.messageId]);
-      return kakaoReply(r, "issue_photo_order_needed");
-    }
+      return kakaoReply(r, outcome, {
+        silent: receipt.limit === "silent",
+        ...(text === undefined ? {} : { handoffText: text }),
+      });
+    };
+    if (receipt.limit !== "ok") return reject("rate_limited");
+    if (typeof urls === "string") return reject(plugin === undefined ? "photo_rejected" : "issue_photo_retry");
+    const issue = await readCollectingIssue(tx, receipt.customerId, receipt.consultationId);
+    if ((plugin !== undefined && issue === undefined) || issue?.order_id === null)
+      return reject("issue_photo_order_needed");
+    if (issue !== undefined && issue.photo_count >= 5)
+      return reject("issue_photo_full", issuePhotosReceived(0, urls.length));
+    if (issue === undefined && (await referencePhotoRoom(tx, receipt.consultationId)) < 1)
+      return reject("photo_rejected");
     if (issue !== undefined) {
       const envelope = await storeKakaoPhotoContext(
         tx,
@@ -61,7 +76,7 @@ export async function receiveKakaoReferencePhoto(r: ShopRequest): Promise<Respon
         {
           kind: "issue",
           detailsId: issue.details_id,
-          urls: [url.toString()],
+          urls,
           ...(callback === null ? {} : { callbackUrl: callback.url.toString() }),
         },
         r.services,
@@ -86,7 +101,7 @@ export async function receiveKakaoReferencePhoto(r: ShopRequest): Promise<Respon
       {
         kind: "reference",
         draftId: draft.id,
-        urls: [url.toString()],
+        urls,
         ...(callback === null ? {} : { callbackUrl: callback.url.toString() }),
       },
       r.services,
@@ -139,7 +154,7 @@ export async function receiveKakaoReferencePhoto(r: ShopRequest): Promise<Respon
     const previous = batch.messages;
     const rendered = renderDeferredKakaoReply(
       deferredKakaoTexts(previous),
-      (texts) => kakaoReply(r, turn.reply.outcome, { previous: texts }),
+      (texts) => kakaoReply(r, turn.reply.outcome, { previous: texts, handoffText: turn.reply.text }),
       batch.currentBlocked,
     );
     await finishKakaoCallback(

@@ -99,6 +99,7 @@ export async function prepareIssueIntake(
   if (order === undefined) return number !== null ? { text: "찾을 수 없는 주문이에요" } : askOrder();
   if (orders.length !== 1) return askOrder();
   const health = reportsHealthConcern(input.sourceText);
+  if (health) await alertIssueHealth(db, input, order.id);
   if (order.status !== "received") {
     await recordKakaoHandoff(db, input.consultationId, input.messageId, "pre_receipt_issue", input.now, order.id);
     return {
@@ -109,10 +110,12 @@ export async function prepareIssueIntake(
   const windowQuestion = WINDOW_QUESTION.test(consultationIntent(input.sourceText));
   const description = input.sourceText.trim();
   const haveDescription =
-    collecting?.order_id === order.id &&
     !windowQuestion &&
     !/^(?:주문\s*번호\s*)?[A-Z0-9]{6,12}(?:이요|이에요|입니다)?[.! ]*$/iu.test(description) &&
-    !/^(?:네|예|없어요|사진\s*없어요|신고할게요)[.! ]*$/u.test(description) &&
+    !/^(?:네|예|없어요|사진\s*없어요|(?:(?:문제\s*)?신고(?:를)?\s*)(?:할게요|접수해\s*주세요))[.! ]*$/u.test(
+      description,
+    ) &&
+    (collecting?.order_id === order.id || describesOrderProblem(description)) &&
     [...description].length >= 1 &&
     [...description].length <= 1000;
   const saved = await db.found<{ saved: boolean }>("SELECT collect_customer_issue($1,$2,$3,$4,$5,$6,$7,$8) AS saved", [
@@ -125,17 +128,6 @@ export async function prepareIssueIntake(
     input.now,
   ]);
   if (!saved.saved) return { text: ASK_DETAILS };
-  if (health) {
-    // 상담 잠금을 공유하는 수집 트랜잭션에서만 알림을 만든다.
-    await db.run(
-      `INSERT INTO owner_alerts (shop_id,event_key,kind,next_attempt_at,created_at)
-       SELECT $1,$2,'health_concern',$3,$3 WHERE NOT EXISTS (
-         SELECT 1 FROM owner_alerts a WHERE a.shop_id=$1 AND a.kind='health_concern'
-           AND split_part(a.event_key,':',4)=$4
-       ) ON CONFLICT (shop_id,event_key) DO NOTHING`,
-      [`${eventKeys.alert("health_concern", order.id)}:${input.consultationId}`, input.now, input.consultationId],
-    );
-  }
   if (!windowQuestion && collecting?.order_id === order.id) {
     const card = await prepareConfirmCardInTransaction(db, {
       kind: "issue_report",
@@ -152,4 +144,16 @@ export async function prepareIssueIntake(
       .filter(Boolean)
       .join("\n"),
   };
+}
+
+async function alertIssueHealth(db: ShopDb, input: IssueTurn, orderId: string) {
+  // 같은 상담 행을 잠근 수신만 실행한다.
+  await db.run(
+    `INSERT INTO owner_alerts (shop_id,event_key,kind,next_attempt_at,created_at)
+     SELECT $1,$2,'health_concern',$3,$3 WHERE NOT EXISTS (
+       SELECT 1 FROM owner_alerts a WHERE a.shop_id=$1 AND a.kind='health_concern'
+         AND split_part(a.event_key,':',4)=$4
+     ) ON CONFLICT (shop_id,event_key) DO NOTHING`,
+    [`${eventKeys.alert("health_concern", orderId)}:${input.consultationId}`, input.now, input.consultationId],
+  );
 }

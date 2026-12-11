@@ -442,4 +442,4 @@ GRANT INSERT (shop_id,order_id,scope,completion_photo_id,consented,decided_at,pu
 GRANT EXECUTE ON FUNCTION public.collect_customer_issue(uuid,uuid,uuid,uuid,uuid,text,boolean,timestamptz) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.read_collecting_issue(uuid,uuid,uuid) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.submit_customer_issue(uuid,uuid,uuid,uuid,uuid,uuid,timestamptz) TO :"runtime_role";
-GRANT EXECUTE ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid,uuid,text,text,integer) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid,uuid,integer,text,text,integer) TO :"runtime_role";

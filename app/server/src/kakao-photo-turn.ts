@@ -7,6 +7,7 @@ import {
   decodeKakaoPhotoContext,
   encodeKakaoPhotoContext,
   isKakaoPhotoTrace,
+  issuePhotosReceived,
   KAKAO_PHOTO_PURPOSE,
   KAKAO_PHOTO_TEXT,
   type KakaoPhotoContext,
@@ -90,8 +91,17 @@ async function previousReply(
   const outcome = (Object.keys(KAKAO_PHOTO_TEXT) as KakaoPhotoOutcome[]).find(
     (key) => KAKAO_PHOTO_TEXT[key] === row.body_masked,
   );
-  if (outcome === undefined) throw new Error("photo result unavailable");
-  return { id: row.id, text: row.body_masked, outcome, delivered: row.delivery !== "deferred" };
+  if (
+    outcome === undefined &&
+    !/^사진 [0-5]장을 받았어요\. 신고 사진은 5장까지라 [1-5]장은 받지 못했어요$/u.test(row.body_masked)
+  )
+    throw new Error("photo result unavailable");
+  return {
+    id: row.id,
+    text: row.body_masked,
+    outcome: outcome ?? "photo_received",
+    delivered: row.delivery !== "deferred",
+  };
 }
 
 async function saveOutcome(
@@ -100,10 +110,10 @@ async function saveOutcome(
   claim: KakaoCallbackClaim,
   outcome: KakaoPhotoOutcome,
   now: Date,
+  text: string = KAKAO_PHOTO_TEXT[outcome],
 ): Promise<KakaoPhotoReply> {
   const prior = await previousReply(tx, messageId, claim.consultation_id);
   if (prior !== undefined) return prior;
-  const text = KAKAO_PHOTO_TEXT[outcome];
   const row = await tx.found<{ id: string }>(
     `INSERT INTO messages(shop_id,consultation_id,direction,author,kind,body_masked,trace_id,delivery,created_at)
       VALUES($1,$2,'outbound','system','photo',$3,$4,'deferred',$5) RETURNING id`,
@@ -161,8 +171,8 @@ export async function runKakaoPhotoTurn(
     }
     if (context.kind === "issue") {
       const issue = await readCollectingIssue(tx, claim.customer_id, claim.consultation_id);
-      return issue?.details_id === context.detailsId && issue.photo_count < 5
-        ? ({ kind: "ready" } as const)
+      return issue?.details_id === context.detailsId && issue.order_id !== null && issue.photo_count < 5
+        ? ({ kind: "ready", issueRoom: 5 - issue.photo_count } as const)
         : ({
             kind: "failure",
             outcome: issue?.details_id === context.detailsId ? "issue_photo_full" : "issue_photo_retry",
@@ -188,7 +198,8 @@ export async function runKakaoPhotoTurn(
     readonly position: number;
   }[] = [];
   if (ready.kind === "ready" && context !== undefined) {
-    for (let i = 0; i < context.urls.length; i++) {
+    const limit = "issueRoom" in ready ? Math.min(ready.issueRoom, context.urls.length) : context.urls.length;
+    for (let i = 0; i < limit; i++) {
       const url = context.urls[i];
       if (url === undefined || remaining() < 100) {
         outcome = "photo_download_failed";
@@ -294,24 +305,40 @@ export async function runKakaoPhotoTurn(
       }
     }
     if (context?.kind === "issue") {
-      const photo = photos[0];
-      if (outcome === "photo_received" && photo !== undefined && remaining() >= 1) {
+      if (outcome === "issue_photo_full")
+        return saveOutcome(tx, messageId, claim, outcome, now(), issuePhotosReceived(0, context.urls.length));
+      if (outcome !== "photo_received" || remaining() < 1)
+        return saveOutcome(tx, messageId, claim, "issue_photo_retry", now());
+      let accepted = 0;
+      const stillCollecting = await readCollectingIssue(tx, claim.customer_id, claim.consultation_id);
+      if (stillCollecting?.details_id !== context.detailsId)
+        return saveOutcome(tx, messageId, claim, "issue_photo_retry", now());
+      for (const photo of photos) {
         const attached = await tx.found<{ attached: boolean }>(
-          "SELECT attach_customer_issue_photo($1,$2,$3,$4,$5,$6,$7,$8) AS attached",
+          "SELECT attach_customer_issue_photo($1,$2,$3,$4,$5,$6,$7,$8,$9) AS attached",
           [
             claim.customer_id,
             claim.consultation_id,
             context.detailsId,
             messageId,
+            photo.position,
             photo.key,
             photo.contentType,
             photo.byteSize,
           ],
         );
-        if (attached.attached)
-          await tx.run("DELETE FROM file_deletions WHERE shop_id=$1 AND storage_key=$2 AND attempts=0", [photo.key]);
-        else outcome = "issue_photo_retry";
-      } else if (outcome !== "issue_photo_full") outcome = "issue_photo_retry";
+        if (!attached.attached) break;
+        accepted++;
+        await tx.run("DELETE FROM file_deletions WHERE shop_id=$1 AND storage_key=$2 AND attempts=0", [photo.key]);
+      }
+      return saveOutcome(
+        tx,
+        messageId,
+        claim,
+        accepted ? "photo_received" : "issue_photo_full",
+        now(),
+        issuePhotosReceived(accepted, context.urls.length - accepted),
+      );
     }
     if (outcome === "review_saved" && context?.kind === "review") {
       const order = await tx.run(

@@ -51,7 +51,7 @@ function read(value: unknown, receivedAt: Date): KakaoPhotoContext {
   )
     return invalid();
   if (value.kind !== "reference" && value.kind !== "review" && value.kind !== "issue") return invalid();
-  if (value.urls.length < 1 || value.urls.length > (value.kind === "review" ? 5 : 1)) return invalid();
+  if (value.urls.length < 1 || value.urls.length > (value.kind === "reference" ? 1 : 5)) return invalid();
   const urls = value.urls.map((url: unknown) => {
     if (typeof url !== "string") return invalid();
     return kakaoPhotoUrl(url)?.toString() ?? invalid();
@@ -111,3 +111,8 @@ export const KAKAO_PHOTO_TEXT = {
   photo_download_failed: "사진을 받지 못했어요. 다시 보내 주세요",
 } as const;
 export type KakaoPhotoOutcome = keyof typeof KAKAO_PHOTO_TEXT;
+export function issuePhotosReceived(accepted: number, excess: number): string {
+  return excess === 0
+    ? KAKAO_PHOTO_TEXT.photo_received
+    : `사진 ${accepted}장을 받았어요. 신고 사진은 5장까지라 ${excess}장은 받지 못했어요`;
+}
