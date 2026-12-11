@@ -17,6 +17,7 @@ interface Recipient {
   order_id: string | null;
 }
 interface WaitingSubject extends Recipient {
+  kind: string;
   active: boolean | null;
   ends_at: Date | null;
   handoff_id: string | null;
@@ -55,7 +56,7 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureEnabled: b
   const subject = (
     await db.run<WaitingSubject>(
       `SELECT wait_consultation.customer_id,wait_consultation.id AS consultation_id,CASE WHEN wait_order.customer_id=wait_consultation.customer_id THEN wait_order.id END AS order_id,
-       (${OWNER_WAIT_ACTIVE_SQL}) AS active, (${OWNER_WAIT_END_SQL}) AS ends_at,
+       wait_task.kind, (${OWNER_WAIT_ACTIVE_SQL}) AS active, (${OWNER_WAIT_END_SQL}) AS ends_at,
        wait_handoff.id AS handoff_id,wait_handoff.answered_at
        ${OWNER_WAIT_SUBJECT_SQL} AND wait_task.id=$2`,
       [taskId],
@@ -66,13 +67,22 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureEnabled: b
     return;
   }
   // 어떤 소스가 먼저 실행되어도 닫는 시각에는 지연 안내를 만들지 않는다.
-  if (closureEnabled && subject.ends_at !== null && subject.ends_at <= now) return;
+  if ((closureEnabled || subject.kind === "payment_claim") && subject.ends_at !== null && subject.ends_at <= now)
+    return;
   // 닫힘 처리가 주문을 잡고 할 일을 기다릴 수 있으므로 안내의 외래 키 잠금은 기다리지 않는다.
   if (subject.order_id !== null) {
     const locked = await db.run("SELECT id FROM orders WHERE shop_id=$1 AND id=$2 FOR KEY SHARE SKIP LOCKED", [
       subject.order_id,
     ]);
     if (locked.rowCount === 0) return;
+  }
+  if (subject.kind === "payment_claim") {
+    const recipient = await db.run(
+      `SELECT c.id FROM consultations c JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
+       WHERE c.shop_id=$1 AND c.id=$2 AND u.id=$3 FOR KEY SHARE OF c,u SKIP LOCKED`,
+      [subject.consultation_id, subject.customer_id],
+    );
+    if (recipient.rowCount !== 1) return;
   }
   await notice(db, subject, taskId, now);
   await insertOnce(
@@ -198,7 +208,7 @@ export function createOwnerWaitHandler(closureEnabled: boolean): TransactionHand
     mode: "transaction",
     async run(db, item, { now }) {
       if (item.source === "owner_task_wait") return markLate(db, item.id, now, closureEnabled);
-      if (!closureEnabled) return;
+      if (!closureEnabled && item.source !== "payment_claim_cap") return;
       switch (item.source) {
         case "handoff_open":
           return closeHandoff(db, item.id, now);

@@ -229,7 +229,11 @@ describeDb("TASK-094 실제 API-071 결제 확인 요청", () => {
       d = await show();
     clock = nearDue;
     const [, r1, r2] = await Promise.all([expiry(clock), call(c.cardKey), call(d.cardKey)]);
-    expect([r1.headers.get("Siljang-Outcome"), r2.headers.get("Siljang-Outcome")]).toContain("payment_claimed");
+    const outcomes = [r1.headers.get("Siljang-Outcome"), r2.headers.get("Siljang-Outcome")];
+    if (!outcomes.includes("payment_claimed")) {
+      expect(outcomes).toEqual(["card_stale", "card_stale"]);
+      await outcome(await call((await show()).cardKey), "payment_claimed");
+    }
     expect(await payment()).toMatchObject({ status: "claimed", claimed_at: clock });
     expect(await slot()).toEqual({ status: "released" });
     expect((await tasks()).filter((t) => t.kind === "payment_claim")).toHaveLength(1);

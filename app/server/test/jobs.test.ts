@@ -107,7 +107,12 @@ describe("서버 안의 일 등록부(06 10절과 견줌)", () => {
       "payment_claim_cap",
     ];
     expect(runnableJobs()).toMatchObject([
-      { name: "owner_wait", every: "minute", sources: ["owner_task_wait"], handler: { mode: "transaction" } },
+      {
+        name: "owner_wait",
+        every: "minute",
+        sources: ["owner_task_wait", "payment_claim_cap"],
+        handler: { mode: "transaction" },
+      },
       {
         name: "consultation_idle",
         every: "minute",

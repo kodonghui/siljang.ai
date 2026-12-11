@@ -45,10 +45,12 @@ import {
 import { orderRequestResultText, requestOrderInTransaction } from "./order-request";
 import { validateOrdererInput } from "./orderer-input";
 import {
+  CLAIM_NOT_DELIVERED,
   type PaymentClaimBinding,
   type PaymentClaimSource,
   readPaymentClaimSource,
 } from "./payment-claim-presentation";
+import { readRejectedClaimReplay, submitPaymentClaimInTransaction } from "./payment-claim-submit";
 import { ApiError, fieldError } from "./problem";
 import { requireShownQuoteIsCurrentAndAccepted } from "./quote-acceptance";
 import { pathId, type ShopDb, type ShopRequestDb, withShopSavepoint } from "./shop-scope";
@@ -1019,7 +1021,7 @@ async function processVerifiedCard(
   },
   orderer?: { readonly name: unknown; readonly phone: unknown; readonly blockId: string },
 ): Promise<ConfirmCardAnswer> {
-  const initial = (
+  let initial = (
     await tx.run<CardRow | AllergyCardRow>(
       "SELECT * FROM confirm_cards WHERE shop_id=$1 AND card_key=$2 AND customer_id=$3 AND consultation_id=$4",
       [input.cardKey, input.customerId, input.consultationId],
@@ -1045,6 +1047,20 @@ async function processVerifiedCard(
   }
   if (orderer !== undefined && depositor === undefined) return NOT_YOURS;
   if (depositor !== undefined && initial.kind !== "payment_claim") return NOT_YOURS;
+  if (initial.kind === "payment_claim") {
+    initial = await tx.found<CardRow>("SELECT * FROM confirm_cards WHERE shop_id=$1 AND id=$2 FOR UPDATE", [
+      initial.id,
+    ]);
+    if (initial.used_at !== null && initial.order_id !== null && initial.payload.paymentClaimBinding !== undefined) {
+      const rejected = await readRejectedClaimReplay(tx, {
+        orderId: initial.order_id,
+        paymentRequestId: initial.payload.paymentClaimBinding.paymentRequestId,
+        customerId: input.customerId,
+        consultationId: input.consultationId,
+      });
+      if (rejected) return rejected;
+    }
+  }
   const depositorName =
     depositor !== undefined &&
     typeof depositor.value === "string" &&
@@ -1107,6 +1123,8 @@ async function processVerifiedCard(
   const unavailable = unavailablePressAnswer(initial, source);
   if (unavailable !== undefined) return unavailable;
   if (source === null) return RETRY_NEEDED;
+  if (source.paymentClaim?.available === true && source.paymentClaim.binding.awaitingDelivery)
+    return { outcome: "not_allowed_now", text: CLAIM_NOT_DELIVERED };
   const card = await tx.found<CardRow>("SELECT * FROM confirm_cards WHERE shop_id=$1 AND id=$2 FOR UPDATE", [
     initial.id,
   ]);
@@ -1188,6 +1206,24 @@ async function processVerifiedCard(
       return { ...RETRY_NEEDED, text: answer.text };
     await storeOrderPressResult(tx, card, input, answer, sourceMessageId);
     return answer;
+  }
+  if (
+    execute === undefined &&
+    card.kind === "payment_claim" &&
+    card.order_id !== null &&
+    source.paymentClaim?.available === true
+  ) {
+    const result = await submitPaymentClaimInTransaction(tx, {
+      cardId: card.id,
+      orderId: card.order_id,
+      customerId: input.customerId,
+      consultationId: input.consultationId,
+      binding: source.paymentClaim.binding,
+      depositorName: depositorName ?? source.paymentClaim.presentation.depositorName,
+      now: input.now,
+    });
+    if (result.outcome === "payment_claimed") await storeOrderPressResult(tx, card, input, result);
+    return { ...result, kind: "payment_claim" };
   }
   if (execute === undefined) return RETRY_NEEDED;
   const result = await execute(tx, {

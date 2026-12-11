@@ -174,7 +174,7 @@ export interface JobHandlerEntry {
 export function ownerWaitJobHandler(closureEnabled = OWNER_WAIT_CLOSURE_ENABLED): JobHandlerEntry {
   return {
     handler: createOwnerWaitHandler(closureEnabled),
-    sources: closureEnabled ? OWNER_WAIT_SOURCES : ["owner_task_wait"],
+    sources: closureEnabled ? OWNER_WAIT_SOURCES : ["owner_task_wait", "payment_claim_cap"],
     ...(closureEnabled
       ? {
           cutoff: (source: DueSourceName, now: Date) =>
