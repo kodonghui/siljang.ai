@@ -227,6 +227,7 @@ const OWNER_SCOPE_MAKERS: Record<string, string> = {
   "owner-scope.ts": "정의",
   "owner-login.ts": "쿠키의 세션에서 찾은 사장님과 가게 요약만 담음(TASK-020)",
   "price-lists.ts": "실제 인증된 사장님 출처의 가게 범위를 같은 사장님 사진 범위로 변환(TASK-038)",
+  "owner-production-mark.ts": "인증된 가게 범위의 같은 사장님이 올린 완성 사진만 소비(TASK-135)",
 };
 
 /** 사장님 범위를 만드는 표시(MAKES_SCOPE와 같은 꼴). */
