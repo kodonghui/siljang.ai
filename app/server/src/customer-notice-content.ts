@@ -180,7 +180,7 @@ export async function customerNoticeContents(
       [notice.id, notice.customerId],
     )
   ).rows[0];
-  if (!payment || payment.issued_at > now) return null;
+  if (!payment || payment.issued_at > now || payment.status === "paid") return null;
   if (payment.due_cap_at <= now) return ["결제 기한이 지나 사장님이 확인하고 있어요"];
   if (
     (payment.status !== "open" && !payment.inherited_claim) ||

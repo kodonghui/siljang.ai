@@ -10,7 +10,12 @@ import type { ShopDb } from "./shop-scope";
 import { expireOrderSlotInTransaction, holdOrderSlotInTransaction } from "./slot-holds";
 
 /** 실행기가 주문부터 선점한다. 시연도 같은 잠금 순서와 현재 상태 검사를 사용한다. */
-export async function expirePaymentInTransaction(db: ShopDb, paymentId: string, now: Date): Promise<boolean> {
+export async function expirePaymentInTransaction(
+  db: ShopDb,
+  paymentId: string,
+  now: Date,
+  expectedOrderRevision?: number,
+): Promise<boolean> {
   const order = (
     await db.run<{ id: string }>(
       `SELECT o.id FROM orders o JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id
@@ -30,7 +35,12 @@ export async function expirePaymentInTransaction(db: ShopDb, paymentId: string, 
     )
   ).rows[0];
   if (!payment) return false;
-  const result = await expireOrderSlotInTransaction(db, { orderId: order.id, paymentRequestId: paymentId, now });
+  const result = await expireOrderSlotInTransaction(db, {
+    orderId: order.id,
+    paymentRequestId: paymentId,
+    now,
+    ...(expectedOrderRevision === undefined ? {} : { expectedOrderRevision }),
+  });
   if (result.kind !== "expired") return false;
   if (payment.status === "claimed") {
     const { allowed } = await db.found<{ allowed: boolean }>(

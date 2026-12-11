@@ -83,7 +83,7 @@ interface OwnerTaskListCase {
 
 interface OwnerOrderListCase {
   readonly method: "GET";
-  readonly path: "/owner/orders";
+  readonly path: "/owner/orders" | "/owner/payment-requests";
   readonly kind: "owner_orders";
 }
 
@@ -255,6 +255,24 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
   ),
   { method: "GET", path: "/owner/shop", kind: "self" },
   { method: "GET", path: "/owner/orders", kind: "owner_orders" },
+  { method: "GET", path: "/owner/payment-requests", kind: "owner_orders" },
+  {
+    method: "GET",
+    path: "/owner/payment-requests/:paymentRequestId",
+    kind: "path",
+    request: (_own, target) => ({ url: `/owner/payment-requests/${target.paymentRequestId}` }),
+    ownStatus: 200,
+  },
+  {
+    method: "POST",
+    path: "/owner/payment-requests/:paymentRequestId/reconciliation",
+    kind: "path",
+    request: (_own, target) => ({
+      url: `/owner/payment-requests/${target.paymentRequestId}/reconciliation`,
+      body: { baseRevision: "1", result: "not_received" },
+    }),
+    ownStatus: 409,
+  },
   {
     method: "GET",
     path: "/owner/orders/:orderId",
@@ -1298,13 +1316,16 @@ export async function runCrossShopCase(env: CrossShopEnv, c: CrossShopCase): Pro
     }
     if (c.kind === "owner_orders") {
       const response = await env.app.request(
-        `/api/owner/orders?shopId=${env.b.shopId}&ownerId=${env.b.ownerId}`,
+        `/api${c.path}?shopId=${env.b.shopId}&ownerId=${env.b.ownerId}`,
         { headers: { ...env.as(env.a), "cf-connecting-ip": "203.0.113.24" } },
         testEnv(),
       );
       expect(response.status).toBe(200);
-      const body = (await response.json()) as { items: { orderId: string }[] };
-      expect(body.items.map((row) => row.orderId)).toEqual([env.a.orderId]);
+      const body = (await response.json()) as { items: { orderId: string; paymentRequestId: string }[] };
+      if (c.path === "/owner/payment-requests") {
+        expect(body.items.map((row) => row.paymentRequestId)).toEqual([env.a.paymentRequestId]);
+        expect(JSON.stringify(body)).not.toContain(env.b.paymentRequestId);
+      } else expect(body.items.map((row) => row.orderId)).toEqual([env.a.orderId]);
       expect(JSON.stringify(body)).not.toContain(env.b.orderId);
       return;
     }

@@ -367,3 +367,7 @@ GRANT EXECUTE ON FUNCTION public.finish_declined_amount(uuid,uuid,uuid,timestamp
 
 -- TASK-099: 다시 낸 결제 안내의 이전 기한 지남 할 일 종료만 허용한다.
 GRANT EXECUTE ON FUNCTION public.close_reissued_payment_overdue_task(uuid,uuid,uuid,uuid,timestamptz) TO :"runtime_role";
+
+-- TASK-095·097: 일반 결제 확인·미입금의 좁은 업무 함수만 실행한다.
+GRANT EXECUTE ON FUNCTION public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.reject_payment_claim(uuid,uuid,uuid,integer,timestamptz) TO :"runtime_role";
