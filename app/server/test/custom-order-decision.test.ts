@@ -12,6 +12,7 @@ import type { KakaoCallbackJob } from "../src/kakao-callback-store";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { createCustomOrderTaskInTransaction } from "../src/order-output";
 import { ApiError } from "../src/problem";
+import { purgeOrder } from "../src/purge-order";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { failingAccessInsert } from "./support/access-log";
@@ -172,6 +173,9 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
       paymentRequest: { amount: 35000 },
     });
     expect(await counts()).toMatchObject({ holds: 1, payments: 1, notices: 1, closed: 1 });
+    expect((await isolated.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows[0]).toEqual({
+      finished_at: null,
+    });
     const day = (
       await isolated.db.query<{ day: string }>("SELECT pickup_day::text AS day FROM orders WHERE id=$1", [shop.orderId])
     ).rows[0]?.day;
@@ -210,9 +214,124 @@ describeDb("TASK-092 맞춤 주문 답하기", () => {
     await expectProblem(await call(accept, key), "idempotency_key_reused");
     await expectProblem(await call(accept), "already_decided");
     expect(await counts()).toMatchObject({ holds: 0, payments: 0, notices: 1, closed: 1 });
+    expect((await isolated.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows[0]).toEqual({
+      finished_at: now,
+    });
     expect(
       (await isolated.db.query("SELECT kind,status FROM notifications WHERE order_id=$1", [shop.orderId])).rows,
     ).toEqual([{ kind: "custom_rejected", status: "deferred" }]);
+  });
+  it("A22: 다른 열린 일이 있으면 거절하고 맞춤 주문 할 일만 닫으며 끝남은 기록하지 않는다", async () => {
+    const taskId = newUuid();
+    await isolated.db.query(
+      `INSERT INTO owner_tasks(id,shop_id,order_id,kind,event_key,wait_status,wait_due_at,opened_at)
+       VALUES($1,$2,$3,'refund_decision',$4,'waiting',$5,$5)`,
+      [taskId, shop.shopId, shop.orderId, `task:refund_decision:${shop.orderId}`, now],
+    );
+    await success(await call(reject));
+    expect(
+      (await isolated.db.query("SELECT status,finished_at FROM orders WHERE id=$1", [shop.orderId])).rows[0],
+    ).toEqual({
+      status: "rejected",
+      finished_at: null,
+    });
+    expect(
+      (
+        await isolated.db.query("SELECT kind,closed_at FROM owner_tasks WHERE order_id=$1 ORDER BY kind", [
+          shop.orderId,
+        ])
+      ).rows,
+    ).toEqual([
+      { kind: "custom_order", closed_at: now },
+      { kind: "refund_decision", closed_at: null },
+    ]);
+    // 이미 닫힌 맞춤 주문 할 일의 재호출이 나중에 닫힌 다른 일의 시계를 거절 시각으로 되돌리지 않는다.
+    await isolated.db.query("UPDATE owner_tasks SET wait_status='answered',closed_at=$2 WHERE id=$1", [
+      taskId,
+      new Date(+now + 1),
+    ]);
+    const runtime = pgConnector(new Secret(url));
+    try {
+      const before = (await isolated.db.query("SELECT finished_at,xmin::text FROM orders WHERE id=$1", [shop.orderId]))
+        .rows;
+      expect(
+        (
+          await runtime.query("SELECT public.close_answered_custom_order_tasks($1,$2,$3) AS allowed", [
+            shop.shopId,
+            shop.orderId,
+            now,
+          ])
+        ).rows,
+      ).toEqual([{ allowed: true }]);
+      expect(
+        (await isolated.db.query("SELECT finished_at,xmin::text FROM orders WHERE id=$1", [shop.orderId])).rows,
+      ).toEqual(before);
+    } finally {
+      await runtime.close();
+    }
+  });
+  it("A22: 닫히지 않은 결제 안내도 끝남을 막는다", async () => {
+    await isolated.db.query(
+      `INSERT INTO payment_requests(id,shop_id,order_id,kind,event_key,status,amount,payment_account_id,delivered_at,due_at,due_cap_at)
+       VALUES($1,$2,$3,'first',$4,'open',35000,$5,now(),now()+interval '12 hours',now()+interval '2 days')`,
+      [shop.paymentRequestId, shop.shopId, shop.orderId, `pay:${shop.orderId}:first`, shop.paymentAccountId],
+    );
+    await success(await call(reject));
+    expect(
+      (await isolated.db.query("SELECT status,finished_at FROM orders WHERE id=$1", [shop.orderId])).rows[0],
+    ).toEqual({ status: "rejected", finished_at: null });
+  });
+  it("A22·SPEC-065: 거절 뒤 30일 동안 조회하고 경계부터 보관·삭제 대상이 된다", async () => {
+    await success(await call(reject));
+    const at = new Date(+now + 30 * 86_400_000);
+    const before = new Date(+at - 1);
+    const read = (when: Date, path: string) =>
+      createApp({
+        connect: () => pgConnector(new Secret(url)),
+        scopes: { owner: async () => createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }) },
+        services: { now: () => when, fieldCrypto: fc },
+        logSink: () => {},
+      }).request(
+        `https://siljang.example/api/owner/orders${path}`,
+        { headers: { "cf-connecting-ip": "203.0.113.24" } },
+        testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+      );
+    const detail = await read(before, `/${shop.orderId}`);
+    expect(detail.status, await detail.clone().text()).toBe(200);
+    expect(await detail.json()).toMatchObject({ status: "rejected" });
+    const list = await read(before, "?status=rejected");
+    expect(list.status, await list.clone().text()).toBe(200);
+    expect(await list.json()).toMatchObject({ items: [{ orderId: shop.orderId, status: "rejected" }] });
+    const purge = (when: Date) =>
+      shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), isolated.db).transaction((tx) =>
+        purgeOrder(tx, shop.orderId, when),
+      );
+    expect(await purge(before)).toBe(0);
+    await expectProblem(await read(at, `/${shop.orderId}`), "not_found");
+    expect(await (await read(at, "?status=rejected")).json()).toMatchObject({ items: [] });
+    expect(await purge(at)).toBe(1);
+    expect(
+      (await isolated.db.query("SELECT finished_at,personal_data_purged_at FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0],
+    ).toEqual({
+      finished_at: now,
+      personal_data_purged_at: at,
+    });
+    expect(
+      (await isolated.db.query("SELECT finished_at FROM kept_records WHERE order_id=$1", [shop.orderId])).rows,
+    ).toEqual([{ finished_at: now }]);
+    const runtime = pgConnector(new Secret(url));
+    try {
+      expect(
+        (await runtime.query("SELECT has_column_privilege(current_user,'orders','finished_at','UPDATE') AS allowed"))
+          .rows,
+      ).toEqual([{ allowed: false }]);
+      await expect(
+        runtime.query("UPDATE orders SET finished_at=$2 WHERE id=$1", [shop.orderId, now]),
+      ).rejects.toMatchObject({ code: "42501" });
+    } finally {
+      await runtime.close();
+    }
   });
   it("#3 마감 지난 요청은 닫힘 오류와 자리/결제 0건", async () => {
     const cutoff = new Date(Math.floor(now.getTime() / 60000) * 60000 - 60000),
