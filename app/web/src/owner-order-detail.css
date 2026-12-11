@@ -151,3 +151,9 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+
+@media (min-width: 1260px) {
+  .order-detail-heading > button {
+    justify-self: start;
+  }
+}

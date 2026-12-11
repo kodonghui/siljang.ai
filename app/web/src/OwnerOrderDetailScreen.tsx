@@ -115,10 +115,10 @@ function DetailSections({ order, at, read }: { order: Order; at: number; read: (
             ["요청 시각", time(order.requestedAt)],
             ["수락 시각", time(order.acceptedAt)],
             ["확정 시각", time(order.confirmedAt)],
-            ["거절 시각", time(order.rejectedAt)],
-            ["거절 사유", order.rejectReason],
-            ["취소·닫힌 시각", time(order.cancelledAt)],
-            ["취소 사유", order.cancelReason],
+            ...(order.rejectedAt ? [["거절 시각", time(order.rejectedAt)] as [string, string]] : []),
+            ...(order.rejectReason ? [["거절 사유", order.rejectReason] as [string, string]] : []),
+            ...(order.cancelledAt ? [["취소·닫힌 시각", time(order.cancelledAt)] as [string, string]] : []),
+            ...(order.cancelReason ? [["취소 사유", order.cancelReason] as [string, string]] : []),
           ]}
         />
         {order.details.length > 1 ? <Button onClick={() => setHistory((v) => !v)}>이전 버전 보기</Button> : null}
@@ -297,7 +297,7 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
           />
         ) : o ? (
           <>
-            <div className="order-section">
+            <div className="order-section order-detail-heading">
               <h2>{o.orderNo}</h2>
               <p>{ORDER_KIND[o.kind]}</p>
               <dl className="order-summary-grid">
