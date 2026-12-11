@@ -174,3 +174,12 @@
   width: 100%;
   resize: vertical;
 }
+
+.shop-cancel-status {
+  display: grid;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+.shop-cancel-status > p {
+  margin: 0;
+}

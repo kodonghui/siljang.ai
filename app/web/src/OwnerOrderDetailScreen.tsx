@@ -2,11 +2,11 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { CONNECTION_FAILED } from "./api";
 import { InfoRows, OrderContent, OrderPhotos, orderStatusText, QuoteSummary, time } from "./OwnerOrderParts";
-import { awaitingAmount, cancelOrderByShop, quoteText } from "./owner-order-detail-api";
+import { awaitingAmount, cancelOrderByShop, fetchOwnerOrder, quoteText } from "./owner-order-detail-api";
 import type { Order, ShopCancelInput, ShopCancelResult } from "./owner-order-types";
 import { money, ORDER_KIND, orderHref, PAYMENT_STATUS } from "./owner-orders-api";
 import { type RefundTarget, refundDecisionHref, refundSendHref } from "./owner-refund-path";
-import { openRefundTargets, readRefundCalculation } from "./owner-refunds-api";
+import { listOpenRefundTasks, openRefundTargets, readRefundCalculation } from "./owner-refunds-api";
 import { classify } from "./problems";
 import { Button, CommandStatus, ConfirmDialog, Field, fieldErrorsFor, LoadFailure, OwnerLayout, Skeleton } from "./ui";
 import { useCommand } from "./useCommand";
@@ -309,7 +309,8 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
   const [confirmRevision, setConfirmRevision] = useState<string | null>(null);
   const [confirmedAmount, setConfirmedAmount] = useState<number | null>(null);
   const [refundLinks, setRefundLinks] = useState<{ revision: string; targets: RefundTarget[] } | null>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
+  const statusFocus = useRef<HTMLElement>(null);
+  const cancelTrigger = useRef<HTMLButtonElement>(null);
   const command = useCommand<ShopCancelInput, ShopCancelResult>((input, key) =>
     paused.current ? Promise.resolve(CONNECTION_FAILED) : cancelOrderByShop(id, props.shopId, input, key),
   );
@@ -327,6 +328,7 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
   const fieldErrors = fieldErrorsFor(failure?.fieldErrors ?? [], ["/reason"]).byField;
   const activeTargets = o && refundLinks?.revision === o.revision ? refundLinks.targets : [];
   const shopRefund = activeTargets.find((target) => target.cause === "shop_cancel");
+  const bannerTarget = done?.outcome === "done" && done.refundPreview !== null ? shopRefund : null;
   const visibleConfirm = confirmRevision !== null && o?.revision === confirmRevision && !busy && eligible;
   const canConfirm = visibleConfirm && reason.trim().length > 0 && [...reason].length <= 200 && !reason.includes("\0");
   useEffect(() => {
@@ -346,19 +348,37 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
     setConfirmedAmount(null);
     if (!visibleConfirm || !o) return;
     const controller = new AbortController();
-    void readRefundCalculation(o.orderId, props.shopId, { cause: "shop_cancel" }, controller.signal)
-      .then((r) => {
+    void Promise.all([
+      readRefundCalculation(o.orderId, props.shopId, { cause: "shop_cancel" }, controller.signal),
+      listOpenRefundTasks(props.shopId, controller.signal),
+      o.remakeOf ? fetchOwnerOrder(o.remakeOf.orderId, props.shopId, controller.signal) : Promise.resolve(null),
+    ])
+      .then(([r, tasks, root]) => {
         if (controller.signal.aborted) return;
         if (
-          r.ok &&
+          (!r.ok && r.status === 401) ||
+          (!tasks.ok && tasks.status === 401) ||
+          (root && !root.ok && root.status === 401)
+        ) {
+          expired.current();
+          return;
+        }
+        const original = root === null ? o : root.ok ? root.data : null;
+        if (!r.ok || !tasks.ok || !original || original.refunds.length !== 0) return;
+        const related = new Set([o.orderId, original.orderId]);
+        const otherRefundTask = tasks.data.some(
+          (task) => related.has(task.order?.orderId ?? "") || related.has(task.subject?.id ?? ""),
+        );
+        if (
+          !otherRefundTask &&
           r.data.revision === o.revision &&
+          r.data.order.orderId === original.orderId &&
           r.data.refundedAmount === 0 &&
           r.data.basis.excludedAmount === 0 &&
           r.data.receivedAmount === r.data.calculatedAmount &&
           r.data.receivedAmount > 0
         )
           setConfirmedAmount(r.data.receivedAmount);
-        else if (!r.ok && r.status === 401) expired.current();
       })
       .catch(() => {});
     return () => controller.abort();
@@ -379,7 +399,7 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
       setReason("");
       setConfirmRevision(null);
     }
-    if (state.kind === "done" || state.kind === "failed" || state.kind === "submitting") heading.current?.focus();
+    if (state.kind === "done" || state.kind === "failed" || state.kind === "submitting") statusFocus.current?.focus();
   }, [state.kind]);
   const go = (href: string) => props.onNavigate(href);
   return (
@@ -395,33 +415,32 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
       }}
     >
       <section className="owner-orders owner-order-detail" aria-label="주문 상세">
-        <h2 className="ui-sr-only" ref={heading} tabIndex={-1}>
-          주문 상세
-        </h2>
-        {!read.blocked && command.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
-        {!read.blocked ? (
-          <CommandStatus
-            state={state}
-            fields={["/reason"]}
-            disabled={busy || visibleConfirm}
-            onRetry={command.retry}
-            onReload={() => void read.read()}
-            notFoundAction={<Button onClick={() => go("/owner/orders")}>주문 목록으로</Button>}
-            done={(result) =>
-              result.outcome === "unchanged"
-                ? "이미 가게 사정으로 취소된 주문이에요"
-                : shopRefund
-                  ? "취소했어요. 받은 금액의 환불을 정해 주세요"
-                  : "취소했어요. 손님에게 안내를 전할게요"
-            }
-            doneActions={
-              done && shopRefund ? (
-                <Button kind="primary" onClick={() => go(refundDecisionHref(id, shopRefund))}>
-                  환불 결정
-                </Button>
-              ) : undefined
-            }
-          />
+        {!read.blocked && state.kind !== "idle" ? (
+          <section className="shop-cancel-status" aria-label="취소 상태" ref={statusFocus} tabIndex={-1}>
+            {command.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
+            <CommandStatus
+              state={state}
+              fields={["/reason"]}
+              disabled={busy || visibleConfirm}
+              onRetry={command.retry}
+              onReload={() => void read.read()}
+              notFoundAction={<Button onClick={() => go("/owner/orders")}>주문 목록으로</Button>}
+              done={(result) =>
+                result.outcome === "unchanged"
+                  ? "이미 가게 사정으로 취소된 주문이에요"
+                  : bannerTarget
+                    ? "취소했어요. 받은 금액의 환불을 정해 주세요"
+                    : "취소했어요. 손님에게 안내를 전할게요"
+              }
+              doneActions={
+                bannerTarget ? (
+                  <Button kind="primary" onClick={() => go(refundDecisionHref(id, bannerTarget))}>
+                    환불 결정
+                  </Button>
+                ) : undefined
+              }
+            />
+          </section>
         ) : null}
         {read.loading ? (
           <>
@@ -490,19 +509,21 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
                   결제 기한 지난 주문
                 </Button>
               ) : null}
-              {activeTargets.map((target) => (
-                <Button key={target.cause} kind="primary" onClick={() => go(refundDecisionHref(id, target))}>
-                  {activeTargets.length === 1
-                    ? "환불 정하기"
-                    : {
-                        customer_cancel: "손님 취소 환불 정하기",
-                        shop_cancel: "가게 사정 취소 환불 정하기",
-                        change_reduced: "감액 변경 환불 정하기",
-                        paid_after_cancel: "취소 뒤 입금 환불 정하기",
-                        over_received: "더 들어온 금액 환불 정하기",
-                      }[target.cause]}
-                </Button>
-              ))}
+              {activeTargets
+                .filter((target) => target !== bannerTarget)
+                .map((target) => (
+                  <Button key={target.cause} kind="primary" onClick={() => go(refundDecisionHref(id, target))}>
+                    {activeTargets.length === 1
+                      ? "환불 정하기"
+                      : {
+                          customer_cancel: "손님 취소 환불 정하기",
+                          shop_cancel: "가게 사정 취소 환불 정하기",
+                          change_reduced: "감액 변경 환불 정하기",
+                          paid_after_cancel: "취소 뒤 입금 환불 정하기",
+                          over_received: "더 들어온 금액 환불 정하기",
+                        }[target.cause]}
+                  </Button>
+                ))}
               <Button onClick={() => go(`/owner/consultations/${o.consultationId}`)}>상담 대화 보기</Button>
             </div>
             <DetailSections key={o.revision} order={o} at={read.at} read={() => void read.read()} go={go} />
@@ -510,7 +531,10 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
               <Button
                 kind="danger"
                 disabled={busy || Boolean(failure && failure.retry !== "none" && failure.outcome !== "field")}
-                onClick={() => setConfirmRevision(o.revision)}
+                onClick={(event) => {
+                  cancelTrigger.current = event.currentTarget;
+                  setConfirmRevision(o.revision);
+                }}
               >
                 {command.busy ? "처리하고 있어요" : "가게 사정 취소"}
               </Button>
@@ -526,7 +550,7 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
           title="가게 사정으로 취소할까요?"
           confirmLabel="취소하기"
           confirmDisabled={!canConfirm}
-          fallbackFocus={heading}
+          fallbackFocus={cancelTrigger}
           onCancel={() => setConfirmRevision(null)}
           onConfirm={() => {
             if (!canConfirm || !confirmRevision) return;

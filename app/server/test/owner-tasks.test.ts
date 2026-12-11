@@ -169,6 +169,7 @@ describeDb("사장님 할 일 목록 API-040(TASK-072)", () => {
     };
     const otherTask = await insert(other, "over_received", other.paymentRequestId);
     const valid = await insert(shop, "over_received", shop.paymentRequestId);
+    const validAgain = await insert(shop, "over_received", shop.paymentRequestId);
     const invalid = await insert(shop, "unrecognized", null);
     const response = await call();
     expect(response.status).toBe(200);
@@ -176,6 +177,16 @@ describeDb("사장님 할 일 목록 API-040(TASK-072)", () => {
     expect(body.items).toContainEqual(
       expect.objectContaining({
         taskId: valid,
+        refundTarget: {
+          cause: "over_received",
+          paymentRequestId: shop.paymentRequestId,
+          changeRequestId: null,
+        },
+      }),
+    );
+    expect(body.items).toContainEqual(
+      expect.objectContaining({
+        taskId: validAgain,
         refundTarget: {
           cause: "over_received",
           paymentRequestId: shop.paymentRequestId,

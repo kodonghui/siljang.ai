@@ -127,9 +127,10 @@ try {
           }
           return fail(404, "not_found");
         });
-        await page.goto(base + `owner/orders/${order.orderId}`);
+        await page.goto(`${base}owner/orders/${order.orderId}`);
         const action = page.getByRole("button", { name: "가게 사정 취소", exact: true });
-        if (state === "loading") await page.getByLabel("주문을 불러오고 있어요").waitFor();
+        if (state === "loading")
+          await page.getByText("주문을 불러오고 있어요", { exact: true }).waitFor({ state: "attached" });
         else if (state === "error") await page.getByRole("heading", { name: "찾을 수 없어요" }).waitFor();
         else if (state === "permission") await page.waitForURL("**/owner/login");
         else {
@@ -148,6 +149,7 @@ try {
               await page.keyboard.press("Escape");
               if (posts.length !== 0) throw Error("돌아가기에서 요청");
               await action.waitFor();
+              if (!(await action.evaluate((el) => document.activeElement === el))) throw Error("확인 창 복귀 포커스");
               await action.click();
               await dialog.waitFor();
               await dialog.getByText(/전액 환불 계산값/).waitFor();
@@ -167,7 +169,15 @@ try {
                     : state === "done-unpaid"
                       ? "취소했어요. 손님에게 안내를 전할게요"
                       : "이미 가게 사정으로 취소된 주문이에요";
-                await page.getByText(text, { exact: true }).first().waitFor();
+                const resultBanner = page.locator(".ui-banner__text").filter({ hasText: text });
+                await resultBanner.waitFor();
+                if (
+                  !(await resultBanner.evaluate((el) => {
+                    const rect = el.getBoundingClientRect();
+                    return rect.top >= 0 && rect.bottom <= innerHeight;
+                  }))
+                )
+                  throw Error("취소 결과 배너가 화면 밖");
                 if (state === "done") await page.getByRole("button", { name: "환불 결정", exact: true }).waitFor();
               }
               if (posts.length !== 1 || !posts[0].key || posts[0].body.reason !== "오븐이 고장 나 그날 만들 수 없어요")
@@ -211,7 +221,13 @@ try {
           }),
         );
         if (!pass) failures++;
-        if (output) await page.screenshot({ path: `${output}/SCR-021-${state}-${width}.png`, animations: "disabled" });
+        if (output) {
+          await page.screenshot({ path: `${output}/SCR-021-${state}-${width}.png`, animations: "disabled" });
+          if (state === "normal") {
+            await action.scrollIntoViewIfNeeded();
+            await page.screenshot({ path: `${output}/SCR-021-normal-action-${width}.png`, animations: "disabled" });
+          }
+        }
       } catch (error) {
         failures++;
         console.log(

@@ -673,7 +673,7 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
       200,
       "RefundPreview",
     );
-    expect(preview.calculatedAmount).toBe(35000);
+    expect(preview).toMatchObject({ calculatedAmount: 35000, revision: "1" });
     // 향후 차액 결제 확인이 만드는 합성 상태. 재제작의 revision은 바꾸지 않는다.
     await isolated.db.transaction(async (tx) => {
       const card = newUuid(),
@@ -700,6 +700,14 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
       );
       await tx.query("UPDATE orders SET lock_version=lock_version+1 WHERE id=$1", [shop.orderId]);
     });
+    expect(
+      await response(await call(`orders/${remake}/refund-preview?cause=shop_cancel`), 200, "RefundPreview"),
+    ).toMatchObject({
+      calculatedAmount: 45000,
+      revision: "1",
+      order: { orderId: shop.orderId },
+      basis: { remakeOrder: { orderId: remake } },
+    });
     const input = { baseRevision: "1", cause: "shop_cancel", decision: "full", amount: 35000 };
     const stale = await call(`orders/${remake}/refunds`, input);
     expect(await expectProblem(stale, "validation_failed")).toMatchObject({
@@ -719,6 +727,16 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
       (await isolated.db.query("SELECT order_id,cancelled_order_id FROM refunds WHERE id=$1", [saved.refund.refundId]))
         .rows[0],
     ).toEqual({ order_id: shop.orderId, cancelled_order_id: remake });
+    const root = await call(`orders/${shop.orderId}`);
+    expect(root.status).toBe(200);
+    expect(await root.json()).toMatchObject({
+      refunds: [
+        { refundId: saved.refund.refundId, cancelledOrderId: remake, paymentRequestId: null, changeRequestId: null },
+      ],
+    });
+    expect(
+      await expectProblem(await call(`orders/${remake}/refunds`, { ...input, amount: 45000 }), "already_decided"),
+    ).toMatchObject({ refundId: saved.refund.refundId });
   });
   it("이전 결제 안내의 환불을 보는 동안 현재 결제 안내의 금액 불일치가 생기면 이전 주문 revision을 막는다", async () => {
     // 0075가 실제 허용하는 superseded 안내의 입금과 0072의 새 안내 불일치가 같은 주문에 겹친다.

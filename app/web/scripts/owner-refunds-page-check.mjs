@@ -82,7 +82,8 @@ try {
         }
         const readOrder = structuredClone(order);
         const posts = [];
-        let readCount = 0;
+        // 049가 revision을 제공하지 않는 기존 응답은 그 계산값으로 결정하지 않는다.
+        if (!send && state === "stale") delete preview.revision;
         if (!send && state === "done") {
           preview.calculatedAmount = 0;
           preview.minAmount = 0;
@@ -140,8 +141,6 @@ try {
                 },
               });
             if (url.pathname.includes("/owner/orders/")) {
-              readCount++;
-              if (state === "stale" && !send) readOrder.revision = String(readCount);
               return route.fulfill({ json: readOrder });
             }
             return finish(404, "not_found");

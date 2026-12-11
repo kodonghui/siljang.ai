@@ -1,5 +1,6 @@
 import { type ApiFailure, type ApiResult, request } from "./api";
 import { INVALID_API_RESPONSE, isApiObject } from "./api-response";
+import { fetchOwnerOrder } from "./owner-order-detail-api";
 import schemas from "./owner-order-schemas.json";
 import type { Refund, RefundInput, RefundPreview, RefundResult, RefundSentInput } from "./owner-order-types";
 import { uuid } from "./owner-orders-api";
@@ -36,24 +37,28 @@ function matchesOrder(preview: Pick<RefundPreview, "order" | "basis">, id: strin
 function sameTarget(a: RefundTarget, b: RefundTarget) {
   return a.cause === b.cause && a.paymentRequestId === b.paymentRequestId && a.changeRequestId === b.changeRequestId;
 }
-export async function openRefundTargets(
-  id: string,
-  shopId: string,
-  signal: AbortSignal,
-): Promise<ApiResult<RefundTarget[]>> {
+export async function listOpenRefundTasks(shopId: string, signal: AbortSignal): Promise<ApiResult<OwnerTask[]>> {
   let cursor: string | null = null;
   const rows: OwnerTask[] = [];
   const visited = new Set<string>();
   do {
     const r = await fetchOwnerTasks({ status: "open", limit: 100, cursor }, shopId, signal);
     if (!r.ok) return safeFailure(r);
-    rows.push(...r.data.items);
+    rows.push(...r.data.items.filter((row) => row.kind === "refund_decision" && row.closedAt === null));
     cursor = r.data.nextCursor;
-    if (!cursor) return { ...r, data: uniqueTaskTargets(rows, id) };
+    if (!cursor) return { ...r, data: rows };
     if (visited.has(cursor)) return INVALID_API_RESPONSE;
     visited.add(cursor);
   } while (!signal.aborted);
   return INVALID_API_RESPONSE;
+}
+export async function openRefundTargets(
+  id: string,
+  shopId: string,
+  signal: AbortSignal,
+): Promise<ApiResult<RefundTarget[]>> {
+  const result = await listOpenRefundTasks(shopId, signal);
+  return result.ok ? { ...result, data: uniqueTaskTargets(result.data, id) } : result;
 }
 export type PreviewView = {
   preview: RefundPreview | null;
@@ -98,6 +103,9 @@ export async function readRefundPreview(
 ): Promise<ApiResult<PreviewView>> {
   if (!uuid(id)) return missing;
   if (!uuid(shopId) || requested === null) return invalidInput;
+  // 명시된 경로는 없는 주문의 404도 049 계약 그대로 받는다.
+  const explicit = requested === "infer" ? null : await readRefundCalculation(id, shopId, requested, signal);
+  if (explicit && !explicit.ok) return explicit;
   const open = await openRefundTargets(id, shopId, signal);
   if (!open.ok) return open;
   const target =
@@ -106,8 +114,14 @@ export async function readRefundPreview(
         ? open.data[0]
         : undefined
       : open.data.find((x) => sameTarget(x, requested));
-  if (!target) return { ...open, data: { preview: null, target: null, revision: "", stable: true } };
-  const p = await readRefundCalculation(id, shopId, target, signal);
+  if (!target) {
+    if (requested === "infer") {
+      const order = await fetchOwnerOrder(id, shopId, signal);
+      if (!order.ok) return safeFailure(order);
+    }
+    return { ...open, data: { preview: null, target: null, revision: "", stable: true } };
+  }
+  const p = explicit ?? (await readRefundCalculation(id, shopId, target, signal));
   if (!p.ok) return p;
   // 구 계약의 계산값에 다른 조회의 revision을 끼워 넣지 않는다.
   return { ...p, data: { preview: p.data, target, stable: Boolean(p.data.revision), revision: p.data.revision ?? "" } };
