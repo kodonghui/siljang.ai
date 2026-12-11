@@ -1,6 +1,6 @@
 /** SPEC-066: 짧은 선점/기록과 트랜잭션 밖의 발신·조회를 분리한다. */
 import { shiftDate } from "./calendar-input";
-import { currentConfirmationNoticeSql } from "./customer-notice-lifecycle";
+import { currentConfirmationNoticeSql, shopCancellationNoticeMeaningSql } from "./customer-notice-lifecycle";
 import { recordPaymentNoticeDelivery } from "./customer-notice-store";
 import { eventKeys, insertOnce } from "./event-keys";
 import type { ActOutcome, DueItem, LeaseContext, LeasedHandler } from "./job-runner";
@@ -62,6 +62,7 @@ interface NoticeRow {
   had_issue: boolean;
   has_active_wait: boolean;
   current_confirmation: boolean;
+  current_shop_cancellation: boolean;
 }
 interface Prepared {
   mode: "send" | "check";
@@ -93,6 +94,7 @@ function meaningless(row: NoticeRow, now: Date, sending: boolean) {
     row.personal_data_purged_at !== null ||
     (row.order_id !== null && (row.order_customer_id !== row.customer_id || row.order_status === null)) ||
     (sending && row.kind === "order_confirmed" && !row.current_confirmation) ||
+    (sending && !row.current_shop_cancellation) ||
     (row.kind === "payment_request" &&
       ((row.payment_status !== "open" && !row.inherited_claim) ||
         row.payment_cap === null ||
@@ -125,7 +127,8 @@ export function createCustomerNoticeHandler(options: CustomerNoticeOptions): Lea
           p.status AS payment_status,(p.kind='reissue' AND p.status='claimed' AND p.claimed_at=p.issued_at) AS inherited_claim,p.due_cap_at AS payment_cap,o.pickup_at,o.pickup_day::text,o.remake_of_order_id,
           EXISTS(SELECT 1 FROM issue_reports reported WHERE reported.shop_id=$1 AND reported.order_id=o.id) AS had_issue,
           ${ownerWaitDelayMeaningSql("$3::timestamptz")} AS has_active_wait,
-          ${currentConfirmationNoticeSql} AS current_confirmation
+          ${currentConfirmationNoticeSql} AS current_confirmation,
+          ${shopCancellationNoticeMeaningSql} AS current_shop_cancellation
           FROM notifications n JOIN customers u ON u.shop_id=$1 AND u.id=n.customer_id
           JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=u.id
           JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id JOIN shops s ON s.id=$1

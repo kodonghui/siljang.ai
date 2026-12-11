@@ -12,6 +12,7 @@ import {
   currentConfirmationNoticeSql,
   scheduledNoticeMeaningSql,
   scheduledNoticeReadySql,
+  shopCancellationNoticeMeaningSql,
 } from "./customer-notice-lifecycle";
 import { recordPaymentNoticeDelivery } from "./customer-notice-store";
 import { refreshDeferredDayBeforeNotices } from "./day-before-notice";
@@ -292,10 +293,12 @@ export async function deferredKakaoBatch(
   // 결제 안내는 표시 자료를 늦게 만들고 실제 전달 표시와 같은 트랜잭션에서 시계를 시작한다.
   await db.run(
     `UPDATE notifications n SET status='dropped',next_attempt_at=NULL,reply_claim_id=NULL,reply_claim_until=NULL FROM orders o
-      WHERE n.shop_id=$1 AND n.customer_id=$2 AND n.status='deferred' AND n.kind='order_confirmed'
+      WHERE n.shop_id=$1 AND n.customer_id=$2 AND n.status='deferred' AND n.sent_at IS NULL
         AND o.shop_id=$1 AND o.id=n.order_id
         AND (n.reply_claim_until IS NULL OR n.reply_claim_until<=$3)
-        AND (NOT ${currentConfirmationNoticeSql} OR o.customer_id<>n.customer_id OR o.personal_data_purged_at IS NOT NULL)`,
+        AND ((n.kind='order_confirmed' AND (NOT ${currentConfirmationNoticeSql}
+          OR o.customer_id<>n.customer_id OR o.personal_data_purged_at IS NOT NULL))
+          OR NOT ${shopCancellationNoticeMeaningSql})`,
     [customerId, readAt],
   );
   // 선점 때문에 캘린더 저장 때 건너뛴 미발송 안내를 현재 설정으로 복구한 뒤 폐기 여부를 본다.

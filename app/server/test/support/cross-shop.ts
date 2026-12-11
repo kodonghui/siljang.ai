@@ -193,6 +193,16 @@ export type CrossShopCase =
 export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
   {
     method: "POST",
+    path: "/owner/orders/:orderId/shop-cancel",
+    kind: "path",
+    ownStatus: 409,
+    request: (_own, target) => ({
+      url: `/owner/orders/${target.orderId}/shop-cancel`,
+      body: { baseRevision: "stale", reason: "합성 취소" },
+    }),
+  },
+  {
+    method: "POST",
     path: "/owner/handoffs/:handoffId/answer",
     kind: "path",
     ownStatus: 404,

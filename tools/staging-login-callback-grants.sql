@@ -396,3 +396,6 @@ GRANT EXECUTE ON FUNCTION public.decide_order_refund(uuid,uuid,uuid,uuid,uuid,uu
 -- 항목 539: 확인 취소 뒤의 입금 확인 요청 제한 함수.
 GRANT EXECUTE ON FUNCTION public.reclaim_payment_claim(uuid,uuid,uuid,integer,uuid,uuid,timestamptz,text,boolean) TO :"runtime_role";
 GRANT SELECT (claim_card_id) ON payment_requests TO :"runtime_role";
+
+-- TASK-124: 가게 사정 취소의 제한 함수만 실행.
+GRANT EXECUTE ON FUNCTION public.cancel_order_by_shop(uuid,uuid,integer,timestamptz,text,timestamptz) TO :"runtime_role";
