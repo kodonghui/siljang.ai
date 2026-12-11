@@ -212,6 +212,18 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
       orderVersion: 1,
       orderAmount: 35000,
       baseVersion: 1,
+      isRemake: false,
+      baseDetails: {
+        size: "1호",
+        flavor: "생크림",
+        design: null,
+        extras: [],
+        designNotes: null,
+        lettering: null,
+        colors: null,
+        pickupAt: expect.stringMatching(/\+09:00$/),
+        courierPickup: false,
+      },
       changes: { lettering: "합성 축하 문구" },
       differencePayment: null,
     });

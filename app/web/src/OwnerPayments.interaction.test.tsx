@@ -313,13 +313,15 @@ it("닫힌 안내에서 새 금액을 더하는 명령과 현재 revision을 사
   expect(screen.getByText("72,000원")).toBeTruthy();
   expect(calls[0]?.body).toEqual({ baseRevision: arrived.revision, result: "arrived", arrivedAmount: 36000 });
 });
-it("차액 결제는 현재 서버에서 실패하는 결정 대신 주문 상세로 이동한다", async () => {
+it("차액 결제는 대조 완료와 변경 닫기를 제공한다", async () => {
   const fixture = { ...detail.mismatch.value, kind: "difference" };
   read = json(fixture);
   open();
   expect(await screen.findByRole("link", { name: "주문 상세" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "대조 완료" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "변경 닫기" })).toBeNull();
+  expect(screen.getByRole("button", { name: "대조 완료" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "변경 닫기" }));
+  expect(await screen.findByRole("dialog")).toBeTruthy();
+  expect(screen.getByText(/원래 주문대로/)).toBeTruthy();
 });
 
 it("기한 지난 안내에서 실제 들어온 입금 대조 할 일이 있는지 확인해 미입금 또는 들어옴을 고른다", async () => {
