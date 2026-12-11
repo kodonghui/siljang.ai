@@ -215,7 +215,7 @@ try {
           const lines = await page.locator(".payment-depositor").evaluate((el) => {
             const range = document.createRange();
             range.selectNodeContents(el);
-            return range.getClientRects().length;
+            return new Set([...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => rect.top)).size;
           });
           if (lines > 2) throw new Error(`입금자 30자: ${lines}줄`);
         }

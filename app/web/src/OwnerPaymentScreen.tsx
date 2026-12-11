@@ -61,6 +61,21 @@ const notification = (action: Decision, p: PaymentRequest) => {
   if (action === "void") return "손님에게 정정 안내가 가요";
   return "손님에게 별도의 안내는 가지 않아요";
 };
+function DepositorName({ name }: { name: string | null }) {
+  const value = name ?? "—";
+  const chars = [...value];
+  // 긴 입금자 이름도 원래 문자는 그대로 두고 두 줄로 읽을 수 있는 명시적 줄바꿈 위치만 둔다.
+  if (chars.length > 15 && !/\s/u.test(value)) {
+    return (
+      <span className="payment-depositor">
+        {chars.slice(0, 15).join("")}
+        <wbr />
+        {chars.slice(15).join("")}
+      </span>
+    );
+  }
+  return <span className="payment-depositor">{value}</span>;
+}
 interface Seen {
   p: PaymentRequest;
   voidReason: string | null;
@@ -384,12 +399,7 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
                 rows={[
                   ["종류", PAYMENT_KINDS[p.kind]],
                   ["상태", PAYMENT_STATES[p.status]],
-                  [
-                    "입금자",
-                    <span className="payment-depositor" key="depositor">
-                      {p.depositorName ?? "—"}
-                    </span>,
-                  ],
+                  ["입금자", <DepositorName key="depositor" name={p.depositorName} />],
                   ["요청한 견적", p.requestedQuote ? quoteText(p.requestedQuote) : "—"],
                   [
                     "전해진 시각",
