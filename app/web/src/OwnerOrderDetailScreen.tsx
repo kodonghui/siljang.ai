@@ -1,9 +1,11 @@
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { InfoRows, OrderContent, OrderPhotos, orderStatusText, QuoteSummary, time } from "./OwnerOrderParts";
 import { awaitingAmount, quoteText } from "./owner-order-detail-api";
 import type { Order } from "./owner-order-types";
 import { money, ORDER_KIND, orderHref, PAYMENT_STATUS } from "./owner-orders-api";
+import { refundDecisionHref, refundSendHref } from "./owner-refund-path";
+import { openCancellationTarget } from "./owner-refunds-api";
 import { classify } from "./problems";
 import { Button, LoadFailure, OwnerLayout, Skeleton } from "./ui";
 import { type OwnerOrderProps, useOwnerOrder } from "./useOwnerOrder";
@@ -263,15 +265,28 @@ function DetailSections({
         <h3>환불</h3>
         {order.refunds.length ? (
           order.refunds.map((p) => (
-            <InfoRows
-              key={p.refundId}
-              rows={[
-                ["결정", refund[p.decision]],
-                ["금액", money(p.amount)],
-                ["결정 시각", time(p.decidedAt)],
-                ["송금 시각", time(p.sentAt)],
-              ]}
-            />
+            <div className="order-subrecord" key={p.refundId}>
+              <InfoRows
+                rows={[
+                  ["결정", refund[p.decision]],
+                  ["금액", money(p.amount)],
+                  ["결정 시각", time(p.decidedAt)],
+                  ["송금 시각", time(p.sentAt)],
+                ]}
+              />
+              {p.amount > 0 ? (
+                <a
+                  className="order-link"
+                  href={refundSendHref(p.refundId)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    go(refundSendHref(p.refundId));
+                  }}
+                >
+                  {p.sentAt ? "환불 송금 기록" : "환불 보내기"}
+                </a>
+              ) : null}
+            </div>
           ))
         ) : (
           <p>아직 없어요</p>
@@ -285,6 +300,22 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
   const id = props.orderId ?? location.pathname.split("/")[3] ?? "";
   const read = useOwnerOrder(props, id);
   const o = read.order;
+  const expired = useRef(props.onSessionExpired);
+  expired.current = props.onSessionExpired;
+  const [refundLink, setRefundLink] = useState<{ revision: string; href: string } | null>(null);
+  useEffect(() => {
+    setRefundLink(null);
+    if (!o) return;
+    const controller = new AbortController();
+    void openCancellationTarget(o, props.shopId, controller.signal)
+      .then((r) => {
+        if (controller.signal.aborted) return;
+        if (r.ok && r.data) setRefundLink({ revision: o.revision, href: refundDecisionHref(o.orderId, r.data) });
+        else if (!r.ok && r.status === 401) expired.current();
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [o, props.shopId]);
   const go = (href: string) => props.onNavigate(href);
   return (
     <OwnerLayout
@@ -364,6 +395,11 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
               {o.status === "payment_overdue" ? (
                 <Button kind="primary" onClick={() => go(`${orderHref(o)}/overdue-decision`)}>
                   결제 기한 지난 주문
+                </Button>
+              ) : null}
+              {refundLink?.revision === o.revision ? (
+                <Button kind="primary" onClick={() => go(refundLink.href)}>
+                  환불 정하기
                 </Button>
               ) : null}
               <Button onClick={() => go(`/owner/consultations/${o.consultationId}`)}>상담 대화 보기</Button>

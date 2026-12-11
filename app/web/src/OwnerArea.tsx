@@ -15,6 +15,7 @@ import { OwnerOrdersScreen } from "./OwnerOrdersScreen";
 import { OwnerOverdueDecisionScreen } from "./OwnerOverdueDecisionScreen";
 import { OwnerPaymentScreen } from "./OwnerPaymentScreen";
 import { OwnerPaymentsScreen } from "./OwnerPaymentsScreen";
+import { OwnerRefundDecisionScreen, OwnerRefundSentScreen } from "./OwnerRefundScreens";
 import { OwnerTasksScreen, type OwnerTaskTabFocusRequest } from "./OwnerTasksScreen";
 import {
   fetchOwner,
@@ -99,7 +100,13 @@ export function OwnerArea() {
     { path: "/owner/orders/:orderId/overdue-decision", caseSensitive: true, end: true },
     shopPath ?? "",
   );
+  const refundDecisionRoute = matchPath(
+    { path: "/owner/orders/:orderId/refund-decision", caseSensitive: true, end: true },
+    shopPath ?? "",
+  );
+  const refundRoute = matchPath({ path: "/owner/refunds/:refundId", caseSensitive: true, end: true }, shopPath ?? "");
   const orderRoute =
+    refundDecisionRoute ??
     overdueRoute ??
     customRoute ??
     matchPath({ path: "/owner/orders/:orderId", caseSensitive: true, end: true }, shopPath ?? "");
@@ -107,22 +114,26 @@ export function OwnerArea() {
     { path: "/owner/payment-requests/:paymentRequestId", caseSensitive: true, end: true },
     shopPath ?? "",
   );
-  const screenRoute = paymentRoute
-    ? { Screen: OwnerPaymentScreen }
-    : orderRoute
-      ? {
-          Screen: overdueRoute
-            ? OwnerOverdueDecisionScreen
-            : customRoute
-              ? OwnerCustomDecisionScreen
-              : OwnerOrderDetailScreen,
-        }
-      : consultationRoute
-        ? { Screen: ConsultationMessagesScreen }
-        : (historyRoute ?? shopRoute);
+  const screenRoute = refundRoute
+    ? { Screen: OwnerRefundSentScreen }
+    : paymentRoute
+      ? { Screen: OwnerPaymentScreen }
+      : orderRoute
+        ? {
+            Screen: refundDecisionRoute
+              ? OwnerRefundDecisionScreen
+              : overdueRoute
+                ? OwnerOverdueDecisionScreen
+                : customRoute
+                  ? OwnerCustomDecisionScreen
+                  : OwnerOrderDetailScreen,
+          }
+        : consultationRoute
+          ? { Screen: ConsultationMessagesScreen }
+          : (historyRoute ?? shopRoute);
   const isConsultation = consultationRoute !== null;
   const isPayments = shopPath === "/owner/payment-requests" || paymentRoute !== null;
-  const isOrders = shopPath === "/owner/orders" || orderRoute !== null || isPayments;
+  const isOrders = shopPath === "/owner/orders" || orderRoute !== null || isPayments || refundRoute !== null;
   const history = historyRoute !== null;
   const [revision, setRevision] = useState(0);
   const visit = useMemo(() => ({ key: location.key, revision }), [location.key, revision]);
@@ -233,6 +244,10 @@ export function OwnerArea() {
     return (
       <main>
         <p>찾을 수 없어요</p>
+        {matchPath("/owner/orders/:orderId/refund-decision", location.pathname) ||
+        matchPath("/owner/refunds/:refundId", location.pathname) ? (
+          <Button onClick={() => navigate("/owner/orders", { replace: true })}>주문 목록으로</Button>
+        ) : null}
       </main>
     );
   const session = checked?.visit === visit ? checked.result : null;
@@ -256,7 +271,11 @@ export function OwnerArea() {
         <Navigate
           to={OWNER_LOGIN}
           replace
-          state={{ returnTo: requested, paymentSessionExpired: isPayments || overdueRoute !== null }}
+          state={{
+            returnTo: requested,
+            paymentSessionExpired:
+              isPayments || overdueRoute !== null || refundDecisionRoute !== null || refundRoute !== null,
+          }}
         />
       );
     return (
@@ -288,10 +307,17 @@ export function OwnerArea() {
           {...(consultationRoute ? { consultationId: consultationRoute.params.consultationId ?? "" } : {})}
           {...(orderRoute ? { orderId: orderRoute.params.orderId ?? "" } : {})}
           {...(paymentRoute ? { paymentRequestId: paymentRoute.params.paymentRequestId ?? "" } : {})}
+          {...(refundRoute ? { refundId: refundRoute.params.refundId ?? "" } : {})}
           {...(shopPath === "/owner/payment-destination"
             ? { licenseStatus: candidate.shop.licenseStatus, onSaved: () => setRevision((r) => r + 1) }
             : {})}
-          key={orderRoute || paymentRoute ? `${identityKey}/${location.pathname}` : identityKey}
+          key={
+            refundDecisionRoute || refundRoute
+              ? `${identityKey}/${location.pathname}${location.search}`
+              : orderRoute || paymentRoute
+                ? `${identityKey}/${location.pathname}`
+                : identityKey
+          }
           shopId={candidate.shop.shopId}
           shopName={candidate.shop.name}
           onNavigate={(href) => navigate(href)}
@@ -299,6 +325,8 @@ export function OwnerArea() {
             if (
               (shopPath === OWNER_HOME || isConsultation || isOrders) &&
               overdueRoute === null &&
+              refundDecisionRoute === null &&
+              refundRoute === null &&
               rejectedHomeIdentity.current !== identityKey
             ) {
               // 두 조회 사이 계정이 바뀌었을 수 있다. 이전 목록을 숨긴 채 한 번만 신원을 다시 읽는다.
@@ -310,7 +338,11 @@ export function OwnerArea() {
             } else
               navigate(OWNER_LOGIN, {
                 replace: true,
-                state: { returnTo: requested, paymentSessionExpired: isPayments || overdueRoute !== null },
+                state: {
+                  returnTo: requested,
+                  paymentSessionExpired:
+                    isPayments || overdueRoute !== null || refundDecisionRoute !== null || refundRoute !== null,
+                },
               });
           }}
           onRegisterShop={() => navigate(OWNER_REGISTER, { replace: true, state: { paymentShopMissing: isPayments } })}
@@ -347,7 +379,11 @@ export function OwnerArea() {
           onSessionExpired={() =>
             navigate(OWNER_LOGIN, {
               replace: true,
-              state: { returnTo: requested, paymentSessionExpired: isPayments || overdueRoute !== null },
+              state: {
+                returnTo: requested,
+                paymentSessionExpired:
+                  isPayments || overdueRoute !== null || refundDecisionRoute !== null || refundRoute !== null,
+              },
             })
           }
           onHome={() => navigate(OWNER_HOME, { replace: true })}
@@ -373,7 +409,11 @@ export function OwnerArea() {
         <Navigate
           to={OWNER_LOGIN}
           replace
-          state={{ returnTo: requested, paymentSessionExpired: isPayments || overdueRoute !== null }}
+          state={{
+            returnTo: requested,
+            paymentSessionExpired:
+              isPayments || overdueRoute !== null || refundDecisionRoute !== null || refundRoute !== null,
+          }}
         />
       );
     return (

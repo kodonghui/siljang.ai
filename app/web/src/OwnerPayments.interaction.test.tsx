@@ -22,6 +22,7 @@ const problem = (status: number, code: string, errors: unknown[] = []) =>
 let read: Response;
 let write: Response;
 let order: Response;
+let preview: Response;
 let tasks: Response;
 let calls: { body: Record<string, unknown>; key: string | null }[];
 let hold: Promise<void> | null;
@@ -45,6 +46,7 @@ beforeEach(() => {
   read = json(claimed);
   write = json(command.confirmed.value);
   order = json(command.confirmed.value.order);
+  preview = problem(404, "not_found");
   tasks = json({ items: [], nextCursor: null, alertChannelFriend: false });
   calls = [];
   hold = null;
@@ -52,6 +54,7 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/api/owner/me") return json(profile);
+      if (url.includes("/refund-preview?")) return preview.clone();
       if (url.startsWith("/api/owner/orders/")) return order.clone();
       if (url.startsWith("/api/owner/tasks?")) return tasks.clone();
       if (init?.method === "POST") {
@@ -304,7 +307,9 @@ it("닫힌 안내에서 새 금액을 더하는 명령과 현재 revision을 사
   write = json(command.arrived_again.value);
   fireEvent.click(screen.getByRole("dialog").querySelector("button:last-child") as HTMLButtonElement);
   await screen.findAllByText("들어온 입금을 남겼어요. 환불을 정해 주세요");
-  expect(screen.getByRole("link", { name: "환불 결정" })).toBeTruthy();
+  // 취소 전에 확인 요청된 입금: 취소 환불/별도 환불의 원인을 응답에서 구별할 수 없다.
+  expect(screen.queryByRole("link", { name: "환불 결정" })).toBeNull();
+  expect(screen.getByRole("link", { name: "주문 상세" })).toBeTruthy();
   expect(screen.getByText("72,000원")).toBeTruthy();
   expect(calls[0]?.body).toEqual({ baseRevision: arrived.revision, result: "arrived", arrivedAmount: 36000 });
 });
@@ -367,7 +372,7 @@ it("취소와 경합한 입금됨 계약 응답은 주문 확정이 아니라 �
   fireEvent.click(screen.getByRole("dialog").querySelector("button:last-child") as HTMLButtonElement);
   await screen.findAllByText("취소된 주문에 들어온 입금이에요. 환불을 정해 주세요");
   expect(screen.getByRole("link", { name: "환불 결정" }).getAttribute("href")).toBe(
-    `/owner/orders/${claimed.order.orderId}/refund-decision`,
+    `/owner/orders/${claimed.order.orderId}/refund-decision?cause=paid_after_cancel&paymentRequestId=${claimed.paymentRequestId}`,
   );
   expect(screen.queryByText("입금됨을 남겼어요. 주문이 확정됐어요")).toBeNull();
 });
@@ -379,4 +384,17 @@ it("기한 지난 차액 안내는 일반 결제 기한 연장 경로를 제공�
   expect(await screen.findByRole("link", { name: "주문 상세" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "결제 기한 지난 주문" })).toBeNull();
   expect(screen.queryByRole("button", { name: "입금됨" })).toBeNull();
+});
+
+it("확인된 입금의 더 들어온 금액이 새 환불 계산값이면 정확한 안내 ID로 연결", async () => {
+  const paid = structuredClone(command.confirmed.value);
+  paid.paymentRequest.arrivedAmount = paid.paymentRequest.amount + 1000;
+  read = json(paid.paymentRequest);
+  order = json(paid.order);
+  preview = json(examples("/owner/orders/{orderId}/refund-preview").over_received.value);
+  open(`${path}/${paid.paymentRequest.paymentRequestId}`);
+  const link = await screen.findByRole("link", { name: "환불 결정" });
+  expect(link.getAttribute("href")).toBe(
+    `/owner/orders/${paid.order.orderId}/refund-decision?cause=over_received&paymentRequestId=${paid.paymentRequest.paymentRequestId}`,
+  );
 });

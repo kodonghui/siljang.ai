@@ -1,6 +1,7 @@
 import { matchPath } from "react-router";
 import { type ApiFailure, type ApiResult, request } from "./api";
 import { INVALID_API_RESPONSE as INVALID, isApiObject as object, UUID_PATTERN as UUID } from "./api-response";
+import { parseRefundTarget } from "./owner-refund-path";
 import { classify, ERROR_CODES, type Failure } from "./problems";
 import { clearRegistrationDraft } from "./registration-draft";
 
@@ -67,6 +68,16 @@ export function ownerReturnTo(value: unknown): string | null {
       !OWNER_PATHS.some((path) => matchPath({ path, caseSensitive: true, end: true }, url.pathname))
     )
       return null;
+    const decision = matchPath({ path: "/owner/orders/:orderId/refund-decision", end: true }, url.pathname);
+    const refund = matchPath({ path: "/owner/refunds/:refundId", end: true }, url.pathname);
+    if (decision || refund) {
+      if (
+        url.hash ||
+        !UUID.test(decision?.params.orderId ?? refund?.params.refundId ?? "") ||
+        (decision ? parseRefundTarget(url.search) === null : url.search !== "")
+      )
+        return null;
+    }
     return url.pathname + url.search + url.hash;
   } catch {
     return null;

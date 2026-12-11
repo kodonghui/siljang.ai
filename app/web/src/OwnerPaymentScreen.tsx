@@ -12,12 +12,14 @@ import {
   PAYMENT_KINDS,
   PAYMENT_LIST,
   PAYMENT_STATES,
+  paymentRefundTarget,
   paymentVoidBlock,
   type ReconciliationView,
   reconcilePayment,
   reconciliationText,
   refundHref,
 } from "./owner-payments-api";
+import type { RefundTarget } from "./owner-refund-path";
 import { classify } from "./problems";
 import {
   Banner,
@@ -80,6 +82,7 @@ interface Seen {
   p: PaymentRequest;
   voidReason: string | null;
   arrivalTask: boolean;
+  refundTarget: RefundTarget | null;
 }
 const fields = ["/mismatchAmount", "/arrivedAmount", "/voidReason", "/resolution"];
 export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
@@ -144,12 +147,20 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
         }
         arrivalTask = task.ok && task.data;
       }
+      const refund = await paymentRefundTarget(p, props.shopId, controller.signal);
+      if (stale()) return;
+      if (!refund.ok && refund.status === 401) {
+        setSeen(null);
+        setFailure(refund);
+        live.current.props.onSessionExpired();
+        return;
+      }
       if (viewedRevision.current !== null && viewedRevision.current !== p.revision) {
         setChanged(true);
         setNotice(null);
       }
       viewedRevision.current = p.revision;
-      setSeen({ p, voidReason, arrivalTask });
+      setSeen({ p, voidReason, arrivalTask, refundTarget: refund.ok ? refund.data : null });
     } catch {
       if (!stale()) {
         setSeen(null);
@@ -200,6 +211,7 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
   }, [opening, loading, blocked]);
   const done = state.kind === "done" ? state.data : null;
   const p = (changed ? seen?.p : done?.paymentRequest) ?? seen?.p;
+  const refundTarget = changed || !done ? seen?.refundTarget : done.refundTarget;
   useEffect(() => {
     if (
       !blocked &&
@@ -447,9 +459,7 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
             </section>
             {done && sent ? (
               <div className="payment-actions">
-                {done.outcome === "paid_after_cancel" || sent.result === "arrived" || sent.result === "close_change"
-                  ? link(refundHref(p), "환불 결정")
-                  : null}
+                {refundTarget ? link(refundHref(p, refundTarget), "환불 결정") : null}
                 {link(orderHref(p.order), "주문 상세")}
                 <Button
                   kind="secondary"
@@ -470,6 +480,7 @@ export function OwnerPaymentScreen(props: OwnerPaymentsProps) {
                 {p.status === "open" || p.status === "claimed" ? (
                   <p className="payment-help">은행 앱에서 이 금액이 들어왔는지 확인해 주세요</p>
                 ) : null}
+                {refundTarget ? link(refundHref(p, refundTarget), "환불 결정") : null}
                 {p.kind === "difference" || p.status === "mismatch"
                   ? link(
                       orderHref(p.order),
