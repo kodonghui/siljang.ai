@@ -2,7 +2,11 @@
 import { hasAiPlaceholders } from "./ai-conversation";
 import { calendarSlotStatusAfterLock } from "./calendar";
 import { calendarBookingDate, calendarDate } from "./calendar-input";
-import type { KakaoChangeDeadlineClause, KakaoChangeRequestCard } from "./kakao-change-request-message";
+import {
+  CHANGE_CLARIFICATION_TEXT,
+  type KakaoChangeDeadlineClause,
+  type KakaoChangeRequestCard,
+} from "./kakao-change-request-message";
 import { containsHealthInformation } from "./kakao-consultation-guard";
 import { normalizeLineBreaks } from "./line-breaks";
 import { messageNumbers } from "./message-masking";
@@ -211,9 +215,8 @@ export async function readPreparedChangeCard(
   if (open.rowCount) return unavailable("앞의 변경 요청을 사장님이 보고 있어요");
   const proposed = input.proposedChanges;
   if (!proposed || paymentChangeSummary(proposed, row.time_zone) === null)
-    return unavailable("바꾸려는 내용을 다시 말씀해 주세요");
-  if (Object.hasOwn(proposed, "pickupAt") && pickup === null)
-    return unavailable("픽업 날짜와 시간을 다시 말씀해 주세요");
+    return unavailable(CHANGE_CLARIFICATION_TEXT.changes);
+  if (Object.hasOwn(proposed, "pickupAt") && pickup === null) return unavailable(CHANGE_CLARIFICATION_TEXT.pickup);
   const proposal: Record<string, unknown> = {};
   const changes: { label: string; before: string; after: string }[] = [];
   for (const [key, label, before] of [
@@ -230,7 +233,7 @@ export async function readPreparedChangeCard(
         proposed = normalizeLineBreaks(after);
       if (original !== proposed) {
         if (!safeChangeText(original) || !safeChangeText(proposed))
-          return unavailable("바꾸려는 내용을 다시 말씀해 주세요");
+          return unavailable(CHANGE_CLARIFICATION_TEXT.changes);
         changes.push({ label, before: original, after: proposed });
         proposal[key] = after;
       }
@@ -239,10 +242,9 @@ export async function readPreparedChangeCard(
   if (Array.isArray(proposed.extras)) {
     const beforeNames = [...row.extras].sort(),
       afterNames = [...proposed.extras].sort();
-    if (new Set(afterNames).size !== afterNames.length) return unavailable("더하는 옵션을 다시 말씀해 주세요");
+    if (new Set(afterNames).size !== afterNames.length) return unavailable(CHANGE_CLARIFICATION_TEXT.extras);
     if (JSON.stringify(beforeNames) !== JSON.stringify(afterNames)) {
-      if (![...beforeNames, ...afterNames].every(safeChangeText))
-        return unavailable("바꾸려는 내용을 다시 말씀해 주세요");
+      if (![...beforeNames, ...afterNames].every(safeChangeText)) return unavailable(CHANGE_CLARIFICATION_TEXT.changes);
       changes.push({
         label: "더하는 옵션",
         before: normalizeLineBreaks(beforeNames.join(" · ")),
@@ -270,7 +272,7 @@ export async function readPreparedChangeCard(
         row.time_zone,
       );
     } catch {
-      return unavailable("픽업 날짜와 시간을 다시 말씀해 주세요");
+      return unavailable(CHANGE_CLARIFICATION_TEXT.pickup);
     }
   }
   if (pickup !== null) {
@@ -278,9 +280,9 @@ export async function readPreparedChangeCard(
       after = toShopLocal(pickup, row.time_zone);
     try {
       calendarBookingDate(after.date, toShopLocal(input.now, row.time_zone).date, "/pickupAt");
-      if (pickup <= input.now) return unavailable("픽업 날짜와 시간을 다시 말씀해 주세요");
+      if (pickup <= input.now) return unavailable(CHANGE_CLARIFICATION_TEXT.pickup);
     } catch {
-      return unavailable("픽업 날짜와 시간을 다시 말씀해 주세요");
+      return unavailable(CHANGE_CLARIFICATION_TEXT.pickup);
     }
     if (before.date !== after.date) {
       changes.push({ label: "픽업 날짜", before: before.date, after: after.date });
@@ -292,7 +294,7 @@ export async function readPreparedChangeCard(
     if (before.time !== after.time) changes.push({ label: "픽업 시간", before: before.time, after: after.time });
     if (before.date !== after.date || before.time !== after.time) proposal.pickupAt = pickup.toISOString();
   }
-  if (!(await validSelections(db, row, proposal))) return unavailable("가격표의 옵션을 다시 확인해 주세요");
+  if (!(await validSelections(db, row, proposal))) return unavailable(CHANGE_CLARIFICATION_TEXT.options);
   if (!changes.length) return unavailable("바꾸려는 내용이 지금 주문과 같아요");
   const presentation = {
     orderNo: row.order_no,

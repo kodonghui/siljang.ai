@@ -7,8 +7,10 @@ import {
   type CustomerCommandKind,
   identityAvailable,
   prepareConfirmCardInTransaction,
+  type UnavailableConfirmCard,
 } from "./confirm-card-store";
-import { consultationIntent, containsHealthInformation } from "./kakao-consultation-guard";
+import { CHANGE_CLARIFICATION_TEXT } from "./kakao-change-request-message";
+import { containsHealthInformation } from "./kakao-consultation-guard";
 import type { KakaoOrderReference } from "./kakao-order-reference";
 import { normalizeLineBreaks } from "./line-breaks";
 import type { ShopDb } from "./shop-scope";
@@ -59,13 +61,15 @@ function changesGrounded(
 ): boolean {
   const source = normalizeLineBreaks(sourceText).normalize("NFKC");
   if (containsHealthInformation(source) || hasAiPlaceholders(source)) return false;
-  const intent = consultationIntent(source);
-  const literal = (value: string, scope = source) => {
+  // 의도 분류는 인용문을 지운 글을 쓰지만 값 확인은 실제 인용된 글까지 본다.
+  const literal = (value: string) => {
     const normalized = normalizeLineBreaks(value).normalize("NFKC");
-    const at = scope.indexOf(normalized);
+    const at = source.indexOf(normalized);
     return (
       at >= 0 &&
-      !/^(?:은|는|이|가|을|를)?\s*(?:말고|아니|제외|대신|빼고|없이)/u.test(scope.slice(at + normalized.length))
+      !/^[」』”’"']?\s*(?:은|는|이|가|을|를)?\s*(?:말고|아니|제외|대신|빼고|없이)/u.test(
+        source.slice(at + normalized.length),
+      )
     );
   };
   for (const [key, value] of Object.entries(changes)) {
@@ -75,10 +79,10 @@ function changesGrounded(
         after = toShopLocal(new Date(value), timeZone);
       if (before.date !== after.date) {
         const today = toShopLocal(now, timeZone).date;
-        const relative = /모레/u.test(intent) ? 2 : /내일/u.test(intent) ? 1 : /오늘/u.test(intent) ? 0 : undefined;
-        const md = /(?:(\d{4})년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일/u.exec(intent);
-        const slash = /(?:^|[^\d])(\d{1,2})\/(\d{1,2})(?!\d)/u.exec(intent);
-        const day = /(\d{1,2})\s*일/u.exec(intent);
+        const relative = /모레/u.test(source) ? 2 : /내일/u.test(source) ? 1 : /오늘/u.test(source) ? 0 : undefined;
+        const md = /(?:(\d{4})년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일/u.exec(source);
+        const slash = /(?:^|[^\d])(\d{1,2})\/(\d{1,2})(?!\d)/u.exec(source);
+        const day = /(\d{1,2})\s*일/u.exec(source);
         const weekday = ["일", "월", "화", "수", "목", "금", "토"][new Date(`${after.date}T12:00:00Z`).getUTCDay()];
         if (
           relative !== undefined
@@ -92,18 +96,18 @@ function changesGrounded(
                   Number(after.date.slice(8)) !== Number(slash[2])
                 : day
                   ? Number(after.date.slice(8)) !== Number(day[1])
-                  : !intent.includes(after.date) && !intent.includes(`${weekday}요일`)
+                  : !source.includes(after.date) && !source.includes(`${weekday}요일`)
         )
           return false;
       }
-      if (before.time !== after.time && !mentionedTime(intent, after.time)) return false;
+      if (before.time !== after.time && !mentionedTime(source, after.time)) return false;
     } else if (key === "courierPickup") {
       if (value === true ? !/퀵/u.test(source) : !/방문|직접/u.test(source)) return false;
     } else if (key === "extras") {
       if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) return false;
       const added = value.filter((v) => !previousExtras.includes(v));
       const removed = previousExtras.filter((v) => !value.includes(v));
-      if (!added.every((v) => literal(v, intent))) return false;
+      if (!added.every(literal)) return false;
       if (
         removed.length &&
         !(/옵션|추가/u.test(source) && /전부|모두|다\s*빼|없음|없게|없이/u.test(source)) &&
@@ -114,7 +118,7 @@ function changesGrounded(
     else if (value === "") {
       const label = key === "lettering" ? /문구|레터링|글씨/u : key === "designNotes" ? /디자인|설명/u : /색/u;
       if (!label.test(source) || !/없|빼|제외|삭제|지워/u.test(source)) return false;
-    } else if (!literal(value, key === "lettering" || key === "designNotes" ? source : intent)) return false;
+    } else if (!literal(value)) return false;
   }
   return true;
 }
@@ -143,7 +147,12 @@ export async function prepareAiConfirmCard(
       ? prepareConfirmCardInTransaction(db, { ...input, kind, draftId: draft.id })
       : null;
   }
-  if (reference === undefined || reference.kind === "ambiguous") return null;
+  if (reference === undefined) return null;
+  const clarifyOrder: UnavailableConfirmCard = {
+    unavailable: true,
+    text: `지금은 할 수 없어요: ${CHANGE_CLARIFICATION_TEXT.order}`,
+  };
+  if (reference.kind === "ambiguous") return kind === "change_request" ? clarifyOrder : null;
   if (reference.kind === "explicit" && card.order_no !== undefined && card.order_no !== reference.orderNo) return null;
   const orderNo = reference.kind === "explicit" ? reference.orderNo : undefined;
   if (kind === "change_request" && !(await identityAvailable(db, input))) return null;
@@ -153,6 +162,7 @@ export async function prepareAiConfirmCard(
       AND ($5::text IS NULL OR o.order_no=$5) ORDER BY o.id LIMIT 2`,
     [input.customerId, input.consultationId, ["issue_report", "consent_withdrawal"].includes(kind), orderNo ?? null],
   );
+  if (kind === "change_request" && orderNo === undefined && orders.rows.length > 1) return clarifyOrder;
   const order = orders.rows[0];
   // 다른 주문을 알아내지 않고, 해당 수신 메시지에 명시되지 않은 제안은 버린다.
   let proposedChanges: Readonly<Record<string, unknown>> | undefined;
