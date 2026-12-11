@@ -126,7 +126,7 @@ import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
 import { contractSchema, expectSchema } from "./support/contract";
-import { describeDb, newRequestKey, testDb } from "./support/db";
+import { describeDb, newRequestKey, newUuid, testDb } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
 import { seedOperatorSession } from "./support/operator";

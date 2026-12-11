@@ -64,7 +64,11 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     );
   });
   const connect = () => roleConnection(isolated.connect(), role);
-  function owner(path: string, body?: unknown, options: { key?: string; anonymous?: boolean; failLog?: boolean } = {}) {
+  async function owner(
+    path: string,
+    body?: unknown,
+    options: { key?: string; anonymous?: boolean; failLog?: boolean } = {},
+  ) {
     return createApp({
       connect: options.failLog ? failingAccessInsert(connect) : connect,
       scopes: {
@@ -91,7 +95,7 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
   }
   const path = (undo = false, orderId = shop.orderId) => `orders/${orderId}/production-marks${undo ? "/undo" : ""}`;
   const mark = (kind: string, revision: string, undo = false, key?: string) =>
-    owner(path(undo), { mark: kind, baseRevision: revision }, { key });
+    owner(path(undo), { mark: kind, baseRevision: revision }, key === undefined ? {} : { key });
   const pay = (revision = "1") =>
     owner(`payment-requests/${shop.paymentRequestId}/reconciliation`, { result: "received", baseRevision: revision });
   const voidPayment = () =>
@@ -100,23 +104,23 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
       baseRevision: "2",
       voidReason: "합성 정정",
     });
-  async function ok(response: Response, schema?: string) {
+  async function ok<T = unknown>(response: Response, schema?: string): Promise<T> {
     const body = await response.json();
     expect(response.status, JSON.stringify(body) + JSON.stringify(logs.lines)).toBe(200);
     if (schema) expectSchema(schema, body);
-    return body;
+    return body as T;
   }
   async function detail(): Promise<Production> {
-    return (await ok(await owner(`orders/${shop.orderId}`))).production;
+    return (await ok<{ production: Production }>(await owner(`orders/${shop.orderId}`))).production;
   }
   async function result(response: Response, outcome = "done"): Promise<Production> {
-    const body = await ok(response, "ProductionResult");
+    const body = await ok<{ production: Production }>(response, "ProductionResult");
     expect(body).toMatchObject({ outcome, completionPhotoNotice: null });
     return body.production;
   }
   const undos = async () =>
     (
-      await isolated.db.query(
+      await isolated.db.query<{ production_id: string; mark: string; marked_at: Date; undone_at: Date }>(
         "SELECT production_id,mark,marked_at,undone_at FROM production_undos WHERE shop_id=$1 ORDER BY undone_at",
         [shop.shopId],
       )
@@ -186,7 +190,7 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     expect(await result(await mark(kind, marked.revision, true), "unchanged")).toEqual(undone);
     const history = await undos();
     expect(history).toMatchObject([{ mark: kind, production_id: marked.productionId }]);
-    const original = history[0]?.marked_at.getTime();
+    const original = history[0]?.marked_at.getTime() ?? NaN;
     expect(original).toBeGreaterThanOrEqual(started - 1);
     expect(Math.floor(original / 1000) * 1000).toBe(Date.parse(marked[field] ?? ""));
     expect(
@@ -256,7 +260,7 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     const first = await result(await mark("production_started", prior, false, key));
     await result(await mark("production_started", first.revision, true));
     expect(await ok(await voidPayment())).toMatchObject({ order: { status: "awaiting_payment" } });
-    expect(await detail()).toBeNull();
+    expect(await ok(await owner(`orders/${shop.orderId}`))).toMatchObject({ production: null });
     await ok(await pay("3"));
     const second = await result(await mark("production_started", (await detail()).revision));
     expect(second.productionId).not.toBe(first.productionId);
@@ -342,13 +346,19 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
   async function applyAfterLock(action: () => Promise<unknown>, attempted: () => Promise<Response>) {
     // 별도 트랜잭션이 주문 행을 잠근 동안 두 명령이 모두 락 대기에 들어갔는지 확인한다.
     const db = isolated.connect();
-    const holding = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    let locked!: () => void;
+    let release!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const blocker = db
       .transaction(async (tx) => {
         await tx.query("SELECT id FROM orders WHERE id=$1 FOR UPDATE", [shop.orderId]);
-        holding.resolve();
-        await release.promise;
+        locked();
+        await released;
       })
       .finally(() => db.close());
     const waiters = async (count: number) =>
@@ -364,13 +374,13 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
     let first: Promise<unknown> | undefined;
     let second: Promise<Response> | undefined;
     try {
-      await holding.promise;
+      await holding;
       first = action();
       await waiters(1);
       second = attempted();
       await waiters(2);
     } finally {
-      release.resolve();
+      release();
       await blocker;
       await first;
     }
@@ -390,7 +400,7 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
       const initial = await detail();
       const production = undo ? await result(await mark(kind, initial.revision)) : initial;
       const cancelCard = op === "customer" ? await card("cancel") : undefined;
-      const order = await ok(await owner(`orders/${shop.orderId}`));
+      const order = await ok<{ revision: string }>(await owner(`orders/${shop.orderId}`));
       const after = await applyAfterLock(
         async () => {
           if (cancelCard) {
@@ -438,7 +448,9 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
         });
       let apply = accept;
       if (direction === "up") {
-        const accepted = await ok(await accept());
+        const accepted = await ok<{ changeRequest: { status: string }; paymentRequest: { paymentRequestId: string } }>(
+          await accept(),
+        );
         expect(accepted.changeRequest.status).toBe("awaiting_difference");
         expect((await detail()).revision).toBe(before.revision);
         apply = () =>
@@ -458,7 +470,10 @@ describeDb("TASK-133 / SPEC-051 제작 표시와 되돌리기", () => {
       expect(current.revision).not.toBe(before.revision);
       const pickup = (await isolated.db.query("SELECT pickup_day::text AS day FROM orders WHERE id=$1", [shop.orderId]))
         .rows[0]?.day;
-      const day = await ok(await owner(`production-days/${pickup}`), "ProductionDay");
+      const day = await ok<{ items: { production: Production }[] }>(
+        await owner(`production-days/${pickup}`),
+        "ProductionDay",
+      );
       expect(day.items[0]?.production.revision).toBe(current.revision);
       const updated = await result(await mark(kind, current.revision, undo));
       if (undo) expect(updated).toMatchObject({ productionStartedAt: null, changedAfterStart: true });
