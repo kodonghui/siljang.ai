@@ -29,6 +29,7 @@ export const FIELD_PURPOSES = [
   "operator.records_cursor",
   "orders.list_cursor",
   "payments.list_cursor",
+  "reviews.list_cursor",
   "operator.records_page",
   "ledger_links.oauth_token",
 ] as const;

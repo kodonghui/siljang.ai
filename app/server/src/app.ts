@@ -54,6 +54,7 @@ import { reconcileOwnerPaymentRequest } from "./owner-payment-reconciliation";
 import { getOwnerPaymentRequest, listOwnerPaymentRequests } from "./owner-payment-requests";
 import { getProductionDay } from "./owner-production-day";
 import { markProduction, undoProductionMark } from "./owner-production-mark";
+import { listOwnerReviews } from "./owner-reviews";
 import type { OwnerScope } from "./owner-scope";
 import { cancelOrderByShop } from "./owner-shop-cancel";
 import { listOwnerTasks } from "./owner-tasks";
@@ -193,6 +194,7 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("GET", "/owner/handoffs/:handoffId", "owner", "API-041", getOwnerHandoff),
   accessRoute("POST", "/owner/handoffs/:handoffId/answer", "owner", "API-042", answerOwnerHandoff),
   accessRoute("GET", "/owner/issue-reports/:issueReportId", "owner", "API-064", getOwnerIssueReport),
+  accessRoute("GET", "/owner/reviews", "owner", "API-066", listOwnerReviews),
   accessRoute(
     "POST",
     "/owner/issue-reports/:issueReportId/compensation",

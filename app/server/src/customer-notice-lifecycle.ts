@@ -1,7 +1,7 @@
 import { ownerWaitDelayMeaningSql } from "./owner-wait-subject";
 
 /** 같은 n/o/s 별칭에서 예약 안내의 현재 의미와 보낼 시간을 대조한다. 값은 바인딩한다. */
-type TimeParameter = 3 | 5 | 6;
+type TimeParameter = 3 | 4 | 5 | 6;
 
 export function scheduledNoticeMeaningSql(parameter: TimeParameter): string {
   const at = `$${parameter}::timestamptz`;
@@ -42,4 +42,4 @@ export const currentConfirmationNoticeSql = `(n.kind<>'order_confirmed' OR (
 /** 0078·0079는 이미 선점한 안내를 건드리지 않는다. 두 취소 모두 재검사/재시도 때 취소 전 안내를 새로 전하지 않는다. */
 export const shopCancellationNoticeMeaningSql = `(coalesce(o.cancel_kind,'') NOT IN ('shop','customer') OR
   n.kind NOT IN ('order_confirmed','payment_request','payment_mismatch','payment_corrected','day_before',
-    'completion_photo','change_result','change_not_applied'))`;
+    'completion_photo','change_result','change_not_applied','review_request'))`;

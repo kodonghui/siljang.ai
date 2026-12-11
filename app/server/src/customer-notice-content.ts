@@ -171,7 +171,7 @@ export async function customerNoticeContents(
       throw new CustomerNoticeTemporarilyUnavailable();
     }
   }
-  if (notice.kind === "review_request") return reviewNoticeContents(db, notice);
+  if (notice.kind === "review_request") return reviewNoticeContents(db, notice, now);
   if (notice.kind === "refund" && notice.body.endsWith(REFUND_ACCOUNT_NOTICE_SUFFIX)) {
     const text = await refundNoticeText(db, notice);
     return text === null ? null : [text];
