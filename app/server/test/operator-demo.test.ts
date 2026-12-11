@@ -88,6 +88,7 @@ describe("운영자 시연 기능 접근", () => {
 
 import { readdirSync, readFileSync } from "node:fs";
 import { afterAll, beforeAll } from "vitest";
+import { showConfirmCard } from "../src/confirm-card-store";
 import type { RequestDb } from "../src/db";
 import {
   DEMO_AI_PENDING_DETAIL,
@@ -621,6 +622,63 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();
+    }
+  });
+
+  it("AI 호출 없이 생성한 실제 시연 주문은 사전합성 자료와 함께 안전하게 정리한다", async () => {
+    await ok(await post("seed"));
+    try {
+      await ok(await post("new-consultation", { guest: 0, isFriend: false }));
+      const recipient = (
+        await isolated.db.query<{ id: string; customer_id: string }>(
+          `SELECT c.id,c.customer_id FROM consultations c JOIN customers u ON u.id=c.customer_id
+          WHERE c.shop_id=$1 AND u.kakao_user_key='siljang-demo-guest-0' AND c.status='open'`,
+          [DEMO_SHOP_ID],
+        )
+      ).rows[0];
+      if (!recipient) throw new Error("합성 상담 없음");
+      const original = (
+        await isolated.db.query<{ id: string; quote_id: string }>(
+          "SELECT d.id,q.id AS quote_id FROM order_drafts d JOIN quotes q ON q.draft_id=d.id WHERE d.shop_id=$1 AND d.status='submitted' LIMIT 1",
+          [DEMO_SHOP_ID],
+        )
+      ).rows[0];
+      if (!original) throw new Error("합성 초안 없음");
+      const draftId = crypto.randomUUID(),
+        quoteId = crypto.randomUUID();
+      await isolated.db.query(
+        "INSERT INTO order_drafts SELECT (jsonb_populate_record(NULL::order_drafts,to_jsonb(d)||$2::jsonb)).* FROM order_drafts d WHERE d.id=$1",
+        [
+          original.id,
+          JSON.stringify({
+            id: draftId,
+            consultation_id: recipient.id,
+            status: "active",
+            pickup_day: "2026-12-03",
+            lettering: "합성",
+            colors: "분홍",
+          }),
+        ],
+      );
+      await isolated.db.query(
+        "INSERT INTO quotes SELECT (jsonb_populate_record(NULL::quotes,to_jsonb(q)||$2::jsonb)).* FROM quotes q WHERE q.id=$1",
+        [original.quote_id, JSON.stringify({ id: quoteId, draft_id: draftId })],
+      );
+      await showConfirmCard(
+        shopRequestDb(createShopScope(DEMO_SHOP_ID, { kind: "customer", channelId: DEMO_CHANNEL_ID }), isolated.db),
+        { kind: "order_request", draftId, customerId: recipient.customer_id, consultationId: recipient.id, now },
+      );
+      expect(await ok(await post("card-action", { guest: 0, latest: true, action: "order_confirm" }))).toMatchObject({
+        result: { outcome: "order_requested" },
+      });
+      expect(
+        (await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1 AND draft_id=$2", [DEMO_SHOP_ID, draftId]))
+          .rowCount,
+      ).toBe(1);
+      expect((await ok(await post("clear"))).seeded).toBe(false);
+      expect((await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(0);
+    } finally {
+      await post("clear");
     }
   });
 
@@ -1588,6 +1646,56 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
           expect.objectContaining({ orderNo: stored.rows[0]?.order_no, status: "awaiting_payment" }),
         ]),
       });
+      // 마감일 수락은 실제 상담에서 해당 날짜 견적을 허용하지만 자리 소비는 주문에서 한 번만 한다.
+      await ok(await send("new-consultation", { guest: 3, isFriend: true }));
+      await isolated.db.query(
+        "INSERT INTO calendar_days(shop_id,day,manually_closed_at) VALUES($1,'2026-12-03',$2) ON CONFLICT(shop_id,day) DO UPDATE SET manually_closed_at=EXCLUDED.manually_closed_at",
+        [DEMO_SHOP_ID, qaNow],
+      );
+      output = { reply: "날짜 확인", draft_patch: { pickup_day: "2026-12-03" } };
+      expect(
+        await ok(await send("message", { guest: 3, utterance: "12월 3일 픽업 가능할까요?", realAi: true })),
+      ).toMatchObject({
+        result: { ai: { status: "answered", reply: expect.stringContaining("그날은 마감됐어요") } },
+      });
+      output = { reply: "확인 요청", handoff: { reason: "closed_day", requested_day: "2026-12-03" } };
+      qaNow = new Date(qaNow.getTime() + 3000);
+      expect(
+        await ok(await send("message", { guest: 3, utterance: "그래도 12월 3일로 부탁해요.", realAi: true })),
+      ).toMatchObject({
+        result: { ai: { status: "handed_over", handoff: "closed_day" } },
+      });
+      expect(await ok(await send("owner-answer", { latestForGuest: 3, accept: true }))).toMatchObject({
+        result: { handoff: { dayDecision: "accepted", dayUsedOrder: null } },
+      });
+      qaNow = new Date(qaNow.getTime() + 3000);
+      // 모델이 마감일 인계를 반복 제안해도 명시 주문과 같은 날짜의 유효한 수락만 허용한다.
+      expect(
+        await ok(
+          await send("message", {
+            guest: 3,
+            realAi: true,
+            utterance:
+              "2026년 12월 3일 오후 3시 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.",
+          }),
+        ),
+      ).toMatchObject({
+        result: { ai: { status: "answered", reply: expect.stringContaining("35,000원") } },
+      });
+      output = { reply: "확인", card: { kind: "order_request" } };
+      expect((await card(3, "quote_accept")).outbound?.some((x) => x.kind === "allergy_info")).toBe(true);
+      await card(3, "allergy_decline");
+      await card(3, "orderer_submit", fields);
+      const dayOrder = await card(3, "order_confirm");
+      expect(dayOrder.result.outcome).toBe("order_requested");
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT h.day_used_order_id=s.order_id AS consumed,s.overbooked FROM handoffs h JOIN slot_holds s ON s.order_id=h.day_used_order_id WHERE h.shop_id=$1 AND h.requested_day='2026-12-03'",
+            [DEMO_SHOP_ID],
+          )
+        ).rows,
+      ).toEqual([{ consumed: true, overbooked: true }]);
       expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();

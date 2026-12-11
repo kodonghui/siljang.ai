@@ -524,4 +524,44 @@ describeDb("TASK-083/084 실제 주문 요청", () => {
       await other.close();
     }
   });
+  it("교체된 주문 카드를 실제로 쓰면 예전 키도 연결된 주문의 첫 결과만 되돌린다", async () => {
+    const original = await show();
+    await isolated.db.query("UPDATE order_drafts SET customer_name='새 합성 주문자' WHERE id=$1", [draft.draftId]);
+    const replacement = await press(original.cardKey);
+    expect(replacement.outcome).toBe("card_stale");
+    const first = await press(replacement.card?.cardKey ?? "missing_card_key_1234");
+    expect(first.outcome).toBe("order_requested");
+    const replay = await press(original.cardKey);
+    expect(replay).toMatchObject({
+      outcome: "card_used",
+      firstResult: { outcome: "order_requested", text: first.text },
+    });
+    expect((await saved()).rowCount).toBe(1);
+  });
+  it("휴무로 바뀌면 손님 주문과 날짜 예외 소비가 없다", async () => {
+    const card = await show();
+    await isolated.db.query(
+      "INSERT INTO calendar_days(shop_id,day,closed) SELECT shop_id,pickup_day,true FROM order_drafts WHERE id=$1",
+      [draft.draftId],
+    );
+    expect((await apiPress(card.cardKey)).outcome).toBe("day_full");
+    expect((await saved()).rowCount).toBe(0);
+  });
+  it("한도 예외로도 마감일 자리를 못 잡으면 예외가 남는다", async () => {
+    await isolated.db.query("UPDATE shops SET awaiting_payment_limit=1 WHERE id=$1", [shop.shopId]);
+    const id = newUuid();
+    await isolated.db.query(
+      "INSERT INTO handoffs(id,shop_id,consultation_id,source_message_id,reason,status,answer_text,answered_at,limit_decision,limit_accept_expires_at,created_at) VALUES($1,$2,$3,$4,'order_limit','answered','합성 수락',$5,'accepted',$5::timestamptz+interval '24 hours',$5)",
+      [id, shop.shopId, shop.consultationId, shop.messageId, now],
+    );
+    await isolated.db.query(
+      "INSERT INTO calendar_days(shop_id,day,manually_closed_at) SELECT shop_id,pickup_day,now() FROM order_drafts WHERE id=$1",
+      [draft.draftId],
+    );
+    expect((await apiPress((await show()).cardKey)).outcome).toBe("day_full");
+    expect((await saved()).rowCount).toBe(0);
+    expect((await isolated.db.query("SELECT limit_used_order_id FROM handoffs WHERE id=$1", [id])).rows).toEqual([
+      { limit_used_order_id: null },
+    ]);
+  });
 });

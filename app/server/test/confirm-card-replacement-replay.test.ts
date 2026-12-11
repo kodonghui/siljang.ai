@@ -325,7 +325,24 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
       ]);
     },
   );
+  /** 실제 주문 시험에서는 이미 주문에 연결된 초안 대신 새 초안을 만든다. */
+  async function freshRequestDraft() {
+    const prior = shop;
+    shop = { ...prior, draftId: newUuid(), quoteId: newUuid() };
+    await isolated.db.query("UPDATE order_drafts SET status='submitted' WHERE id=$1", [prior.draftId]);
+    await isolated.db.query(
+      "INSERT INTO order_drafts SELECT (jsonb_populate_record(NULL::order_drafts,to_jsonb(d)||$2::jsonb)).* FROM order_drafts d WHERE d.id=$1",
+      [prior.draftId, JSON.stringify({ id: shop.draftId, status: "active", pickup_day: "2026-12-08" })],
+    );
+    await isolated.db.query(
+      "INSERT INTO quotes SELECT (jsonb_populate_record(NULL::quotes,to_jsonb(q)||$2::jsonb)).* FROM quotes q WHERE q.id=$1",
+      [prior.quoteId, JSON.stringify({ id: shop.quoteId, draft_id: shop.draftId })],
+    );
+    await isolated.db.query("UPDATE business_calendars SET closed_weekdays='{}' WHERE shop_id=$1", [shop.shopId]);
+    await prepareOrderCardSource(isolated.db, shop, NOW);
+  }
   it.each([true, false])("실제 API-071 버튼도 결제 기다림 한도에 닿으면 별도 건을 만든다 (친구=%s)", async (friend) => {
+    await freshRequestDraft();
     await isolated.db.query("UPDATE customers SET channel_friend=$2 WHERE id=$1", [shop.customerId, friend]);
     await isolated.db.query("UPDATE shops SET awaiting_payment_limit=1 WHERE id=$1", [shop.shopId]);
     const card = await prepare("order_request");
@@ -344,7 +361,7 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
           userRequest: {
             utterance: "확인",
             block: { id: card.blockId },
-            user: { id: shop.userKey, type: "botUserKey" },
+            user: { id: shop.userKey, type: "botUserKey", properties: { isFriend: friend } },
           },
           action: { id: "confirm", params: {}, clientExtra: { cardKey: card.cardKey, choice: "confirm" } },
         }),
@@ -354,7 +371,7 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Siljang-Outcome")).toBe("order_limit_reached");
     const body = await response.text();
-    expect(body).toContain("사장님 확인 뒤 답드릴게요");
+    expect(body).toContain("사장님이 확인한 뒤 알려 드릴게요");
     if (friend) expect(body).not.toContain("채널을 추가하시면 답을 바로 받아 보실 수 있어요");
     else expect(body).toContain("채널을 추가하시면 답을 바로 받아 보실 수 있어요");
     const rows = await isolated.db.query(
@@ -363,7 +380,8 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
     );
     expect(rows.rows).toEqual([{ reason: "order_limit", tasks: 1 }]);
   });
-  it("한도가 없으면 실행기 없는 주문을 한도 건으로 잘못 처리하지 않는다", async () => {
+  it("한도가 없으면 실제 주문을 만들고 한도 건을 남기지 않는다", async () => {
+    await freshRequestDraft();
     await isolated.db.query("UPDATE shops SET awaiting_payment_limit=0 WHERE id=$1", [shop.shopId]);
     const card = await prepare("order_request");
     const result = await pressConfirmCard(scoped(), {
@@ -372,7 +390,11 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
       choice: "confirm",
       now: NOW,
     });
-    expect(result.outcome).toBe("retry_needed");
+    expect(result.outcome).toBe("order_requested");
+    expect(
+      (await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1 AND draft_id=$2", [shop.shopId, shop.draftId]))
+        .rowCount,
+    ).toBe(1);
     expect(
       (
         await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2", [
@@ -383,6 +405,7 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
     ).toHaveLength(0);
   });
   it("사장님이 한도를 넘겨 받기로 한 상담은 한도 건을 다시 열지 않는다", async () => {
+    await freshRequestDraft();
     await isolated.db.query("UPDATE shops SET awaiting_payment_limit=1 WHERE id=$1", [shop.shopId]);
     const previous = newUuid();
     await isolated.db.query(
@@ -400,7 +423,11 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
       choice: "confirm",
       now: NOW,
     });
-    expect(result.outcome).toBe("retry_needed");
+    expect(result.outcome).toBe("order_requested");
+    expect(
+      (await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1 AND draft_id=$2", [shop.shopId, shop.draftId]))
+        .rowCount,
+    ).toBe(1);
     expect(
       (
         await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2 AND status='open'", [
@@ -411,6 +438,7 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
     ).toHaveLength(0);
   });
   it("맞춤 주문은 기본 디자인의 결제 기다림 한도로 막지 않는다", async () => {
+    await freshRequestDraft();
     await isolated.db.query("UPDATE shops SET awaiting_payment_limit=1 WHERE id=$1", [shop.shopId]);
     await isolated.db.query("UPDATE order_drafts SET order_kind='custom' WHERE id=$1", [shop.draftId]);
     await isolated.db.query("UPDATE quotes SET order_kind='custom' WHERE id=$1", [shop.quoteId]);
@@ -421,7 +449,11 @@ describeDb("공통 확인 카드의 교체 응답 재시도(TASK-081)", () => {
       choice: "confirm",
       now: NOW,
     });
-    expect(result.outcome).toBe("retry_needed");
+    expect(result.outcome).toBe("order_requested");
+    expect(
+      (await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1 AND draft_id=$2", [shop.shopId, shop.draftId]))
+        .rowCount,
+    ).toBe(1);
     expect(
       (
         await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1 AND consultation_id=$2", [

@@ -307,9 +307,11 @@ export async function requestOrderInTransaction(db: ShopDb, input: OrderRequestI
   } catch (error) {
     if (!(error instanceof DayUnavailable)) throw error;
     const latest = await readPickupAvailability(db, day, input.now);
-    await db.run("INSERT INTO ops_events(shop_id,kind,count,created_at) VALUES($1,'order_request_dropped_full',1,$2)", [
-      input.now,
-    ]);
+    if (latest.status !== "day_off" && quote.order_kind === "standard")
+      await db.run(
+        "INSERT INTO ops_events(shop_id,kind,count,created_at) VALUES($1,'order_request_dropped_full',1,$2)",
+        [input.now],
+      );
     return { kind: latest.status === "day_off" ? "day_closed" : "day_full", alternatives: latest.alternatives };
   }
 }
@@ -323,7 +325,7 @@ export function orderRequestResultText(result: OrderRequestResult): string {
       return formatHandoffText("사장님이 확인한 뒤 알려 드릴게요", result.isFriend);
     case "day_full":
     case "day_closed":
-      return `${result.kind === "day_full" ? "그 사이 그날이 다 찼어요." : "그날은 주문을 받을 수 없어요."} ${result.alternatives.length ? result.alternatives.join(" · ") : "다른 날짜를 말씀해 주세요."}`;
+      return `${result.kind === "day_full" ? "그 사이 그날이 다 찼어요." : "그날은 주문을 받을 수 없어요."} ${result.alternatives.length ? result.alternatives.join(" · ") : result.kind === "day_full" ? "가까운 날에 자리가 없어요. 사장님께 확인을 요청할 수 있어요." : "다른 날짜를 말씀해 주세요."}`;
     case "need_orderer":
       return "주문자 이름과 연락처를 넣어 주세요";
     case "need_allergy":

@@ -123,7 +123,12 @@ export function kakaoConfirmAnswerMessage(answer: ConfirmCardAnswer) {
     // 휴무/기간 밖과 마감의 안내는 구분하되 가까운 날짜 버튼은 공통이다.
     return { ...view, template: { ...view.template, outputs: kakaoMessageOutputs([first.text]) } };
   }
-  if (answer.outcome === "card_used" && first?.outcome === "order_requested") return template([first.text]);
+  if (
+    answer.outcome === "card_used" &&
+    first !== undefined &&
+    ["order_requested", "order_limit_reached"].includes(first.outcome)
+  )
+    return template([first.text]);
   if (answer.card?.kind === "cancel" && answer.card.cancel !== undefined)
     return kakaoCancelCardMessage({
       ...answer.card.cancel,

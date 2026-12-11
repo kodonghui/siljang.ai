@@ -232,6 +232,7 @@ function usedAnswer(card: CardRow): ConfirmCardAnswer {
   };
 }
 function usedDelivery(card: CardRow) {
+  if (card.kind === "order_request" && card.payload.result !== undefined) return { text: card.payload.result.text };
   if (
     card.kind === "cancel" &&
     card.payload.result !== undefined &&
@@ -1597,7 +1598,14 @@ async function replayCardReplacement(
     visited.add(key);
     const row = (
       await tx.run<CardRow>(
-        "SELECT * FROM confirm_cards WHERE shop_id=$1 AND card_key=$2 AND customer_id=$3 AND consultation_id=$4 AND order_id IS NOT DISTINCT FROM $5::uuid AND draft_id IS NOT DISTINCT FROM $6::uuid AND kind=$7 FOR UPDATE",
+        `SELECT c.* FROM confirm_cards c WHERE c.shop_id=$1 AND c.card_key=$2 AND c.customer_id=$3 AND c.consultation_id=$4
+         AND c.draft_id IS NOT DISTINCT FROM $6::uuid AND c.kind=$7 AND (
+           c.order_id IS NOT DISTINCT FROM $5::uuid OR
+           ($7='order_request' AND $5::uuid IS NULL AND c.used_at IS NOT NULL AND c.outcome='done'
+           AND c.payload->'result'->>'outcome'='order_requested' AND c.order_version=1
+           AND EXISTS(SELECT o.id FROM orders o WHERE o.shop_id=$1 AND o.id=c.order_id AND o.draft_id=$6
+             AND o.customer_id=$3 AND o.consultation_id=$4 AND o.personal_data_purged_at IS NULL))
+         ) FOR UPDATE OF c`,
         [key, input.customerId, input.consultationId, original.order_id, original.draft_id, original.kind],
       )
     ).rows[0];
@@ -1616,7 +1624,7 @@ async function replayCardReplacement(
         [
           SUCCESS_OUTCOMES[row.kind],
           "declined",
-          ...(row.kind === "order_request" ? ["day_full", "order_limit_reached"] : []),
+          ...(row.kind === "order_request" ? ["day_full", "order_limit_reached", "not_allowed_now"] : []),
         ].includes(row.payload.result.outcome)
         ? usedAnswer(row)
         : RETRY_NEEDED;
