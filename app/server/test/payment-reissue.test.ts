@@ -10,12 +10,13 @@ import { pgConnector } from "../src/db";
 import { eventKeys } from "../src/event-keys";
 import { runDueJobs } from "../src/job-runner";
 import { runnableJobs } from "../src/jobs";
+import { deferredKakaoMessages } from "../src/kakao-deferred";
 import { kakaoPaymentMessage } from "../src/kakao-payment-message";
 import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { ApiError } from "../src/problem";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
-import { holdOrderSlot } from "../src/slot-holds";
+import { expireOrderSlotInTransaction, holdOrderSlot } from "../src/slot-holds";
 import { shopLocalToUtc, toShopLocal } from "../src/time";
 import { failingAccessInsert } from "./support/access-log";
 import { expectProblem, expectSchema } from "./support/contract";
@@ -688,9 +689,19 @@ describeDb("TASK-099 결제 기한 연장", () => {
   }
 
   it.each([true, false])("SPEC-033·038: 기한 뒤 확인 요청(실행기 먼저=%s)을 연장 안내로 이관한다", async (runFirst) => {
+    if (!runFirst)
+      await isolated.db.query("UPDATE payment_requests SET due_at=$2 WHERE id=$1", [
+        shop.paymentRequestId,
+        new Date(+now - 1),
+      ]);
     const before = await lateClaim(runFirst);
     const original = before.payments[0];
     const renewal = new Date(+now + 1000);
+    const sealed = await sealAccountNumber(fc, "123456789012", "payment_accounts.account_number", shop.shopId);
+    await isolated.db.query(
+      "UPDATE payment_accounts SET account_number_enc=$2,account_last4=$3,card_payment_url='https://pay.example/reissue' WHERE id=$1",
+      [shop.paymentAccountId, sealed.enc, sealed.last4],
+    );
     await success(await call({ baseRevision: "2", decision: "wait" }, newRequestKey(), shop.orderId, { at: renewal }));
     const state = await snapshot();
     const payment = state.payments[1];
@@ -761,8 +772,202 @@ describeDb("TASK-099 결제 기한 연장", () => {
     }
     const delivered = (await snapshot()).payments[1]!;
     expect(delivered.delivered_at).toEqual(at);
+    expect(delivered.due_at).toEqual(new Date(+at + 12 * 3600000));
     expect(+delivered.claimed_at!).toBeLessThan(+delivered.due_at);
+    const expiry = connect();
+    try {
+      const result = await shopRequestDb(
+        createShopScope(shop.shopId, { kind: "job", job: "claimed_hold" }),
+        expiry,
+      ).transaction((tx) =>
+        expireOrderSlotInTransaction(tx, {
+          orderId: shop.orderId,
+          paymentRequestId: delivered.id,
+          now: delivered.due_at,
+        }),
+      );
+      expect(result.kind).toBe("protected");
+    } finally {
+      await expiry.close();
+    }
     expect((await snapshot()).holds.filter((h) => h.status === "held")).toHaveLength(1);
+  });
+
+  it("이관된 확인 요청의 새 상한에서만 자리를 풀고 새 기한 지남 할 일/알림 하나를 남긴다", async () => {
+    const pickup = new Date(+now + 90_000),
+      renewal = new Date(+now + 1000);
+    await nearPickup(pickup);
+    await lateClaim(true);
+    await success(
+      await call({ baseRevision: "2", decision: "wait", confirm: ["past_cutoff"] }, newRequestKey(), shop.orderId, {
+        at: renewal,
+      }),
+    );
+    const payment = (await snapshot()).payments[1]!;
+    expect(payment).toMatchObject({ status: "claimed", due_cap_at: pickup, claimed_at: renewal });
+    await run(new Date(+pickup - 1));
+    expect((await snapshot()).holds.filter((h) => h.status === "held")).toHaveLength(1);
+    // 픽업 자동 취소도 같은 상한에 실행될 수 있으므로 새 안내의 전이와 할 일을 따로 확인한다.
+    await Promise.all([run(pickup), run(pickup)]);
+    await run(pickup);
+    const after = await snapshot();
+    expect(after.holds.filter((h) => h.status === "held")).toHaveLength(0);
+    expect(after.payments[1]?.status).toBe("closed");
+    expect(after.tasks).toEqual(
+      expect.arrayContaining([
+        { payment_request_id: payment.id, closed_at: pickup },
+        { payment_request_id: shop.paymentRequestId, closed_at: renewal },
+      ]),
+    );
+    expect(after.tasks).toHaveLength(2);
+    expect(await alertKinds()).toEqual(
+      expect.arrayContaining([
+        { kind: "arrival_check", alert_kind: "new_task" },
+        { kind: "payment_claim", alert_kind: "new_task" },
+        { kind: "payment_overdue", alert_kind: "new_task" },
+      ]),
+    );
+    expect((await alertKinds()).filter((a) => a.kind === "payment_overdue")).toHaveLength(2);
+  });
+
+  it("미입금으로 답한 뒤 전달되는 이관 안내는 일반 결제 안내로 보인다", async () => {
+    await lateClaim(true);
+    const sealed = await sealAccountNumber(fc, "123456789012", "payment_accounts.account_number", shop.shopId);
+    await isolated.db.query(
+      "UPDATE payment_accounts SET account_number_enc=$2,account_last4=$3,card_payment_url='https://pay.example/reissue' WHERE id=$1",
+      [shop.paymentAccountId, sealed.enc, sealed.last4],
+    );
+    await success(await call());
+    const payment = (await snapshot()).payments[1]!;
+    // API-059는 아직 미구현. 해당 명령의 최종 행을 합성하고 실제 안내 읽기·표시를 확인한다.
+    await isolated.db.query("UPDATE payment_requests SET status='open',claim_rejected_at=$2 WHERE id=$1", [
+      payment.id,
+      now,
+    ]);
+    await isolated.db.query(
+      "UPDATE owner_tasks SET wait_status='answered',closed_at=$2 WHERE payment_request_id=$1 AND kind='payment_claim'",
+      [payment.id, now],
+    );
+    const db = connect();
+    try {
+      await shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "claim_reissue_delivery" }), db).transaction(
+        async (tx) => {
+          const notice = await tx.found<{ id: string; body: string }>(
+            "SELECT id,body FROM notifications WHERE shop_id=$1 AND event_key=$2",
+            [eventKeys.notice(payment.id, "payment_request")],
+          );
+          const contents = await customerNoticeContents(
+            tx,
+            { id: notice.id, customerId: shop.customerId, kind: "payment_request", body: notice.body },
+            now,
+            () => fc,
+          );
+          const content = contents?.[0];
+          if (!content || typeof content === "string" || content.kind !== "payment_notice")
+            throw new Error("missing payment notice");
+          const message = JSON.stringify(kakaoPaymentMessage(content.view));
+          expect(message).not.toContain("이미 입금하셨다면 다시 보내지 마세요");
+          expect(message).toContain("카드로 결제");
+        },
+      );
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("거절된 기한 지남 확인 요청은 이관하지 않고 새 열린 안내만 낸다", async () => {
+    await lateClaim(true);
+    await isolated.db.query("UPDATE payment_requests SET status='expired',claim_rejected_at=$2 WHERE id=$1", [
+      shop.paymentRequestId,
+      now,
+    ]);
+    await isolated.db.query(
+      "UPDATE owner_tasks SET wait_status='answered',closed_at=$2 WHERE payment_request_id=$1 AND kind='payment_claim'",
+      [shop.paymentRequestId, now],
+    );
+    await success(await call());
+    const state = await snapshot();
+    expect(state.payments[0]).toMatchObject({ status: "expired", closed_at: null });
+    expect(state.payments[1]).toMatchObject({ status: "open", claimed_at: null, depositor_name: null });
+    expect(await waits()).toHaveLength(2);
+    expect(await alertKinds()).toHaveLength(2);
+  });
+
+  it("늦은 입금 알리기와 연장·실행기 경합: 이긴 결정만 남고 이전 안내에는 다시 요청할 수 없다", async () => {
+    await run();
+    const card = await claimCard();
+    const [pressed, response] = await Promise.all([
+      pressClaimCard(card.cardKey),
+      call({ baseRevision: "2", decision: "wait" }),
+      run(),
+    ]);
+    await success(response);
+    const result = await snapshot();
+    expect(result.payments).toHaveLength(2);
+    expect(result.holds.filter((h) => h.status === "held")).toHaveLength(1);
+    expect(["payment_claimed", "card_stale", "retry_needed", "not_allowed_now"]).toContain(
+      pressed.headers.get("Siljang-Outcome"),
+    );
+    const oldClaim = result.payments[0]?.claimed_at;
+    expect(result.payments[1]?.status).toBe(oldClaim ? "claimed" : "open");
+    expect((await waits()).filter((t) => t.kind === "payment_claim" && t.closed_at === null)).toHaveLength(
+      oldClaim ? 1 : 0,
+    );
+  });
+
+  it("늦은 입금 알리기와 사장님 취소 경합: 먼저 유효했던 요청에만 arrival_check가 남는다", async () => {
+    await run();
+    const card = await claimCard();
+    const [pressed, response] = await Promise.all([
+      pressClaimCard(card.cardKey),
+      call({ baseRevision: "2", decision: "cancel" }),
+    ]);
+    await success(response);
+    const result = await snapshot();
+    expect(result.order.status).toBe("cancelled");
+    expect(result.payments).toHaveLength(1);
+    expect(["payment_claimed", "card_stale", "retry_needed", "not_allowed_now"]).toContain(
+      pressed.headers.get("Siljang-Outcome"),
+    );
+    expect((await waits()).filter((t) => t.kind === "arrival_check")).toHaveLength(
+      result.payments[0]?.claimed_at ? 1 : 0,
+    );
+    expect((await waits()).filter((t) => t.kind === "payment_claim" && t.closed_at === null)).toHaveLength(0);
+  });
+
+  it.each([true, false])("닫힌 요청의 지연 안내는 읽지 않는다(지연 실행기 먼저=%s)", async (waitFirst) => {
+    await lateClaim(true);
+    await isolated.db.query(
+      "UPDATE owner_tasks SET wait_due_at=$2 WHERE payment_request_id=$1 AND kind='payment_claim'",
+      [shop.paymentRequestId, now],
+    );
+    if (waitFirst) {
+      await run();
+      expect((await snapshot()).notices.filter((n) => n.kind === "delay_notice")).toHaveLength(1);
+      await success(await call({ baseRevision: "2", decision: "cancel" }));
+    } else {
+      await Promise.all([run(), success(await call({ baseRevision: "2", decision: "cancel" }))]);
+    }
+    const before = await snapshot();
+    await run();
+    expect(await snapshot()).toEqual(before);
+    // 앞서 만들어졌어도 더 이상 유효한 지연 안내가 아니다.
+    const db = connect();
+    try {
+      await shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "claim_reissue_delivery" }), db).transaction(
+        async (tx) => {
+          const { rows } = await tx.run(
+            "SELECT id FROM notifications WHERE shop_id=$1 AND order_id=$2 AND kind='delay_notice' AND status='deferred'",
+            [shop.orderId],
+          );
+          if (waitFirst) expect(rows).toHaveLength(1);
+          const deferred = await deferredKakaoMessages(tx, shop.customerId, { now });
+          expect(deferred.some((n) => rows.some((r: { id?: unknown }) => r.id === n.id))).toBe(false);
+        },
+      );
+    } finally {
+      await db.close();
+    }
   });
 
   it.each(["owner", "pickup", "cap"] as const)(
@@ -891,6 +1096,118 @@ describeDb("TASK-099 결제 기한 연장", () => {
     const before = await snapshot();
     await expectProblem(await call(), "internal");
     expect(await snapshot()).toEqual(before);
+  });
+
+  it("0070 취소 제한 함수의 가게·주문·입금 금액·자리 보호 조건 불충족은 행을 바꾸지 않는다", async () => {
+    await lateClaim(true);
+    const other = await createShop(isolated.db, "합성 다른 가게");
+    await isolated.db.transaction(async (tx) => {
+      async function rows() {
+        return (
+          await tx.query(
+            `SELECT (SELECT to_jsonb(o) FROM orders o WHERE id=$1) AS orders,
+          (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM payment_requests p WHERE order_id=$1) AS payments,
+          (SELECT jsonb_agg(to_jsonb(h) ORDER BY id) FROM slot_holds h WHERE order_id=$1) AS holds,
+          (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM owner_tasks t WHERE order_id=$1) AS tasks,
+          (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM owner_alerts a JOIN owner_tasks t ON a.owner_task_id=t.id WHERE t.order_id=$1) AS alerts,
+          (SELECT jsonb_agg(to_jsonb(n) ORDER BY id) FROM notifications n WHERE order_id=$1) AS notices,
+          (SELECT jsonb_agg(to_jsonb(l) ORDER BY id) FROM ledger_rows l WHERE order_id=$1) AS ledger`,
+            [shop.orderId],
+          )
+        ).rows;
+      }
+      const denied = async (args: readonly unknown[], mutation?: string) => {
+        await tx.query("SAVEPOINT cancel_guard");
+        try {
+          if (mutation) await tx.query(mutation, [shop.paymentRequestId, now]);
+          const before = await rows();
+          await tx.query(`SET LOCAL ROLE "${role}"`);
+          expect((await tx.query("SELECT public.cancel_unpaid_overdue_order($1,$2,$3) AS allowed", args)).rows).toEqual(
+            [{ allowed: false }],
+          );
+          await tx.query("RESET ROLE");
+          expect(await rows()).toEqual(before);
+        } finally {
+          await tx.query("ROLLBACK TO SAVEPOINT cancel_guard");
+          await tx.query("RELEASE SAVEPOINT cancel_guard");
+        }
+      };
+      const valid = [shop.shopId, shop.orderId, now];
+      await denied([other.shopId, shop.orderId, now]);
+      await denied([shop.shopId, other.orderId, now]);
+      await denied(
+        valid,
+        "UPDATE payment_requests SET claimed_at=$2::timestamptz-interval '1 millisecond' WHERE id=$1",
+      );
+      await denied(
+        valid,
+        "UPDATE payment_requests SET status='expired',claimed_at=$2::timestamptz-interval '1 millisecond' WHERE id=$1",
+      );
+      await denied(
+        valid,
+        "UPDATE payment_requests SET status='expired',arrived_amount=amount,arrived_at=$2 WHERE id=$1",
+      );
+    });
+  });
+
+  it("0070 이관 종료 함수는 미거절·미입금·같은 이름·자리 보호 종료를 모두 요구한다", async () => {
+    await lateClaim(true);
+    await success(await call());
+    const payment = (await snapshot()).payments[1]!;
+    const other = await createShop(isolated.db, "합성 다른 가게");
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE owner_tasks SET closed_at=NULL,wait_status=CASE WHEN kind='payment_claim' THEN 'waiting' ELSE NULL END WHERE payment_request_id=$1",
+        [shop.paymentRequestId],
+      );
+      const rows = async () =>
+        (
+          await tx.query(
+            `SELECT (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM owner_tasks t WHERE order_id=$1) AS tasks,
+          (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM payment_requests p WHERE order_id=$1) AS payments,
+          (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM owner_alerts a JOIN owner_tasks t ON a.owner_task_id=t.id WHERE t.order_id=$1) AS alerts`,
+            [shop.orderId],
+          )
+        ).rows;
+      const valid = [shop.shopId, shop.orderId, shop.paymentRequestId, payment.id, now];
+      async function denied(args: readonly unknown[], change?: string, params?: readonly unknown[]) {
+        await tx.query("SAVEPOINT carry_guard");
+        try {
+          if (change) await tx.query(change, params);
+          const before = await rows();
+          await tx.query(`SET LOCAL ROLE "${role}"`);
+          expect(
+            (await tx.query("SELECT public.close_reissued_payment_overdue_task($1,$2,$3,$4,$5) AS allowed", args)).rows,
+          ).toEqual([{ allowed: false }]);
+          await tx.query("RESET ROLE");
+          expect(await rows()).toEqual(before);
+        } finally {
+          await tx.query("ROLLBACK TO SAVEPOINT carry_guard");
+          await tx.query("RELEASE SAVEPOINT carry_guard");
+        }
+      }
+      await denied([other.shopId, shop.orderId, shop.paymentRequestId, payment.id, now]);
+      await denied([shop.shopId, other.orderId, shop.paymentRequestId, payment.id, now]);
+      await denied([shop.shopId, shop.orderId, other.paymentRequestId, payment.id, now]);
+      await denied([shop.shopId, shop.orderId, shop.paymentRequestId, other.paymentRequestId, now]);
+      await denied(valid, "UPDATE payment_requests SET claim_rejected_at=$2 WHERE id=$1", [shop.paymentRequestId, now]);
+      await denied(valid, "UPDATE payment_requests SET arrived_amount=amount,arrived_at=$2 WHERE id=$1", [
+        shop.paymentRequestId,
+        now,
+      ]);
+      await denied(valid, "UPDATE payment_requests SET claimed_at=due_at-interval '1 millisecond' WHERE id=$1", [
+        shop.paymentRequestId,
+      ]);
+      await denied(valid, "UPDATE payment_requests SET depositor_name='다른합성입금자' WHERE id=$1", [payment.id]);
+      await denied(valid, "UPDATE payment_requests SET status='open',claimed_at=NULL,depositor_name=NULL WHERE id=$1", [
+        payment.id,
+      ]);
+      await tx.query(`SET LOCAL ROLE "${role}"`);
+      expect(
+        (await tx.query("SELECT public.close_reissued_payment_overdue_task($1,$2,$3,$4,$5) AS allowed", valid)).rows,
+      ).toEqual([{ allowed: true }]);
+      await tx.query("RESET ROLE");
+    });
   });
 
   it("제한 역할의 직접 닫기는 거절하고 0069 조건 불충족 시 해당 할 일은 바뀌지 않는다", async () => {

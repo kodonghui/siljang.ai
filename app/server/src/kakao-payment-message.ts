@@ -48,6 +48,7 @@ export interface KakaoPaymentNormalView {
   /** 실제 전달을 아직 관측하지 않은 안내 읽기는 상대 시간과 상한을 보인다. */
   readonly deliveryWindow?: { readonly hours: number };
   readonly amountConfirmed?: boolean;
+  readonly inheritedClaim?: boolean;
   readonly adjustment?: { readonly requestedQuote: PaymentQuote; readonly reason: string };
 }
 
@@ -173,15 +174,18 @@ function paymentNormalMessage(view: KakaoPaymentNormalView): KakaoPaymentMessage
       : `\n요청하신 견적 ${quoteDisplay(view.adjustment.requestedQuote)} → ${money(view.amount)}원\n사유: ${checkedText(view.adjustment.reason, 200)}`;
   if (view.deliveryWindow && (!Number.isSafeInteger(view.deliveryWindow.hours) || view.deliveryWindow.hours < 1))
     throw new RangeError("invalid payment delivery window");
+  const inherited = view.kind === "reissue" && view.inheritedClaim === true;
   const deadline = view.deliveryWindow
     ? `이 안내가 전달된 때부터 ${view.deliveryWindow.hours}시간 안(상한 ${due.date} ${due.time})`
-    : `${due.date} ${due.time}까지 보내 주세요`;
+    : inherited
+      ? `확인 기한 ${due.date} ${due.time}`
+      : `${due.date} ${due.time}까지 보내 주세요`;
   const text = checkedText(
-    `${view.amountConfirmed ? "새 금액을 확인했어요\n" : ""}${title} · 주문번호 ${view.orderNo}${adjustment}\n결제할 금액 ${money(view.amount)}원\n은행 ${bankName}\n계좌번호 ${view.account.number}\n예금주 ${holderName}\n${deadline}`,
+    `${view.amountConfirmed ? "새 금액을 확인했어요\n" : ""}${title} · 주문번호 ${view.orderNo}${adjustment}\n${inherited ? "확인할 금액" : "결제할 금액"} ${money(view.amount)}원\n은행 ${bankName}\n계좌번호 ${view.account.number}\n예금주 ${holderName}${inherited ? "\n이미 입금하셨다면 다시 보내지 마세요. 사장님이 확인하고 있어요" : ""}\n${deadline}`,
     1000,
   );
   let url: URL | null = null;
-  if (view.cardPaymentUrl !== undefined) {
+  if (!inherited && view.cardPaymentUrl !== undefined) {
     try {
       const candidate = new URL(view.cardPaymentUrl);
       if (
@@ -212,7 +216,9 @@ function paymentNormalMessage(view: KakaoPaymentNormalView): KakaoPaymentMessage
               },
             ]),
       ],
-      quickReplies: [{ label: "결제했어요", action: "message" as const, messageText: "결제했어요" }],
+      ...(inherited
+        ? {}
+        : { quickReplies: [{ label: "결제했어요", action: "message" as const, messageText: "결제했어요" }] }),
     },
   };
 }

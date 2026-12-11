@@ -51,7 +51,7 @@ export async function createPaymentRequestNotice(
     JOIN customers u ON u.shop_id=$1 AND u.id=o.customer_id
     JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id
     LEFT JOIN change_requests cr ON cr.shop_id=$1 AND cr.id=p.change_request_id AND cr.order_id=o.id
-    WHERE p.shop_id=$1 AND p.id=$2 AND p.status='open' AND p.issued_at<=$3 AND p.due_cap_at>$3
+    WHERE p.shop_id=$1 AND p.id=$2 AND (p.status='open' OR (p.kind='reissue' AND p.status='claimed' AND p.claimed_at=p.issued_at)) AND p.issued_at<=$3 AND p.due_cap_at>$3
       AND o.personal_data_purged_at IS NULL AND c.status<>'deleted'
       AND (CASE WHEN p.kind='difference' THEN o.status='confirmed' AND cr.status='awaiting_difference' ELSE o.status='awaiting_payment' END)`,
       [paymentRequestId, now],
@@ -96,7 +96,7 @@ export async function recordPaymentNoticeDelivery(
       LEFT JOIN order_details original ON original.shop_id=$1 AND original.order_id=o.id AND original.version=1
       LEFT JOIN quotes q ON q.shop_id=$1 AND q.id=original.quote_id
       LEFT JOIN order_details accepted ON accepted.shop_id=$1 AND accepted.order_id=o.id AND accepted.version=o.accepted_version
-      WHERE p.shop_id=$1 AND p.order_id=o.id AND p.status='open' AND p.delivered_at IS NULL
+      WHERE p.shop_id=$1 AND p.order_id=o.id AND (p.status='open' OR (p.kind='reissue' AND p.status='claimed' AND p.claimed_at=p.issued_at)) AND p.delivered_at IS NULL
         AND NOT p.needs_amount_confirm AND p.issued_at<=$4 AND p.due_cap_at>$4
         AND (p.requested_amount IS NULL OR (q.amount=p.requested_amount AND q.display_kind IN ('fixed','from','range') AND accepted.amount_change_reason IS NOT NULL))
         AND o.status='awaiting_payment' AND o.personal_data_purged_at IS NULL

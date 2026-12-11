@@ -25,7 +25,7 @@ export const OWNER_WAIT_SUBJECT_SQL = `
   JOIN consultations wait_consultation ON wait_consultation.shop_id=wait_task.shop_id AND wait_consultation.id=coalesce(wait_handoff.consultation_id,wait_issue_detail.consultation_id,wait_order.consultation_id)
   WHERE wait_task.shop_id=$1 AND wait_consultation.status<>'deleted' AND wait_order.personal_data_purged_at IS NULL`;
 
-export const OWNER_WAIT_ACTIVE_SQL = `CASE wait_task.kind
+export const OWNER_WAIT_ACTIVE_SQL = `wait_task.closed_at IS NULL AND CASE wait_task.kind
   WHEN 'handoff' THEN wait_handoff.status='open'
   WHEN 'custom_order' THEN wait_order.kind='custom' AND wait_order.status='requested'
   WHEN 'change_request' THEN wait_change.status='requested' AND wait_order.status='confirmed'

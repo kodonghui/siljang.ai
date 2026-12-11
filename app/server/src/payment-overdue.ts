@@ -4,6 +4,7 @@ import { createPaymentRequestNotice } from "./customer-notice-store";
 import { eventKeys, insertOnce } from "./event-keys";
 import type { TransactionHandler } from "./job-runner";
 import { orderCutoffAt, paymentDueCapAt } from "./order-payment-deadline";
+import { createPaymentClaimTask, ensurePaymentOverdueTask } from "./payment-owner-tasks";
 import { ApiError } from "./problem";
 import type { ShopDb } from "./shop-scope";
 import { expireOrderSlotInTransaction, holdOrderSlotInTransaction } from "./slot-holds";
@@ -38,22 +39,7 @@ export async function expirePaymentInTransaction(db: ShopDb, paymentId: string, 
     );
     if (!allowed) throw new Error("payment claim closure no longer valid");
   }
-  const task = await insertOnce(
-    db,
-    "owner_tasks",
-    `INSERT INTO owner_tasks (shop_id, event_key, order_id, payment_request_id, kind, opened_at)
-     VALUES ($1, $2, $3, $4, 'payment_overdue', $5)
-     ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-    [eventKeys.task("payment_overdue", paymentId), order.id, paymentId, now],
-  );
-  await insertOnce(
-    db,
-    "owner_alerts",
-    `INSERT INTO owner_alerts (shop_id, event_key, owner_task_id, kind, next_attempt_at, created_at)
-     VALUES ($1, $2, $3, 'new_task', $4, $4)
-     ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-    [eventKeys.alert("new_task", task.id), task.id, now],
-  );
+  await ensurePaymentOverdueTask(db, order.id, paymentId, now);
   return true;
 }
 
@@ -158,7 +144,7 @@ export async function cancelOverdueOrderInTransaction(
   return true;
 }
 
-/** TASK-099/SPEC-038: 이전 안내는 만료 상태로 두고 이번 안내·자리·할 일·안내 발송 대기만 같이 저장한다. */
+/** TASK-099/SPEC-038: 미거절 확인 요청은 새 안내·자리와 한 트랜잭션에서 이관한다. */
 export async function reissueOverdueOrderInTransaction(
   db: ShopDb,
   orderId: string,
@@ -170,7 +156,7 @@ export async function reissueOverdueOrderInTransaction(
   const order = await lockOverdueOrder(db, orderId, now, choice);
   if (!order || order.confirmed_payment_id !== null || order.remake_of_order_id !== null || order.finished_at !== null)
     throw new ApiError("invalid_state");
-  // 주문 잠금 아래 최근 결제 안내만 대상. 열려 있는 확인 요청이나 차액 결제에는 손대지 않는다.
+  // 주문 잠금 아래 최근 일반 결제 안내만 대상. 기한 전 확인 요청과 차액에는 손대지 않는다.
   const old = (
     await db.run<{
       id: string;
@@ -180,14 +166,42 @@ export async function reissueOverdueOrderInTransaction(
       needs_amount_confirm: boolean;
       amount_confirmed_at: Date | null;
       expired_at: Date | null;
+      due_at: Date;
+      due_cap_at: Date;
+      claimed_at: Date | null;
+      claim_rejected_at: Date | null;
+      arrived_amount: number | null;
+      depositor_name: string | null;
     }>(
-      `SELECT p.id,p.status,p.amount,p.requested_amount,p.needs_amount_confirm,p.amount_confirmed_at,p.expired_at
+      `SELECT p.id,p.status,p.amount,p.requested_amount,p.needs_amount_confirm,p.amount_confirmed_at,p.expired_at,
+         p.due_at,p.due_cap_at,p.claimed_at,p.claim_rejected_at,p.arrived_amount,p.depositor_name
        FROM payment_requests p WHERE p.shop_id=$1 AND p.order_id=$2 AND p.kind<>'difference'
        ORDER BY p.issued_at DESC,p.id DESC LIMIT 1 FOR UPDATE`,
       [orderId],
     )
   ).rows[0];
-  if (old?.status !== "expired" || old.expired_at === null || old.expired_at > now) throw new ApiError("invalid_state");
+  if (!old || old.expired_at === null || old.expired_at > now || old.arrived_amount !== null)
+    throw new ApiError("invalid_state");
+  if (old.claimed_at !== null && old.claimed_at > now) throw new ApiError("invalid_state");
+  const transfer = old.claimed_at !== null && old.claim_rejected_at === null;
+  if (
+    old.status !== "expired" &&
+    !(old.status === "claimed" && transfer && old.claimed_at !== null && old.claimed_at >= old.due_at)
+  )
+    throw new ApiError("invalid_state");
+  if (
+    transfer &&
+    (old.depositor_name === null ||
+      (old.needs_amount_confirm && old.amount_confirmed_at === null) ||
+      (old.claimed_at !== null && old.claimed_at < old.due_at && old.expired_at < old.due_cap_at))
+  )
+    throw new ApiError("invalid_state");
+  // 모든 기존 결제 안내의 상태를 날짜 잠금 전에 확인한다.
+  const otherLive = await db.run(
+    "SELECT id FROM payment_requests WHERE shop_id=$1 AND order_id=$2 AND id<>$3 AND status IN ('open','claimed','mismatch','paid') FOR UPDATE",
+    [orderId, old.id],
+  );
+  if (otherLive.rowCount !== 0) throw new ApiError("invalid_state");
   await lockCalendarDate(db, order.pickup_day);
   const cutoff = await orderCutoffAt(db, order.pickup_day, order.time_zone);
   const cap = paymentDueCapAt(cutoff, order.pickup_at, now);
@@ -203,6 +217,14 @@ export async function reissueOverdueOrderInTransaction(
     "SELECT id,card_payment_url FROM payment_accounts WHERE shop_id=$1 AND retired_at IS NULL FOR SHARE",
   );
   const needsAmountConfirm = old.needs_amount_confirm && old.amount_confirmed_at === null;
+  if (transfer) {
+    const closed = await db.run(
+      `UPDATE payment_requests SET status='closed',closed_at=$3,close_reason='superseded',version=version+1
+       WHERE shop_id=$1 AND id=$2 AND status IN ('claimed','expired') AND claim_rejected_at IS NULL AND arrived_amount IS NULL`,
+      [old.id, now],
+    );
+    if (closed.rowCount !== 1) throw new Error("old claim changed after lock");
+  }
   const payment = await db.found<{ id: string }>(
     `INSERT INTO payment_requests(shop_id,order_id,kind,event_key,amount,requested_amount,needs_amount_confirm,
     payment_account_id,card_payment_url,issued_at,due_at,due_cap_at)
@@ -219,6 +241,13 @@ export async function reissueOverdueOrderInTransaction(
       cap,
     ],
   );
+  if (transfer) {
+    const carried = await db.run(
+      "UPDATE payment_requests SET status='claimed',claimed_at=$3,depositor_name=$4 WHERE shop_id=$1 AND id=$2 AND status='open'",
+      [payment.id, now, old.depositor_name],
+    );
+    if (carried.rowCount !== 1) throw new Error("new payment claim unavailable");
+  }
   const hold = await holdOrderSlotInTransaction(db, {
     orderId,
     paymentRequestId: payment.id,
@@ -243,6 +272,7 @@ export async function reissueOverdueOrderInTransaction(
     [orderId, old.id, payment.id, now],
   );
   if (!allowed) throw new Error("overdue task transition failed");
+  if (transfer) await createPaymentClaimTask(db, orderId, payment.id, now);
   if (!(await createPaymentRequestNotice(db, payment.id, now, { sendEnabled })))
     throw new Error("reissued payment notice unavailable");
   return payment.id;

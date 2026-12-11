@@ -25,6 +25,7 @@ export interface CustomerNoticeView {
 interface Payment {
   kind: string;
   status: string;
+  inherited_claim: boolean;
   amount: number;
   requested_amount: number | null;
   quote_amount: number | null;
@@ -161,7 +162,7 @@ export async function customerNoticeContents(
   }
   const payment = (
     await db.run<Payment>(
-      `SELECT p.kind,p.status,p.amount,p.requested_amount,p.needs_amount_confirm,p.amount_confirmed_at,p.amount_card_id,
+      `SELECT p.kind,p.status,(p.kind='reissue' AND p.status='claimed' AND p.claimed_at=p.issued_at) AS inherited_claim,p.amount,p.requested_amount,p.needs_amount_confirm,p.amount_confirmed_at,p.amount_card_id,
       p.delivered_at,p.issued_at,p.due_at,p.due_cap_at,p.card_payment_url,o.id AS order_id,o.order_no,o.version AS order_version,
       q.amount AS quote_amount,q.amount_max AS quote_amount_max,q.display_kind AS quote_display,accepted.amount_change_reason,
       o.status AS order_status,o.amount AS order_amount,cr.status AS change_status,
@@ -182,7 +183,7 @@ export async function customerNoticeContents(
   if (!payment || payment.issued_at > now) return null;
   if (payment.due_cap_at <= now) return ["결제 기한이 지나 사장님이 확인하고 있어요"];
   if (
-    payment.status !== "open" ||
+    (payment.status !== "open" && !payment.inherited_claim) ||
     (payment.kind === "difference"
       ? payment.order_status !== "confirmed" || payment.change_status !== "awaiting_difference"
       : payment.order_status !== "awaiting_payment")
@@ -279,7 +280,8 @@ export async function customerNoticeContents(
       },
     ];
   }
-  if (payment.delivered_at !== null && payment.due_at <= now) return ["결제 기한이 지나 사장님이 확인하고 있어요"];
+  if (!payment.inherited_claim && payment.delivered_at !== null && payment.due_at <= now)
+    return ["결제 기한이 지나 사장님이 확인하고 있어요"];
   if (fields === undefined) return null;
   const account = await openAccountNumber(
     fields(),
@@ -301,7 +303,10 @@ export async function customerNoticeContents(
         account: { bankName: payment.bank_name, number: account, holderName: payment.holder_name },
         dueAt: (payment.delivered_at === null ? payment.due_cap_at : payment.due_at).toISOString(),
         timeZone: payment.time_zone,
-        ...(payment.card_payment_url === null ? {} : { cardPaymentUrl: payment.card_payment_url }),
+        ...(payment.inherited_claim ? { inheritedClaim: true } : {}),
+        ...(payment.card_payment_url === null || payment.inherited_claim
+          ? {}
+          : { cardPaymentUrl: payment.card_payment_url }),
         ...(payment.delivered_at === null ? { deliveryWindow: { hours: payment.payment_due_hours } } : {}),
         ...(adjustment === undefined ? {} : { adjustment }),
         ...(payment.needs_amount_confirm && payment.amount_confirmed_at !== null ? { amountConfirmed: true } : {}),
