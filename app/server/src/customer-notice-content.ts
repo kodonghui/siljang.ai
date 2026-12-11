@@ -95,6 +95,7 @@ export async function customerNoticeContents(
   now: Date,
   fields?: () => FieldCrypto,
   previewAmount = false,
+  reuseAmountCardKeys: readonly string[] = [],
 ): Promise<readonly KakaoMessageContent[] | null> {
   if (notice.kind === "owner_reply") {
     if (notice.templateKey === "handoff_answer:v1") return [notice.body];
@@ -222,10 +223,18 @@ export async function customerNoticeContents(
         payment.order_amount + payment.amount > 10000000)
     )
       return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
-    const card = await prepareAmountCardForNotice(db, notice.id, notice.customerId, now, previewAmount, {
-      orderVersion: payment.order_version,
-      amount: payment.amount,
-    });
+    const card = await prepareAmountCardForNotice(
+      db,
+      notice.id,
+      notice.customerId,
+      now,
+      previewAmount,
+      {
+        orderVersion: payment.order_version,
+        amount: payment.amount,
+      },
+      reuseAmountCardKeys,
+    );
     if (!card?.card_block_id) {
       if (payment.kind !== "difference") throw new CustomerNoticeTemporarilyUnavailable();
       return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];

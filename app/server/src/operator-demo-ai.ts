@@ -13,7 +13,11 @@ import { readClaimedKakaoCard } from "./kakao-card-delivery";
 import { consultationReplyTrace } from "./kakao-consultation-trace";
 import { deferredKakaoBatch, deferredKakaoTexts, releaseDeferredKakaoClaim } from "./kakao-deferred";
 import { handoffText, replyKakaoHandoffInTransaction } from "./kakao-handoff";
-import { kakaoMessageOutputs } from "./kakao-message-content";
+import {
+  amountConfirmationCardKeys,
+  kakaoMessageOutputs,
+  mergeKakaoAmountConfirmations,
+} from "./kakao-message-content";
 import { kakaoOrderReference } from "./kakao-order-reference";
 import { kakaoReply } from "./kakao-reply";
 import type { AuthorizedKakaoSkill } from "./kakao-skill-auth";
@@ -234,16 +238,6 @@ async function processDemoAiAttempt(
       );
     return { ...(auditPrivacy ? { privacy } : {}), outbound: [] };
   }
-  const rendered =
-    reply.card !== undefined || reply.contents !== undefined
-      ? await readClaimedKakaoCard(db, messageId, claim, now, services.allergyConsentRequired)
-      : undefined;
-  if (rendered === null) return { outbound: [], ...(auditPrivacy ? { privacy } : {}) };
-  const current = kakaoMessageOutputs(
-    rendered !== undefined
-      ? (rendered.contents ?? [rendered.card ?? rendered.text])
-      : (reply.contents ?? [reply.card ?? reply.dayNotice ?? reply.text]),
-  );
   const callbackClaim = { id: crypto.randomUUID(), until: claim.kakao_callback_claim_until };
   try {
     // 실제 콜백과 같은 대기 안내의 선점·순서·전달 표시를 사용하되 외부 발신은 없다.
@@ -258,9 +252,31 @@ async function processDemoAiAttempt(
         callbackClaim,
       }),
     );
-    const previous = kakaoMessageOutputs(deferredKakaoTexts(batch.messages));
-    const replyIncluded =
-      reply.deferredCard !== true && !batch.currentBlocked && previous.length + current.length + (fresh ? 1 : 0) <= 3;
+    const previous = deferredKakaoTexts(batch.messages);
+    const alreadyIncluded =
+      reply.card?.amountConfirmation !== undefined &&
+      mergeKakaoAmountConfirmations(previous, [reply.card]).length === previous.length;
+    let replyIncluded =
+      reply.deferredCard !== true &&
+      (alreadyIncluded || (!batch.currentBlocked && previous.length + (fresh ? 1 : 0) < 3));
+    let current = reply.contents ?? [reply.card ?? reply.dayNotice ?? reply.text];
+    if (replyIncluded && (reply.card !== undefined || reply.contents !== undefined)) {
+      const rendered = await readClaimedKakaoCard(
+        db,
+        messageId,
+        claim,
+        now,
+        services.allergyConsentRequired,
+        amountConfirmationCardKeys(previous),
+      );
+      if (rendered === null) return { outbound: [], ...(auditPrivacy ? { privacy } : {}) };
+      current = rendered.contents ?? [rendered.card ?? rendered.text];
+    }
+    const combined = replyIncluded ? mergeKakaoAmountConfirmations(previous, current) : previous;
+    replyIncluded =
+      replyIncluded &&
+      (!batch.currentBlocked || combined.length === previous.length) &&
+      combined.length + (fresh ? 1 : 0) <= 3;
     await finishKakaoCallback(db, messageId, claim, reply.text, now(), batch.messages, reply.id, {
       operatorDemo: true,
       callbackClaim,
@@ -268,7 +284,7 @@ async function processDemoAiAttempt(
       ...(fresh ? { disclosure: fresh } : {}),
     });
     return {
-      outbound: await demoOutbound(db, [...previous, ...(replyIncluded ? current : [])]),
+      outbound: await demoOutbound(db, kakaoMessageOutputs(replyIncluded ? combined : previous)),
       ...(auditPrivacy ? { privacy } : {}),
     };
   } finally {

@@ -260,6 +260,7 @@ describeDb("입금자 전용 블록의 표시와 명령 경계(TASK-107)", () =>
     ["difference", "blocked-deferred"] as const,
     ["difference", "bounded-unavailable"] as const,
     ["custom", "pending-callback"] as const,
+    ["custom", "refresh-callback"] as const,
     ["difference", "pending-callback"] as const,
     ["difference", "current-legacy"] as const,
     ["difference", "prepare-legacy"] as const,
@@ -375,7 +376,14 @@ describeDb("입금자 전용 블록의 표시와 명령 경계(TASK-107)", () =>
     const notice = await scoped.transaction((tx) => createPaymentRequestNotice(tx, paymentId, NOW));
     if (!notice) throw new Error("합성 금액 확인 안내 없음");
     // 새 안내의 전달과 별개로, 이미 보인 결제 확인 카드 자체를 다시 읽는 경로를 가른다.
-    if (mode === "pending-callback")
+    if (mode === "refresh-callback") {
+      await isolated.db.query("UPDATE payment_requests SET amount_card_id=NULL WHERE id=$1", [paymentId]);
+      await isolated.db.query("DELETE FROM confirm_cards WHERE id=$1", [amountId]);
+      await isolated.db.query("UPDATE notifications SET status='deferred',sent_at=NULL,scheduled_for=$2 WHERE id=$1", [
+        notice.id,
+        new Date(NOW.getTime() + 1250),
+      ]);
+    } else if (mode === "pending-callback")
       await isolated.db.query("UPDATE notifications SET status='deferred',created_at=$2,sent_at=NULL WHERE id=$1", [
         notice.id,
         NOW,
@@ -621,6 +629,7 @@ describeDb("입금자 전용 블록의 표시와 명령 경계(TASK-107)", () =>
     if (
       [
         "pending-callback",
+        "refresh-callback",
         "current-legacy",
         "prepare-legacy",
         "bounded-duplicates",
@@ -683,13 +692,16 @@ describeDb("입금자 전용 블록의 표시와 명령 경계(TASK-107)", () =>
         const job = jobs[0];
         if (!job) throw new Error("합성 콜백 작업 없음");
         const replayIds: string[] = [];
-        const replayCount = mode.startsWith("boundary-")
-          ? Number(mode.slice("boundary-".length))
-          : mode === "bounded-duplicates"
-            ? 36
-            : late
-              ? 0
-              : 3;
+        const replayCount =
+          mode === "refresh-callback"
+            ? 1
+            : mode.startsWith("boundary-")
+              ? Number(mode.slice("boundary-".length))
+              : mode === "bounded-duplicates"
+                ? 36
+                : late
+                  ? 0
+                  : 3;
         for (let i = 0; i < replayCount; i++) {
           const ccId = newUuid(),
             ccKey = `ck_${newUuid()}`,
@@ -710,7 +722,7 @@ describeDb("입금자 전용 블록의 표시와 명령 경계(TASK-107)", () =>
           );
         }
         const normalId = newUuid();
-        if (!empty)
+        if (!empty && mode !== "refresh-callback")
           await isolated.db.query(
             "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,body_masked,delivery,created_at) VALUES($1,$2,$3,'outbound','system','text','합성 중복 뒤의 정상 안내','deferred',$4)",
             [normalId, shop.shopId, shop.consultationId, new Date(NOW.getTime() + 100)],
@@ -790,18 +802,64 @@ describeDb("입금자 전용 블록의 표시와 명령 경계(TASK-107)", () =>
           });
         const send = vi.fn<typeof fetch>(async () => Response.json({ status: "SUCCESS" }));
         const at = new Date(NOW.getTime() + 1000);
+        let callbackNow = at;
+        const read = cardDelivery.readClaimedKakaoCard;
+        const advance =
+          mode === "refresh-callback"
+            ? vi.spyOn(cardDelivery, "readClaimedKakaoCard").mockImplementation(async (...args) => {
+                // 보류 안내가 후보가 되는 시각은 앞선 카드 읽기와 현재 카드 읽기 사이에 온다.
+                callbackNow = new Date(at.getTime() + 500);
+                return read(...args);
+              })
+            : undefined;
+        const callbackLogs: string[] = [];
         const options = {
-          connect: () => (legacy && !late ? pgConnector(new Secret(roleUrl)) : isolated.connect()),
-          now: () => at,
+          connect: () =>
+            (legacy && !late) || mode === "refresh-callback" ? pgConnector(new Secret(roleUrl)) : isolated.connect(),
+          now: () => callbackNow,
           fetch: send,
-          logSink: () => {},
-          services: { fieldCrypto: fc, aiModel: { provider: "anthropic" as const, model: "claude-haiku-5-5", call } },
+          logSink: (line: string) => callbackLogs.push(line),
+          services: {
+            fieldCrypto: fc,
+            aiModel: {
+              provider: "anthropic" as const,
+              model: "claude-haiku-5-5",
+              call,
+            },
+          },
         };
-        expect(await consumeKakaoCallback(job, env, options)).toBe("done");
+        try {
+          expect(await consumeKakaoCallback(job, env, options)).toBe("done");
+          if (advance) expect(advance, JSON.stringify(callbackLogs)).toHaveBeenCalledTimes(1);
+        } finally {
+          advance?.mockRestore();
+        }
         expect(send).toHaveBeenCalledTimes(empty ? 0 : 1);
         expect(network).not.toHaveBeenCalled();
         if (prepareLegacy) expect(call).toHaveBeenCalledTimes(1);
         else expect(call).not.toHaveBeenCalled();
+        if (mode === "refresh-callback") {
+          const sent = JSON.parse(String(send.mock.calls[0]?.[1]?.body));
+          expectSchema("SkillTemplateResponse", sent);
+          const cards = (
+            await isolated.db.query(
+              "SELECT c.card_key,c.used_at,c.outcome,c.payload FROM confirm_cards c WHERE c.order_id=$1 AND c.kind='amount_confirm'",
+              [shop.orderId],
+            )
+          ).rows;
+          expect(cards).toHaveLength(1);
+          expect(cards[0]).toMatchObject({
+            used_at: null,
+            outcome: null,
+            payload: { amountDeliveredAt: expect.any(String) },
+          });
+          expect(sent.template.outputs).toHaveLength(1);
+          expect(JSON.stringify(sent)).toContain(cards[0]?.card_key);
+          expect(
+            (await isolated.db.query("SELECT delivery FROM messages WHERE id=$1", [replyId])).rows[0]?.delivery,
+          ).toBe("callback");
+          return;
+        }
         if (legacy) {
           if (!empty) {
             const sent = JSON.parse(String(send.mock.calls[0]?.[1]?.body));

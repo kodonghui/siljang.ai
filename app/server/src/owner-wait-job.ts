@@ -81,6 +81,22 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureEnabled: b
     ]);
     if (locked.rowCount === 0) return;
   }
+  if (subject.kind === "payment_claim") {
+    const recipient = await db.run(
+      `SELECT c.id FROM consultations c JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
+       WHERE c.shop_id=$1 AND c.id=$2 AND u.id=$3 FOR KEY SHARE OF c,u SKIP LOCKED`,
+      [subject.consultation_id, subject.customer_id],
+    );
+    if (recipient.rowCount !== 1) return;
+    // 주문·수신자 잠금을 얻기 전 처리된 건은 이전 상태로 지연 안내를 만들지 않는다.
+    const current = await db.run(
+      `SELECT wait_task.id ${OWNER_WAIT_SUBJECT_SQL}
+       AND wait_task.id=$2 AND (${OWNER_WAIT_ACTIVE_SQL})
+       AND ((NOT $4::boolean AND wait_payment.kind='difference') OR (${OWNER_WAIT_END_SQL})>$3)`,
+      [taskId, now, closureEnabled],
+    );
+    if (current.rowCount !== 1) return;
+  }
   await notice(db, subject, taskId, now);
   await insertOnce(
     db,

@@ -267,6 +267,18 @@ export function createKakaoAmountConfirmationMerger() {
     },
   };
 }
+/** 같은 응답에서 이미 선택한 새 금액 카드의 키만 뽑는다. */
+export function amountConfirmationCardKeys(contents: readonly KakaoMessageContent[]): string[] {
+  return [
+    ...new Set(
+      expandKakaoMessageContents(contents).flatMap((content) =>
+        typeof content !== "string" && content.kind === "payment_notice" && content.view.state === "amount-confirm"
+          ? [content.view.cardKey]
+          : [],
+      ),
+    ),
+  ];
+}
 /** 같은 금액 카드의 같은 출력만 합친다. 다른 카드·글·여러 부분의 원문은 그대로 남긴다. */
 export function mergeKakaoAmountConfirmations(
   previous: readonly KakaoMessageContent[],
