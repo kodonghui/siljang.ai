@@ -204,6 +204,60 @@ describeDb("A22 주문 보존 시계 누락 복구", () => {
     expect(await finish()).toBe(true);
     expect((await stored())?.finished_at).toEqual(ago(10));
   });
+  it("새 금액을 거절한 주문도 미기록 상태에서 마지막 업무 시각을 복구", async () => {
+    const id = await handoff();
+    const at = ago(39);
+    await db.transaction(async (tx) => {
+      await tx.query("UPDATE orders SET kind='custom',accepted_at=$2,accepted_version=version WHERE id=$1", [
+        shop.orderId,
+        ago(40),
+      ]);
+      await tx.query(
+        "UPDATE payment_requests SET needs_amount_confirm=true,requested_amount=amount-1000,delivered_at=NULL,issued_at=$2::timestamptz-interval '1 day',due_at=$2,due_cap_at=$2,status='closed',close_reason='order_cancelled',closed_at=$2,amount_declined_at=$2 WHERE id=$1",
+        [shop.paymentRequestId, at],
+      );
+    });
+    expect(
+      (
+        await app.query("SELECT public.finish_declined_amount($1,$2,$3,$4) AS allowed", [
+          shop.shopId,
+          shop.orderId,
+          shop.paymentRequestId,
+          at,
+        ])
+      ).rows,
+    ).toEqual([{ allowed: true }]);
+    expect((await stored())?.finished_at).toBeNull();
+    await answer(id, ago(10));
+    expect(await finish()).toBe(true);
+    expect((await stored())?.finished_at).toEqual(ago(10));
+  });
+  it("할 일이 빠져 있어도 열린 에스컬레이션 자체와 열린 결제 안내는 각각 보류한다", async () => {
+    const id = await handoff();
+    await reject();
+    await db.query("DELETE FROM owner_tasks WHERE handoff_id=$1", [id]);
+    expect(await finish()).toBe(false);
+    await answer(id, ago(10));
+    await db.query(
+      "INSERT INTO payment_requests(id,shop_id,order_id,kind,event_key,status,amount,payment_account_id,issued_at,due_at,due_cap_at) VALUES($1,$2,$3,'first',$4,'open',35000,$5,$6,$7,$7)",
+      [
+        shop.paymentRequestId,
+        shop.shopId,
+        shop.orderId,
+        `pay:${shop.orderId}:first`,
+        shop.paymentAccountId,
+        ago(20),
+        ago(2),
+      ],
+    );
+    expect(await finish()).toBe(false);
+    await db.query(
+      "UPDATE payment_requests SET status='closed',closed_at=$2,close_reason='order_cancelled' WHERE id=$1",
+      [shop.paymentRequestId, ago(5)],
+    );
+    expect(await finish()).toBe(true);
+    expect((await stored())?.finished_at).toEqual(ago(5));
+  });
   it("답 없어 닫힌 미기록 주문은 다른 열린 일이 모두 닫힌 뒤에만 복구", async () => {
     const id = await handoff();
     await db.transaction(async (tx) => {
