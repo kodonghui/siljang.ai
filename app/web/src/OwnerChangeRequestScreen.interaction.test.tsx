@@ -122,6 +122,32 @@ it("내부 오류 다시 시도는 같은 본문과 키를 유지", async () => 
   await waitFor(() => expect(calls).toHaveLength(2));
   expect(calls[1]).toEqual(calls[0]);
 });
+it("차액 수락 답을 못 받은 뒤 이미 반영된 같은 키 응답은 최신 결과로 표시", async () => {
+  change.changeRequestId = writes.awaiting_difference.value.changeRequest.changeRequestId;
+  const result = structuredClone(writes.awaiting_difference.value);
+  result.changeRequest = {
+    ...result.changeRequest,
+    status: "applied",
+    appliedVersion: 2,
+    orderVersion: 2,
+    orderAmount: 56000,
+    appliedAt: "2026-11-15T11:00:00+09:00",
+    differencePayment: { ...result.changeRequest.differencePayment, status: "paid" },
+  };
+  post = () =>
+    calls.length === 1
+      ? error(500, "internal")
+      : new Response(JSON.stringify(result), { status: 200, headers: { "Idempotency-Replayed": "true" } });
+  open();
+  fireEvent.click(await screen.findByRole("radio", { name: "올라감" }));
+  fireEvent.change(screen.getByLabelText("차이 금액(원)"), { target: { value: "20000" } });
+  fireEvent.click(screen.getByRole("button", { name: "수락" }));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "수락하기" }));
+  fireEvent.click(await screen.findByRole("button", { name: "다시 시도" }));
+  expect(await screen.findByText("수락해 반영했어요(버전 2)")).toBeTruthy();
+  expect(calls[0]).toEqual(calls[1]);
+  expect(screen.queryByRole("button", { name: "수락" })).toBeNull();
+});
 it("지나간 변경 마감에는 결정할 수 없다", async () => {
   change.changeDeadlineAt = new Date(Date.now() - 1000).toISOString();
   open();

@@ -70,12 +70,17 @@ export async function decideChangeRequest(
   if (!isApiObject(result.data) || !["done", "unchanged"].includes(String(result.data.outcome)))
     return INVALID_API_RESPONSE;
   const data = verifiedChange(result.data.changeRequest, id);
+  // 서버는 같은 요청 키를 재생할 때 현재 기록을 다시 읽는다. 그 사이 차액이 결제되거나 닫힐 수 있다.
+  const acceptedStatuses =
+    input.amountDirection === "up"
+      ? result.replayed
+        ? ["awaiting_difference", "applied", "closed_no_difference", "closed_by_cancel"]
+        : ["awaiting_difference"]
+      : ["applied"];
   if (
     !data ||
     data.order.orderId !== orderId ||
-    (input.decision === "reject"
-      ? data.status !== "rejected"
-      : data.status !== (input.amountDirection === "up" ? "awaiting_difference" : "applied"))
+    (input.decision === "reject" ? data.status !== "rejected" : !acceptedStatuses.includes(data.status))
   )
     return INVALID_API_RESPONSE;
   return { ...result, data };

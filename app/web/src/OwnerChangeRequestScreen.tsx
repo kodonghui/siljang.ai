@@ -287,7 +287,11 @@ export function OwnerChangeRequestScreen(props: Props) {
             ) : null}
             {state.kind === "done" && waiting ? (
               <div role="status">
-                <Banner tone="success">수락했어요. 손님이 새 금액을 확인하면 차액 결제 안내가 가요</Banner>
+                <Banner tone="success">
+                  {awaitingAmount(waiting)
+                    ? "수락했어요. 손님이 새 금액을 확인하면 차액 결제 안내가 가요"
+                    : "수락했어요. 차액 결제를 기다리고 있어요"}
+                </Banner>
               </div>
             ) : null}
             <section className="order-section">

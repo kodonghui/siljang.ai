@@ -49,13 +49,14 @@
 | 063 422 idempotency_key_reused | error | 같은 본문, 새 키 재시도 |
 | 063 default internal | error | 같은 본문, 같은 키 재시도 |
 
-`OwnerChangeRequestScreen.interaction.test.tsx`, `OwnerPayments.interaction.test.tsx`, `owner-payments-api.test.ts`, `OwnerOrderDetailScreen.interaction.test.tsx`의 관련 92개 시험 통과. 열린 확인 창에도 마감 시각이 흐르며, 마감 뒤에는 닫고 다시 읽습니다. 낡은 revision을 읽은 뒤 앞의 확인 값을 버립니다. 금액 감소·차액 반영·변경 닫기에서 환불 및 변경 요청 경로를 시험했습니다. 문자와 메모는 화면에 그대로 표시하고 저장소·주소에 넣지 않습니다.
+`OwnerChangeRequestScreen.interaction.test.tsx`, `OwnerPayments.interaction.test.tsx`, `owner-payments-api.test.ts`, `OwnerOrderDetailScreen.interaction.test.tsx`의 관련 93개 시험 통과. 열린 확인 창에도 마감 시각이 흐르며, 마감 뒤에는 닫고 다시 읽습니다. 낡은 revision을 읽은 뒤 앞의 확인 값을 버립니다. 금액 감소·차액 반영·변경 닫기에서 환불 및 변경 요청 경로를 시험했습니다. 문자와 메모는 화면에 그대로 표시하고 저장소·주소에 넣지 않습니다. 같은 키의 응답 재생이 현재 기록을 다시 읽으므로 차액 수락 응답을 받지 못한 뒤 이미 반영된 결과를 받을 때 기존 성공 상태만 허용하면 실패했습니다. 실패 시험 1개를 추가하고 최신 반영 또는 닫힘 응답을 재생 상태에서 허용했습니다.
 
 ## 계약·서버 검사
 
 - PostgreSQL 17.11의 독립 합성 데이터베이스에 0001~0083 마이그레이션 적용 성공. 기존 제한 서버 역할로 `customer-change.test.ts` 102개 통과(본 버전 상세, 가게 분리, 반영된 API-063 및 API-059 응답 계약 포함).
 - API 검사 17개 통과, 실패·미확인 0. 계약 허용값 5,898개 및 Prism 목 서버 요청 979개 통과. A13의 필수 응답 필드 추가 두 건을 결정 기록에 넣었습니다.
 - ERD 검사 15개 통과, 실패·미확인 0; 규칙 테스트 425개 통과.
+- 로컬 전체 웹 시험 89파일 2,147개 통과 후 변경 화면 보강 시험을 다시 돌렸습니다. 로컬 전체 서버 시험(데이터베이스 연결 없이)은 2,374개 통과, 1개 실패, 예상 실패 5개, 2,956개 미실행이었습니다. 실패한 기존 예약 작업 오류 기록 시험은 데이터베이스 연결을 넣고 따로 재실행해 2개 통과했습니다. 전체 제한 역할 서버 검사는 PR CI를 따릅니다.
 - 목업 검사 14개 통과, 실패·미확인 0. WBS 검사 19개, 오류 0.
 
 ## 재현
