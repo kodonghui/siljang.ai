@@ -3,8 +3,25 @@ const CUSTOM_WAIT_CUTOFF_SQL =
   "((wait_order.pickup_day-wait_calendar.order_cutoff_days+wait_calendar.order_cutoff_time) AT TIME ZONE wait_shop.time_zone)";
 const CUSTOM_WAIT_END_SQL = `CASE WHEN wait_order.requested_at>=${CUSTOM_WAIT_CUTOFF_SQL} THEN wait_order.pickup_at ELSE ${CUSTOM_WAIT_CUTOFF_SQL} END`;
 export const CHANGE_WAIT_END_SQL = "wait_order.pickup_at-make_interval(hours=>wait_rules.change_deadline_hours)";
-/** TASK-074: 사장님 답 경로를 연결한 뒤 기한 종료를 활성화한다. */
-export const OWNER_WAIT_CLOSURE_ENABLED = false;
+export const OWNER_WAIT_CLOSURE_SOURCES = {
+  handoff: "handoff_open",
+  custom_order: "custom_order_wait_end",
+  change_request: "change_wait_end",
+  payment_claim: "payment_claim_cap",
+} as const;
+export type OwnerWaitClosureKind = keyof typeof OWNER_WAIT_CLOSURE_SOURCES;
+
+/** TASK-075: 실제 응답 API가 연결된 대상만 닫는다.
+ * 맞춤 주문(API-046/TASK-092), 변경 요청(API-062·063/TASK-117)은
+ * 응답·경합·할 일 연결을 확인할 때까지 지연 안내만 유지한다.
+ * 일반 결제 확인 요청은 TASK-094의 상한 처리와 연결한다(차액 제외).
+ */
+export const OWNER_WAIT_CLOSURE_KINDS: readonly OwnerWaitClosureKind[] = ["handoff", "payment_claim"];
+
+function ownerWaitBeforeClosureSql(at: string): string {
+  const enabled = OWNER_WAIT_CLOSURE_KINDS.map((kind) => `wait_task.kind='${kind}'`).join(" OR ") || "false";
+  return `(NOT (${enabled}) OR coalesce((${OWNER_WAIT_END_SQL})>${at},true))`;
+}
 export const HANDOFF_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** 다른 사용자 주문을 언급한 에스컬레이션의 안내도 질문한 손님의 상담으로 전달한다. */
@@ -39,12 +56,12 @@ export const OWNER_WAIT_END_SQL = `CASE wait_task.kind
   WHEN 'handoff' THEN wait_handoff.created_at+interval '168 hours'
   WHEN 'custom_order' THEN ${CUSTOM_WAIT_END_SQL}
   WHEN 'change_request' THEN ${CHANGE_WAIT_END_SQL}
-  WHEN 'payment_claim' THEN wait_payment.due_cap_at END`;
+  WHEN 'payment_claim' THEN CASE WHEN wait_payment.kind<>'difference' THEN wait_payment.due_cap_at END END`;
 
 /** 끝난 업무나 삭제된 상담을 지연 처리 묶음에 넣지 않는다. */
 export function ownerWaitCanRunSql(at: "$1" | "$3"): string {
   return `EXISTS (SELECT 1 ${OWNER_WAIT_SUBJECT_SQL.replace("$1", "t.shop_id")}
-    AND wait_task.id=t.id AND ((${OWNER_WAIT_ACTIVE_SQL}) OR
+    AND wait_task.id=t.id AND (((${OWNER_WAIT_ACTIVE_SQL}) AND ${ownerWaitBeforeClosureSql(at)}) OR
       (wait_handoff.status='answered' AND wait_handoff.answered_at<=${at})))`.replace(/\s+/g, " ");
 }
 
@@ -57,5 +74,5 @@ export function ownerWaitDelayMeaningSql(at: string): string {
       AND wait_task.id=substring(n.event_key FROM '^notice:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):delay_notice$')::uuid AND wait_task.wait_status='late'
       AND wait_consultation.id=n.consultation_id AND wait_consultation.customer_id=n.customer_id
       AND (${OWNER_WAIT_ACTIVE_SQL})
-      AND ((NOT ${OWNER_WAIT_CLOSURE_ENABLED} AND wait_task.kind<>'payment_claim') OR coalesce((${OWNER_WAIT_END_SQL})>${at},true))))`;
+      AND ${ownerWaitBeforeClosureSql(at)}))`;
 }

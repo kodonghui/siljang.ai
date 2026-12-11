@@ -7,6 +7,7 @@ import {
   OWNER_WAIT_DELAY_TEMPLATE,
   OWNER_WAIT_END_SQL,
   OWNER_WAIT_SUBJECT_SQL,
+  type OwnerWaitClosureKind,
 } from "./owner-wait-subject";
 import type { ShopDb } from "./shop-scope";
 import { expireOrderSlotInTransaction } from "./slot-holds";
@@ -52,7 +53,7 @@ async function notice(
   );
 }
 
-async function markLate(db: ShopDb, taskId: string, now: Date, closureEnabled: boolean) {
+async function markLate(db: ShopDb, taskId: string, now: Date, closureKinds: readonly OwnerWaitClosureKind[]) {
   const subject = (
     await db.run<WaitingSubject>(
       `SELECT wait_consultation.customer_id,wait_consultation.id AS consultation_id,CASE WHEN wait_order.customer_id=wait_consultation.customer_id THEN wait_order.id END AS order_id,
@@ -67,8 +68,9 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureEnabled: b
     return;
   }
   // 어떤 소스가 먼저 실행되어도 닫는 시각에는 지연 안내를 만들지 않는다.
-  if ((closureEnabled || subject.kind === "payment_claim") && subject.ends_at !== null && subject.ends_at <= now)
-    return;
+  if (closureKinds.some((kind) => kind === subject.kind) && subject.ends_at !== null && subject.ends_at <= now) return;
+  // 답변·새 질문·개인정보 삭제가 손님/상담/인계를 먼저 잠갔다면 할 일을 잡은 채 기다리지 않는다.
+  if (subject.handoff_id !== null && !(await lockHandoffRecipient(db, subject.handoff_id))) return;
   // 닫힘 처리가 주문을 잡고 할 일을 기다릴 수 있으므로 안내의 외래 키 잠금은 기다리지 않는다.
   if (subject.order_id !== null) {
     const locked = await db.run("SELECT id FROM orders WHERE shop_id=$1 AND id=$2 FOR KEY SHARE SKIP LOCKED", [
@@ -86,7 +88,7 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureEnabled: b
     // 주문·수신자 잠금을 얻기 전 처리된 건은 이전 상태로 지연 안내를 만들지 않는다.
     const current = await db.run(
       `SELECT wait_task.id ${OWNER_WAIT_SUBJECT_SQL}
-       AND wait_task.id=$2 AND (${OWNER_WAIT_ACTIVE_SQL}) AND (${OWNER_WAIT_END_SQL})>$3`,
+       AND wait_task.id=$2 AND (${OWNER_WAIT_ACTIVE_SQL}) AND coalesce((${OWNER_WAIT_END_SQL})>$3,true)`,
       [taskId, now],
     );
     if (current.rowCount !== 1) return;
@@ -120,22 +122,27 @@ async function closeWaitTasks(
   if (!outcome.allowed) throw new Error("owner wait transition no longer valid");
 }
 
-async function closeHandoff(db: ShopDb, id: string, now: Date) {
-  const changed = (
-    await db.run<{ consultation_id: string }>(
-      "SELECT consultation_id FROM handoffs WHERE shop_id=$1 AND id=$2 AND status='open'",
+/** API-042는 손님 → 상담 → 인계 순으로 잠근다. 실행기는 인계 또는 할 일을 먼저
+ * 선점하므로 역순 잠금을 기다리지 않는다. 실제 업무 트랜잭션과의 교착을 방지한다. */
+async function lockHandoffRecipient(db: ShopDb, id: string) {
+  return (
+    await db.run<Recipient & { status: string }>(
+      `SELECT c.customer_id,c.id AS consultation_id,NULL::uuid AS order_id,c.status
+       FROM handoffs h
+       JOIN consultations c ON c.shop_id=$1 AND c.id=h.consultation_id
+       JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
+       WHERE h.shop_id=$1 AND h.id=$2 AND h.status='open'
+       FOR KEY SHARE OF h,c,u SKIP LOCKED`,
       [id],
     )
   ).rows[0];
-  if (!changed) return;
+}
+
+async function closeHandoff(db: ShopDb, id: string, now: Date) {
+  const recipient = await lockHandoffRecipient(db, id);
+  if (!recipient) return;
   await closeWaitTasks(db, "handoff", id, now);
-  const recipient = (
-    await db.run<Recipient>(
-      "SELECT customer_id,id AS consultation_id,NULL::uuid AS order_id FROM consultations WHERE shop_id=$1 AND id=$2 AND status<>'deleted'",
-      [changed.consultation_id],
-    )
-  ).rows[0];
-  if (recipient) await notice(db, recipient, id, now, "handoff");
+  if (recipient.status !== "deleted") await notice(db, recipient, id, now, "handoff");
 }
 
 async function orderRecipient(db: ShopDb, orderId: string) {
@@ -210,21 +217,24 @@ async function closePaymentClaim(db: ShopDb, id: string, now: Date) {
   );
 }
 
-export function createOwnerWaitHandler(closureEnabled: boolean): TransactionHandler {
+export function createOwnerWaitHandler(closureKinds: readonly OwnerWaitClosureKind[]): TransactionHandler {
   return {
     mode: "transaction",
     async run(db, item, { now }) {
-      if (item.source === "owner_task_wait") return markLate(db, item.id, now, closureEnabled);
-      if (!closureEnabled && item.source !== "payment_claim_cap") return;
+      if (item.source === "owner_task_wait") return markLate(db, item.id, now, closureKinds);
       switch (item.source) {
         case "handoff_open":
-          return closeHandoff(db, item.id, now);
+          if (closureKinds.includes("handoff")) return closeHandoff(db, item.id, now);
+          return;
         case "custom_order_wait_end":
-          return closeCustomOrder(db, item.id, now);
+          if (closureKinds.includes("custom_order")) return closeCustomOrder(db, item.id, now);
+          return;
         case "change_wait_end":
-          return closeChange(db, item.id, now);
+          if (closureKinds.includes("change_request")) return closeChange(db, item.id, now);
+          return;
         case "payment_claim_cap":
-          return closePaymentClaim(db, item.id, now);
+          if (closureKinds.includes("payment_claim")) return closePaymentClaim(db, item.id, now);
+          return;
         default:
           throw new Error("unexpected owner wait source");
       }
