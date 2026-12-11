@@ -10,10 +10,11 @@ import {
   DEMO_MESSAGE_API_ID,
   DEMO_SHOP_ID,
 } from "./demo-config";
-import { type KakaoMessageOutput, kakaoMessageOutputs } from "./kakao-message-content";
+import { type KakaoMessageOutput, type KakaoQuickReply, kakaoMessageOutputs } from "./kakao-message-content";
 import { isKakaoPhotoUtterance } from "./kakao-photo-inbound";
 import { handleSkill } from "./kakao-skill";
 import { parseKakaoSkillPayload } from "./kakao-skill-auth";
+import { myOrderIntent } from "./my-orders";
 import { demoAiPending, emptyDemoAiResult, processDemoAi, readDemoAiResult, reserveDemoAi } from "./operator-demo-ai";
 import {
   type DemoAnswerInput,
@@ -182,10 +183,12 @@ export const operatorDemoRoutes = [
             ? { ...c.get("services"), allergyConsentRequired: input.allergyConsentRequired }
             : c.get("services");
         const message = input.kind === "message" || (input.kind === "card-action" && input.action === "quote_accept");
-        const realAi =
+        const requestedAi =
           (input.kind === "message" && input.realAi === true) ||
           (input.kind === "card-action" && input.action === "quote_accept");
         const utterance = input.kind === "message" ? input.utterance : "이 금액으로 주문할게요.";
+        // 서버에서 직접 답하는 내 주문은 realAi를 요청했더라도 모델에 보내지 않는다.
+        const realAi = requestedAi && !(input.kind === "message" && myOrderIntent(utterance) !== null);
         const canUseAi = aiAvailable(services);
         if (realAi && !canUseAi) throw new ApiError("not_found");
         // 기존 시뮬레이션의 요청 키 지문을 유지합니다.
@@ -194,7 +197,7 @@ export const operatorDemoRoutes = [
             ? DEMO_CARD_API_ID
             : input.kind === "owner-answer"
               ? DEMO_ANSWER_API_ID
-              : realAi
+              : requestedAi
                 ? DEMO_MESSAGE_API_ID
                 : DEMO_API_ID;
         const recorder = startRouteAccessLog(c, actor, apiId);
@@ -316,7 +319,18 @@ export const operatorDemoRoutes = [
                 const outcome = simulated.headers.get("Siljang-Outcome");
                 if (!simulated.ok || outcome === "server_error") throw new ApiError("internal");
                 subjects = await demoSubjects(db, userId);
-                const response = (await simulated.json()) as { template?: { outputs?: KakaoMessageOutput[] } };
+                const response = (await simulated.json()) as {
+                  template?: { outputs?: KakaoMessageOutput[]; quickReplies?: KakaoQuickReply[] };
+                };
+                const orderChoices =
+                  input.kind === "message" && myOrderIntent(utterance) !== null
+                    ? response.template?.quickReplies?.filter(
+                        (reply) =>
+                          reply.action === "message" &&
+                          /^[0-9A-Z]{6,12}(?: \d{2}\/\d{2})?$/.test(reply.label) &&
+                          /^(?:주문번호 )?[0-9A-Z]{6,12} 내 주문$/.test(reply.messageText),
+                      )
+                    : undefined;
                 const presentation = await demoPresentation(db, response.template?.outputs ?? []);
                 observation = {
                   guestState: await demoGuestState(db, input.guest),
@@ -332,7 +346,10 @@ export const operatorDemoRoutes = [
                           ? response
                           : {
                               version: "2.0",
-                              template: { outputs: presentation.outputs },
+                              template: {
+                                outputs: presentation.outputs,
+                                ...(orderChoices?.length ? { quickReplies: orderChoices } : {}),
+                              },
                             },
                     };
                 if (card) {
