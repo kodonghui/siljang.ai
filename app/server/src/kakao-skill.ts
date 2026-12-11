@@ -117,7 +117,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
               orderIntent.reference.kind === "explicit"
                 ? await readCollectingIssue(tx, receipt.customerId, receipt.consultationId)
                 : undefined;
-            if (waiting?.order_id !== null || !waiting.health_concern)
+            if (waiting?.order_id !== null)
               return receiveMyOrder(tx, r, receipt, orderIntent, disclosurePolicy, simulation);
           }
           const admission = await prepareKakaoTextReceipt(
