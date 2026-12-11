@@ -79,11 +79,17 @@ describeDb("TASK-146 포트폴리오 게시·내림과 철회", () => {
   const publish = (
     source: string,
     photoId: string,
-    headers: HeadersInit = writeHeaders(),
+    headers: Record<string, string> = writeHeaders(),
     target = app(),
     settings = env,
   ) => target.request(ITEMS, { method: "POST", headers, body: JSON.stringify({ source, photoId }) }, settings);
-  const remove = (id: string, headers: HeadersInit = writeHeaders(), target = app(), settings = env, body?: string) =>
+  const remove = (
+    id: string,
+    headers: Record<string, string> = writeHeaders(),
+    target = app(),
+    settings = env,
+    body?: string,
+  ) =>
     target.request(`${ITEMS}/${id}`, { method: "DELETE", headers, ...(body === undefined ? {} : { body }) }, settings);
   async function publicPhotos() {
     const slug = (
