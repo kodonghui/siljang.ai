@@ -12,6 +12,14 @@
   padding-block: var(--space-md);
   background: var(--color-paper);
 }
+.overdue-feedback {
+  grid-column: 1 / -1;
+  flex: 1 0 100%;
+  min-width: 0;
+}
+.overdue-feedback > p {
+  margin: 0;
+}
 .overdue-actions > button {
   min-width: 0;
   min-height: var(--size-control-lg);
@@ -25,6 +33,7 @@
   .overdue-actions {
     position: static;
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-start;
   }
 }

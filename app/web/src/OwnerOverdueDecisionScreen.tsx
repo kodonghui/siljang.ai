@@ -279,9 +279,13 @@ export function OwnerOverdueDecisionScreen(props: OwnerOrderProps) {
                 {!waitAllowed && !choices.pickupPassed && cancelAllowed && !stale ? (
                   <Banner tone="warning">지금 상태에서는 결제 기한을 연장할 수 없어요</Banner>
                 ) : null}
-                {!obsolete ? <CommandStatus state={state} disabled={pending} onRetry={command.retry} /> : null}
-                {command.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
                 <div className="overdue-actions" ref={actions}>
+                  {!obsolete && (command.busy || state.kind === "failed") ? (
+                    <div className="overdue-feedback">
+                      <CommandStatus state={state} disabled={pending} onRetry={command.retry} />
+                      {command.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
+                    </div>
+                  ) : null}
                   {waitAllowed ? (
                     <Button
                       data-decision="wait"

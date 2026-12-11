@@ -18,7 +18,7 @@
 | 손님 안내와 확인 | 연장·취소 모두 명령 전에 확인 창, 취소하면 되돌릴 수 없다는 문구, 새 금액 미확인 시 새 금액 확인 카드 먼저, 늦은 확인 요청의 이관 또는 취소 뒤 대조 안내. 확인 취소에서 명령이 발생하지 않습니다. |
 | 반복·동시 변경 | 처리 중 다른 결정이 막히고, 동일 본문 재시도는 동일 키, 변경된 confirm과 키 충돌만 새 키 사용. 1초 뒤 처리 중 재시도. 409 뒤 최신 주문 조회, 동일 revision에서 invalid_state로 거절된 결정을 재노출하지 않음. |
 | 실행 가능 여부 | 픽업이 지났으면 취소만, 이미 들어온 금액·다른 활성 결제 안내 등 API-045에서 명확한 불가 조건은 결정 버튼을 숨김. 최종 판정은 API-047. 자동 취소 후에는 이미 처리된 상태. |
-| 접근성 | 공용 네이티브 dialog 제목·설명·돌아가기, Enter·Shift+Tab·Escape·복귀 초점 및 서버 추가 확인을 취소한 뒤 연장 버튼의 초점을 두 너비에서 확인. 로그인 리디렉션의 returnTo 유지. 실제 화면 읽기 프로그램은 미실행. |
+| 접근성 | 공용 네이티브 dialog 제목·설명·돌아가기, Enter·Shift+Tab·Escape·복귀 초점 및 서버 추가 확인을 취소한 뒤 연장 버튼의 초점을 두 너비에서 확인. 로그인 리디렉션의 returnTo 유지. 처리 중 안내와 실패 뒤 재시도 버튼도 360에서 하단 액션에 가려지지 않는지 검사했습니다. 실제 화면 읽기 프로그램은 미실행. |
 | SCR-029 입금자 값 정렬 | [BUG-006](../../bugs/BUG-006-payment-depositor-alignment.md)과 `app/web/scripts/owner-payments-page-check.mjs`. 변경 전 값 시작 위치 136·136·95·136·136·136·136·136px로 실패, 변경 후 모든 행 동일 시작 위치 및 30자 이름 두 줄 이하. SCR-028·029의 32개 page-check 통과. |
 
 ### 응답 행 21개
@@ -56,7 +56,7 @@ node web/scripts/owner-overdue-page-check.mjs
 node web/scripts/owner-payments-page-check.mjs
 ```
 
-브라우저 시험은 Playwright 모듈 및 Chromium이 설치된 환경에서 실행합니다. 필요한 경우 `PLAYWRIGHT_MODULE`, `CHROMIUM_EXECUTABLE`로 위치를 지정합니다. `OVERDUE_SCREENSHOTS`, `PAYMENT_SCREENSHOTS`를 지정하면 화면을 임시 폴더에 저장합니다. 변경 전 미구현 경로의 정상 상태 시험 1건 실패 및 입금자 정렬 시험 실패를 확인했습니다. 교차 주문 응답을 정상 처리하지 않는 시험도 포함했습니다.
+브라우저 시험은 Playwright 모듈 및 Chromium이 설치된 환경에서 실행합니다. 필요한 경우 `PLAYWRIGHT_MODULE`, `CHROMIUM_EXECUTABLE`로 위치를 지정합니다. `OVERDUE_SCREENSHOTS`, `PAYMENT_SCREENSHOTS`를 지정하면 화면을 임시 폴더에 저장합니다. 변경 전 미구현 경로의 정상 상태 시험 1건 실패 및 입금자 정렬 시험 실패를 확인했습니다. 처리 중 안내가 360에서 하단 액션에 가려지는 실패도 재현한 뒤 피드백을 하단 액션 안으로 옮겼습니다. 교차 주문 응답을 정상 처리하지 않는 시험도 포함했습니다.
 
 ## 확인하지 않은 것
 

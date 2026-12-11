@@ -88,6 +88,7 @@ try {
           if (request.method() === "POST") {
             posts.push({ body: request.postDataJSON(), key: request.headers()["idempotency-key"] });
             if (state === "submitting") await gate;
+            if (state === "normal") return finish(route, 500, "internal");
             if (state === "confirm" && posts.length === 1)
               return finish(route, 409, "confirmation_required", {
                 confirm: [
@@ -164,6 +165,20 @@ try {
             } else if (state === "submitting") {
               await page.getByRole("button", { name: "처리하고 있어요" }).waitFor();
               if (await cancel.isEnabled()) throw new Error("처리 중 다른 결정 활성");
+              const status = page
+                .getByRole("status")
+                .filter({ hasText: "처리하고 있어요. 잠시 뒤 다시 확인해 주세요" });
+              if (
+                !(await status.evaluate((el) => {
+                  const rect = el.getBoundingClientRect();
+                  return (
+                    rect.bottom <= innerHeight &&
+                    rect.top >= 0 &&
+                    el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+                  );
+                }))
+              )
+                throw new Error("처리 중 안내가 화면 하단 액션에 가려짐");
             } else await page.locator(".ui-banner__text").filter({ hasText: "결제 기한을 연장했어요" }).waitFor();
           }
         }
@@ -205,6 +220,25 @@ try {
         );
         if (!pass) failures++;
         if (output) await page.screenshot({ path: `${output}/SCR-023-${state}-${width}.png`, animations: "disabled" });
+        if (state === "normal") {
+          await page.getByRole("button", { name: "결제 기한 연장", exact: true }).click();
+          await page.getByRole("dialog").getByRole("button", { name: "결제 기한 연장하기" }).click();
+          await page.locator(".ui-banner__text").filter({ hasText: "문제가 생겼어요. 다시 시도해 주세요" }).waitFor();
+          const retry = page.getByRole("button", { name: "다시 시도", exact: true });
+          if (
+            width === 360 &&
+            !(await retry.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              return (
+                rect.bottom <= innerHeight &&
+                rect.top >= 0 &&
+                el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+              );
+            }))
+          )
+            throw new Error("명령 실패 뒤 재시도 버튼이 하단 액션에 가려짐");
+          if (posts.length !== 1) throw new Error("명령 실패 전에 중복 POST 발생");
+        }
         if (state === "confirm") {
           await page.getByRole("dialog").getByRole("button", { name: "돌아가기" }).click();
           await page.getByRole("dialog").waitFor({ state: "hidden" });
