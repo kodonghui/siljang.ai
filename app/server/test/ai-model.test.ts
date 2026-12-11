@@ -325,6 +325,28 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
       "handoff",
     ]);
   });
+  it.each(PROVIDERS)("TASK-116 변경 차례 전송 스키마(%s)는 ChangeSet만 제안한다", async (provider) => {
+    const output = {
+      reply: "바꾸려는 내용을 확인해 주세요",
+      card: {
+        kind: "change_request",
+        order_no: "A1B2C3",
+        changes: { lettering: "", pickupAt: "2026-12-24T14:30:00+09:00", extras: [] },
+      },
+    };
+    const wire = provider === "openai" ? strictFill(providerOutputSchema(provider, "change_request"), output) : output;
+    const { seen, outcome } = await run(provider, streamReply(provider, JSON.stringify(wire)), {
+      model: { outputSchema: "change_request" },
+    });
+    expect(outcome).toMatchObject({ ok: true, output });
+    const body = seen[0]?.body ?? {},
+      format = provider === "anthropic" ? body.output_config : body.text;
+    const schema = (format as { format: { schema: Record<string, unknown> } }).format.schema;
+    const props = schema.properties as Record<string, Record<string, unknown>>;
+    expect(Object.keys(props)).toEqual(["reply", "handoff", "card"]);
+    const card = (props.card?.anyOf as Record<string, unknown>[] | undefined)?.[0] ?? props.card;
+    expect(Object.keys((card?.properties ?? {}) as Record<string, unknown>)).toEqual(["kind", "order_no", "changes"]);
+  });
   it.each(PROVIDERS)("상담 전송 스키마(%s)는 지원하지 않는 제안을 제외한다", async (provider) => {
     const output = { reply: "확인했어요.", quote_request: { size: "1호", flavor: "생크림" } };
     const response =

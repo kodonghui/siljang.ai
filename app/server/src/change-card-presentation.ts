@@ -9,7 +9,7 @@ import { messageNumbers } from "./message-masking";
 import { paymentChangeSummary } from "./payment-change-presentation";
 import { choosePricedOptions, type Option, selectedOptionRules } from "./quotes";
 import type { ShopDb } from "./shop-scope";
-import { toShopLocal } from "./time";
+import { shopLocalToUtc, toShopLocal } from "./time";
 
 export function changeDeadlineFor(pickup: Date, hours: number): Date {
   return new Date(pickup.getTime() - hours * 3600000);
@@ -47,7 +47,12 @@ function unavailable(currentStatus: string, clauseDetails?: KakaoChangeDeadlineC
 }
 // 날짜의 ISO 형식은 ChangeSet 검사와 달력 날짜 검사로 확인한다. 초 단위 값은 카드에 보이는 분에 맞춘다.
 function pickupInstant(value: unknown): Date | null {
-  if (typeof value !== "string" || paymentChangeSummary({ pickupAt: value }, "UTC") === null) return null;
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:00(?:\.0+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ||
+    paymentChangeSummary({ pickupAt: value }, "UTC") === null
+  )
+    return null;
   try {
     calendarDate(value.slice(0, 10), "/pickupAt");
     const date = new Date(value);
@@ -119,6 +124,7 @@ export async function readPreparedChangeCard(
     readonly customerId: string;
     readonly consultationId: string;
     readonly proposedChanges?: Readonly<Record<string, unknown>>;
+    readonly changePickupParts?: readonly ("date" | "time")[];
     readonly now: Date;
   },
 ): Promise<ChangeCardSource> {
@@ -139,7 +145,7 @@ export async function readPreparedChangeCard(
           ? "이미 취소된 주문이에요"
           : "지금 변경할 수 없는 주문이에요",
     );
-  const pickup = pickupInstant(input.proposedChanges?.pickupAt);
+  let pickup = pickupInstant(input.proposedChanges?.pickupAt);
   const { revision } = await db.found<{ revision: number | null }>(
     "SELECT public.lock_customer_change_source($1,$2,$3,$4,$5) AS revision FROM shops WHERE id=$1",
     [input.orderId, input.customerId, input.consultationId, pickup],
@@ -170,7 +176,7 @@ export async function readPreparedChangeCard(
       d.design_notes,d.lettering,d.colors,d.courier_pickup,
       ARRAY(SELECT p.name FROM order_detail_extras x JOIN price_options p ON p.shop_id=$1 AND p.price_list_id=x.price_list_id AND p.id=x.option_id
         WHERE x.shop_id=$1 AND x.order_detail_id=d.id ORDER BY p.position,p.id) AS extras
-      FROM orders o JOIN order_details d ON d.shop_id=$1 AND d.order_id=o.id AND d.version=o.version
+      FROM orders o JOIN order_details d ON d.shop_id=$1 AND d.order_id=o.id AND d.version=o.version AND d.price_list_id=o.price_list_id
       JOIN orders root ON root.shop_id=$1 AND root.id=coalesce(o.remake_of_order_id,o.id)
       JOIN shops s ON s.id=$1 JOIN operating_rules r ON r.shop_id=$1 AND r.id=root.operating_rules_id
       LEFT JOIN price_options sz ON sz.shop_id=$1 AND sz.price_list_id=d.price_list_id AND sz.id=d.size_option_id
@@ -254,6 +260,19 @@ export async function readPreparedChangeCard(
     });
   }
   let requiresOwnerApproval = false;
+  if (pickup !== null && input.changePickupParts?.length === 1) {
+    const current = toShopLocal(row.pickup_at, row.time_zone),
+      requested = toShopLocal(pickup, row.time_zone);
+    try {
+      pickup = shopLocalToUtc(
+        input.changePickupParts[0] === "date" ? requested.date : current.date,
+        input.changePickupParts[0] === "time" ? requested.time : current.time,
+        row.time_zone,
+      );
+    } catch {
+      return unavailable("픽업 날짜와 시간을 다시 말씀해 주세요");
+    }
+  }
   if (pickup !== null) {
     const before = toShopLocal(row.pickup_at, row.time_zone),
       after = toShopLocal(pickup, row.time_zone);

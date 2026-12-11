@@ -80,7 +80,8 @@ BEGIN
     OR c.payload->'proposedChanges' IS DISTINCT FROM proposed OR NOT EXISTS (
       SELECT 1 FROM public.orders o WHERE o.shop_id=p_shop AND o.id=c.order_id AND o.customer_id=p_customer
         AND o.consultation_id=p_consultation AND o.version=c.order_version AND o.lock_version=p_revision
-        AND o.status='confirmed' AND o.finished_at IS NULL AND o.personal_data_purged_at IS NULL)
+        AND o.status='confirmed' AND o.confirmed_at<=p_at AND greatest(o.requested_at,o.updated_at)<=p_at
+        AND o.finished_at IS NULL AND o.personal_data_purged_at IS NULL)
     THEN RETURN 'invalid_state'; END IF;
 
   -- 동일 카드의 최초 결과와 다른 카드의 열린 요청을 구분한다. 부분 유일 색인은 최후 방어선이다.

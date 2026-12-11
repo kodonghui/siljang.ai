@@ -3,7 +3,11 @@ import { recordAiCall } from "../src/ai-calls";
 import { prepareAiConfirmCard } from "../src/ai-confirm-card";
 import type { AiModel } from "../src/ai-model";
 import { createApp } from "../src/app";
-import { showConfirmCard, showConfirmCardInTransaction } from "../src/confirm-card-store";
+import {
+  prepareConfirmCardInTransaction,
+  showConfirmCard,
+  showConfirmCardInTransaction,
+} from "../src/confirm-card-store";
 import { runDueJobs } from "../src/job-runner";
 import { runnableJobs } from "../src/jobs";
 import { consumeKakaoCallback } from "../src/kakao-callback-queue";
@@ -323,6 +327,10 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
       "INSERT INTO price_options(id,shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES($1,$2,$3,'size','2호','fixed',50000,true,4)",
       [option, shop.shopId, shop.priceListId],
     );
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE price_lists SET superseded_at=$2 WHERE id=$1", [shop.priceListId, clock]);
+      await tx.query("INSERT INTO price_lists(shop_id,version) VALUES($1,2)", [shop.shopId]);
+    });
     const card = await show({ size: "2호", flavor: "생크림", design: "꽃 도안", courierPickup: true });
     expect(card.changeRequest?.changes.map((c) => c.label)).toEqual(["크기", "디자인", "픽업 방법"]);
     expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
@@ -335,7 +343,7 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
       [option, shop.shopId, shop.priceListId],
     );
     await isolated.db.query(
-      "INSERT INTO price_option_rules(shop_id,price_list_id,rule_kind,option_a_id,option_b_id) SELECT $1,$2,'exclude',$3,id FROM price_options WHERE shop_id=$1 AND price_list_id=$2 AND option_group='flavor'",
+      "INSERT INTO price_option_rules(shop_id,price_list_id,rule_kind,option_a_id,option_b_id) SELECT $1,$2,'exclude',least($3::uuid,id),greatest($3::uuid,id) FROM price_options WHERE shop_id=$1 AND price_list_id=$2 AND option_group='flavor'",
       [shop.shopId, shop.priceListId, option],
     );
     await expect(show({ size: "2호" })).rejects.toThrow("card source unavailable");
@@ -536,5 +544,152 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     clock = new Date(+clock + 1000);
     expect((await call(keyRow.card_key)).headers.get("Siljang-Outcome")).toBe("change_requested");
     expect(await changes()).toMatchObject([{ changes: { lettering: "합성 축하 문구" } }]);
+  });
+  it("API-062는 차액 안내도 현재 계약대로 읽고 예상하지 못한 오류는 Problem 500으로 응답한다", async () => {
+    const card = await show();
+    expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
+    const id = (await changes())[0]?.id ?? "";
+    const payment = newUuid(),
+      due = new Date(+clock + 3600000);
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE change_requests SET status='awaiting_difference',amount_delta=2000,decided_at=$2,lock_version=2 WHERE id=$1",
+        [id, clock],
+      );
+      await tx.query(
+        `INSERT INTO payment_requests(id,shop_id,order_id,kind,change_request_id,event_key,status,amount,payment_account_id,needs_amount_confirm,issued_at,due_at,due_cap_at)
+        VALUES($1,$2,$3,'difference',$4,$5,'open',2000,$6,true,$7,$8,$8)`,
+        [payment, shop.shopId, shop.orderId, id, `pay:${id}:difference`, shop.paymentAccountId, clock, due],
+      );
+    });
+    const response = await owner(id);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expectSchema("ChangeRequest", body);
+    expect(body).toMatchObject({
+      status: "awaiting_difference",
+      amountDelta: 2000,
+      revision: "2",
+      differencePayment: { paymentRequestId: payment, kind: "difference", amount: 2000, needsAmountConfirm: true },
+    });
+    const broken = await createApp({
+      connect: () => {
+        throw new Error("synthetic connector failure");
+      },
+      scopes: { owner: async () => createShopScope(shop.shopId, { kind: "owner", ownerId: shop.ownerId }) },
+      logSink: () => {},
+    }).request(`/api/owner/change-requests/${id}`, {}, testEnv());
+    expect(broken.status).toBe(500);
+    const problem = await broken.json();
+    expectSchema("Problem", problem);
+    expect(JSON.stringify(problem)).not.toContain("synthetic connector failure");
+  });
+  it("현재 발화에 없는 값이 섞이면 AI 제안으로 새 카드/변경 요청을 만들지 않는다", async () => {
+    await isolated.db.query("UPDATE messages SET body_masked=$2 WHERE id=$1", [
+      shop.messageId,
+      "문구를 합성 축하 문구로 바꿔 주세요",
+    ]);
+    const result = await scoped((tx) =>
+      prepareAiConfirmCard(
+        tx,
+        { kind: "change_request", changes: { lettering: "합성 축하 문구", design: "꽃 도안" } },
+        { ...identity(), sourceMessageId: shop.messageId, now: clock },
+        { kind: "none" },
+      ),
+    );
+    expect(result).toMatchObject({ unavailable: true });
+    expect((await isolated.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows).toHaveLength(
+      0,
+    );
+    expect(await changes()).toEqual([]);
+  });
+  it("재제작 주문의 픽업 일시와 원래 주문 규정으로 마감을 정한다", async () => {
+    const remake = newUuid(),
+      rules = newUuid(),
+      newPickup = new Date(+clock + 36 * 3600000);
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "INSERT INTO operating_rules(id,shop_id,version,change_deadline_hours,date_change_refund_basis,superseded_at) VALUES($1,$2,2,1,'original_pickup',$3)",
+        [rules, shop.shopId, clock],
+      );
+      await tx.query(
+        `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,kind,status,version,price_list_id,operating_rules_id,pickup_at,pickup_day,amount,remake_of_order_id,confirmed_at)
+        SELECT $2,shop_id,'REMAKE1',customer_id,consultation_id,kind,'confirmed',1,price_list_id,$3,$4,($4::timestamptz AT TIME ZONE 'Asia/Seoul')::date,0,id,$5 FROM orders WHERE id=$1`,
+        [shop.orderId, remake, rules, newPickup, clock],
+      );
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,amount)
+       SELECT shop_id,$2,1,'remake',price_list_id,$3,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,0 FROM order_details WHERE order_id=$1 AND version=1`,
+        [shop.orderId, remake, newPickup],
+      );
+    });
+    const result = await scoped((tx) =>
+      prepareConfirmCardInTransaction(tx, {
+        ...identity(),
+        kind: "change_request",
+        orderId: remake,
+        proposedChanges: { lettering: "합성 변경 문구" },
+        now: clock,
+      }),
+    );
+    expect(result).toMatchObject({ unavailable: true, text: expect.stringContaining("변경 마감") });
+    expect(JSON.stringify(result)).toContain("픽업 48시간 전까지");
+    expect(await changes()).toEqual([]);
+  });
+  it("런타임 역할은 변경 요청에 직접 INSERT하지 않고 제한된 함수만 실행한다", async () => {
+    const checks = await isolated.db.query(
+      "SELECT has_table_privilege($1,'change_requests','INSERT') AS direct_insert,has_column_privilege($1,'change_requests','changes','UPDATE') AS direct_changes,has_function_privilege($1,'public.request_customer_change(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz)','EXECUTE') AS narrow_write",
+      [role],
+    );
+    expect(checks.rows).toEqual([{ direct_insert: false, direct_changes: false, narrow_write: true }]);
+  });
+  it("날짜 또는 시간만 말했으면 다른 쪽은 그대로 두고 실제로 말한 시각만 AI 카드로 받는다", async () => {
+    const before = await pickup();
+    await isolated.db.query("UPDATE messages SET body_masked=$2 WHERE id=$1", [
+      shop.messageId,
+      "픽업 시간을 오후 4시로 변경해 주세요",
+    ]);
+    const prepare = (at: Date) =>
+      scoped((tx) =>
+        prepareAiConfirmCard(
+          tx,
+          { kind: "change_request", changes: { pickupAt: at.toISOString() } },
+          { ...identity(), sourceMessageId: shop.messageId, now: clock },
+          { kind: "none" },
+        ),
+      );
+    expect(await prepare(new Date(+before + 2 * 3600000))).toMatchObject({ unavailable: true });
+    expect(await prepare(new Date(+before + 25 * 3600000))).toMatchObject({ unavailable: true });
+    const proposed = new Date(+before + 3600000),
+      card = await prepare(proposed);
+    expect(card).toHaveProperty("cardKey");
+    if (!card || !("cardKey" in card)) throw new Error("missing time-only change card");
+    expect(card.changeRequest?.changes.map((c) => c.label)).toEqual(["픽업 시간"]);
+    expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
+    expect(await changes()).toMatchObject([{ changes: { pickupAt: proposed.toISOString() }, needs_owner_day: false }]);
+  });
+  it("날짜만 요청한 옛 카드는 현재 주문의 바뀐 시간을 되돌리지 않고 새 카드로 확인한다", async () => {
+    const before = await pickup(),
+      requested = new Date(+before + 86400000);
+    const card = await show({ pickupAt: requested.toISOString() });
+    const current = new Date(+before + 3600000);
+    // 동일 거래에서 현재 주문 원본이 바뀐 합성 상황: 이전 카드 binding은 더 이상 같지 않다.
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE orders SET pickup_at=$2,lock_version=lock_version+1 WHERE id=$1", [shop.orderId, current]);
+      await tx.query("UPDATE order_details SET pickup_at=$2 WHERE order_id=$1 AND version=1", [shop.orderId, current]);
+    });
+    const response = await call(card.cardKey);
+    expect(response.headers.get("Siljang-Outcome")).toBe("card_stale");
+    expect(JSON.stringify(await response.json())).not.toContain("픽업 시간:");
+    expect(await changes()).toEqual([]);
+    const keyRow = (
+      await isolated.db.query<{ key: string }>(
+        "SELECT payload->'replacedBy'->>'cardKey' AS key FROM confirm_cards WHERE card_key=$1",
+        [card.cardKey],
+      )
+    ).rows[0];
+    if (!keyRow) throw new Error("missing replacement");
+    expect((await call(keyRow.key)).headers.get("Siljang-Outcome")).toBe("change_requested");
+    expect(await changes()).toMatchObject([{ changes: { pickupAt: new Date(+requested + 3600000).toISOString() } }]);
   });
 });
