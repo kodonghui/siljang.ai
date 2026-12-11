@@ -1,5 +1,6 @@
 /** 안내 키의 업무 자료는 같은 손님·가게에서만 읽고, 계좌는 표시 직전에만 풉니다. */
 import { openAccountNumber } from "./account-number";
+import { prepareAmountCardForNotice } from "./amount-confirm";
 import { readConfirmCardDelivery } from "./confirm-card-store";
 import { confirmedNoticeContents, reviewNoticeContents } from "./customer-notice-presentation";
 import { TEXT_CUSTOMER_NOTICE_KINDS } from "./customer-notice-store";
@@ -93,6 +94,7 @@ export async function customerNoticeContents(
   notice: CustomerNoticeView,
   now: Date,
   fields?: () => FieldCrypto,
+  previewAmount = false,
 ): Promise<readonly KakaoMessageContent[] | null> {
   if (notice.kind === "owner_reply") {
     if (notice.templateKey === "handoff_answer:v1") return [notice.body];
@@ -208,24 +210,26 @@ export async function customerNoticeContents(
     };
   }
   if (payment.needs_amount_confirm && payment.amount_confirmed_at === null) {
-    // TASK-092는 새 금액 확인 필요와 안내 대기까지만 기록한다. SPEC-076 카드 준비 전에는
-    // 안내를 전한 것으로 소비하거나 계좌를 열지 않고 다음 대화에서 다시 시도한다.
-    if (payment.kind !== "difference" && payment.amount_card_id === null)
-      throw new CustomerNoticeTemporarilyUnavailable();
-    const card =
-      payment.amount_card_id === null
-        ? undefined
-        : (
-            await db.run<{ card_key: string; card_block_id: string | null; expires_at: Date }>(
-              `SELECT k.card_key,ch.card_block_id,k.expires_at FROM confirm_cards k
-        JOIN customers u ON u.shop_id=$1 AND u.id=k.customer_id
-        JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id AND ch.status='linked'
-        WHERE k.shop_id=$1 AND k.id=$2 AND k.customer_id=$3 AND k.kind='amount_confirm'
-          AND k.order_id=$4 AND k.order_version=$5 AND k.created_at<=$6 AND k.expires_at>$6 AND k.used_at IS NULL`,
-              [payment.amount_card_id, notice.customerId, payment.order_id, payment.order_version, now],
-            )
-          ).rows[0];
-    if (!card?.card_block_id) return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
+    if (payment.kind !== "difference" && !adjustment) return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
+    const difference = payment.kind === "difference" ? await differenceDetails(db, notice) : undefined;
+    const changes =
+      payment.kind === "difference" ? paymentChangeSummary(difference?.change_set, payment.time_zone) : null;
+    if (
+      payment.kind === "difference" &&
+      (changes === null ||
+        difference?.change_base_version !== payment.order_version ||
+        difference?.change_delta !== payment.amount ||
+        payment.order_amount + payment.amount > 10000000)
+    )
+      return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
+    const card = await prepareAmountCardForNotice(db, notice.id, notice.customerId, now, previewAmount, {
+      orderVersion: payment.order_version,
+      amount: payment.amount,
+    });
+    if (!card?.card_block_id) {
+      if (payment.kind !== "difference") throw new CustomerNoticeTemporarilyUnavailable();
+      return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
+    }
     const expiresAt = new Date(Math.min(card.expires_at.getTime(), payment.due_cap_at.getTime())).toISOString();
     if (payment.kind !== "difference") {
       if (!adjustment) return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
@@ -246,15 +250,7 @@ export async function customerNoticeContents(
         },
       ];
     }
-    const difference = await differenceDetails(db, notice);
-    const changes = paymentChangeSummary(difference?.change_set, payment.time_zone);
-    if (
-      changes === null ||
-      difference?.change_base_version !== payment.order_version ||
-      difference?.change_delta !== payment.amount ||
-      payment.order_amount + payment.amount > 10000000
-    )
-      return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
+    if (changes === null) return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
     return [
       {
         kind: "payment_notice",

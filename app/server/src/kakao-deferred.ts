@@ -305,6 +305,19 @@ export async function deferredKakaoBatch(
         AND (reply_claim_until IS NULL OR reply_claim_until<=$5)`,
     [customerId, READABLE_CUSTOMER_NOTICE_KINDS, CUSTOMER_NOTICE_WHITESPACE, readAt],
   );
+  // 금액 카드는 결제 안내 자체를 전한 것이 아니다. 카드 만료/버전 변경 뒤에는 다음 대화가 새 전달 기회다.
+  await db.run(
+    `UPDATE notifications n SET status='deferred',sent_at=NULL,next_attempt_at=NULL,reply_claim_id=NULL,reply_claim_until=NULL
+      FROM orders o JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id
+      LEFT JOIN confirm_cards k ON k.shop_id=$1 AND k.id=p.amount_card_id
+      WHERE n.shop_id=$1 AND n.customer_id=$2 AND n.kind='payment_request' AND n.status IN ('sent','delivered_on_reply')
+        AND n.order_id=o.id AND o.shop_id=$1 AND o.customer_id=$2 AND o.personal_data_purged_at IS NULL
+        AND n.event_key='notice:'||p.id::text||':payment_request' AND p.status='open'
+        AND p.needs_amount_confirm AND p.amount_confirmed_at IS NULL AND p.issued_at<=$3 AND p.due_cap_at>$3
+        AND (k.id IS NULL OR k.used_at IS NOT NULL OR k.expires_at<=$3 OR k.order_version<>o.version)
+        AND (p.kind='difference' OR (o.kind='custom' AND o.status='awaiting_payment'))`,
+    [customerId, readAt],
+  );
   // 카드가 준비되지 않은 맞춤 새 금액 및 새 열이 필요한 유효한 차액은 뒤로 두어 정상 안내를 먼저 읽는다.
   const notices = await db.run<{ id: string; body: string; kind: string; template_key: string; created_order: string }>(
     `SELECT n.id, n.body,n.kind,n.template_key, (extract(epoch FROM n.created_at) * 1000000)::bigint::text AS created_order FROM notifications n
@@ -325,6 +338,14 @@ export async function deferredKakaoBatch(
           AND pending_amount.kind IN ('first','reissue') AND pending_amount.status='open'
           AND pending_amount.needs_amount_confirm AND pending_amount.amount_confirmed_at IS NULL
           AND pending_amount.amount_card_id IS NULL AND pending_amount.issued_at<=$5 AND pending_amount.due_cap_at>$5
+          AND NOT EXISTS (SELECT 1 FROM order_details original
+            JOIN quotes q ON q.shop_id=$1 AND q.id=original.quote_id
+            JOIN order_details accepted ON accepted.shop_id=$1 AND accepted.order_id=o.id AND accepted.version=o.accepted_version
+            JOIN customers amount_customer ON amount_customer.shop_id=$1 AND amount_customer.id=o.customer_id
+            JOIN kakao_channels amount_channel ON amount_channel.shop_id=$1 AND amount_channel.id=amount_customer.kakao_channel_id AND amount_channel.status='linked'
+            WHERE original.shop_id=$1 AND original.order_id=o.id AND original.version=1
+              AND q.amount=pending_amount.requested_amount AND accepted.amount_change_reason IS NOT NULL
+              AND nullif(amount_channel.card_block_id,'') IS NOT NULL)
       ) THEN true WHEN ${DIFFERENCE_NOTICE_SELECT_SQL} THEN false ELSE (n.kind='payment_request' AND EXISTS(
         SELECT 1 FROM payment_requests pp
         JOIN change_requests cr ON cr.shop_id=$1 AND cr.id=pp.change_request_id AND cr.order_id=pp.order_id
@@ -348,6 +369,7 @@ export async function deferredKakaoBatch(
         { id: row.id, customerId, kind: row.kind, body: row.body, templateKey: row.template_key },
         options.now ?? new Date(),
         options.fields,
+        true,
       );
     } catch (error) {
       if (error instanceof LimitRetryCardNeedsQuote && !error.prompted) {
@@ -375,7 +397,7 @@ export async function deferredKakaoBatch(
   const selected: DeferredKakaoMessage[] = [];
   merger.reset();
   let remaining = DEFERRED_REPLY_BATCH;
-  for (const row of candidates) {
+  for (let row of candidates) {
     if (row.blocked) break;
     const before = merger.contents.length;
     const slots = merger.append(deferredContents(row)) - before;
@@ -391,6 +413,34 @@ export async function deferredKakaoBatch(
     )
       remaining = 3 - before;
     if (slots > remaining) break;
+    if (
+      row.source === "notification" &&
+      row.contents?.some(
+        (content) =>
+          typeof content !== "string" && content.kind === "payment_notice" && content.view.state === "amount-confirm",
+      )
+    ) {
+      try {
+        const contents = await customerNoticeContents(
+          db,
+          { id: row.id, customerId, kind: "payment_request", body: row.text },
+          readAt,
+          options.fields,
+        );
+        if (!contents?.length) throw new CustomerNoticeTemporarilyUnavailable();
+        row = { ...row, contents };
+      } catch (error) {
+        if (!(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
+        // 선택 뒤 상태가 바뀌면 같은 배치의 앞선 실제 카드만 남긴다.
+        merger.reset();
+        for (const kept of selected) merger.append(deferredContents(kept));
+        continue;
+      }
+      merger.reset();
+      for (const kept of selected) merger.append(deferredContents(kept));
+      merger.append(deferredContents(row));
+    }
+
     if (row.source === "notification" && options.callbackClaim !== undefined) {
       const claimed = await db.run(
         `UPDATE notifications SET reply_claim_id=$4,reply_claim_until=$5
@@ -412,7 +462,9 @@ export async function deferredKakaoBatch(
       ...(row.closedDayCheck === undefined ? {} : { closedDayCheck: row.closedDayCheck }),
       ...(row.retryQuoteCardId === undefined ? {} : { retryQuoteCardId: row.retryQuoteCardId }),
     });
-    remaining -= slots;
+    const actualSlots = merger.contents.length - before;
+    if (actualSlots > remaining) throw new Error("amount card display capacity changed");
+    remaining -= actualSlots;
   }
   // 출력 영역을 모두 쓴 뒤에도 앞선 안내가 남았는지 확인해 새 답의 순서 역전을 막는다.
   const next = candidates[selected.length];

@@ -6,6 +6,7 @@ import {
   pressAllergyCard,
   readAllergyCardDelivery,
 } from "./allergy-card-store";
+import { type AmountCardRow, pressAmountCardInTransaction } from "./amount-confirm";
 import { type CancelCardSource, readPreparedCancelCard } from "./cancel-card-presentation";
 import { type ChangeCardSource, type ChangeRequestStatus, readPreparedChangeCard } from "./change-card-presentation";
 import { cardExpiresAt, judgeCardPress, NOT_YOURS, RETRY_NEEDED } from "./confirm-card";
@@ -127,6 +128,9 @@ export interface ConfirmCardCommandResult {
   readonly suggestedDays?: readonly string[];
 }
 export interface ConfirmCardAnswer extends ConfirmCardCommandResult {
+  /** 전송 시점에 다시 읽는 결제 안내 참조. 카드 payload에는 넣지 않는다. */
+  readonly amountPaymentNoticeId?: string;
+  readonly amountCustomerId?: string;
   readonly kind?: CustomerCommandKind;
   readonly card?: ConfirmCardView;
   readonly firstResult?: ConfirmCardCommandResult;
@@ -1025,7 +1029,7 @@ async function processVerifiedCard(
   orderer?: { readonly name: unknown; readonly phone: unknown; readonly blockId: string },
 ): Promise<ConfirmCardAnswer> {
   let initial = (
-    await tx.run<CardRow | AllergyCardRow>(
+    await tx.run<CardRow | AllergyCardRow | AmountCardRow>(
       "SELECT * FROM confirm_cards WHERE shop_id=$1 AND card_key=$2 AND customer_id=$3 AND consultation_id=$4",
       [input.cardKey, input.customerId, input.consultationId],
     )
@@ -1043,6 +1047,10 @@ async function processVerifiedCard(
           allergyOrderCard(tx, target, binding, declined, ordererReady, knownBlockId, previousKey),
         );
   if (allergy?.answerBlock) return NOT_YOURS;
+  if (initial.kind === "amount_confirm") {
+    if (depositor !== undefined || orderer !== undefined) return NOT_YOURS;
+    return pressAmountCardInTransaction(tx, initial, input);
+  }
   if (!CUSTOMER_COMMAND_KINDS.includes(initial.kind)) return RETRY_NEEDED;
   if (initial.kind === "orderer_info") {
     if (orderer === undefined || input.choice !== "confirm") return NOT_YOURS;
