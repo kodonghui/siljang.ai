@@ -172,7 +172,7 @@ describeDb("손님 확인 카드 저장과 한 번 실행(TASK-081)", () => {
     expect((await press(card.cardKey)).outcome).toBe("order_cancelled");
   });
   it("실행기가 아직 연결되지 않으면 재시도 안내이고 카드를 소비하지 않음", async () => {
-    // TASK-122에서 취소 실행기가 연결되었으므로 아직 쓰기가 없는 변경 카드로 공통 규칙을 검사한다.
+    // TASK-116에서 변경 쓰기가 연결되었으므로 아직 쓰기가 없는 신고 카드로 공통 규칙을 검사한다.
     const payment = newUuid();
     await isolated.db.transaction(async (tx) => {
       await tx.query(
@@ -183,17 +183,24 @@ describeDb("손님 확인 카드 저장과 한 번 실행(TASK-081)", () => {
         "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,$5)",
         [payment, shop.shopId, shop.orderId, shop.paymentRequestId, NOW],
       );
-      await tx.query("UPDATE orders SET status='confirmed',confirmed_at=$2,confirmed_payment_id=$3 WHERE id=$1", [
+      await tx.query("UPDATE orders SET status='received',confirmed_at=$2,confirmed_payment_id=$3 WHERE id=$1", [
         shop.orderId,
         NOW,
         payment,
       ]);
+      await tx.query(
+        "INSERT INTO productions(shop_id,order_id,completed_at,handed_over_at,handover_kind,created_at) VALUES($1,$2,$3,$3,'pickup',$3)",
+        [shop.shopId, shop.orderId, NOW],
+      );
+      await tx.query(
+        "INSERT INTO issue_details(shop_id,consultation_id,order_id,description,health_concern) VALUES($1,$2,$3,'합성 신고 설명',false)",
+        [shop.shopId, shop.consultationId, shop.orderId],
+      );
     });
     const card = await showConfirmCard(scoped(), {
       ...identity(),
-      kind: "change_request",
+      kind: "issue_report",
       orderId: shop.orderId,
-      proposedChanges: { lettering: "합성 문구 변경" },
       now: NOW,
     });
     expect(
@@ -203,9 +210,9 @@ describeDb("손님 확인 카드 저장과 한 번 실행(TASK-081)", () => {
       (await isolated.db.query("SELECT used_at FROM confirm_cards WHERE card_key=$1", [card.cardKey])).rows,
     ).toEqual([{ used_at: null }]);
     expect(
-      (await press(card.cardKey, "confirm", async () => ({ outcome: "change_requested", text: "변경을 요청했어요" })))
+      (await press(card.cardKey, "confirm", async () => ({ outcome: "issue_reported", text: "신고를 남겼어요" })))
         .outcome,
-    ).toBe("change_requested");
+    ).toBe("issue_reported");
   });
   it("사용한 카드의 초안이 제출된 뒤에도 처음 결과로 답하고 다시 실행하지 않음", async () => {
     await isolated.db.query("UPDATE order_drafts SET status='active' WHERE id=$1", [shop.draftId]);

@@ -452,99 +452,119 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     const id = (await changes())[0]?.id ?? "";
     expect((await owner(id)).status).toBe(404);
   });
-  it("API-070 합성 AI 콜백은 최신 발화의 문구만 제안하고 실제 저장은 API-071 누름에서 한다", async () => {
-    const jobs: KakaoCallbackJob[] = [];
-    const api = createApp({
-      connect,
-      services: {
-        now: () => clock,
-        fieldCrypto: fc,
-        kakaoCallbackQueue: {
-          send: async (job) => {
-            jobs.push(job);
+  it.each([false, true])(
+    "API-070 합성 AI 콜백은 최신 발화의 문구만 제안하고 실제 저장은 API-071 누름에서 한다(다른 새 초안=%s)",
+    async (activeDraft) => {
+      const orderNo = (
+        await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId])
+      ).rows[0]?.order_no;
+      if (!orderNo) throw new Error("missing order number");
+      if (activeDraft)
+        await isolated.db.query("INSERT INTO order_drafts(shop_id,consultation_id,status) VALUES($1,$2,'active')", [
+          shop.shopId,
+          shop.consultationId,
+        ]);
+      const jobs: KakaoCallbackJob[] = [];
+      const api = createApp({
+        connect,
+        services: {
+          now: () => clock,
+          fieldCrypto: fc,
+          kakaoCallbackQueue: {
+            send: async (job) => {
+              jobs.push(job);
+            },
           },
         },
-      },
-      logSink: () => {},
-    });
-    const response = await api.request(
-      "/api/kakao/skills/message",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json", "Siljang-Skill-Key": key },
-        body: JSON.stringify({
-          bot: { id: shop.botId },
-          userRequest: {
-            utterance: "문구를 합성 축하 문구로 변경해 주세요",
-            callbackUrl: "https://bot-api.kakao.com/v1/callback/synthetic_change_116",
-            block: { id: "conversation" },
-            user: { id: shop.userKey, type: "botUserKey" },
-          },
-          action: { id: "synthetic-ai-change", params: {} },
-        }),
-      },
-      testEnv(),
-    );
-    expect(response.headers.get("Siljang-Outcome")).toBe("callback_pending");
-    const job = jobs[0];
-    if (!job) throw new Error("missing callback job");
-    const model = vi.fn<AiModel["call"]>(async (input) => {
-      const text = JSON.stringify(input.messages);
-      for (const secret of [shop.customerId, shop.orderId, shop.consultationId, "010-0000-0000", "시험손님"])
-        expect(text).not.toContain(secret);
-      const aiCallId = await recordAiCall(input.db, {
-        consultationId: input.consultationId,
-        traceId: input.traceId,
-        attempt: input.attempt,
-        provider: "anthropic",
-        model: "claude-haiku-5-5",
-        promptVersion: input.promptVersion,
-        reasoning: {},
-        sentAt: clock,
-        firstTokenMs: 0,
-        totalMs: 1,
-        tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        cost: { usd: "0.00", krw: "0.00", basis: "synthetic" },
-        result: "success",
-        stopReason: null,
-        errorKind: null,
-        fallbackReason: null,
+        logSink: () => {},
       });
-      return {
-        ok: true,
-        aiCallId,
-        output: {
-          reply: "바꾸려는 문구를 확인해 주세요",
-          card: { kind: "change_request", changes: { lettering: "합성 축하 문구" } },
+      const response = await api.request(
+        "/api/kakao/skills/message",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", "Siljang-Skill-Key": key },
+          body: JSON.stringify({
+            bot: { id: shop.botId },
+            userRequest: {
+              utterance: activeDraft
+                ? `주문번호 ${orderNo} 문구를 합성 축하 문구로 변경해 주세요`
+                : "문구를 합성 축하 문구로 변경해 주세요",
+              callbackUrl: "https://bot-api.kakao.com/v1/callback/synthetic_change_116",
+              block: { id: "conversation" },
+              user: { id: shop.userKey, type: "botUserKey" },
+            },
+            action: { id: "synthetic-ai-change", params: {} },
+          }),
         },
-      };
-    });
-    const send = vi.fn<typeof fetch>(async () => Response.json({ status: "SUCCESS" }));
-    const result = await consumeKakaoCallback(job, testEnv(), {
-      connect: () => isolated.connect(),
-      now: () => new Date(+clock + 1000),
-      fetch: send,
-      logSink: () => {},
-      services: { fieldCrypto: fc, aiModel: { provider: "anthropic", model: "claude-haiku-5-5", call: model } },
-    });
-    expect(result).toBe("done");
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(model).toHaveBeenCalledTimes(1);
-    const body = JSON.parse(String(send.mock.calls[0]?.[1]?.body));
-    expectSchema("SkillTemplateResponse", body);
-    expect(JSON.stringify(body)).toContain("합성 축하 문구");
-    expect(await changes()).toEqual([]);
-    const keyRow = (
-      await isolated.db.query<{ card_key: string }>(
-        "SELECT card_key FROM confirm_cards WHERE shop_id=$1 AND kind='change_request'",
-        [shop.shopId],
-      )
-    ).rows[0];
-    if (!keyRow) throw new Error("missing AI change card");
-    clock = new Date(+clock + 1000);
-    expect((await call(keyRow.card_key)).headers.get("Siljang-Outcome")).toBe("change_requested");
-    expect(await changes()).toMatchObject([{ changes: { lettering: "합성 축하 문구" } }]);
-  });
+        testEnv(),
+      );
+      expect(response.headers.get("Siljang-Outcome")).toBe("callback_pending");
+      const job = jobs[0];
+      if (!job) throw new Error("missing callback job");
+      const model = vi.fn<AiModel["call"]>(async (input) => {
+        const text = JSON.stringify(input.messages);
+        expect(text).toContain("지금 주문의 공개 정보");
+        expect(text).toContain(orderNo);
+        for (const secret of [shop.customerId, shop.orderId, shop.consultationId, "010-0000-0000", "시험손님"])
+          expect(text).not.toContain(secret);
+        const aiCallId = await recordAiCall(input.db, {
+          consultationId: input.consultationId,
+          traceId: input.traceId,
+          attempt: input.attempt,
+          provider: "anthropic",
+          model: "claude-haiku-5-5",
+          promptVersion: input.promptVersion,
+          reasoning: {},
+          sentAt: clock,
+          firstTokenMs: 0,
+          totalMs: 1,
+          tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          cost: { usd: "0.00", krw: "0.00", basis: "synthetic" },
+          result: "success",
+          stopReason: null,
+          errorKind: null,
+          fallbackReason: null,
+        });
+        return {
+          ok: true,
+          aiCallId,
+          output: {
+            reply: "바꾸려는 문구를 확인해 주세요",
+            card: {
+              kind: "change_request",
+              ...(activeDraft ? { order_no: orderNo } : {}),
+              changes: { lettering: "합성 축하 문구" },
+            },
+          },
+        };
+      });
+      const send = vi.fn<typeof fetch>(async () => Response.json({ status: "SUCCESS" }));
+      const result = await consumeKakaoCallback(job, testEnv(), {
+        connect: () => isolated.connect(),
+        now: () => new Date(+clock + 1000),
+        fetch: send,
+        logSink: () => {},
+        services: { fieldCrypto: fc, aiModel: { provider: "anthropic", model: "claude-haiku-5-5", call: model } },
+      });
+      expect(result).toBe("done");
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(model).toHaveBeenCalledTimes(1);
+      const body = JSON.parse(String(send.mock.calls[0]?.[1]?.body));
+      expectSchema("SkillTemplateResponse", body);
+      expect(JSON.stringify(body)).toContain("합성 축하 문구");
+      expect(await changes()).toEqual([]);
+      const keyRow = (
+        await isolated.db.query<{ card_key: string }>(
+          "SELECT card_key FROM confirm_cards WHERE shop_id=$1 AND kind='change_request'",
+          [shop.shopId],
+        )
+      ).rows[0];
+      if (!keyRow) throw new Error("missing AI change card");
+      clock = new Date(+clock + 1000);
+      expect((await call(keyRow.card_key)).headers.get("Siljang-Outcome")).toBe("change_requested");
+      expect(await changes()).toMatchObject([{ changes: { lettering: "합성 축하 문구" } }]);
+    },
+  );
   it("API-062는 차액 안내도 현재 계약대로 읽고 예상하지 못한 오류는 Problem 500으로 응답한다", async () => {
     const card = await show();
     expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");

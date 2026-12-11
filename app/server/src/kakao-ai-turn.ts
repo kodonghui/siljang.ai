@@ -25,7 +25,7 @@ import {
 } from "./kakao-consultation-turn";
 import { formatHandoffText, handoffFriend, recordKakaoHandoff, recordOtherUserHandoff } from "./kakao-handoff";
 import type { KakaoMessageContent, KakaoPickupDayContent } from "./kakao-message-content";
-import type { KakaoOrderReference } from "./kakao-order-reference";
+import { type KakaoOrderReference, kakaoOrderReference } from "./kakao-order-reference";
 import { MaskingFailedError } from "./masked-values";
 import { maskMessageText, messageNumbers } from "./message-masking";
 import { pendingRefundOrders, receiveRefundAccount, refundAccountAttempt } from "./refund-account-intake";
@@ -186,6 +186,8 @@ export async function runKakaoAiTurn(
     if (inbound === undefined || text === null || text === undefined || text.trim() === "" || left() <= SEND_RESERVE_MS)
       return { kind: "failure", failure: "timeout" } as const;
     const changeAttempt = /변경|바꾸|바꿔|수정|옮기|옮겨|고쳐|고치/u.test(text);
+    const explicitExisting =
+      /주문번호|기존\s*주문|확정(?:된)?\s*주문/u.test(text) || kakaoOrderReference(text).kind === "explicit";
     const refundAttempt =
       refundAccountAttempt(text, false) ||
       (refundAccountAttempt(text, true) &&
@@ -197,9 +199,9 @@ export async function runKakaoAiTurn(
               `SELECT o.order_no,o.pickup_at,o.status,s.time_zone FROM orders o JOIN shops s ON s.id=$1
          WHERE o.shop_id=$1 AND o.customer_id=$2 AND o.consultation_id=$3 AND o.personal_data_purged_at IS NULL
          AND o.finished_at IS NULL AND o.status IN ('confirmed','requested','awaiting_payment','payment_overdue')
-         AND NOT EXISTS (SELECT 1 FROM order_drafts d WHERE d.shop_id=$1 AND d.consultation_id=$3 AND d.status='active')
+         AND ($4::boolean OR NOT EXISTS (SELECT 1 FROM order_drafts d WHERE d.shop_id=$1 AND d.consultation_id=$3 AND d.status='active'))
          ORDER BY o.requested_at DESC,o.id LIMIT 2`,
-              [claim.customer_id, claim.consultation_id],
+              [claim.customer_id, claim.consultation_id, explicitExisting],
             )
           ).rows
         : [];
