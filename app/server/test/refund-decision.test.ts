@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { sealAccountNumber } from "../src/account-number";
 import { createApp } from "../src/app";
 import { runDueJobs } from "../src/job-runner";
 import { runnableJobs } from "../src/jobs";
@@ -836,5 +837,74 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
       { amount: 40000, counted_arrived_amount: 40000 },
       { amount: 10000, counted_arrived_amount: 50000 },
     ]);
+  });
+  it("상담에서 받은 합성 환불 계좌를 새 입력 없이 보냄에 사용하고 계좌는 상세에서만 확인", async () => {
+    await cancelled();
+    expect((await incoming(40000)).status).toBe(200);
+    const result = await response(await decision(), 201, "RefundResult"),
+      id = result.refund.refundId;
+    const account = { bankName: "합성은행", accountNumber: "000-111-2222", holderName: "합성 손님" };
+    const sealed = await sealAccountNumber(fc, account.accountNumber, "refunds.refund_account", shop.shopId);
+    // TASK-125에서 생성하는 계좌 보관 상태만 합성한다.
+    await isolated.db.query(
+      "UPDATE refunds SET refund_bank_name=$2,refund_account_enc=$3,refund_account_last4=$4,refund_holder_name=$5 WHERE id=$1",
+      [id, account.bankName, sealed.enc, sealed.last4, account.holderName],
+    );
+    const read = await response(await call(`refunds/${id}`), 200, "Refund");
+    expect(read.refundAccount).toEqual(account);
+    await expectProblem(
+      await call(`refunds/${id}/sent`, { baseRevision: result.refund.revision, method: "bank_transfer" }),
+      "version_conflict",
+    );
+    const key = newRequestKey(),
+      input = { baseRevision: read.revision, method: "bank_transfer" };
+    const sent = await response(await call(`refunds/${id}/sent`, input, key), 200, "RefundResult");
+    expect(sent.refund.refundAccount).toBeNull();
+    expect(
+      (await response(await call(`refunds/${id}/sent`, input, key), 200, "RefundResult")).refund.refundAccount,
+    ).toBeNull();
+    expect((await response(await call(`refunds/${id}`), 200, "Refund")).refundAccount).toEqual(account);
+    expect(
+      (await isolated.db.query("SELECT refund_account_enc FROM refunds WHERE id=$1", [id])).rows[0]?.refund_account_enc,
+    ).toBe(sealed.enc);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT action,subject_ids FROM access_logs WHERE shop_id=$1 AND api_id='API-060' ORDER BY accessed_at",
+          [shop.shopId],
+        )
+      ).rows,
+    ).toEqual([
+      { action: "read", subject_ids: [shop.customerId] },
+      { action: "read", subject_ids: [shop.customerId] },
+    ]);
+  });
+  it("보관 기한 지난 주문의 결정과 삭제가 겹쳐도 환불이 새로 만들어지지 않음", async () => {
+    await cancelled();
+    await isolated.db.query("UPDATE orders SET cancel_kind='customer',finished_at=$2 WHERE id=$1", [shop.orderId, now]);
+    await task("customer_cancel");
+    now = new Date(+now + 31 * 86400000);
+    const p = roleConnection(isolated.connect(), purgeRole);
+    try {
+      const purge = () =>
+        p.transaction((tx) =>
+          purgeOrder(shopDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), tx), shop.orderId, now),
+        );
+      const [deleted, res] = await Promise.all([
+        purge(),
+        call(`orders/${shop.orderId}/refunds`, {
+          baseRevision: "1",
+          cause: "customer_cancel",
+          decision: "none",
+          amount: 0,
+        }),
+      ]);
+      await expectProblem(res, "not_found");
+      if (deleted === 0) expect(await purge()).toBe(1);
+      else expect(deleted).toBe(1);
+    } finally {
+      await p.close();
+    }
+    expect(await counts()).toEqual({ refunds: 0, send: 0, notices: 0, writes: 0 });
   });
 });
