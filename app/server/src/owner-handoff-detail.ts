@@ -1,4 +1,6 @@
 /** API-041: 가게 범위 안의 인계 질문과 관련 주문을 사장님께 보여준다. */
+
+import { eventKeys } from "./event-keys";
 import { handoffRevisionFromQuestions } from "./handoff-revision";
 import { maskedValuePlaceholderPattern, openStoredMaskedValue, type StoredMaskedValue } from "./masked-values";
 import { ApiError } from "./problem";
@@ -31,6 +33,8 @@ interface HandoffRow {
   created_at: Date;
   revision: string;
   time_zone: string;
+  wait_due_at: Date | null;
+  wait_status: string | null;
 }
 interface Line {
   id: string;
@@ -79,7 +83,7 @@ export function ownerHandoffDetails(
     const rows = (
       await db.run<JoinedHandoff>(
         `SELECT h.*,h.requested_day::text,h.xmin::text AS revision,c.customer_id,u.channel_friend,s.time_zone,
-         o.order_no,d.order_no AS day_order_no,l.order_no AS limit_order_no,
+         o.order_no,d.order_no AS day_order_no,l.order_no AS limit_order_no,t.wait_due_at,t.wait_status,
          m.created_at AS source_at,m.body_masked AS source_body,
          q.id AS question_id,q.xmin::text AS question_version,qm.id AS question_message_id,
          qm.created_at AS question_at,qm.body_masked AS question_body,q.reason AS question_reason,
@@ -90,11 +94,12 @@ export function ownerHandoffDetails(
          LEFT JOIN orders o ON o.shop_id=$1 AND o.id=h.order_id
          LEFT JOIN orders d ON d.shop_id=$1 AND d.id=h.day_used_order_id
          LEFT JOIN orders l ON l.shop_id=$1 AND l.id=h.limit_used_order_id
+         LEFT JOIN owner_tasks t ON t.shop_id=$1 AND t.handoff_id=h.id AND t.kind='handoff' AND t.event_key=$4
          LEFT JOIN handoff_questions q ON q.shop_id=$1 AND q.handoff_id=h.id
          LEFT JOIN messages qm ON qm.shop_id=$1 AND qm.id=q.message_id AND qm.consultation_id=h.consultation_id
          LEFT JOIN orders qo ON qo.shop_id=$1 AND qo.id=q.order_id
          WHERE h.shop_id=$1 AND h.id=$2 ORDER BY q.id`,
-        [id, owner],
+        [id, owner, eventKeys.task("handoff", id)],
       )
     ).rows;
     const h = rows[0];
@@ -128,7 +133,7 @@ export function ownerHandoffDetails(
         order_id: h.order_id,
         order_no: h.order_no,
       },
-      ...extra.slice(0, 49),
+      ...extra.slice(-49),
     ];
     const tokens = [...new Set(lines.flatMap((x) => x.body_masked?.match(maskedValuePlaceholderPattern()) ?? []))];
     const values =
@@ -209,6 +214,13 @@ export function ownerHandoffDetails(
         consultationId: h.consultation_id,
         reason: h.reason,
         status: h.status,
+        ...(masked
+          ? {}
+          : {
+              waitDueAt: iso(h.wait_due_at),
+              waitStatus: h.wait_status,
+              omittedQuestionCount: Math.max(0, extra.length - 49),
+            }),
         requestedDay: h.requested_day,
         order: ref(h.order_id, h.order_no),
         customerLines: lines.map((x) => ({

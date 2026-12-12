@@ -133,8 +133,10 @@ it("인도 전 주문에는 문제 신고 전환을 표시하지 않는다", asy
 });
 
 it("날짜 결정과 답을 확인한 뒤에만 보내고 기존 SLA와 생략한 질문 수를 보여 준다", async () => {
+  const fixture = example(handoffPath, "closed_day");
   const handoff = {
-    ...example(handoffPath, "closed_day"),
+    ...fixture,
+    customerLines: [...fixture.customerLines, { ...fixture.customerLines[0], text: "오늘도 주문할 수 있을까요?" }],
     waitDueAt: "2030-01-01T12:00:00+09:00",
     waitStatus: "late",
     omittedQuestionCount: 3,
@@ -161,7 +163,7 @@ it("날짜 결정과 답을 확인한 뒤에만 보내고 기존 SLA와 생략�
   open(`/owner/handoffs/${handoff.handoffId}`, (_path, init) => (init?.method === "POST" ? post(init) : json(handoff)));
   await screen.findByText("지연");
   expect(screen.getByText("3개 질문은 생략됐어요")).toBeTruthy();
-  expect(screen.getByText(handoff.requestedDay)).toBeTruthy();
+  expect(screen.getByText("2026년 11월 20일")).toBeTruthy();
   fireEvent.click(screen.getByRole("radio", { name: "추가 수락" }));
   fireEvent.change(screen.getByLabelText("답"), { target: { value: "추가로 받을게요." } });
   fireEvent.click(button("보내기"));
@@ -173,7 +175,7 @@ it("날짜 결정과 답을 확인한 뒤에만 보내고 기존 SLA와 생략�
   fireEvent.click(button("보내기"));
   dialog = within(await screen.findByRole("dialog"));
   fireEvent.click(dialog.getByRole("button", { name: "보내기" }));
-  expect(await screen.findByText("다음 대화 때 먼저 전해요")).toBeTruthy();
+  expect(await within(screen.getByRole("main")).findByText("다음 대화 때 먼저 전해요")).toBeTruthy();
   expect(screen.getByText("추가 수락 기한")).toBeTruthy();
   expect(screen.queryByLabelText("답")).toBeNull();
   expect(post).toHaveBeenCalledTimes(1);
@@ -294,6 +296,7 @@ it.each(["연결 오류", "5xx", "필드 오류"])("답 전송의 %s 뒤에도 �
   const answer = screen.getByLabelText("답") as HTMLTextAreaElement;
   fireEvent.change(answer, { target: { value: originalText } });
   fireEvent.click(button("보내기"));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "보내기" }));
   if (failure === "필드 오류") {
     await screen.findAllByText("입력한 내용을 확인해 주세요");
     expect(answer.getAttribute("aria-invalid")).toBe("true");
@@ -304,8 +307,9 @@ it.each(["연결 오류", "5xx", "필드 오류"])("답 전송의 %s 뒤에도 �
   if (failure === "필드 오류") {
     fireEvent.change(answer, { target: { value: "확인했어요." } });
     fireEvent.click(button("보내기"));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "보내기" }));
   } else fireEvent.click(button("다시 시도"));
-  await screen.findAllByText("손님에게 보냈어요");
+  await screen.findAllByText("손님에게 전해요");
   expect(screen.queryByLabelText("답")).toBeNull();
   expect(reportLink().getAttribute("href")).toBe(`/owner/issue-reports/${issued.issueReportId}`);
   expect(screen.getByText(/^닫힘 ·/)).toBeTruthy();

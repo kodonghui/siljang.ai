@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { CONNECTION_FAILED } from "./api";
 import { withConfirm } from "./command";
-import { IssueLoading, IssuePhotos, IssueTextField, OwnerIssueLink } from "./OwnerIssueParts";
+import { IssueDescription, IssueLoading, IssuePhotos, IssueTextField, OwnerIssueLink } from "./OwnerIssueParts";
 import { InfoRows, OrderContent, time } from "./OwnerOrderParts";
 import { issuePickupAt } from "./owner-issue-pickup";
 import {
@@ -64,32 +64,6 @@ const CONFIRM_COPY = {
 type Props = Omit<OwnerOrderProps, "orderId"> & { issueReportId?: string };
 type Review = { input: CompensationInput; confirm: readonly ConfirmationNeeded[] };
 
-function IssueDescription({ description }: { description: string | null }) {
-  const [expanded, setExpanded] = useState(false);
-  const [overflow, setOverflow] = useState(false);
-  const text = useRef<HTMLParagraphElement>(null);
-  useEffect(() => {
-    const p = text.current;
-    if (!p || expanded) return;
-    const measure = () => setOverflow(p.scrollHeight > p.clientHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(p);
-    return () => observer.disconnect();
-  }, [expanded]);
-  return (
-    <>
-      <p ref={text} className={expanded ? "issue-description" : "issue-description issue-description--collapsed"}>
-        {description ?? "설명 없음"}
-      </p>
-      {overflow || expanded ? (
-        <Button kind="secondary" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
-          {expanded ? "접기" : "더 보기"}
-        </Button>
-      ) : null}
-    </>
-  );
-}
 function Choice<T extends string>({
   label,
   name,

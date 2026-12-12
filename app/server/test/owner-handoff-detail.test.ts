@@ -147,7 +147,12 @@ describeDb("사장님 인계 상세 API-041", () => {
     );
     const response = await call(handoff, true, false, true);
     expect(response.status, await response.clone().text()).toBe(200);
-    const body = await response.json();
+    const body = (await response.json()) as {
+      waitStatus: string;
+      waitDueAt: string;
+      omittedQuestionCount: number;
+      customerLines: { text: string }[];
+    };
     expectSchema("Handoff", body);
     expect(body.waitStatus).toBe("waiting");
     expect(Date.parse(body.waitDueAt)).toBe(Date.parse(dueAt));

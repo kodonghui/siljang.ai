@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { CONNECTION_FAILED } from "./api";
-import { IssueLoading, IssuePhotos, IssueTextField, OwnerIssueLink } from "./OwnerIssueParts";
+import { formatKoreanDate } from "./format-date";
+import { IssueDescription, IssueLoading, IssuePhotos, IssueTextField, OwnerIssueLink } from "./OwnerIssueParts";
 import { InfoRows, time } from "./OwnerOrderParts";
 import {
   answerHandoff,
@@ -12,7 +13,7 @@ import {
 import { fetchOwnerOrder } from "./owner-order-detail-api";
 import type { Handoff, HandoffAnswerInput, IssueFromHandoffInput } from "./owner-order-types";
 import { orderHref } from "./owner-orders-api";
-import { classify } from "./problems";
+import { classify, fieldReasonText } from "./problems";
 import { Banner, Button, CommandStatus, ConfirmDialog, fieldErrorsFor, LoadFailure, OwnerLayout } from "./ui";
 import { useCommand } from "./useCommand";
 import type { OwnerOrderProps } from "./useOwnerOrder";
@@ -43,7 +44,37 @@ const STALE = {
 const REPORT_ACTION = "이 주문의 문제 신고로 남기기";
 const REPORT_FIELDS = ["/description"];
 const ANSWER_FIELDS = ["/text"];
+const DECISIONS = {
+  closed_day: { field: "dayDecision", pointer: "/dayDecision", accepted: "추가 수락", label: "마감된 날 주문" },
+  order_limit: {
+    field: "limitDecision",
+    pointer: "/limitDecision",
+    accepted: "한도를 넘겨 받기",
+    label: "결제 기다림 주문 한도",
+  },
+} as const;
+type Decision = "accepted" | "declined";
 type Props = Omit<OwnerOrderProps, "orderId"> & { handoffId?: string };
+
+function HandoffWait({
+  dueAt,
+  status,
+  clockOffsetMs,
+}: {
+  dueAt: string;
+  status: Handoff["waitStatus"];
+  clockOffsetMs: number;
+}) {
+  const due = Date.parse(dueAt);
+  const [localNow, setLocalNow] = useState(Date.now);
+  const now = localNow + clockOffsetMs;
+  useEffect(() => {
+    if (status !== "waiting" || now >= due) return;
+    const timer = window.setTimeout(() => setLocalNow(Date.now()), Math.min(due - now, 60000));
+    return () => window.clearTimeout(timer);
+  }, [due, now, status]);
+  return status === "late" || (status === "waiting" && now >= due) ? "지연" : `${time(dueAt)}까지`;
+}
 
 export function OwnerHandoffScreen(props: Props) {
   const id = props.handoffId ?? "";
@@ -53,8 +84,12 @@ export function OwnerHandoffScreen(props: Props) {
   const [openingRevision, setOpeningRevision] = useState<string | null>(null);
   const [description, setDescription] = useState<string | null>(null);
   const [text, setText] = useState("");
-  const [stale, setStale] = useState<string | null>(null);
+  const [decision, setDecision] = useState<Decision | null>(null);
+  const [pendingAnswer, setPendingAnswer] = useState<HandoffAnswerInput | null>(null);
+  const [stale, setStale] = useState<{ message: string; detail: string | null; closedAnswer: boolean } | null>(null);
   const [invalidRevision, setInvalidRevision] = useState<string | null>(null);
+  const decisionErrorId = useId();
+  const messageHeading = useRef<HTMLHeadingElement>(null);
   const { onSessionExpired, onRegisterShop, onNavigate } = props;
   const read = useVersionedRead<Handoff>(
     async (signal) => {
@@ -112,6 +147,7 @@ export function OwnerHandoffScreen(props: Props) {
   useEffect(() => {
     if (blocked) {
       setOpeningRevision(null);
+      setPendingAnswer(null);
       deferRead();
       deferOrder();
     }
@@ -123,8 +159,13 @@ export function OwnerHandoffScreen(props: Props) {
     const code = failure.code;
     if (code === "version_conflict" || code === "invalid_state" || code === "already_decided") {
       if (code === "invalid_state" && reportFailure) setInvalidRevision(openingRevision ?? base?.revision ?? null);
-      setStale(STALE[code]);
+      setStale({
+        message: STALE[code],
+        detail: code === "invalid_state" && answerFailure && base?.reason === "order_limit" ? failure.detail : null,
+        closedAnswer: code === "invalid_state" && answerFailure !== null,
+      });
       setOpeningRevision(null);
+      setPendingAnswer(null);
       if (reportFailure) resetReport();
       resetAnswer();
       deferOrder();
@@ -134,6 +175,7 @@ export function OwnerHandoffScreen(props: Props) {
     failure,
     blocked,
     reportFailure,
+    answerFailure,
     onSessionExpired,
     onRegisterShop,
     refresh,
@@ -142,6 +184,7 @@ export function OwnerHandoffScreen(props: Props) {
     resetAnswer,
     openingRevision,
     base?.revision,
+    base?.reason,
   ]);
   const busy = blocked || read.loading || report.busy || report.blocked || answer.busy || answer.blocked;
   const uncertain = failure !== null && failure.outcome !== "field";
@@ -155,9 +198,31 @@ export function OwnerHandoffScreen(props: Props) {
       ? failure
       : null;
   const descriptionErrors = fieldErrorsFor(reportFailure?.fieldErrors ?? [], REPORT_FIELDS).byField.get("/description");
-  const answerErrors = fieldErrorsFor(answerFailure?.fieldErrors ?? [], ANSWER_FIELDS).byField.get("/text");
-  const answerEnabled =
-    handoff?.status === "open" && handoff.reason !== "order_limit" && handoff.reason !== "closed_day";
+  const answerEnabled = handoff?.status === "open";
+  const special =
+    handoff?.reason === "closed_day" || handoff?.reason === "order_limit" ? DECISIONS[handoff.reason] : null;
+  const decisionLabel = (value: Decision) => (value === "accepted" ? special?.accepted : "받지 않음");
+  const answerFields = special ? [...ANSWER_FIELDS, special.pointer] : ANSWER_FIELDS;
+  const answerErrors = fieldErrorsFor(answerFailure?.fieldErrors ?? [], answerFields).byField;
+  const decisionErrors = special ? answerErrors.get(special.pointer) : undefined;
+  const readyToAnswer = answerEnabled && (special ? decision !== null : Boolean(text.trim()));
+  const answerDialog =
+    pendingAnswer !== null && pendingAnswer.baseRevision === handoff?.revision && readyToAnswer && !busy && !uncertain;
+  const questionRows: [string, ReactNode][] = [];
+  if (handoff) {
+    questionRows.push(["사유", REASONS[handoff.reason]], ["받은 시각", time(handoff.createdAt)]);
+    if (handoff.status === "open" && handoff.waitDueAt)
+      questionRows.push([
+        "기다림",
+        <HandoffWait
+          key="wait"
+          dueAt={handoff.waitDueAt}
+          status={handoff.waitStatus}
+          clockOffsetMs={read.result?.response.ok ? (read.result.response.clockOffsetMs ?? 0) : 0}
+        />,
+      ]);
+    if (handoff.requestedDay) questionRows.push(["원한 날짜", formatKoreanDate(handoff.requestedDay)]);
+  }
   function prepare() {
     if (!handoff || !canReport || busy || uncertain) return;
     setDescription(
@@ -179,12 +244,21 @@ export function OwnerHandoffScreen(props: Props) {
     setStale(null);
     report.submit({ baseRevision: openingRevision, description });
   }
+  function prepareAnswer() {
+    if (!handoff || !readyToAnswer || busy || uncertain) return;
+    setPendingAnswer({
+      baseRevision: handoff.revision,
+      ...(text.trim() ? { text } : {}),
+      ...(special && decision ? { [special.field]: decision } : {}),
+    });
+  }
   function sendAnswer() {
-    if (!handoff || !answerEnabled || busy || uncertain || !text.trim()) return;
+    if (!pendingAnswer || !answerDialog) return;
     if (reportFailure) report.reset();
     setOpeningRevision(null);
+    setPendingAnswer(null);
     setStale(null);
-    answer.submit({ baseRevision: handoff.revision, text });
+    answer.submit(pendingAnswer);
   }
   const reportStatus = (
     <CommandStatus
@@ -218,9 +292,11 @@ export function OwnerHandoffScreen(props: Props) {
           />
         ) : handoff ? (
           <>
-            {stale ? (
+            {stale && !(handoff.status === "closed_no_answer" && stale.closedAnswer) ? (
               <div role="status">
-                <Banner tone="warning">{stale}</Banner>
+                <Banner tone="warning" detail={handoff.status === "open" ? stale.detail : null}>
+                  {stale.message}
+                </Banner>
               </div>
             ) : null}
             {handoff.status === "closed_no_answer" ? (
@@ -229,20 +305,34 @@ export function OwnerHandoffScreen(props: Props) {
               </Banner>
             ) : null}
             {!openDialog && !answerResult ? reportStatus : null}
-            {report.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
+            {report.busy || answer.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
             <section className="order-section">
               <h2>받은 질문</h2>
-              <InfoRows
-                rows={[
-                  ["사유", REASONS[handoff.reason]],
-                  ["받은 시각", time(handoff.createdAt)],
-                ]}
-              />
+              <InfoRows rows={questionRows} />
               {handoff.order ? (
                 <OwnerIssueLink
                   href={orderHref(handoff.order)}
                   disabled={busy}
                 >{`주문 ${handoff.order.orderNo}`}</OwnerIssueLink>
+              ) : null}
+              {handoff.reason === "order_limit" ? (
+                <div className="issue-linked">
+                  <h3>결제를 기다리는 주문</h3>
+                  {handoff.awaitingPaymentOrders.length ? (
+                    <ul className="issue-list">
+                      {handoff.awaitingPaymentOrders.map((order) => (
+                        <li key={order.orderId}>
+                          <OwnerIssueLink
+                            href={orderHref(order)}
+                            disabled={busy}
+                          >{`주문 ${order.orderNo}`}</OwnerIssueLink>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p>결제를 기다리는 주문이 없어요.</p>
+                  )}
+                </div>
               ) : null}
               {canReport ? (
                 <Button
@@ -273,71 +363,127 @@ export function OwnerHandoffScreen(props: Props) {
               ) : null}
             </section>
             <section className="order-section">
-              <h2>손님 말</h2>
+              <h2 ref={messageHeading} tabIndex={-1}>
+                손님 말
+              </h2>
               <ul className="issue-list">
                 {handoff.customerLines.map((line, index) => (
                   // biome-ignore lint/suspicious/noArrayIndexKey: 서버 응답에 메시지 ID가 없고 받은 순서대로 표시한다.
-                  <li key={`${line.at}/${index}`}>
-                    <p>
-                      {time(line.at)} · {REASONS[line.reason]}
-                    </p>
-                    {line.text ? <p className="issue-description">{line.text}</p> : null}
-                    {line.photos.length ? (
-                      <IssuePhotos
-                        key={line.photos[0]?.url ?? ""}
-                        photos={line.photos}
-                        refresh={() => {
-                          if (!busy && !uncertain) refresh();
-                        }}
-                      />
+                  <Fragment key={`${line.at}/${index}`}>
+                    {index === 1 && (handoff.omittedQuestionCount ?? 0) > 0 ? (
+                      <li>{handoff.omittedQuestionCount}개 질문은 생략됐어요</li>
                     ) : null}
-                    {line.order && line.order.orderId !== orderId ? (
-                      <OwnerIssueLink
-                        href={orderHref(line.order)}
-                        disabled={busy}
-                      >{`주문 ${line.order.orderNo}`}</OwnerIssueLink>
-                    ) : null}
-                  </li>
+                    <li>
+                      <p>
+                        {time(line.at)} · {REASONS[line.reason]}
+                      </p>
+                      {line.text ? <IssueDescription description={line.text} disabled={busy} /> : null}
+                      {line.photos.length ? (
+                        <IssuePhotos
+                          key={line.photos[0]?.url ?? ""}
+                          photos={line.photos}
+                          disabled={busy || uncertain}
+                          refresh={() => {
+                            if (!busy && !uncertain) refresh();
+                          }}
+                        />
+                      ) : null}
+                      {line.order && (index > 0 || line.order.orderId !== orderId) ? (
+                        <OwnerIssueLink
+                          href={orderHref(line.order)}
+                          disabled={busy}
+                        >{`주문 ${line.order.orderNo}`}</OwnerIssueLink>
+                      ) : null}
+                    </li>
+                  </Fragment>
                 ))}
               </ul>
               <OwnerIssueLink href={`/owner/consultations/${handoff.consultationId}`} disabled={busy}>
                 상담 대화 전체 보기
               </OwnerIssueLink>
             </section>
-            {handoff.answerText || answerEnabled ? (
-              <section className="order-section">
-                {!answerEnabled ? <h2>답</h2> : null}
+            {handoff.status === "answered" || answerEnabled ? (
+              <section className={`order-section${answerEnabled ? " issue-compensation" : ""}`}>
+                {!answerEnabled ? <h2>보낸 답</h2> : null}
                 <CommandStatus
                   state={answer.state}
-                  fields={ANSWER_FIELDS}
+                  fields={answerFields}
                   disabled={busy}
                   onRetry={answer.retry}
-                  done={({ delivery }) =>
-                    delivery === "sent" ? "손님에게 보냈어요" : "손님이 채널 친구가 아니어서 다음 대화 때 먼저 전해요"
-                  }
+                  done={({ delivery }) => (delivery === "sent" ? "손님에게 전해요" : "다음 대화 때 먼저 전해요")}
                 />
                 {handoff.answerText ? <p className="issue-description">{handoff.answerText}</p> : null}
+                {handoff.status === "answered" ? <HandoffAnswerSummary handoff={handoff} /> : null}
                 {answerEnabled ? (
                   <>
+                    {special ? (
+                      <fieldset
+                        className="issue-choices"
+                        disabled={busy || uncertain}
+                        aria-invalid={decisionErrors ? true : undefined}
+                        aria-describedby={decisionErrors ? decisionErrorId : undefined}
+                      >
+                        <legend>{special.label}</legend>
+                        <div>
+                          {(["accepted", "declined"] as const).map((value) => (
+                            <label key={value}>
+                              <input
+                                type="radio"
+                                name={special.field}
+                                checked={decision === value}
+                                onChange={() => {
+                                  if (answerFailure) answer.reset();
+                                  setDecision(value);
+                                }}
+                              />
+                              {decisionLabel(value)}
+                            </label>
+                          ))}
+                        </div>
+                        {decisionErrors ? (
+                          <p id={decisionErrorId} className="ui-field__error">
+                            {decisionErrors.map((code) => fieldReasonText(code)).join(" · ")}
+                          </p>
+                        ) : null}
+                      </fieldset>
+                    ) : null}
                     {!handoff.customerChannelFriend ? <p>손님이 채널 친구가 아니어서 다음 대화 때 전해요.</p> : null}
                     <IssueTextField
                       pointer="/text"
                       label="답"
                       value={text}
                       max={1000}
-                      errors={answerErrors}
+                      errors={answerErrors.get("/text")}
                       disabled={busy || uncertain}
                       onChange={(value) => {
                         if (answerFailure) answer.reset();
                         setText(value);
                       }}
                     />
-                    <Button onClick={sendAnswer} busy={answer.busy} disabled={busy || uncertain || !text.trim()}>
-                      보내기
-                    </Button>
+                    <div className="issue-actions">
+                      <Button
+                        kind="primary"
+                        onClick={prepareAnswer}
+                        busy={answer.busy}
+                        disabled={(busy && !answer.busy) || uncertain || !readyToAnswer}
+                      >
+                        보내기
+                      </Button>
+                    </div>
                   </>
                 ) : null}
               </section>
+            ) : null}
+            {!answerEnabled ? (
+              <>
+                {stale && text ? (
+                  <section className="order-section">
+                    <h2>쓰던 답</h2>
+                    <p className="issue-description">{text}</p>
+                  </section>
+                ) : null}
+                <OwnerIssueLink href="/owner">할 일 목록으로</OwnerIssueLink>
+              </>
             ) : null}
           </>
         ) : null}
@@ -367,6 +513,36 @@ export function OwnerHandoffScreen(props: Props) {
           }}
         />
       </ConfirmDialog>
+      <ConfirmDialog
+        open={answerDialog}
+        title="손님에게 보낼까요?"
+        confirmLabel="보내기"
+        onConfirm={sendAnswer}
+        onCancel={() => setPendingAnswer(null)}
+        fallbackFocus={messageHeading}
+      >
+        {decision && special ? <p>{decisionLabel(decision)}</p> : null}
+        {pendingAnswer?.text ? <p className="issue-description">{pendingAnswer.text}</p> : null}
+        {!handoff?.customerChannelFriend ? <p>다음 대화 때 먼저 전해요.</p> : null}
+      </ConfirmDialog>
     </OwnerLayout>
   );
+}
+
+function HandoffAnswerSummary({ handoff }: { handoff: Handoff }) {
+  const dayDecision = handoff.dayDecision;
+  const chosen = dayDecision ?? handoff.limitDecision;
+  const expiresAt = dayDecision ? handoff.dayAcceptExpiresAt : handoff.limitAcceptExpiresAt;
+  const used = dayDecision ? handoff.dayUsedOrder : handoff.limitUsedOrder;
+  const rows: [string, ReactNode][] = [["답한 시각", time(handoff.answeredAt)]];
+  if (chosen) {
+    rows.push(["결정", chosen === "declined" ? "받지 않음" : dayDecision ? "추가 수락" : "한도를 넘겨 받기"]);
+  }
+  if (expiresAt) rows.push([dayDecision ? "추가 수락 기한" : "한도를 넘겨 받는 기한", time(expiresAt)]);
+  if (used)
+    rows.push([
+      "주문 요청에 씀",
+      <OwnerIssueLink key={used.orderId} href={orderHref(used)}>{`주문 ${used.orderNo}`}</OwnerIssueLink>,
+    ]);
+  return <InfoRows rows={rows} />;
 }

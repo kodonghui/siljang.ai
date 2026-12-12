@@ -540,7 +540,7 @@
         "type": "boolean"
       },
       "customerLines": {
-        "description": "에스컬레이션한 손님 말과 그 뒤 이 건에 덧붙은 질문(질문마다 사유와 관련 주문, SPEC-022)",
+        "description": "첫 말과 가장 최근 덧붙은 질문 최대 49개를 시간순으로 표시(질문마다 사유와 관련 주문, SPEC-022)",
         "items": {
           "$ref": "#/components/schemas/CustomerLine"
         },
@@ -603,6 +603,12 @@
         ],
         "description": "한도를 넘겨 받은 것을 쓴 주문 요청: limitAcceptExpiresAt 전에 그 상담에서 와서 한도를 넘겨 남은 기본 디자인 주문 요청 하나. 쓰면 다시 쓰지 않음(SPEC-023, REQ-264). 아니면 null"
       },
+      "omittedQuestionCount": {
+        "description": "첫 말과 가장 최근 49개 질문 사이에서 생략한 덧붙은 질문 수",
+        "maximum": 2147483647,
+        "minimum": 0,
+        "type": "integer"
+      },
       "order": {
         "anyOf": [
           {
@@ -647,6 +653,16 @@
         "description": "열림·답함·답 없어 닫힘(남긴 지 7일 동안 사장님 답이 없음, REQ-216)",
         "enum": ["open", "answered", "closed_no_answer"],
         "type": "string"
+      },
+      "waitDueAt": {
+        "description": "이 건에 연결된 할 일의 지연 안내 시각. 기한이 없으면 null",
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "waitStatus": {
+        "description": "이 건에 연결된 할 일의 기다림 상태. 할 일이 없으면 null",
+        "enum": ["waiting", "late", "answered", "closed_no_answer", null],
+        "type": ["string", "null"]
       }
     },
     "required": [

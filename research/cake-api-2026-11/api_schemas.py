@@ -846,6 +846,7 @@ S["CustomerLine"] = all_required({
     "reason": enum(HANDOFF_REASONS, desc="이 말의 사유. 첫 줄은 에스컬레이션 건의 사유이고, 덧붙은 질문은 질문마다 남은 사유(05단계 handoff_questions). 마감된 날 질문은 날짜마다, 결제 기다림 주문 한도는 상담마다 덧붙지 않고 따로 건이 됨(SPEC-022)"),
     "order": dict(nullable(ref("OrderRef")), description="이 말과 관련된 주문. 첫 줄은 에스컬레이션 건의 주문, 덧붙은 질문은 질문마다 남은 주문. 없으면 null"),
 })
+HANDOFF_OWNER_READ_FIELDS = ["omittedQuestionCount", "waitStatus", "waitDueAt"]
 S["Handoff"] = all_required({
     "handoffId": UUID,
     "consultationId": UUID,
@@ -853,7 +854,11 @@ S["Handoff"] = all_required({
     "status": enum(["open", "answered", "closed_no_answer"], desc="열림·답함·답 없어 닫힘(남긴 지 7일 동안 사장님 답이 없음, REQ-216)"),
     "requestedDay": nullable(DATE),
     "order": nullable(ref("OrderRef")),
-    "customerLines": arr(ref("CustomerLine"), 1, 50, desc="에스컬레이션한 손님 말과 그 뒤 이 건에 덧붙은 질문(질문마다 사유와 관련 주문, SPEC-022)"),
+    "customerLines": arr(ref("CustomerLine"), 1, 50, desc="첫 말과 가장 최근 덧붙은 질문 최대 49개를 시간순으로 표시(질문마다 사유와 관련 주문, SPEC-022)"),
+    "omittedQuestionCount": integer(0, 2147483647, desc="첫 말과 가장 최근 49개 질문 사이에서 생략한 덧붙은 질문 수"),
+    "waitStatus": nullable(enum(["waiting", "late", "answered", "closed_no_answer"],
+                                desc="이 건에 연결된 할 일의 기다림 상태. 할 일이 없으면 null")),
+    "waitDueAt": nullable(dict(DT, description="이 건에 연결된 할 일의 지연 안내 시각. 기한이 없으면 null")),
     "customerChannelFriend": boolean(),
     "answerText": nullable(string(1, 1000)),
     "dayDecision": nullable(enum(["accepted", "declined"])),
@@ -870,7 +875,7 @@ S["Handoff"] = all_required({
     "closedAt": nullable(dict(DT, description="답 없어 닫힌 시각(남긴 지 7일, REQ-216). 닫힌 건에 답하면 409 invalid_state")),
     "createdAt": DT,
     "revision": REVISION,
-})
+}, optional=HANDOFF_OWNER_READ_FIELDS)
 S["HandoffAnswerInput"] = obj({
     "baseRevision": BASE_REVISION,
     "text": string(1, 1000, col="handoffs.answer_text", desc="손님에게 그대로 전할 답(AI가 고치지 않음)"),
@@ -1771,7 +1776,7 @@ S["OperatorDemoCardActionState"] = all_required({
     "result": {"oneOf": [all_required({"outcome": string(1)}), all_required({"ai": ref("OperatorDemoAiResult")})]},
 }, optional=["replayed", "result", "realAiAvailable", "guestState", "outbound"])
 S["OperatorDemoHandoff"] = all_required({
-    **S["Handoff"]["properties"],
+    **{key: value for key, value in S["Handoff"]["properties"].items() if key not in HANDOFF_OWNER_READ_FIELDS},
     "tasks": arr(all_required({"id": UUID, "kind": string(1), "closedAt": nullable(DT)})),
     "alerts": arr(all_required({"id": UUID, "kind": string(1), "status": string(1)})),
 })
