@@ -802,12 +802,12 @@ op(id="API-040", method="get", path="/owner/tasks", op="listOwnerTasks", tag="�
    summary="할 일 목록", spec=["SPEC-067", "SPEC-022", "SPEC-024", "SPEC-037"], auth="owner",
    desc="사장님이 정할 일(에스컬레이션 건·맞춤 주문·결제 확인 요청·맞추는 중·결제 기한 지남·변경 요청·문제 신고·환불 결정·취소 뒤 들어온 입금·장부 다시 연결·영업 신고 보류·영업 캘린더 기준을 넘는 날·환불 보내기(REQ-173)·들어온 입금 대조(REQ-167)). 환불 보내기는 '보냄'을 표시하면 닫히고, 정한 뒤 24시간이 지나면 한 번 다시 알린다. "
         "기다림 상태(waitStatus)는 에스컬레이션 건·맞춤 주문·변경 요청·문제 신고·결제 확인 요청·맞추는 중·환불 결정에만(SPEC-024, REQ-215): 기다림·지연·답함·답 없어 닫힘. "
-        "답 없어 닫힘은 에스컬레이션 건(7일)·맞춤 주문(그 픽업 날짜의 주문 마감)·변경 요청(변경 마감)·결제 확인 요청(결제 기한 상한)만이고, 맞추는 중·환불 결정·문제 신고는 지연 뒤에도 할 일 목록에 남는다(1-7). subject가 열 화면. "
+        "답 없어 닫힘은 에스컬레이션 건(7일)·맞춤 주문(그 픽업 날짜의 주문 마감)·변경 요청(변경 마감)·결제 확인 요청(결제 기한 상한)만이고, 맞추는 중·환불 결정·문제 신고는 지연 뒤에도 할 일 목록에 남는다(1-7). subject가 열 화면. refundTarget은 환불 결정 업무의 원인과 같은 가게·주문의 대상 ID만 제공하고 확인할 수 없으면 null. "
         "알림은 우리 서비스 채널로 가고, 사장님이 채널 친구가 아니면 alertChannelFriend false(SPEC-067). 순서: 열린 할 일은 지연(waitStatus late)이 앞, 그다음 기다림 기한(waitDueAt)이 이른 것, 기다림 기한이 없는 할 일은 그 뒤에 연 시각(openedAt) 순. 닫힌 할 일은 닫힌 시각(closedAt)이 늦은 것이 앞. 같으면 할 일 ID 순(DEC-14, 설계 재검토 RD-13).",
    params=[q("status", {"type": "string", "enum": ["open", "closed"]}, "열림·닫힘. 없으면 open", "open"), CURSOR, LIMIT,
            {"name": "X-Expected-Shop-Id", "in": "header", "required": False, "schema": {"type": "string", "format": "uuid"},
             "description": "API-002로 확인한 가게. 사장님 웹은 첫 조회·새로 고침·추가 조회에 항상 보낸다. 현재 세션의 가게와 다르거나 형식이 틀리면 목록을 읽기 전에 401 unauthenticated이고 웹은 내 정보를 다시 확인한다. 권한이나 조회 대상을 고르는 값이 아니며 가게는 세션으로만 정한다. 헤더가 없는 기존 호출도 허용한다."}],
-   ok=[(200, "OwnerTaskList", {"open_tasks": E.TASKS, "not_friend": E.TASKS_NOT_FRIEND, "empty": E.TASKS_EMPTY})],
+   ok=[(200, "OwnerTaskList", {"open_tasks": E.TASKS, "refund_tasks": E.TASKS_REFUND, "not_friend": E.TASKS_NOT_FRIEND, "empty": E.TASKS_EMPTY})],
    errors={404: ["shop_not_registered"]},
    fields=[("query:status", "not_allowed")],
    omit={"403": O403, "409": O409_READ},
@@ -915,7 +915,7 @@ op(id="API-044", method="get", path="/owner/orders", op="listOrders", tag="주�
 
 op(id="API-045", method="get", path="/owner/orders/{orderId}", op="getOrder", tag="주문",
    summary="주문 하나", spec=["SPEC-031", "SPEC-013", "SPEC-045", "SPEC-068"], auth="owner",
-   desc="주문 내용 버전(새 버전이 앞), 참고 사진, 견적과 계산 근거(사장님께 전부, SPEC-013), 픽업 날의 자리, 결제 안내·결제·환불·변경 요청·제작(완성 사진과 사진마다의 게시 동의)·문제 신고. 주문 내용 버전마다 알레르기 정보 동의(동의함·동의 안 함·동의 필요 없음)와 알레르기 답(동의 안 함이면 없음, REQ-203). "
+   desc="주문 내용 버전(새 버전이 앞), 참고 사진, 견적과 계산 근거(사장님께 전부, SPEC-013), 픽업 날의 자리, 결제 안내·결제·환불·변경 요청·제작(완성 사진과 사진마다의 게시 동의)·문제 신고. 환불 요약에는 해당 결제 안내·변경 요청·실제 취소 주문 ID가 포함된다(해당 없음 null). 주문 내용 버전마다 알레르기 정보 동의(동의함·동의 안 함·동의 필요 없음)와 알레르기 답(동의 안 함이면 없음, REQ-203). "
         "다른 가게 주문과 끝나고 30일이 지나 보관 기록이 된 주문(SPEC-065, REQ-187)이면 404(SPEC-068).",
    params=[pid("orderId", "주문", E.ORDER_ID)],
    ok=[(200, "Order", {"custom_requested": E.CUSTOM_REQUESTED, "confirmed": E.ORDER_CONFIRMED, "changed": E.ORDER_CHANGED,
@@ -976,7 +976,7 @@ op(id="API-047", method="post", path="/owner/orders/{orderId}/overdue-decision",
 op(id="API-048", method="post", path="/owner/orders/{orderId}/shop-cancel", op="cancelOrderByShop", tag="주문",
    summary="가게 사정 취소", spec=["SPEC-048", "SPEC-016", "SPEC-015", "SPEC-071"], auth="owner", idem=True,
    desc="주문을 '가게 사정으로 취소됨'으로 두고 자리를 풀고 손님에게 알리고 장부 쓰기를 남긴다. 운영규정에 가게 사정 취소의 보상 조문이 있으면 손님 안내에 그 효과 글을 붙이고 계산에는 넣지 않는다. "
-        "받은 금액(결제 안내의 들어온 금액 합, REQ-165)이 있으면 받은 금액에서 이미 정한 환불과 따로 정할 환불을 뺀 바탕 전액을 계산값으로 한 refundPreview를 반환하고 화면은 환불 결정(API-050)으로 간다. "
+        "받은 금액(결제 안내의 들어온 금액 합, REQ-165)이 있으면 받은 금액에서 이미 정한 환불과 따로 정할 환불을 뺀 바탕 전액을 계산값으로 한 refundPreview를 반환한다. API-040에 열린 해당 환불 결정 일이 있을 때만 화면은 환불 결정(API-050)으로 간다. "
         "재제작 주문이면 원래 주문의 돈으로 셈하고(refundPreview.order는 원래 주문, basis.remakeOrder는 이 주문) 환불은 원래 주문에 남긴다(SPEC-060). "
         "결제 확인 요청 중이었으면 들어온 입금 대조 할 일을 남긴다(SPEC-071). "
         "받은 주문은 409 invalid_state, 이미 가게 사정으로 취소했으면 unchanged, 다른 사유로 취소된 주문은 409 already_decided.",
@@ -996,7 +996,7 @@ op(id="API-048", method="post", path="/owner/orders/{orderId}/shop-cancel", op="
 
 op(id="API-049", method="get", path="/owner/orders/{orderId}/refund-preview", op="getRefundPreview", tag="환불",
    summary="환불 계산 미리보기(가게 규칙)", spec=["SPEC-016", "SPEC-047", "SPEC-071"], auth="owner",
-   desc="그 주문이 받은 운영규정 버전, 취소 시각(아직이면 지금), 맞춤 재료 주문·제작 시작 시각, 받은 금액으로 계산값과 근거를 낸다. "
+   desc="그 주문이 받은 운영규정 버전, 취소 시각(아직이면 지금), 맞춤 재료 주문·제작 시작 시각, 받은 금액으로 계산값과 근거를 낸다. 같은 잠금의 경로 주문 revision을 함께 제공한다. "
         "받은 금액은 결제 안내의 들어온 금액 합(확인된 결제와 결제로 확인하지 않은 들어온 금액, REQ-165). "
         "주문의 받은 금액 합이 1억 원을 넘으면 자동 계산하지 않고 직접 처리 안내와 422 validation_failed(out_of_range)를 반환한다. "
         "정할 수 있는 가장 작은 금액은 계산값(REQ-170), 가장 큰 금액은 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액(현재의 감소 변경 쪽 환불을 정할 때만 그 차액은 빼지 않음). 받은 금액이 0원이면 0원(SPEC-016). 같은 입력이면 같은 값. "
@@ -1027,7 +1027,7 @@ op(id="API-050", method="post", path="/owner/orders/{orderId}/refunds", op="deci
         "orderId가 재제작 주문이면 원래 주문의 돈으로 셈해 환불을 원래 주문에 남긴다(refund.order는 원래 주문, SPEC-060). 손님에게 환불 금액과 받는 방법을 한 번 알리고 장부 쓰기를 남긴다. "
         "돌려줄 금액이 있으면 할 일 '환불 보내기'를 열고(정한 뒤 24시간이 지나면 한 번 다시 알림, REQ-173), 계좌로 돌려줄 환불에 손님 계좌가 없으면 상담에서 묻는다(REQ-171). "
         "취소 뒤 들어온 입금·더 들어온 금액은 paymentRequestId가 꼭 있다(SPEC-071). 본문의 changeRequestId·paymentRequestId가 없거나 그 주문 것이 아니면 422 reference_not_found(DEC-02). "
-        "우리는 돈을 옮기지 않는다: 사장님이 가게 계좌에서 반환한 뒤 API-061로 '보냄'을 표시한다(REQ-079). 보상 환불은 API-065. 같은 사유의 환불을 이미 정했으면 409 already_decided. "
+        "우리는 돈을 옮기지 않는다: 사장님이 가게 계좌에서 반환한 뒤 API-061로 '보냄'을 표시한다(REQ-079). 보상 환불은 API-065. 같은 사유의 환불을 이미 정했으면 409 already_decided. 정확히 하나의 같은 가게·주문 중복 환불을 찾았으면 refundId를 함께 반환한다(요청 키 재응답에는 생략할 수 있음). "
         "취소 뒤 들어온 입금·더 들어온 금액의 환불은 그 결제 안내의 지금 들어온 금액까지 셈한 것으로 남아, 새로 들어온 몫 없이 같은 결제 안내의 환불을 또 정하면 409 already_decided이고, "
         "환불을 정한 뒤 같은 결제 안내에 또 들어온 입금(API-059 arrived)은 새 환불로 정한다(예시 over_received_again, SPEC-047, SPEC-071).",
    params=[pid("orderId", "주문", E.ORDER_ID)],

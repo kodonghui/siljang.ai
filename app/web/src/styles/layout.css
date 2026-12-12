@@ -546,6 +546,14 @@
     display: none;
   }
 
+  .ui-layout--owner .owner-work-day {
+    padding: 0;
+  }
+
+  .owner-work-day .work-row {
+    grid-template-columns: minmax(var(--size-thumb), 1fr) minmax(0, 2fr) minmax(0, 2fr);
+  }
+
   .price-editor .price-option,
   .price-editor .price-option-heading {
     grid-template-columns: minmax(0, 2fr) repeat(5, minmax(0, 1fr));

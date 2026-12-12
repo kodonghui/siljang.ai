@@ -117,6 +117,9 @@ export type RefundSummary = {
   amount: number;
   decidedAt: string;
   sentAt: string | null;
+  paymentRequestId?: string | null;
+  changeRequestId?: string | null;
+  cancelledOrderId?: string | null;
 };
 export type ChangeRequestSummary = {
   changeRequestId: string;
@@ -153,6 +156,35 @@ export type IssueReportSummary = {
   reportedAt: string;
 };
 export type OrderCommandResult = { outcome: "done" | "unchanged"; order: Order; paymentRequest: PaymentRequest | null };
+export type ShopCancelInput = { baseRevision: string; reason: string };
+export type ShopCancelResult = { outcome: "done" | "unchanged"; order: Order; refundPreview: RefundPreview | null };
+export type RefundPreview = {
+  order: OrderRef;
+  revision?: string;
+  cause: "customer_cancel" | "shop_cancel" | "change_reduced" | "compensation" | "paid_after_cancel" | "over_received";
+  receivedAmount: number;
+  confirmedAmount: number;
+  unconfirmedAmount: number;
+  refundedAmount: number;
+  calculatedAmount: number;
+  minAmount: number;
+  maxAmount: number;
+  basis: RefundBasis;
+};
+export type RefundBasis = {
+  operatingRulesVersion: number;
+  clauseTitles: string[];
+  cancelledAt: string | null;
+  customMaterialOrderedAt: string | null;
+  productionStartedAt: string | null;
+  tierRefundPct: number | null;
+  preProductionRefundPct: number | null;
+  pickupBasisAt: string | null;
+  cancellationFeeKrw: number;
+  receivedAmount: number;
+  excludedAmount: number;
+  remakeOrder: OrderRef | null;
+};
 export type PaymentRequestList = { items: PaymentRequest[]; nextCursor: string | null };
 export type ReconciliationInput = {
   baseRevision: string;
@@ -220,32 +252,6 @@ export type ChangeSet = {
   colors?: string;
   pickupAt?: string;
   courierPickup?: boolean;
-};
-export type RefundPreview = {
-  order: OrderRef;
-  cause: "customer_cancel" | "shop_cancel" | "change_reduced" | "compensation" | "paid_after_cancel" | "over_received";
-  receivedAmount: number;
-  confirmedAmount: number;
-  unconfirmedAmount: number;
-  refundedAmount: number;
-  calculatedAmount: number;
-  minAmount: number;
-  maxAmount: number;
-  basis: RefundBasis;
-};
-export type RefundBasis = {
-  operatingRulesVersion: number;
-  clauseTitles: string[];
-  cancelledAt: string | null;
-  customMaterialOrderedAt: string | null;
-  productionStartedAt: string | null;
-  tierRefundPct: number | null;
-  preProductionRefundPct: number | null;
-  pickupBasisAt: string | null;
-  cancellationFeeKrw: number;
-  receivedAmount: number;
-  excludedAmount: number;
-  remakeOrder: OrderRef | null;
 };
 export type RefundInput = {
   baseRevision: string;

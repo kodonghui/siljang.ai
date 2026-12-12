@@ -16,6 +16,19 @@ PR #404의 `c12c5baf721558e7495693539c4443fce878056e`에서 시작했습니다. 
 - [픽업 목록 360](SCR-031-normal-360.png) · [픽업 목록 1280](SCR-031-normal-1280.png)
 - [조기 인도 확인 360](SCR-031-confirm-360.png) · [조기 인도 확인 1280](SCR-031-confirm-1280.png)
 
-화면 응답 시험은 `npm test -w web -- src/OwnerProductionPickup.interaction.test.tsx`에서 08 파일의 72개 응답을 불러옵니다. Chromium과 Playwright가 있는 환경에서 `WORK_SCREENSHOTS=<경로> node web/scripts/owner-work-day-page-check.mjs`를 app 디렉터리에서 실행하면 36개 화면 사진이 생성됩니다.
+화면 응답 시험은 `npm test -w web -- src/OwnerProductionPickup.interaction.test.tsx`에서 08 파일의 72개 응답을 불러옵니다. Chromium과 Playwright가 있는 환경에서 `WORK_SCREENSHOTS=<경로> node web/scripts/owner-work-day-page-check.mjs`를 app 디렉터리에서 실행하면 기존 상태 36개와 아래 너비 8개의 화면 사진이 생성됩니다.
+
+## 공통 1260px 경계
+
+개발 인계 6-2절과 같이 `layout.css`의 공통 미디어 쿼리에서 왼쪽 메뉴와 3열을 함께 켭니다. 새 화면 시험은 실제 라우트에서 왼쪽 메뉴의 표시 여부와 주문의 계산된 열 수를 함께 검사합니다.
+
+| 너비 | 공통 OwnerLayout | 제작 목록 | 픽업 목록 |
+| --- | --- | --- | --- |
+| 768px | 상단 메뉴 | 1열 카드 | 1열 카드 |
+| 1024px | 상단 메뉴 | 1열 카드 | 1열 카드 |
+| 1259px | 상단 메뉴 | 1열 카드 | 1열 카드 |
+| 1260px | 왼쪽 메뉴 | 3열 행 | 3열 행 |
+
+수정 전에는 두 화면의 768·1024·1259px에서 3열이 남아 여섯 검사가 실패했습니다. 수정 후 44개 화면 검사가 통과했으며 가로 넘침, 44px 미만 대상, 콘솔 오류는 각각 0개였습니다. `styles.test.ts`에 제작·픽업 CSS를 추가해 토큰과 미디어 쿼리 규칙도 검사합니다.
 
 실제 사장님 세션, 카카오 발신, 장부 전송 및 스테이징 배포는 미확인입니다. 사진을 첨부한 완성의 되돌리기는 기존 서버 계약에 따라 제공되지 않습니다.

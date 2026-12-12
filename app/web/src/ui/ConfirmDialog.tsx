@@ -43,7 +43,7 @@ export function ConfirmDialog({
     const back = returnTo.current;
     if (back === null) return;
     returnTo.current = null;
-    if (back.isConnected) back.focus();
+    if (back.isConnected && back !== document.body && !back.closest("[inert]")) back.focus();
     else if (fallback.current?.current?.isConnected) fallback.current.current.focus();
   }, []);
 
