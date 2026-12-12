@@ -98,11 +98,22 @@ export async function prepareIssueIntake(
   db: ShopDb,
   input: IssueTurn,
   reference?: KakaoOrderReference,
+  handoffRequested = false,
 ): Promise<IssueReply | undefined> {
   const collecting = await readCollectingIssue(db, input.customerId, input.consultationId);
   const pendingHealth = collecting?.order_id === null && collecting.health_concern;
   const health = reportsHealthConcern(input.sourceText) || pendingHealth;
-  const askOrder = () => askIssueOrder(db, input, collecting, health);
+  const handoffText = health
+    ? `${ISSUE_MEDICAL_NOTICE}\n${KAKAO_CONSULTATION_TEXT.handoff}`
+    : KAKAO_CONSULTATION_TEXT.handoff;
+  const connectOwner = async (orderId?: string) => {
+    await recordKakaoHandoff(db, input.consultationId, input.messageId, "customer_request", input.now, orderId);
+    return { text: handoffText, outcome: "handed_over" as const };
+  };
+  const askOrder = async () => {
+    const reply = await askIssueOrder(db, input, collecting, health);
+    return handoffRequested ? connectOwner() : reply;
+  };
   if (reference?.kind === "ambiguous") return askOrder();
   const number = reference?.kind === "explicit" ? reference.orderNo : null;
   const orders = (
@@ -114,29 +125,28 @@ export async function prepareIssueIntake(
     )
   ).rows;
   const order = orders[0];
-  if (order === undefined) return number !== null && !health ? { text: "찾을 수 없는 주문이에요" } : askOrder();
+  if (order === undefined)
+    return number !== null && !health && !handoffRequested ? { text: "찾을 수 없는 주문이에요" } : askOrder();
   if (orders.length !== 1) return askOrder();
   if (health) await alertIssueHealth(db, input, order.id);
   if (order.status !== "received") {
     if (collecting?.order_id === null) await saveIssue(db, input, order.id, null, health);
     await recordKakaoHandoff(db, input.consultationId, input.messageId, "pre_receipt_issue", input.now, order.id);
-    return {
-      text: health ? `${ISSUE_MEDICAL_NOTICE}\n${KAKAO_CONSULTATION_TEXT.handoff}` : KAKAO_CONSULTATION_TEXT.handoff,
-      outcome: "handed_over",
-    };
+    return { text: handoffText, outcome: "handed_over" };
   }
   const windowQuestion = WINDOW_QUESTION.test(consultationIntent(input.sourceText));
   const description = input.sourceText.trim();
   const haveDescription =
     !windowQuestion &&
     !/^(?:주문\s*번호\s*)?[A-Z0-9]{6,12}(?:이요|이에요|입니다)?[.! ]*$/iu.test(description) &&
-    !/^(?:네|예|없어요|사진\s*없어요|(?:(?:문제\s*)?신고(?:를)?\s*)(?:할게요|접수해\s*주세요))[.! ]*$/u.test(
+    !/^(?:(?:네|예)[,. ]*)?(?:네|예|없어요|사진\s*(?:은|는|이|가|도)?\s*(?:없어요|없습니다|있어요|있습니다)|(?:(?:문제\s*)?신고(?:를)?\s*)(?:할게요|접수해\s*주세요))[.! ]*$/u.test(
       description,
     ) &&
     (collecting?.order_id === order.id || describesOrderProblem(description)) &&
     [...description].length >= 1 &&
     [...description].length <= 1000;
   const saved = await saveIssue(db, input, order.id, haveDescription ? description : null, health);
+  if (handoffRequested) return connectOwner(order.id);
   if (!saved.saved) return { text: ASK_DETAILS };
   if (!windowQuestion && collecting?.order_id === order.id) {
     const card = await prepareConfirmCardInTransaction(db, {

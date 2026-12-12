@@ -1,6 +1,7 @@
 import { requireJson } from "./body";
 import { calendarDate } from "./calendar-input";
 import { createIssueTask } from "./customer-issue-store";
+import { eventKeys } from "./event-keys";
 import { handoffRevision } from "./handoff-revision";
 import { orderNumber } from "./order-request";
 import { lockHandoff } from "./owner-handoff-answer";
@@ -290,6 +291,21 @@ export async function decideOwnerIssueCompensation(r: AccessRequest): Promise<Re
       )
         throw new ApiError(outcome);
       if (outcome !== "done") throw new ApiError("internal");
+      if (remakeId !== null) {
+        // 주문자의 직접 신고가 이미 만든 안내는 같은 이벤트 키로 보존한다.
+        await db.run(
+          `INSERT INTO notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+           SELECT $1,$3,original.customer_id,original.consultation_id,original.id,'compensation','compensation:v1',
+             '문제 신고 결과 재제작이 정해졌어요. 새 픽업 일시: '||
+               to_char(remake.pickup_at AT TIME ZONE s.time_zone,'YYYY-MM-DD HH24:MI'),'deferred',$4
+           FROM orders remake
+           JOIN orders original ON original.shop_id=$1 AND original.id=remake.remake_of_order_id
+           JOIN shops s ON s.id=$1
+           WHERE remake.shop_id=$1 AND remake.id=$2
+           ON CONFLICT (shop_id,event_key) DO NOTHING`,
+          [remakeId, eventKeys.notice(id, "compensation"), now],
+        );
+      }
       const shown = await display(db, refundId, remakeId);
       return {
         result: { status: 200, code: "done", ref: { reportId: id, refundId, remakeId }, body: shown.body },

@@ -623,33 +623,46 @@ describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)"
     expect(await repeated.json()).toMatchObject({ remakeOrder: { remakeOf: { orderId: shop.orderId } } });
   });
 
-  it("에스컬레이션 첫 신고와 주문자 신고를 재제작으로 닫으면 주문자에게 가게 픽업 일시를 한 번 안내한다", async () => {
-    await issueTestBookingLink(db.db, shop);
-    const primary = await post(await revision());
-    expect(primary.status).toBe(201);
-    const { issueReport } = (await primary.json()) as { issueReport: { issueReportId: string; revision: string } };
-    const linked = await compensationReport();
-    await db.db.query("UPDATE issue_reports SET follows_report_id=$1 WHERE id=$2", [
-      issueReport.issueReportId,
-      linked.id,
-    ]);
-    const saved = await decide(issueReport.issueReportId, {
-      baseRevision: issueReport.revision,
-      problemKind: "other",
-      compensation: "remake",
-      remakePickupAt: "2026-12-04T06:00:00Z",
-    });
-    expect(saved.status, await saved.clone().text()).toBe(200);
-    expect(
-      (await db.db.query("SELECT kind,customer_id,body FROM notifications WHERE shop_id=$1", [shop.shopId])).rows,
-    ).toEqual([
-      {
-        kind: "compensation",
-        customer_id: shop.customerId,
-        body: "문제 신고 결과 재제작이 정해졌어요. 새 픽업 일시: 2026-12-04 15:00",
-      },
-    ]);
-  });
+  it.each([true, false])(
+    "에스컬레이션 신고의 재제작 픽업 일시를 주문자에게 한 번 안내한다 (주문자 신고: %s)",
+    async (linkedOrderer) => {
+      await issueTestBookingLink(db.db, shop);
+      const primary = await post(await revision());
+      expect(primary.status).toBe(201);
+      const { issueReport } = (await primary.json()) as { issueReport: { issueReportId: string; revision: string } };
+      if (linkedOrderer) {
+        const linked = await compensationReport();
+        await db.db.query("UPDATE issue_reports SET follows_report_id=$1 WHERE id=$2", [
+          issueReport.issueReportId,
+          linked.id,
+        ]);
+      }
+      const input = {
+        baseRevision: issueReport.revision,
+        problemKind: "other",
+        compensation: "remake",
+        remakePickupAt: "2026-12-04T06:00:00Z",
+      };
+      const key = newRequestKey();
+      const saved = await decide(issueReport.issueReportId, input, key);
+      expect(saved.status, await saved.clone().text()).toBe(200);
+      expect((await decide(issueReport.issueReportId, input, key)).headers.get("idempotency-replayed")).toBe("true");
+      expect(
+        (
+          await db.db.query("SELECT kind,customer_id,consultation_id,body FROM notifications WHERE shop_id=$1", [
+            shop.shopId,
+          ])
+        ).rows,
+      ).toEqual([
+        {
+          kind: "compensation",
+          customer_id: shop.customerId,
+          consultation_id: shop.consultationId,
+          body: "문제 신고 결과 재제작이 정해졌어요. 새 픽업 일시: 2026-12-04 15:00",
+        },
+      ]);
+    },
+  );
 
   it("재제작 픽업 일시와 휴무·수용 한도를 저장 전에 확인한다", async () => {
     await issueTestBookingLink(db.db, shop);
