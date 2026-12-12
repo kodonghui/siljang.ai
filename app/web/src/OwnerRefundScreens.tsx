@@ -11,7 +11,6 @@ import type {
   RefundPreview,
   RefundResult,
   RefundSentInput,
-  RefundSummary,
 } from "./owner-order-types";
 import { money } from "./owner-orders-api";
 import { parseRefundTarget, refundSendHref } from "./owner-refund-path";
@@ -337,8 +336,7 @@ export function OwnerRefundDecisionScreen(props: Props) {
   const [reason, setReason] = useState("");
   const [confirm, setConfirm] = useState<RefundInput | null>(null);
   const [stale, setStale] = useState<string | null>(null);
-  const [existing, setExisting] = useState<RefundSummary[]>([]);
-  const [targetCause, setTargetCause] = useState<RefundInput["cause"] | null>(null);
+  const [existingId, setExistingId] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const existingRequest = useRef<AbortController | null>(null);
   const command = useCommand<RefundInput, RefundResult>((input, key) =>
@@ -354,7 +352,7 @@ export function OwnerRefundDecisionScreen(props: Props) {
     if (paused) {
       setConfirm(null);
       existingRequest.current?.abort();
-      setExisting([]);
+      setExistingId(null);
     }
   }, [paused]);
   const viewedRevision = useRef<string | null>(null);
@@ -374,24 +372,32 @@ export function OwnerRefundDecisionScreen(props: Props) {
         const controller = new AbortController();
         existingRequest.current?.abort();
         existingRequest.current = controller;
-        void (async () => {
-          const o = await fetchOwnerOrder(id, props.shopId, controller.signal);
-          if (controller.signal.aborted) return;
-          if (!o.ok) {
-            if (o.status === 401) props.onSessionExpired();
-            return;
-          }
-          const root = o.data.remakeOf
-            ? await fetchOwnerOrder(o.data.remakeOf.orderId, props.shopId, controller.signal)
-            : o;
-          if (controller.signal.aborted) return;
-          if (root.ok) setExisting(root.data.refunds);
-          else if (root.status === 401) props.onSessionExpired();
-        })().catch(() => {});
+        setExistingId(null);
+        const duplicateId = failure.refundId;
+        const rootId = p?.order.orderId;
+        const target = view?.target;
+        if (duplicateId && rootId && target)
+          void (async () => {
+            const root = await fetchOwnerOrder(rootId, props.shopId, controller.signal);
+            if (controller.signal.aborted) return;
+            if (root.ok) {
+              const exact = root.data.refunds.filter(
+                (f) =>
+                  f.refundId === duplicateId &&
+                  f.cause === target.cause &&
+                  (target.cause === "customer_cancel" || target.cause === "shop_cancel"
+                    ? f.cancelledOrderId === id
+                    : true) &&
+                  (!target.paymentRequestId || f.paymentRequestId === target.paymentRequestId) &&
+                  (!target.changeRequestId || f.changeRequestId === target.changeRequestId),
+              );
+              if (exact.length === 1 && exact[0] && exact[0].amount > 0) setExistingId(duplicateId);
+            } else if (root.status === 401) props.onSessionExpired();
+          })().catch(() => {});
       } else void r.read();
       command.reset();
     }
-  }, [failure, paused, props.onSessionExpired, props.shopId, id, r.read, command.reset]);
+  }, [failure, paused, props.onSessionExpired, props.shopId, id, r.read, command.reset, p, view]);
   useEffect(() => {
     if (state.kind === "done" || state.kind === "failed" || state.kind === "submitting") heading.current?.focus();
   }, [state.kind]);
@@ -435,7 +441,6 @@ export function OwnerRefundDecisionScreen(props: Props) {
   const errors = fieldErrorsFor(failure?.fieldErrors ?? [], decisionFields).byField;
   const missing = failure?.status === 404 || failure?.status === 401;
   const terminal = stale === "already_decided" || stale === "invalid_state";
-  const exact = existing.filter((x) => x.cause === targetCause);
   function edit() {
     if (!command.busy) command.reset();
   }
@@ -459,13 +464,8 @@ export function OwnerRefundDecisionScreen(props: Props) {
           tone="warning"
           actions={
             terminal ? (
-              <Link
-                props={props}
-                href={
-                  exact.length === 1 && exact[0] && exact[0].amount > 0 ? refundSendHref(exact[0].refundId) : orderHref
-                }
-              >
-                {exact.length === 1 && exact[0] && exact[0].amount > 0 ? "환불 송금" : "주문 상세"}
+              <Link props={props} href={existingId ? refundSendHref(existingId) : orderHref}>
+                {existingId ? "환불 송금" : "주문 상세"}
               </Link>
             ) : undefined
           }
@@ -663,7 +663,6 @@ export function OwnerRefundDecisionScreen(props: Props) {
         onCancel={() => setConfirm(null)}
         onConfirm={() => {
           if (!confirm || busy) return;
-          setTargetCause(confirm.cause);
           command.submit(confirm);
           setConfirm(null);
         }}

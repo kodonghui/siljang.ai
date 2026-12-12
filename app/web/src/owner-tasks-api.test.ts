@@ -153,8 +153,8 @@ it.each([
   ["payment_mismatch", "payment-requests", ""],
   ["arrival_check", "payment-requests", ""],
   ["payment_overdue", "orders", "/overdue-decision"],
-  ["refund_decision", "orders", "/refund-decision"],
-  ["paid_after_cancel", "orders", "/refund-decision"],
+  ["refund_decision", "orders", ""],
+  ["paid_after_cancel", "orders", ""],
   ["refund_send", "refunds", ""],
 ] as const)("%s는 해당 작업의 안전한 내부 주소로 간다", (kind, path, action) => {
   const id = value.items[0].taskId;
@@ -201,4 +201,20 @@ it.each(["A1B2C3D", "A1B2C3D4"])("계약이 허용하는 %s 주문번호도 정�
   const r = await fetchOwnerTasks(query, SHOP_ID);
   expect(r.ok).toBe(true);
   if (r.ok) expect(r.data.items[0]?.order?.orderNo).toBe(orderNo);
+});
+
+it("환불 결정 업무의 정확한 대상 주소, 중복 원인은 주문 상세", async () => {
+  value = structuredClone(examples.refund_tasks.value);
+  const r = await fetchOwnerTasks(query, SHOP_ID);
+  expect(r.ok).toBe(true);
+  if (!r.ok) return;
+  const [shop, over] = r.data.items;
+  if (!shop || !over || !shop.order || !over.refundTarget) throw Error("fixture");
+  const base = `/owner/orders/${shop.order.orderId}`;
+  expect(taskHref(shop, r.data.items)).toBe(`${base}/refund-decision?cause=shop_cancel`);
+  expect(taskHref(over, r.data.items)).toBe(
+    `${base}/refund-decision?cause=over_received&paymentRequestId=${over.refundTarget.paymentRequestId}`,
+  );
+  expect(taskHref(shop, [...r.data.items, { ...shop, taskId: over.taskId }])).toBe(base);
+  expect(taskHref({ ...shop, refundTarget: null })).toBe(base);
 });
