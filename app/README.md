@@ -4544,3 +4544,11 @@ API-067은 완성 사진과 후기 사진의 게시 목록과 후보를 각각 �
 - `npm run test -w web -- OwnerPhotos.interaction`은 두 화면의 진입과 가게 범위 헤더, 서명 없는 주소 거절을 검사합니다.
 - `PLAYWRIGHT_MODULE=<설치한 Playwright 모듈 경로> node app/web/scripts/owner-photos-page-check.mjs`를 저장소 루트에서 실행하면 합성 응답 33가지(계약 응답 27개와 추가 사례)를 360·1280에서 각각 확인합니다. Chromium 기본 경로를 쓸 수 없는 경우 `CHROMIUM_EXECUTABLE`에 실행 파일 경로를 지정합니다.
 - 새로 고침 뒤 철회 표시, 다음 페이지 실패 뒤 재시도, 내리기 확인 창 취소와 포커스 복귀, 409에서 같은 요청 키 및 422 요청 키 재사용 오류에서 새 키를 검사합니다. 공개 예약 링크에 반영되는 시간은 배포 환경에서 확인할 항목입니다.
+
+### 784. 에스컬레이션 건 화면 (TASK-088)
+
+할 일 목록에서 에스컬레이션 건(SCR-017)을 열어 기다림·지연과 손님 말·서명 사진을 봅니다. 첫 말과 최근 덧붙은 질문 49개를 보여 주며 생략한 질문 수를 표시합니다. 마감된 날 문의와 결제 기다림 한도 건은 각 결정을 고르고 답을 함께 보낼 수 있습니다. 답과 결정을 확인한 뒤 보내며, 답한 건을 다시 열면 답·결정·시각·추가 수락을 사용한 주문을 읽습니다.
+
+- `npm run test -w web -- OwnerIssueReport.interaction`은 확인 창 취소·전송, 기다림·생략 표시와 문제 신고 전환을 검사합니다.
+- `PLAYWRIGHT_MODULE=<Playwright 모듈 경로> node app/web/scripts/owner-handoff-page-check.mjs`를 저장소 루트에서 실행하면 360px·1280px에서 API-041·042 응답의 화면 상태와 조작 영역을 검사합니다. 기존 신고 경로는 `ISSUE_CHECK_FILTER=API-083`으로 `owner-issue-report-page-check.mjs`를 실행합니다.
+- `owner-handoff-detail.test.ts`는 제한 역할에서 선택 필드, 최근 질문 선택 순서와 접속기록을 검사합니다.

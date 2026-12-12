@@ -161,6 +161,11 @@ describeDb("사장님 인계 상세 API-041", () => {
       "첫 질문",
       ...Array.from({ length: 49 }, (_, index) => `추가 질문 ${index + 4}`),
     ]);
+    const log = await isolated.db.query<{ action: string; owner_id: string; subject_ids: string[] }>(
+      "SELECT action,owner_id,subject_ids FROM access_logs WHERE shop_id=$1 AND api_id='API-041' AND request_path=$2",
+      [shop.shopId, `/api/owner/handoffs/${handoff}`],
+    );
+    expect(log.rows).toEqual([{ action: "read", owner_id: shop.ownerId, subject_ids: [shop.customerId] }]);
     await isolated.db.query(
       "UPDATE owner_tasks SET wait_status='late',late_notice_at=now() WHERE shop_id=$1 AND handoff_id=$2",
       [shop.shopId, handoff],

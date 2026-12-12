@@ -229,7 +229,7 @@ AI 상담과 주문 요청입니다. 끝나면 손님이 가게 채널에서 AI 
 | TASK-147 | SCR-010 문제 신고 카드 카카오 응답 | SPEC-057, SPEC-058, SPEC-069 | SCR-010 | TASK-028 | Claude | 0.5일 | 구현됨([#297](https://github.com/kodonghui/siljang.ai/pull/297))<br/>SCR-010 상태 6개마다 스킬 응답이 08 정의와 같음(카카오 응답 형식: 출력 3개 이하, 카드 설명 400자 이하), 09에서 그린 3개(normal·expired·error)와 그리지 않은 3개(done·stale·permission)는 08 와이어프레임과 09 토큰으로, 08 응답 행 29개마다 정한 상태로 보임 |
 | TASK-148 | SCR-012 후기 남기기 카카오 응답 | SPEC-062, SPEC-061, SPEC-019 | SCR-012 | TASK-028 | Claude | 0.5일 | 구현됨([#298](https://github.com/kodonghui/siljang.ai/pull/298))<br/>SCR-012 상태 4개마다 스킬 응답이 08 정의와 같음(카카오 응답 형식: 출력 3개 이하, 카드 설명 400자 이하), 09에서 그린 2개(normal·error)와 그리지 않은 2개(done·permission)는 08 와이어프레임과 09 토큰으로, 08 응답 행 12개마다 정한 상태로 보임 |
 | TASK-149 | SCR-013 사진 게시 동의 철회 카드 카카오 응답 | SPEC-063, SPEC-069 | SCR-013 | TASK-028 | Claude | 0.5일 | 구현됨([#299](https://github.com/kodonghui/siljang.ai/pull/299))<br/>SCR-013 상태 6개마다 스킬 응답이 08 정의와 같음(카카오 응답 형식: 출력 3개 이하, 카드 설명 400자 이하), 09에서 그린 3개(normal·expired·error)와 그리지 않은 3개(done·stale·permission)는 08 와이어프레임과 09 토큰으로, 08 응답 행 29개마다 정한 상태로 보임 |
-| TASK-150 | SCR-027 문제 신고 화면 | SPEC-058, SPEC-059, SPEC-060, SPEC-079 | SCR-027 | TASK-182, TASK-139, TASK-141 | Claude | 1일 | SCR-027 상태 9개를 360·1280에서 그려 page-check 통과(누르는 곳 44px), 09에서 그린 4개(normal·error·confirm-notify·confirm)와 그리지 않은 5개(loading·permission·stale·submitting·done)는 08 와이어프레임과 09 토큰으로, 08 응답 행 20개마다 정한 상태로 보임 |
+| TASK-150 | SCR-027 문제 신고 화면 | SPEC-058, SPEC-059, SPEC-060, SPEC-079 | SCR-027 | TASK-182, TASK-139, TASK-141 | Claude | 1일 | SCR-027 상태 9개를 360·1280에서 그려 page-check 통과(누르는 곳 44px), 09에서 그린 4개(normal·error·confirm-notify·confirm)와 그리지 않은 5개(loading·permission·stale·submitting·done)는 08 와이어프레임과 09 토큰으로, 08 응답 행 22개마다 정한 상태로 보임 |
 | TASK-151 | SCR-030 제작 목록 화면 | SPEC-050, SPEC-051, SPEC-053, SPEC-060 | SCR-030 | TASK-182, TASK-132, TASK-133, TASK-022 | Claude | 1일 | SCR-030 상태 8개를 360·1280에서 그려 page-check 통과(누르는 곳 44px), 09에서 그린 3개(normal·empty·error)와 그리지 않은 5개(loading·permission·stale·submitting·done)는 08 와이어프레임과 09 토큰으로, 08 응답 행 35개마다 정한 상태로 보임 |
 | TASK-152 | SCR-031 픽업 목록 화면 | SPEC-054, SPEC-055 | SCR-031 | TASK-182, TASK-132, TASK-136, TASK-137 | Claude | 1일 | SCR-031 상태 10개를 360·1280에서 그려 page-check 통과(누르는 곳 44px), 09에서 그린 5개(normal·empty·error·confirm-notify·confirm)와 그리지 않은 5개(loading·permission·stale·submitting·done)는 08 와이어프레임과 09 토큰으로, 08 응답 행 37개마다 정한 상태로 보임 |
 | TASK-153 | SCR-044 포트폴리오 화면 | SPEC-063 | SCR-044 | TASK-182, TASK-146 | Claude | 1일 | SCR-044 상태 8개를 360·1280에서 그려 page-check 통과(누르는 곳 44px), 09에서 그린 3개(normal·empty·error)와 그리지 않은 5개(loading·permission·stale·submitting·done)는 08 와이어프레임과 09 토큰으로, 08 응답 행 21개마다 정한 상태로 보임 |
@@ -480,7 +480,7 @@ AI 상담과 주문 요청입니다. 끝나면 손님이 가게 채널에서 AI 
 | SCR-024 | 변경 요청 | 10 | 4 | 6(loading·permission·stale·submitting·awaiting-payment·done) | 21 | TASK-128 |
 | SCR-025 | 환불 결정 | 8 | 3 | 5(loading·permission·stale·submitting·done) | 21 | TASK-129 |
 | SCR-026 | 환불 송금 | 8 | 3 | 5(loading·permission·stale·submitting·done) | 17 | TASK-130 |
-| SCR-027 | 문제 신고 | 9 | 4 | 5(loading·permission·stale·submitting·done) | 20 | TASK-150 |
+| SCR-027 | 문제 신고 | 9 | 4 | 5(loading·permission·stale·submitting·done) | 22 | TASK-150 |
 | SCR-028 | 입금 대조 목록 | 6 | 3 | 3(loading·permission·stale) | 6 | TASK-114 |
 | SCR-029 | 입금 대조 | 10 | 4 | 6(loading·permission·stale·submitting·mismatch·done) | 26 | TASK-115 |
 | SCR-030 | 제작 목록 | 8 | 3 | 5(loading·permission·stale·submitting·done) | 35 | TASK-151 |
