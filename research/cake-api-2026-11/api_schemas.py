@@ -1128,7 +1128,7 @@ S["RefundPreview"] = all_required({
     "calculatedAmount": integer(0, 100000000, desc="가게 규칙의 계산값(maxAmount를 넘지 않음). 손님이 취소 카드에서 본 금액. 손님 취소는 바탕에서 수수료를 먼저 빼고(바탕보다 크면 0원) 비율을 곱해 원 미만 버림(basis, SPEC-016). "
                                                "취소 뒤 들어온 입금·더 들어온 금액은 그 결제 안내에서 결제로 확인하지 않은 몫(들어온 금액 - 확인된 결제)에서 앞 환불이 셈한 몫(basis.excludedAmount)을 뺀 값. 환불을 정한 뒤 같은 결제 안내에 또 들어온 입금이면 새로 들어온 몫(SPEC-016·071)"),
     "minAmount": integer(0, 100000000, desc="정할 수 있는 가장 작은 금액 = 계산값(REQ-170). 낮으면 422 below_calculated"),
-    "maxAmount": integer(0, 100000000, desc="정할 수 있는 가장 큰 금액(받은 금액 - 이미 정한 환불, REQ-165)"),
+    "maxAmount": integer(0, 100000000, desc="정할 수 있는 가장 큰 금액(0원 이상, 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액, REQ-165). 현재 감소 변경의 환불을 정할 때는 그 차액을 빼지 않음"),
     "basis": ref("RefundBasis"),
 }, optional=("revision",), desc="환불 계산 미리보기. order는 돈을 받고 환불을 남길 주문(재제작 주문이면 원래 주문, 그 재제작 주문은 basis.remakeOrder)")
 S["ShopCancelResult"] = all_required({
@@ -1207,7 +1207,7 @@ S["RefundInput"] = obj({
     "paymentRequestId": dict(UUID, description="돌려줄 들어온 입금의 결제 안내(cause가 paid_after_cancel·over_received일 때 꼭, SPEC-071)"),
     "decision": enum(["full", "partial", "none"], col="refunds.decision",
                      desc="전액 환불·일부 환불·환불 없이 취소(계산값이 0원일 때만, REQ-170). 금액이 내려간 변경(change_reduced)은 차액 돌려주기라 partial(계산값 0원이면 none)만, full이면 필드 오류 not_allowed(SPEC-047)"),
-    "amount": integer(0, 100000000, col="refunds.amount", desc="none이면 0. 계산값보다 낮으면 필드 오류 below_calculated(REQ-170), 받은 금액 - 이미 정한 환불을 넘으면 exceeds_received"),
+    "amount": integer(0, 100000000, col="refunds.amount", desc="none이면 0. 계산값보다 낮으면 필드 오류 below_calculated(REQ-170), 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액을 넘으면 exceeds_received"),
     "overrideReason": string(1, 200, col="refunds.override_reason", desc="계산값과 다른 금액(보상이 아니라 높은 금액만 됨)이면 꼭 1~200자(없으면 필드 오류 required, REQ-084). 같으면 보내지 않음"),
 }, ["baseRevision", "cause", "decision", "amount"], desc="주문의 baseRevision으로 정함. 같은 사유의 환불은 한 번(G2). 우리는 돈을 옮기지 않음(REQ-079). "
                                                       "경로의 주문이 재제작 주문이면 원래 주문의 돈으로 셈해 환불을 원래 주문에 남김(SPEC-060)")

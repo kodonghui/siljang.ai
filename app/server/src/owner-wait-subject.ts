@@ -2,7 +2,7 @@
 const CUSTOM_WAIT_CUTOFF_SQL =
   "((wait_order.pickup_day-wait_calendar.order_cutoff_days+wait_calendar.order_cutoff_time) AT TIME ZONE wait_shop.time_zone)";
 const CUSTOM_WAIT_END_SQL = `CASE WHEN wait_order.requested_at>=${CUSTOM_WAIT_CUTOFF_SQL} THEN wait_order.pickup_at ELSE ${CUSTOM_WAIT_CUTOFF_SQL} END`;
-export const CHANGE_WAIT_END_SQL = "wait_order.pickup_at-make_interval(hours=>wait_rules.change_deadline_hours)";
+export const CHANGE_WAIT_END_SQL = "public.owner_change_wait_deadline(wait_task.shop_id,wait_change.id)";
 export const OWNER_WAIT_CLOSURE_SOURCES = {
   handoff: "handoff_open",
   custom_order: "custom_order_wait_end",
@@ -12,14 +12,13 @@ export const OWNER_WAIT_CLOSURE_SOURCES = {
 export type OwnerWaitClosureKind = keyof typeof OWNER_WAIT_CLOSURE_SOURCES;
 
 /** TASK-075: 실제 응답 API가 연결된 대상만 닫는다.
- * 맞춤 주문(API-046/TASK-092), 변경 요청(API-062·063/TASK-117)은
- * 응답·경합·할 일 연결을 확인할 때까지 지연 안내만 유지한다.
- * 변경 마감 뒤의 지연 안내는 제외하되, 변경 닫힘은 TASK-117까지 켜지 않는다.
+ * 맞춤 주문(API-046/TASK-092)은 응답·경합·할 일 연결을 확인할 때까지 지연 안내만 유지한다.
+ * 변경 마감 닫힘은 API-063과 공통 함수를 사용한다.
  * 맞춤 주문 닫힘을 활성화하기 전 0065의 무조건 finished_at 기록을
  * A22의 모든 관련 업무 종료 판정으로 교체해야 한다. 0073은 빈 값만 복구한다.
  * 일반 결제 확인 요청 상한은 TASK-098의 공용 기한 처리로 닫는다(차액 제외).
  */
-export const OWNER_WAIT_CLOSURE_KINDS: readonly OwnerWaitClosureKind[] = ["handoff", "payment_claim"];
+export const OWNER_WAIT_CLOSURE_KINDS: readonly OwnerWaitClosureKind[] = ["handoff", "payment_claim", "change_request"];
 
 function ownerWaitBeforeClosureSql(at: string): string {
   const enabled =
@@ -44,8 +43,6 @@ export const OWNER_WAIT_SUBJECT_SQL = `
     WHEN 'payment_claim' THEN wait_payment.order_id WHEN 'payment_mismatch' THEN wait_payment.order_id
     WHEN 'handoff' THEN NULL ELSE wait_task.order_id END
   LEFT JOIN business_calendars wait_calendar ON wait_calendar.shop_id=wait_task.shop_id
-  LEFT JOIN orders wait_root ON wait_root.shop_id=wait_task.shop_id AND wait_root.id=coalesce(wait_order.remake_of_order_id,wait_order.id)
-  LEFT JOIN operating_rules wait_rules ON wait_rules.shop_id=wait_task.shop_id AND wait_rules.id=wait_root.operating_rules_id
   JOIN consultations wait_consultation ON wait_consultation.shop_id=wait_task.shop_id AND wait_consultation.id=coalesce(wait_handoff.consultation_id,wait_issue_detail.consultation_id,wait_order.consultation_id)
   WHERE wait_task.shop_id=$1 AND wait_consultation.status<>'deleted' AND wait_order.personal_data_purged_at IS NULL`;
 

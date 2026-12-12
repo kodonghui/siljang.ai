@@ -71,7 +71,7 @@ describe("찾는 곳과 05 인덱스", () => {
               )
             : claimCondition;
       expect(s.claim).toBe(
-        `SELECT t.id FROM ${s.table} t WHERE t.shop_id = $1 AND t.id = $2 AND ${conditionWithShopLock} AND t.${s.dueColumn} <= $3 FOR UPDATE SKIP LOCKED`,
+        `SELECT t.id FROM ${s.table} t WHERE t.shop_id = $1 AND t.id = $2 AND ${conditionWithShopLock} AND t.${s.dueColumn} <= $3${name === "change_wait_end" ? "" : " FOR UPDATE SKIP LOCKED"}`,
       );
     });
   }

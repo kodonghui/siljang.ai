@@ -173,7 +173,7 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     }
   });
 
-  it("기본 등록부는 에스컬레이션과 일반 결제 확인 상한을 마감에 닫는다", async () => {
+  it("기본 등록부는 에스컬레이션·변경 요청과 일반 결제 확인 상한을 마감에 닫는다", async () => {
     const { id, task } = await openHandoff();
     const jobs = runnableJobs().filter((job) => job.name === "owner_wait");
     await runDueJobs({ db: isolated.db, jobs, now: WEEK, log: () => {} });
@@ -183,7 +183,7 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
     );
     expect(await notices()).toEqual([expect.objectContaining({ kind: "no_answer_closed" })]);
     expect(await alerts()).toEqual([]);
-    expect(jobs[0]?.sources).toEqual(["owner_task_wait", "handoff_open", "payment_claim_cap"]);
+    expect(jobs[0]?.sources).toEqual(["owner_task_wait", "handoff_open", "payment_claim_cap", "change_wait_end"]);
   });
 
   it("기한이 지난 옛 인계 53건을 기본 실행기에서 한 번에 최대 50건씩 닫고 안내도 건마다 한 번만 남긴다", async () => {
@@ -522,17 +522,13 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
       (await isolated.db.query("SELECT status,closed_at,decided_at FROM change_requests WHERE id=$1", [change]))
         .rows[0],
     ).toEqual({
-      status: allClosures ? "closed_no_answer" : "requested",
-      closed_at: allClosures ? deadline : null,
+      status: "closed_no_answer",
+      closed_at: deadline,
       decided_at: null,
     });
-    expect(await taskState(task)).toMatchObject({ wait_status: allClosures ? "closed_no_answer" : "waiting" });
-    expect(await notices()).toEqual(allClosures ? [expect.objectContaining({ kind: "no_answer_closed" })] : []);
+    expect(await taskState(task)).toMatchObject({ wait_status: "closed_no_answer" });
+    expect(await notices()).toEqual([expect.objectContaining({ kind: "no_answer_closed" })]);
     expect(await alerts()).toHaveLength(0);
-    if (!allClosures)
-      expect(
-        (await scope().transaction((tx) => deferredKakaoBatch(tx, shop.customerId, { now: deadline }))).messages,
-      ).toHaveLength(0);
   });
 
   it("#4 7일째 에스컬레이션을 닫고 문의 끊김 이후에 닫힘 안내만 전한다", async () => {

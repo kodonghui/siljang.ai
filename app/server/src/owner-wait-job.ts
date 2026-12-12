@@ -2,7 +2,6 @@ import { eventKeys, insertOnce } from "./event-keys";
 import type { TransactionHandler } from "./job-runner";
 import { DELAY_NOTICE_TEXT, NO_ANSWER_TEXT } from "./kakao-customer-notice-message";
 import {
-  CHANGE_WAIT_END_SQL,
   OWNER_WAIT_ACTIVE_SQL,
   OWNER_WAIT_DELAY_TEMPLATE,
   OWNER_WAIT_END_SQL,
@@ -168,26 +167,7 @@ async function closeCustomOrder(db: ShopDb, id: string, now: Date) {
 }
 
 async function closeChange(db: ShopDb, id: string, now: Date) {
-  // 변경 응답 경로가 주문을 먼저 잡았으면 그 트랜잭션의 결과를 다음 실행에서 확인한다.
-  const order = (
-    await db.run<{ id: string }>(
-      `SELECT wait_order.id FROM orders wait_order JOIN change_requests wait_change ON wait_change.shop_id=$1 AND wait_change.order_id=wait_order.id
-       JOIN operating_rules wait_rules ON wait_rules.shop_id=$1 AND wait_rules.id=wait_order.operating_rules_id
-       WHERE wait_order.shop_id=$1 AND wait_change.id=$2 AND wait_order.status='confirmed' AND (${CHANGE_WAIT_END_SQL})<=$3
-       FOR UPDATE OF wait_order SKIP LOCKED`,
-      [id, now],
-    )
-  ).rows[0];
-  if (!order) return;
-  const changed = await db.run(
-    `UPDATE change_requests SET status='closed_no_answer',closed_at=$3,lock_version=lock_version+1
-     WHERE shop_id=$1 AND id=$2 AND status='requested' AND decided_at IS NULL`,
-    [id, now],
-  );
-  if (changed.rowCount === 0) return;
-  await closeWaitTasks(db, "change_request", id, now);
-  const recipient = await orderRecipient(db, order.id);
-  if (recipient) await notice(db, recipient, id, now, "change");
+  await db.run("SELECT public.close_owner_change_no_answer($1,$2,$3) FROM shops WHERE id=$1", [id, now]);
 }
 
 export function createOwnerWaitHandler(closureKinds: readonly OwnerWaitClosureKind[]): TransactionHandler {
