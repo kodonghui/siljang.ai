@@ -50,7 +50,7 @@ export interface Services {
   kakaoSkillKey(connectionId: string, version: number): Promise<string>;
   kakaoProofPhrase(connectionId: string, startedAt: Date): Promise<string>;
   /** 배포 설정으로 고른 회사·모델의 호출 모듈. AI_PROVIDER 등이 없으면 MissingSettingError. */
-  aiModel(options?: Pick<AiModelOptions, "totalTimeoutMs">): AiModel;
+  aiModel(options?: Pick<AiModelOptions, "totalTimeoutMs" | "outputSchema">): AiModel;
   /** 회사/모델과 선택 회사 키의 존재. 실제 업무 처리기의 준비 여부나 호출 성공이 아니다. */
   readonly aiConfigured: boolean;
   readonly aiProviderConfigured: boolean;
@@ -175,14 +175,14 @@ export function createServices(env: Bindings, settings: Settings, overrides: Ser
     },
     aiModel(options = {}) {
       if (overrides.aiModel !== undefined) return overrides.aiModel;
-      if (ai !== undefined && options.totalTimeoutMs === undefined) return ai;
+      if (ai !== undefined && options.totalTimeoutMs === undefined && options.outputSchema === undefined) return ai;
       if (settings.ai === null) throw new MissingSettingError("AI_PROVIDER and AI_MODEL are not set");
       const model = createAiModel(settings.appEnv, settings.ai, {
         ...options,
-        outputSchema: "consultation",
+        outputSchema: options.outputSchema ?? "consultation",
         ...(overrides.now ? { now: overrides.now } : {}),
       });
-      if (options.totalTimeoutMs === undefined) ai = model;
+      if (options.totalTimeoutMs === undefined && options.outputSchema === undefined) ai = model;
       return model;
     },
     kakaoEvents() {

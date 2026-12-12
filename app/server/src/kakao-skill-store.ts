@@ -1,6 +1,7 @@
 import { kakaoAiCostLimit } from "./kakao-ai-cost";
 import { type AuthorizedKakaoSkill, kakaoReceiptKey } from "./kakao-skill-auth";
-import { storeMaskedMessageText } from "./message-masking";
+import { messageNumbers, storeMaskedMessageText } from "./message-masking";
+import { pendingRefundOrders } from "./refund-account-intake";
 import type { Services } from "./services";
 import { type ShopDb, type ShopRequestDb, withShopSavepoint } from "./shop-scope";
 
@@ -29,9 +30,14 @@ export async function prepareKakaoTextReceipt(
 ): Promise<"rate_limited" | "masking_failed" | "ai_cost_limit" | "ok"> {
   let maskingFailed = false;
   try {
-    await withShopSavepoint(tx, (part) =>
-      storeMaskedMessageText(part, () => services.fieldCrypto(), receipt, utterance),
-    );
+    await withShopSavepoint(tx, async (part) => {
+      const needsContext = messageNumbers(utterance).some(
+        (number) => number.kind === "long_number" && number.digits.length >= 10 && number.digits.length <= 16,
+      );
+      const refundAccount =
+        needsContext && (await pendingRefundOrders(part, receipt.customerId, services.now())).length > 0;
+      await storeMaskedMessageText(part, () => services.fieldCrypto(), receipt, utterance, { refundAccount });
+    });
   } catch (error) {
     maskingFailed = true;
     onMaskingFailure(error);

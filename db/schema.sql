@@ -1002,6 +1002,7 @@ CREATE TABLE refunds (
   refund_account_enc     text CHECK (refund_account_enc ~ '^v[1-9][0-9]{0,2}:[A-Za-z0-9_-]{39,}$'), -- 환불받을 손님 계좌번호를 앱이 암호화한 값(5절 E20, REQ-191). 숫자와 '-' 형식은 06단계 API가 봄. 그 가게 사장님 화면의 이 환불과 사유를 적고 연 운영자에게만, AI·로그 0번(R19, REQ-193). 주문이 끝나고 30일 뒤 지움(SPEC-065)
   refund_account_last4   text CHECK (refund_account_last4 ~ '^[0-9]{4}$'), -- 환불받을 계좌번호 끝 4자리(운영자 화면의 가린 값, SPEC-073). 주문이 끝나고 30일 뒤 지움(SPEC-065)
   refund_holder_name     text CHECK (char_length(refund_holder_name) BETWEEN 1 AND 30), -- 환불받을 계좌의 예금주. 주문이 끝나고 30일 뒤 지움(SPEC-065)
+  refund_account_received_at timestamptz,                 -- 손님이 환불 계좌를 말한 메시지의 수신 시각. 같은 시각 또는 이전 메시지는 계좌를 덮어쓰지 않음(SPEC-049).
   decided_at             timestamptz NOT NULL DEFAULT now(), -- 정한 시각
   sent_at                timestamptz,                    -- 사장님이 '보냄'을 표시한 시각(REQ-172). 우리는 돈을 옮기지 않음(REQ-079). 그 전까지 환불 보내기 할 일이 남음(REQ-173)
   CONSTRAINT refunds_shop_scope UNIQUE (shop_id, id),
@@ -5913,7 +5914,7 @@ BEGIN
       VALUES(p_shop,'task:refund_send:'||refund_id::text,p_root,refund_id,'refund_send',p_at) RETURNING id INTO send_task_id;
     INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
       VALUES(p_shop,'notice:'||refund_id::text||':refund',o.customer_id,o.consultation_id,p_root,'refund','refund:v1',
-        '환불 금액은 '||p_amount::text||'원이에요. 가게 계좌에서 반환하거나 카드 결제를 취소해 드려요.','deferred',p_at);
+        '환불 금액은 '||p_amount::text||'원이에요. 가게 계좌에서 반환하거나 카드 결제를 취소해 드려요. 계좌로 환불받으시려면 은행, 계좌번호, 예금주를 한 번에 적어 주세요. 카드로 결제하셨다면 계좌는 적지 않으셔도 돼요.','deferred',p_at);
   END IF;
   IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
     INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_root) ON CONFLICT(order_id) DO NOTHING;
@@ -6437,6 +6438,88 @@ BEGIN
 END
 $purge_reason_acl$;
 
+-- 그 가게의 그 손님이 이번 상담에서 실제로 말한 계좌만, 원래 주문의 열린 환불 모두에 남긴다.
+-- 손님→상담→메시지→재제작 주문→원래 주문→환불 ID 순서. 보내기·삭제와 직렬화한다.
+CREATE FUNCTION public.save_customer_refund_account(p_shop uuid,p_customer uuid,p_consultation uuid,p_message uuid,
+  p_order uuid,p_placeholder text,p_bank text,p_enc text,p_last4 text,p_holder text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $save_refund_account$
+DECLARE source_at timestamptz; source_body text; eligible integer; changed integer;
+BEGIN
+  IF p_shop IS NULL OR p_customer IS NULL OR p_consultation IS NULL OR p_message IS NULL OR p_order IS NULL
+    OR p_placeholder IS NULL OR p_placeholder!~'^\[계좌번호[0-9]{1,3}\]$'
+    OR p_enc IS NULL OR p_enc!~'^v[1-9][0-9]{0,2}:[A-Za-z0-9_-]{39,}$' OR char_length(p_enc)>256
+    OR p_last4 IS NULL OR p_last4!~'^[0-9]{4}$'
+    OR p_bank IS NULL OR char_length(p_bank) NOT BETWEEN 1 AND 30 OR btrim(p_bank)=''
+    OR p_holder IS NULL OR char_length(p_holder) NOT BETWEEN 1 AND 30 OR btrim(p_holder)=''
+    OR p_bank~'[[:cntrl:]0-9［］]' OR p_holder~'[[:cntrl:]0-9［］]'
+    OR position('[' in p_bank)>0 OR position(']' in p_bank)>0
+    OR position('[' in p_holder)>0 OR position(']' in p_holder)>0 THEN RETURN 'invalid'; END IF;
+  PERFORM 1 FROM public.customers WHERE shop_id=p_shop AND id=p_customer FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'invalid'; END IF;
+  PERFORM 1 FROM public.consultations WHERE shop_id=p_shop AND id=p_consultation AND customer_id=p_customer
+    AND turn_trace_id=p_message::text AND status NOT IN ('ended','deleted','dropped') FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'invalid'; END IF;
+  SELECT created_at,body_masked INTO source_at,source_body FROM public.messages
+    WHERE shop_id=p_shop AND id=p_message AND consultation_id=p_consultation
+      AND direction='inbound' AND author='customer' AND kind='text' FOR UPDATE;
+  IF NOT FOUND OR source_body IS NULL OR NOT isfinite(source_at) OR position(p_placeholder in source_body)=0
+    OR (SELECT count(DISTINCT v[1]) FROM regexp_matches(source_body,'(\[계좌번호[0-9]{1,3}\])','g') v)<>1
+    OR NOT EXISTS (SELECT 1 FROM public.masked_values WHERE shop_id=p_shop AND consultation_id=p_consultation
+      AND kind='account' AND placeholder=p_placeholder AND original_enc IS NOT NULL AND last4=p_last4)
+    THEN RETURN 'invalid'; END IF;
+
+  -- 재제작 취소 환불의 주문부터 잡는다(0076과 동일). 손님 잠금으로 새 결정·보냄과도 차례를 정한다.
+  PERFORM 1 FROM public.orders c WHERE c.shop_id=p_shop AND c.customer_id=p_customer AND c.id<>p_order
+    AND c.remake_of_order_id=p_order AND EXISTS (
+      SELECT 1 FROM public.refunds f WHERE f.shop_id=p_shop AND f.order_id=p_order AND f.cancelled_order_id=c.id
+        AND f.amount>0 AND f.sent_at IS NULL AND f.decided_at<=source_at)
+    ORDER BY c.id FOR UPDATE;
+  PERFORM 1 FROM public.orders WHERE shop_id=p_shop AND id=p_order AND customer_id=p_customer
+    AND remake_of_order_id IS NULL AND personal_data_purged_at IS NULL AND finished_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'none'; END IF;
+  PERFORM 1 FROM public.refunds f WHERE f.shop_id=p_shop AND f.order_id=p_order AND f.amount>0
+    AND f.sent_at IS NULL AND f.method IS DISTINCT FROM 'card_cancel' AND f.decided_at<=source_at
+    AND (f.cancelled_order_id IS NULL OR EXISTS (
+      SELECT 1 FROM public.orders c WHERE c.shop_id=p_shop AND c.id=f.cancelled_order_id AND c.customer_id=p_customer
+        AND c.personal_data_purged_at IS NULL AND c.finished_at IS NULL
+        AND (c.id=p_order OR c.remake_of_order_id=p_order)))
+    ORDER BY f.id FOR UPDATE;
+  GET DIAGNOSTICS eligible = ROW_COUNT;
+  IF eligible=0 THEN RETURN 'none'; END IF;
+  UPDATE public.refunds f SET refund_bank_name=p_bank,refund_account_enc=p_enc,
+    refund_account_last4=p_last4,refund_holder_name=p_holder,refund_account_received_at=source_at
+    WHERE f.shop_id=p_shop AND f.order_id=p_order AND f.amount>0
+      AND f.sent_at IS NULL AND f.method IS DISTINCT FROM 'card_cancel' AND f.decided_at<=source_at
+      AND (f.refund_account_received_at IS NULL OR f.refund_account_received_at<source_at)
+      AND (f.cancelled_order_id IS NULL OR EXISTS (
+        SELECT 1 FROM public.orders c WHERE c.shop_id=p_shop AND c.id=f.cancelled_order_id AND c.customer_id=p_customer
+          AND c.personal_data_purged_at IS NULL AND c.finished_at IS NULL
+          AND (c.id=p_order OR c.remake_of_order_id=p_order)));
+  GET DIAGNOSTICS changed = ROW_COUNT;
+  RETURN CASE WHEN changed=0 THEN 'unchanged' ELSE 'saved' END;
+END
+$save_refund_account$;
+
+REVOKE ALL ON FUNCTION public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text) FROM PUBLIC;
+DO $refund_account_acl$
+DECLARE denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text) TO siljang_runtime;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_purge') THEN
+    GRANT SELECT (refund_account_received_at), UPDATE (refund_account_received_at) ON public.refunds TO siljang_purge;
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text) FROM %I',denied);
+    IF pg_catalog.has_function_privilege(denied,'public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text)','EXECUTE') THEN
+      RAISE EXCEPTION '0080: 제한 함수의 공개 역할 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$refund_account_acl$;
+
 -- ▼ 컬럼 설명: build_erd.py가 각 컬럼 줄 끝의 설명에서 만듦. 이 아래는 손으로 고치지 않음.
 COMMENT ON COLUMN owners.id IS '사장님 ID';
 COMMENT ON COLUMN owners.kakao_account_id IS '카카오 로그인 사용자 번호. 사장님 알림을 보내는 Event API의 appUserId(SPEC-067, REQ-260). 카카오 토큰은 어디에도 두지 않음(SPEC-001, REQ-135)';
@@ -6904,6 +6987,7 @@ COMMENT ON COLUMN refunds.refund_bank_name IS '환불받을 손님 은행(SPEC-0
 COMMENT ON COLUMN refunds.refund_account_enc IS '환불받을 손님 계좌번호를 앱이 암호화한 값(5절 E20, REQ-191). 숫자와 ''-'' 형식은 06단계 API가 봄. 그 가게 사장님 화면의 이 환불과 사유를 적고 연 운영자에게만, AI·로그 0번(R19, REQ-193). 주문이 끝나고 30일 뒤 지움(SPEC-065)';
 COMMENT ON COLUMN refunds.refund_account_last4 IS '환불받을 계좌번호 끝 4자리(운영자 화면의 가린 값, SPEC-073). 주문이 끝나고 30일 뒤 지움(SPEC-065)';
 COMMENT ON COLUMN refunds.refund_holder_name IS '환불받을 계좌의 예금주. 주문이 끝나고 30일 뒤 지움(SPEC-065)';
+COMMENT ON COLUMN refunds.refund_account_received_at IS '손님이 환불 계좌를 말한 메시지의 수신 시각. 같은 시각 또는 이전 메시지는 계좌를 덮어쓰지 않음(SPEC-049).';
 COMMENT ON COLUMN refunds.decided_at IS '정한 시각';
 COMMENT ON COLUMN refunds.sent_at IS '사장님이 ''보냄''을 표시한 시각(REQ-172). 우리는 돈을 옮기지 않음(REQ-079). 그 전까지 환불 보내기 할 일이 남음(REQ-173)';
 COMMENT ON COLUMN slot_holds.id IS '자리 ID';

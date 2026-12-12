@@ -2422,6 +2422,10 @@ SELECT pg_temp.expect_left('취소 공통부는 SECURITY INVOKER이고 공개 �
 SELECT pg_temp.expect_left('손님 취소 함수는 카드 및 필수 인자 빠짐을 거절',$$SELECT public.cancel_order_by_customer(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)$$,'invalid_state');
 
 -- 결과
+-- TASK-125 / SPEC-049: 시각은 nullable, 저장 함수만 공개 실행 금지 및 고정 검색 경로.
+SELECT pg_temp.expect_left('환불 계좌 수신 시각은 nullable timestamptz',$$SELECT data_type || '/' || is_nullable FROM information_schema.columns WHERE table_schema='public' AND table_name='refunds' AND column_name='refund_account_received_at'$$,'timestamp with time zone/YES');
+SELECT pg_temp.expect_left('환불 계좌 저장은 전용 제한 함수만 사용',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text)'::regprocedure$$,'true/true/true');
+
 SELECT count(*) FILTER (WHERE ok) AS blocked, count(*) FILTER (WHERE NOT ok) AS not_blocked FROM rule_results \gset
 SELECT name, detail FROM rule_results WHERE NOT ok ORDER BY name;
 SELECT 'rule_tests: ' || :blocked || ' blocked, ' || :not_blocked || ' not blocked' AS summary;

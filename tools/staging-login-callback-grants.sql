@@ -403,3 +403,6 @@ GRANT EXECUTE ON FUNCTION public.cancel_order_by_shop(uuid,uuid,integer,timestam
 -- TASK-122: 손님 취소 계산 잠금 및 확인 카드의 제한 함수. 공통부는 실행 권한 없음.
 GRANT EXECUTE ON FUNCTION public.lock_customer_cancel_source(uuid,uuid,uuid,uuid),
   public.cancel_order_by_customer(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz) TO :"runtime_role";
+
+-- TASK-125: 손님 환불 계좌 쓰기만 제한 함수에 위임. 계좌/수신 시각 컬럼 직접 조회·수정 없음.
+GRANT EXECUTE ON FUNCTION public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text) TO :"runtime_role";

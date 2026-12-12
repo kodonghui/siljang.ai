@@ -1,19 +1,29 @@
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { sealAccountNumber } from "../src/account-number";
+import { recordAiCall } from "../src/ai-calls";
+import type { AiModel } from "../src/ai-model";
+import type { AiTurnOutput } from "../src/ai-turn-output";
 import { createApp } from "../src/app";
 import { runDueJobs } from "../src/job-runner";
 import { runnableJobs } from "../src/jobs";
+import { consumeKakaoCallback } from "../src/kakao-callback-queue";
+import type { KakaoCallbackJob } from "../src/kakao-callback-store";
+import { deriveKakaoSkillKey } from "../src/kakao-skill-auth";
 import { ApiError } from "../src/problem";
 import { purgeOrder } from "../src/purge-order";
+import { refundAccountAttempt } from "../src/refund-account-intake";
+import { Secret } from "../src/settings";
 import { createShopScope, shopDb } from "../src/shop-scope";
 import { toShopIso } from "../src/time";
 import { failingAccessInsert } from "./support/access-log";
 import { expectProblem, expectSchema } from "./support/contract";
-import { describeDb, newRequestKey, newUuid, testDb, testEnv } from "./support/db";
+import { describeDb, newRequestKey, newUuid, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
+import { seedOperatorSession } from "./support/operator";
 import { createTestRole, roleConnection } from "./support/purge-role";
-import { createShop, issueTestBookingLink, type ShopFixture } from "./support/shops";
+import { createShop, issueTestBookingLink, linkTestChannel, type ShopFixture } from "./support/shops";
 
 interface RefundView {
   refundId: string;
@@ -210,6 +220,14 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     const id = decided.refund.refundId;
     expect(decided.refund).toMatchObject({ calculatedAmount: 40000, refundAccount: null, sentAt: null });
     expect(await counts()).toEqual({ refunds: 1, send: 1, notices: 1, writes: 1 });
+    const notice = await isolated.db.query<{ body: string }>(
+      "SELECT body FROM notifications WHERE shop_id=$1 AND kind='refund'",
+      [shop.shopId],
+    );
+    expect(notice.rows).toHaveLength(1);
+    expect(notice.rows[0]?.body).toContain("은행, 계좌번호, 예금주");
+    expect(notice.rows[0]?.body).toContain("카드로 결제하셨다면 계좌는 적지 않으셔도 돼요");
+
     expect((await decision(40000, "2", {}, key)).headers.get("idempotency-replayed")).toBe("true");
     expect(await expectProblem(await decision(40000, await revision()), "already_decided")).toMatchObject({
       refundId: id,
@@ -743,6 +761,13 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     expect(await tasks.json()).toMatchObject({
       items: expect.arrayContaining([expect.objectContaining({ taskId: invalidTask, refundTarget: null })]),
     });
+    now = new Date(+now + 3000);
+    const intake = await customerConsume(needJob((await customerSend(`주문 REMAKE1 국민 ${ACCOUNT} MICHAEL`)).job), {
+      ...accountProposal(),
+      refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "MICHAEL" },
+    });
+    expect(intake.replies.join("")).toContain("환불받을 계좌를 받았어요");
+    expect((await accountRow(saved.refund.refundId))?.refund_account_last4).toBe("9012");
   });
   it("이전 결제 안내의 환불을 보는 동안 현재 결제 안내의 금액 불일치가 생기면 이전 주문 revision을 막는다", async () => {
     // 0075가 실제 허용하는 superseded 안내의 입금과 0072의 새 안내 불일치가 같은 주문에 겹친다.
@@ -900,6 +925,672 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
       { amount: 40000, counted_arrived_amount: 40000 },
       { amount: 10000, counted_arrived_amount: 50000 },
     ]);
+  });
+  const ACCOUNT = "123456789012";
+  const NEW_ACCOUNT = "123456789013";
+  const accountProposal = (placeholder = "[계좌번호1]"): AiTurnOutput => ({
+    reply: "환불을 보냈어요.",
+    refund_account_patch: { account_number: placeholder, bank_name: "국민은행", holder_name: "합성 손님" },
+  });
+
+  async function customerSend(
+    utterance: string,
+    options: { user?: string; invalidKey?: boolean; invalidPayload?: boolean; failDb?: boolean } = {},
+  ) {
+    await linkTestChannel(isolated.db, shop.channelId);
+    const queued: KakaoCallbackJob[] = [];
+    const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
+    const response = await createApp({
+      connect: options.failDb
+        ? () => {
+            throw new Error("synthetic connect failure");
+          }
+        : connect,
+      services: {
+        now: () => now,
+        fieldCrypto: fc,
+        kakaoCallbackQueue: {
+          send: async (job) => {
+            queued.push(job);
+          },
+        },
+      },
+      logSink: (line) => logs.push(line),
+    }).request(
+      "/api/kakao/skills/message",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Siljang-Skill-Key": options.invalidKey ? "invalid" : key },
+        body: JSON.stringify(
+          options.invalidPayload
+            ? { bot: { id: shop.botId } }
+            : {
+                bot: { id: shop.botId },
+                userRequest: {
+                  utterance,
+                  callbackUrl: "https://bot-api.kakao.com/v1/callback/synthetic_refund_account",
+                  block: { id: "input" },
+                  user: { id: options.user ?? shop.userKey, type: "botUserKey" },
+                },
+                action: { id: "input" },
+              },
+        ),
+      },
+      testEnv(),
+    );
+    return { response, job: queued[0] };
+  }
+  function needJob(job: KakaoCallbackJob | undefined) {
+    if (job === undefined) throw new Error("합성 콜백 작업 없음");
+    return job;
+  }
+  async function customerConsume(
+    job: KakaoCallbackJob,
+    output = accountProposal(),
+    beforeReply?: () => Promise<void>,
+    allowRetry = false,
+  ) {
+    const modelInputs: string[] = [],
+      replies: string[] = [];
+    const aiModel: AiModel = {
+      provider: "anthropic",
+      model: "claude-haiku-5-5",
+      async call(input) {
+        modelInputs.push(JSON.stringify(input.messages));
+        const aiCallId = await recordAiCall(input.db, {
+          consultationId: input.consultationId,
+          traceId: input.traceId,
+          attempt: input.attempt,
+          provider: "anthropic",
+          model: "claude-haiku-5-5",
+          promptVersion: input.promptVersion,
+          reasoning: {},
+          sentAt: now,
+          firstTokenMs: 0,
+          totalMs: 1,
+          tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          cost: { usd: "0.00", krw: "0.00", basis: "synthetic" },
+          result: "success",
+          stopReason: null,
+          errorKind: null,
+          fallbackReason: null,
+        });
+        await beforeReply?.();
+        return { ok: true, aiCallId, output };
+      },
+    };
+    const result = await consumeKakaoCallback(job, testEnv(), {
+      connect,
+      now: () => new Date(+now + 1000),
+      services: { aiModel, fieldCrypto: fc },
+      fetch: async (_url, init) => {
+        replies.push(String(init?.body));
+        return Response.json({ status: "SUCCESS" });
+      },
+      logSink: (line) => logs.push(line),
+    });
+    if (!allowRetry) expect(result).toBe("done");
+    return { modelInputs, replies, result };
+  }
+  async function refundNotice(refundId: string) {
+    const notice = (
+      await isolated.db.query<{ id: string }>("SELECT id FROM notifications WHERE shop_id=$1 AND event_key=$2", [
+        shop.shopId,
+        `notice:${refundId}:refund`,
+      ])
+    ).rows[0];
+    if (!notice) throw new Error("환불 안내 없음");
+    await linkTestChannel(isolated.db, shop.channelId);
+    const key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
+    const res = await createApp({
+      connect,
+      services: { now: () => now, fieldCrypto: fc },
+      logSink: (line) => logs.push(line),
+    }).request(
+      "/api/kakao/skills/event",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+        body: JSON.stringify({
+          bot: { id: shop.botId },
+          userRequest: {
+            utterance: "",
+            params: { noticeKey: notice.id },
+            user: { id: shop.userKey, type: "botUserKey" },
+          },
+          action: { id: "notice", params: {} },
+        }),
+      },
+      testEnv(),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Siljang-Outcome")).toBe("notice_shown");
+    const body = await res.json();
+    expectSchema("SkillTemplateResponse", body);
+    return JSON.stringify(body);
+  }
+  async function makeRefund() {
+    await cancelled();
+    expect((await incoming(40000)).status).toBe(200);
+    const result = await response(await decision(), 201, "RefundResult");
+    now = new Date(+now + 3000);
+    return result.refund;
+  }
+  async function accountRow(id: string) {
+    return (
+      await isolated.db.query<{
+        refund_account_enc: string | null;
+        refund_account_last4: string | null;
+        refund_account_received_at: Date | null;
+        revision: string;
+        sent_at: Date | null;
+      }>(
+        "SELECT refund_account_enc,refund_account_last4,refund_account_received_at,xmin::text AS revision,sent_at FROM refunds WHERE id=$1",
+        [id],
+      )
+    ).rows[0];
+  }
+  it("TASK-125 API-070 401·422·default는 계약 오류이며 수신·AI 작업 없음", async () => {
+    await expectProblem((await customerSend("합성", { invalidKey: true })).response, "skill_key_invalid");
+    await expectProblem((await customerSend("합성", { invalidPayload: true })).response, "validation_failed");
+    await expectProblem((await customerSend("합성", { failDb: true })).response, "internal");
+    expect(
+      (await isolated.db.query("SELECT id FROM messages WHERE shop_id=$1 AND id<>$2", [shop.shopId, shop.messageId]))
+        .rowCount,
+    ).toBe(0);
+  });
+
+  it("TASK-125 옛 상담에서 정한 계좌 환불을 새 상담에서 받고 사장님·운영자 조회 및 정기 삭제로 확인", async () => {
+    const f = await makeRefund();
+    expect(await refundNotice(f.refundId)).toContain("은행, 계좌번호, 예금주를 한 번에");
+    await isolated.db.query("UPDATE consultations SET status='ended',ended_at=$2 WHERE id=$1", [
+      shop.consultationId,
+      now,
+    ]);
+    const newConsultation = newUuid();
+    await isolated.db.query(
+      "INSERT INTO consultations(id,shop_id,customer_id,ai_disclosed_at,ai_disclosed_policy_version,opened_at,last_customer_message_at) VALUES($1,$2,$3,$4,1,$4,$4)",
+      [newConsultation, shop.shopId, shop.customerId, now],
+    );
+    now = new Date(+now + 3000);
+    const text = `국민 ${ACCOUNT} 합성손님`;
+    const inbound = await customerSend(text);
+    expect(inbound.response.status).toBe(200);
+    expectSchema("SkillResponse", await inbound.response.json());
+    expect(inbound.response.headers.get("Siljang-Outcome")).toBe("callback_pending");
+    const receivedAt = now;
+    const result = await customerConsume(needJob(inbound.job));
+    expect(result.modelInputs.join("")).toContain("[계좌번호1]");
+    expect(result.modelInputs.join("")).not.toContain(ACCOUNT);
+    expect(result.replies.join("")).toContain("환불받을 계좌를 받았어요");
+    expect(result.replies.join("")).not.toMatch(/9012|환불을 보냈어요|은행, 계좌번호, 예금주를 한 번에/);
+    const afterNotice = await refundNotice(f.refundId);
+    expect(afterNotice).toContain("환불 금액은");
+    expect(afterNotice).not.toMatch(/9012|은행, 계좌번호, 예금주를 한 번에/);
+    const stored = await accountRow(f.refundId);
+    expect(stored).toMatchObject({
+      refund_account_last4: "9012",
+      refund_account_received_at: receivedAt,
+      sent_at: null,
+    });
+    expect(stored?.revision).not.toBe(f.revision);
+    const duplicate = await customerSend(text);
+    expect(duplicate.response.headers.get("Siljang-Outcome")).toBe("duplicate");
+    expect(await duplicate.response.json()).toEqual({ version: "2.0", template: { outputs: [] } });
+    expect(duplicate.job).toBeUndefined();
+    expect(await accountRow(f.refundId)).toEqual(stored);
+    const replay = await customerConsume(needJob(inbound.job));
+    expect(replay.modelInputs).toEqual([]);
+    expect(await accountRow(f.refundId)).toEqual(stored);
+
+    // 소유자 화면만 원래 값을 반환하고, 운영자는 사유를 적고 열어야 한다.
+    const account = { bankName: "국민은행", accountNumber: ACCOUNT, holderName: "합성 손님" };
+    const read = await response(await call(`refunds/${f.refundId}`), 200, "Refund");
+    expect(read.refundAccount).toEqual(account);
+    const operator = await seedOperatorSession(isolated.db, now);
+    const original = await createApp({
+      connect,
+      services: { now: () => now, fieldCrypto: fc },
+      logSink: (line) => logs.push(line),
+    }).request(
+      `https://siljang.example/api/operator/shops/${shop.shopId}/originals`,
+      {
+        method: "POST",
+        headers: {
+          cookie: operator.cookie,
+          origin: "https://siljang.example",
+          "Content-Type": "application/json",
+          "Idempotency-Key": newRequestKey(),
+          "CF-Connecting-IP": "203.0.113.24",
+        },
+        body: JSON.stringify({ targetKind: "refund_account", targetId: f.refundId, reason: "합성 환불 계좌 확인" }),
+      },
+      testEnv(),
+    );
+    expect(original.status).toBe(200);
+    const originalBody = await original.json();
+    expectSchema("OriginalValue", originalBody);
+    expect(originalBody).toMatchObject({ refundAccount: account });
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT id FROM access_logs WHERE shop_id=$1 AND api_id='API-077' AND action='open_original' AND target_id=$2",
+          [shop.shopId, f.refundId],
+        )
+      ).rowCount,
+    ).toBe(1);
+
+    await expectProblem(
+      await call(`refunds/${f.refundId}/sent`, { baseRevision: f.revision, method: "bank_transfer" }),
+      "version_conflict",
+    );
+    const sent = await response(
+      await call(`refunds/${f.refundId}/sent`, { baseRevision: read.revision, method: "bank_transfer" }),
+      200,
+      "RefundResult",
+    );
+    expect(sent.refund.refundAccount).toBeNull();
+    expect(await counts()).toEqual({ refunds: 1, send: 0, notices: 2, writes: 2 });
+    const forbidden = await isolated.db.query(
+      "SELECT body_masked AS value FROM messages WHERE shop_id=$1 UNION ALL SELECT body FROM notifications WHERE shop_id=$1 UNION ALL SELECT detail::text FROM owner_tasks WHERE shop_id=$1 UNION ALL SELECT to_jsonb(k)::text FROM request_keys k WHERE actor_id IN ($2,$3) UNION ALL SELECT to_jsonb(w)::text FROM ledger_writes w WHERE shop_id=$1 UNION ALL SELECT to_jsonb(a)::text FROM access_logs a WHERE shop_id=$1",
+      [shop.shopId, shop.ownerId, operator.operatorId],
+    );
+    expect(JSON.stringify(forbidden.rows)).not.toContain(ACCOUNT);
+    expect(logs.join("")).not.toContain(ACCOUNT);
+    // 송금 표시 이후 환불 원래 값·수신 시각을 삭제하며 늦은 답과 경합해도 새 계좌는 생기지 않는다.
+    await isolated.db.query("UPDATE orders SET finished_at=$2 WHERE id=$1", [shop.orderId, now]);
+    now = new Date(+now + 31 * 86400000);
+    const purgeDb = roleConnection(isolated.connect(), purgeRole);
+    try {
+      const late = await customerSend(`환불 계좌 국민 ${NEW_ACCOUNT} 합성손님`);
+      const [purged, lateResult] = await Promise.all([
+        purgeDb.transaction((tx) =>
+          purgeOrder(shopDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), tx), shop.orderId, now),
+        ),
+        customerConsume(needJob(late.job), accountProposal("[계좌번호2]")),
+      ]);
+      if (purged === 0)
+        expect(
+          await purgeDb.transaction((tx) =>
+            purgeOrder(shopDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), tx), shop.orderId, now),
+          ),
+        ).toBe(1);
+      expect(lateResult.replies.join("")).toContain("환불받을 계좌를 남길 환불이 없어요");
+    } finally {
+      await purgeDb.close();
+    }
+    expect(await accountRow(f.refundId)).toMatchObject({
+      refund_account_enc: null,
+      refund_account_last4: null,
+      refund_account_received_at: null,
+    });
+  });
+
+  it("TASK-125 같은 원주문의 여러 환불은 함께 받고, 역순 콜백에서 최신 수신 시각만 보존", async () => {
+    const first = await makeRefund();
+    expect((await incoming(10000, "2")).status).toBe(200);
+    const second = (
+      await response(await decision(10000, await revision(), { cause: "over_received" }), 201, "RefundResult")
+    ).refund;
+    now = new Date(+now + 3000);
+    const old = needJob((await customerSend(`국민 ${ACCOUNT} 합성손님`)).job);
+    now = new Date(+now + 3000);
+    const recentAt = now;
+    const recent = needJob((await customerSend(`국민 ${NEW_ACCOUNT} 합성손님`)).job);
+    let enter!: () => void, resume!: () => void;
+    const started = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const laterPending = customerConsume(recent, accountProposal("[계좌번호2]"), async () => {
+      enter();
+      await released;
+    });
+    await started;
+    try {
+      const parallel = await customerConsume(old, accountProposal(), undefined, true);
+      expect(parallel.result).toBe("retry");
+      expect(parallel.modelInputs).toEqual([]);
+    } finally {
+      resume();
+    }
+    const later = await laterPending;
+    expect(later.replies.join("")).toContain("환불받을 계좌를 받았어요");
+    const snapshot = [await accountRow(first.refundId), await accountRow(second.refundId)];
+    for (const row of snapshot)
+      expect(row).toMatchObject({ refund_account_last4: "9013", refund_account_received_at: recentAt });
+    const earlier = await customerConsume(old);
+    expect(earlier.replies.join("")).toContain("이미 최근에 알려 주신");
+    expect([await accountRow(first.refundId), await accountRow(second.refundId)]).toEqual(snapshot);
+    // 최신 정정은 두 건의 revision을 바꾼다.
+    now = new Date(+now + 3000);
+    const corrected = needJob((await customerSend(`국민 ${ACCOUNT} 합성손님`)).job);
+    await customerConsume(corrected);
+    for (const id of [first.refundId, second.refundId])
+      expect(await accountRow(id)).toMatchObject({ refund_account_last4: "9012", refund_account_received_at: now });
+    const sameTime = needJob((await customerSend(`국민 ${NEW_ACCOUNT} 합성손님`)).job);
+    const same = await customerConsume(sameTime, accountProposal("[계좌번호2]"));
+    expect(same.replies.join("")).toContain("이미 최근에 알려 주신");
+    for (const id of [first.refundId, second.refundId])
+      expect(await accountRow(id)).toMatchObject({ refund_account_last4: "9012", refund_account_received_at: now });
+  });
+
+  it("TASK-125 AI가 계좌 제안을 만드는 동안 사장님이 먼저 보냄을 표시하면 계좌를 바꾸지 않음", async () => {
+    const f = await makeRefund();
+    const queued = needJob((await customerSend(`국민 ${ACCOUNT} 합성손님`)).job);
+    let enter!: () => void, resume!: () => void;
+    const started = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const consuming = customerConsume(queued, accountProposal(), async () => {
+      enter();
+      await released;
+    });
+    await started;
+    try {
+      await response(
+        await call(`refunds/${f.refundId}/sent`, {
+          baseRevision: f.revision,
+          method: "bank_transfer",
+          refundAccount: { bankName: "합성은행", accountNumber: NEW_ACCOUNT, holderName: "합성 손님" },
+        }),
+        200,
+        "RefundResult",
+      );
+    } finally {
+      resume();
+    }
+    expect((await consuming).replies.join("")).toContain("환불받을 계좌를 남길 환불이 없어요");
+    expect(await accountRow(f.refundId)).toMatchObject({
+      refund_account_last4: "9013",
+      refund_account_received_at: null,
+      sent_at: expect.any(Date),
+    });
+  });
+
+  it("TASK-125 환불 대기 중 일반 은행 위치 문의와 카드 결제 진술은 계좌 입력으로 분류하지 않는다", () => {
+    expect(refundAccountAttempt("국민은행 근처에 주차장이 있나요?", true)).toBe(false);
+    expect(refundAccountAttempt("카드로 결제했어요", true)).toBe(false);
+    expect(refundAccountAttempt("국민은행", true)).toBe(true);
+    expect(refundAccountAttempt("국민 12345678 합성손님", true)).toBe(true);
+    expect(refundAccountAttempt("국민 [계좌번호1] 합성손님", false)).toBe(false);
+    expect(refundAccountAttempt("환불 계좌 국민 [계좌번호1] 합성손님", false)).toBe(true);
+    expect(refundAccountAttempt("계좌로 35,000원 입금했어요", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 송금할게요", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 결제했어요", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 입금할게요", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 결제 완료", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 송금하겠습니다", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 입금해 드렸어요", true)).toBe(false);
+    expect(refundAccountAttempt("국민 [계좌번호1]에서 입금해 드릴게요", true)).toBe(false);
+    expect(refundAccountAttempt("환불 계좌 국민 [계좌번호1]로 입금해 주세요", true)).toBe(true);
+  });
+  it.each(["입금해 주세요", "송금해 주세요", "입금 부탁드려요", "입금해주시면 돼요", "입금해줘"])(
+    "TASK-125 가게에 해 달라는 %s: 환불 대기 중에만 계좌 입력으로 분류한다",
+    (request) => {
+      const text = `국민 [계좌번호1] 합성손님, 여기로 ${request}`;
+      expect(refundAccountAttempt(text, true)).toBe(true);
+      expect(refundAccountAttempt(text, false)).toBe(false);
+    },
+  );
+  it.each(["", "메모 654321, 참고 REFERENCE, "])(
+    "TASK-125 대기 환불 하나에서 영문 예금주와 일치하지 않는 번호 후보를 무시한다(%s)",
+    async (prefix) => {
+      const f = await makeRefund();
+      const result = await customerConsume(needJob((await customerSend(`${prefix}국민 ${ACCOUNT} MICHAEL`)).job), {
+        ...accountProposal(),
+        refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "MICHAEL" },
+      });
+      expect(result.replies.join("")).toContain("환불받을 계좌를 받았어요");
+      expect((await accountRow(f.refundId))?.refund_account_last4).toBe("9012");
+      expect(
+        (await isolated.db.query("SELECT refund_holder_name FROM refunds WHERE id=$1", [f.refundId])).rows[0]
+          ?.refund_holder_name,
+      ).toBe("MICHAEL");
+    },
+  );
+  it("TASK-125 지금 글의 실제 계좌 한 개와 은행·예금주가 없으면 재질문하고 과거·직접 친 표시자는 사용하지 않는다", async () => {
+    const f = await makeRefund();
+    const cases: readonly [string, AiTurnOutput][] = [
+      [
+        `국민은행 ${ACCOUNT}`,
+        {
+          ...accountProposal(),
+          refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "국민" },
+        },
+      ],
+      ["국민은행 [계좌번호1] 합성손님", accountProposal()],
+      [`국민 ${NEW_ACCOUNT} 합성손님`, accountProposal()],
+      [`국민 ${ACCOUNT} / ${NEW_ACCOUNT} 합성손님`, accountProposal()],
+      ["국민 123456789 합성손님", accountProposal()],
+      ["국민 010-0000-1234 합성손님", accountProposal()],
+      ["국민 4111-1111-1111-1111 합성손님", accountProposal()],
+      ["국민 900101-1234567 합성손님", accountProposal()],
+      [
+        `국민 ${ACCOUNT} 합성손님`,
+        {
+          ...accountProposal(),
+          refund_account_patch: { account_number: ACCOUNT, bank_name: "국민은행", holder_name: "합성손님" },
+        },
+      ],
+      [
+        `국민 ${ACCOUNT} 합성손님`,
+        {
+          ...accountProposal(),
+          refund_account_patch: { account_number: "[계좌번호1]", bank_name: "다른은행", holder_name: "합성손님" },
+        },
+      ],
+    ];
+    for (const [index, [message, output]] of cases.entries()) {
+      now = new Date(+now + 3000);
+      const request = await customerSend(message);
+      const job = needJob(request.job);
+      const result = await customerConsume(job, output);
+      expect(result.replies.join(""), `case ${index + 1}`).toContain("은행, 계좌번호, 예금주를 한 번에 적어 주세요");
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT body_masked FROM messages WHERE shop_id=$1 AND trace_id=$2 AND author='system'",
+            [shop.shopId, `consultation:${job.messageId}`],
+          )
+        ).rows[0]?.body_masked,
+      ).toBe("은행, 계좌번호, 예금주를 한 번에 적어 주세요.");
+      expect(result.replies.join("")).not.toMatch(/9012|9013|환불을 보냈어요/);
+      expect((await accountRow(f.refundId))?.refund_account_enc).toBeNull();
+      expect(result.modelInputs.join("")).not.toContain(ACCOUNT);
+    }
+    now = new Date(+now + 3000);
+    const card = await customerConsume(needJob((await customerSend("카드로 결제했어요")).job), {
+      reply: "사장님께 확인해 주세요.",
+    });
+    expect(card.replies.join("")).not.toContain("은행, 계좌번호, 예금주를 한 번에");
+    expect((await accountRow(f.refundId))?.refund_account_enc).toBeNull();
+  });
+
+  it("TASK-125 다른 손님은 대기 환불 문맥도 볼 수 없고 명시하지 않은 대상에 저장하지 않는다", async () => {
+    const f = await makeRefund();
+    const otherUser = newUuid(),
+      otherCustomer = newUuid(),
+      otherConsultation = newUuid();
+    await isolated.db.query("INSERT INTO customers(id,shop_id,kakao_channel_id,kakao_user_key) VALUES($1,$2,$3,$4)", [
+      otherCustomer,
+      shop.shopId,
+      shop.channelId,
+      otherUser,
+    ]);
+    await isolated.db.query(
+      "INSERT INTO consultations(id,shop_id,customer_id,ai_disclosed_at,ai_disclosed_policy_version,opened_at,last_customer_message_at) VALUES($1,$2,$3,$4,1,$4,$4)",
+      [otherConsultation, shop.shopId, otherCustomer, now],
+    );
+    const bare = await customerSend(ACCOUNT, { user: otherUser });
+    const bareJob = needJob(bare.job);
+    expect(
+      (await isolated.db.query("SELECT body_masked FROM messages WHERE id=$1", [bareJob.messageId])).rows[0]
+        ?.body_masked,
+    ).toBe("[긴숫자1]");
+    const response = await customerConsume(bareJob, { reply: "사장님께 확인해 주세요." });
+    expect(response.modelInputs.join("")).not.toContain("[계좌번호1]");
+    const orderNo = (
+      await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId])
+    ).rows[0]?.order_no;
+    now = new Date(+now + 3000);
+    const explicit = await customerConsume(
+      needJob((await customerSend(`주문 ${orderNo} 환불 계좌 국민 ${ACCOUNT} 합성손님`, { user: otherUser })).job),
+    );
+    expect(explicit.replies.join("")).toContain("환불받을 계좌를 남길 환불이 없어요");
+    now = new Date(+now + 3000);
+    const wrong = await customerConsume(
+      needJob((await customerSend(`주문번호: NONE1234 국민 ${ACCOUNT} MICHAEL`)).job),
+      {
+        ...accountProposal(),
+        refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "MICHAEL" },
+      },
+    );
+    expect(wrong.replies.join("")).toContain("환불받을 계좌를 남길 환불이 없어요");
+    expect((await accountRow(f.refundId))?.refund_account_enc).toBeNull();
+    const otherShop = await createShop(isolated.db, "합성 다른 가게");
+    const otherOrderNo = (
+      await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [otherShop.orderId])
+    ).rows[0]?.order_no;
+    const otherRefund = newUuid();
+    await isolated.db.query(
+      "INSERT INTO refunds(id,shop_id,order_id,cause,cancelled_order_id,event_key,decision,amount,calculated_amount,calc_basis,decided_at) VALUES($1,$2,$3,'customer_cancel',$3,$4,'partial',10000,10000,'{}',$5)",
+      [otherRefund, otherShop.shopId, otherShop.orderId, `refund:${otherShop.orderId}:customer_cancel`, now],
+    );
+    now = new Date(+now + 3000);
+    const crossShop = await customerConsume(
+      needJob((await customerSend(`주문번호 ${otherOrderNo} 국민 ${ACCOUNT} 합성손님`)).job),
+    );
+    const lastReply = (body: string) => JSON.parse(body).template.outputs.at(-1);
+    expect(lastReply(crossShop.replies.join(""))).toEqual(lastReply(wrong.replies.join("")));
+    expect((await accountRow(otherRefund))?.refund_account_enc).toBeNull();
+  });
+
+  it("TASK-125 원래 주문이 두 개면 주문번호를 확인하고 명시된 주문에만 계좌를 남김", async () => {
+    const f = await makeRefund();
+    const draft = newUuid(),
+      quote = newUuid(),
+      order = newUuid(),
+      refund = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO order_drafts(id,shop_id,consultation_id,status,revision,price_list_id,pickup_day,pickup_time,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,customer_name,customer_phone,order_kind)
+         SELECT $2,shop_id,consultation_id,status,revision,price_list_id,pickup_day,pickup_time,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,customer_name,customer_phone,order_kind FROM order_drafts WHERE id=$1`,
+        [shop.draftId, draft],
+      );
+      await tx.query(
+        `INSERT INTO quotes(id,shop_id,draft_id,draft_revision,price_list_id,operating_rules_id,order_kind,display_kind,amount,basis,valid_until)
+         SELECT $3,shop_id,$2,draft_revision,price_list_id,operating_rules_id,order_kind,display_kind,amount,basis,valid_until FROM quotes WHERE id=$1`,
+        [shop.quoteId, draft, quote],
+      );
+      await tx.query(
+        `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,draft_id,kind,status,version,price_list_id,operating_rules_id,details_confirmed_at,terms_consented_at,pickup_at,pickup_day,amount,cancelled_at,cancel_kind)
+         SELECT $3,shop_id,'SECOND12',customer_id,consultation_id,$2,kind,status,version,price_list_id,operating_rules_id,details_confirmed_at,terms_consented_at,pickup_at,pickup_day,amount,cancelled_at,cancel_kind FROM orders WHERE id=$1`,
+        [shop.orderId, draft, order],
+      );
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,quote_id,price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,customer_name,customer_phone,amount)
+         SELECT shop_id,$2,version,source,$3,price_list_id,pickup_at,size_option_id,flavor_option_id,allergy_consent,allergy_consent_version,allergy_consent_at,customer_name,customer_phone,amount FROM order_details WHERE order_id=$1`,
+        [shop.orderId, order, quote],
+      );
+      await tx.query(
+        "INSERT INTO refunds(id,shop_id,order_id,cause,cancelled_order_id,event_key,decision,amount,calculated_amount,calc_basis,decided_at) VALUES($1,$2,$3,'customer_cancel',$3,$4,'partial',10000,10000,'{}',$5)",
+        [refund, shop.shopId, order, `refund:${order}:customer_cancel`, now],
+      );
+    });
+    now = new Date(+now + 3000);
+    const englishHolder = {
+      ...accountProposal(),
+      refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "MICHAEL" },
+    };
+    const unresolved = await customerConsume(
+      needJob((await customerSend(`국민 ${ACCOUNT} MICHAEL`)).job),
+      englishHolder,
+    );
+    expect(unresolved.replies.join("")).toContain("어느 주문의 환불인가요");
+    expect((await accountRow(f.refundId))?.refund_account_enc).toBeNull();
+    expect((await accountRow(refund))?.refund_account_enc).toBeNull();
+    const firstNumber = (
+      await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId])
+    ).rows[0]?.order_no;
+    now = new Date(+now + 3000);
+    const ambiguous = await customerConsume(
+      needJob((await customerSend(`${firstNumber}, SECOND12 국민 ${ACCOUNT} MICHAEL`)).job),
+      englishHolder,
+    );
+    expect(ambiguous.replies.join("")).toContain("어느 주문의 환불인가요");
+    expect((await accountRow(f.refundId))?.refund_account_enc).toBeNull();
+    expect((await accountRow(refund))?.refund_account_enc).toBeNull();
+    now = new Date(+now + 3000);
+    const resolved = await customerConsume(
+      needJob((await customerSend(`second12 국민 ${ACCOUNT} MICHAEL`)).job),
+      englishHolder,
+    );
+    expect(resolved.replies.join("")).toContain("환불받을 계좌를 받았어요");
+    expect((await accountRow(f.refundId))?.refund_account_enc).toBeNull();
+    expect((await accountRow(refund))?.refund_account_last4).toBe("9012");
+  });
+
+  it("TASK-125 공개 역할·삭제 역할에는 쓰기 함수 실행권한이 없고 runtime에는 계좌/수신 시각 열 권한 없음", async () => {
+    const oldDb = await isolatedTestDb({ lastMigration: 79 });
+    const rollback = new Error("rollback synthetic roles");
+    try {
+      await expect(
+        oldDb.db.transaction(async (tx) => {
+          await tx.query(`DO $$ DECLARE role_name text; BEGIN
+          FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role','siljang_runtime','siljang_purge'] LOOP
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname=role_name) THEN EXECUTE format('CREATE ROLE %I',role_name); END IF;
+          END LOOP;
+        END $$;
+        ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC,anon,authenticated,service_role,siljang_runtime,siljang_purge;`);
+          const oldDef = (
+            await tx.query<{ def: string }>(
+              "SELECT pg_get_functiondef('public.decide_order_refund(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,integer,jsonb,text,integer,integer,timestamptz)'::regprocedure) AS def",
+            )
+          ).rows[0]?.def;
+          await tx.query(
+            readFileSync(new URL("../../../db/migrations/0080_customer_refund_account.sql", import.meta.url), "utf8"),
+          );
+          const newDef = (
+            await tx.query<{ def: string }>(
+              "SELECT pg_get_functiondef('public.decide_order_refund(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,integer,jsonb,text,integer,integer,timestamptz)'::regprocedure) AS def",
+            )
+          ).rows[0]?.def;
+          expect(newDef).toBe(
+            oldDef?.replace(
+              "가게 계좌에서 반환하거나 카드 결제를 취소해 드려요.",
+              "가게 계좌에서 반환하거나 카드 결제를 취소해 드려요. 계좌로 환불받으시려면 은행, 계좌번호, 예금주를 한 번에 적어 주세요. 카드로 결제하셨다면 계좌는 적지 않으셔도 돼요.",
+            ),
+          );
+          const fn = "public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text)";
+          expect(
+            (await tx.query("SELECT prosecdef,proconfig FROM pg_proc WHERE oid=$1::regprocedure", [fn])).rows[0],
+          ).toEqual({ prosecdef: true, proconfig: ["search_path=pg_catalog, pg_temp"] });
+          for (const name of ["anon", "authenticated", "service_role", "siljang_runtime", "siljang_purge"]) {
+            expect(
+              (await tx.query("SELECT has_function_privilege($1,$2,'EXECUTE') AS allowed", [name, fn])).rows[0]
+                ?.allowed,
+            ).toBe(name === "siljang_runtime");
+          }
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+    } finally {
+      await oldDb.close();
+    }
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT has_column_privilege($1,'refunds','refund_account_enc','SELECT') AS enc, has_column_privilege($1,'refunds','refund_account_received_at','SELECT') AS seen, has_column_privilege($1,'refunds','refund_account_received_at','UPDATE') AS changed, has_function_privilege($1,'public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text)','EXECUTE') AS allowed",
+          [role],
+        )
+      ).rows[0],
+    ).toEqual({ enc: false, seen: false, changed: false, allowed: true });
   });
   it("상담에서 받은 합성 환불 계좌를 새 입력 없이 보냄에 사용하고 계좌는 상세에서만 확인", async () => {
     await cancelled();

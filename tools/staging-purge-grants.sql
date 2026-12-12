@@ -41,3 +41,6 @@ GRANT EXECUTE ON FUNCTION public.find_settled_orders(timestamptz,integer,uuid[])
   public.finish_settled_order(uuid,uuid,timestamptz) TO :"purge_role";
 -- finished_at 복구 후 지연 제약 검사가 읽는 재제작 관계 ID만 추가한다.
 GRANT SELECT (remake_of_order_id) ON orders TO :"purge_role";
+
+-- TASK-125 (0080): 수신 시각도 계좌와 함께 삭제한다. 이전 이행 호환 권한 묶음에는 넣지 않는다.
+GRANT SELECT (refund_account_received_at), UPDATE (refund_account_received_at) ON refunds TO :"purge_role";

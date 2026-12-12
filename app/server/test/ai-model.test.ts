@@ -306,6 +306,25 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     }
   });
 
+  it.each(PROVIDERS)("TASK-125 환불 계좌 전용 전송 스키마(%s)는 기존 계약 계좌 제안만 사용한다", async (provider) => {
+    const output = {
+      reply: "",
+      refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "합성손님" },
+    };
+    const wire = provider === "openai" ? strictFill(providerOutputSchema(provider, "refund_account"), output) : output;
+    const { seen, outcome } = await run(provider, streamReply(provider, JSON.stringify(wire)), {
+      model: { outputSchema: "refund_account" },
+    });
+    expect(outcome).toMatchObject({ ok: true, output });
+    const body = seen[0]?.body ?? {};
+    const format = provider === "anthropic" ? body.output_config : body.text;
+    const schema = (format as { format: { schema: Record<string, unknown> } }).format.schema;
+    expect(Object.keys(schema.properties as Record<string, unknown>)).toEqual([
+      "reply",
+      "refund_account_patch",
+      "handoff",
+    ]);
+  });
   it.each(PROVIDERS)("상담 전송 스키마(%s)는 지원하지 않는 제안을 제외한다", async (provider) => {
     const output = { reply: "확인했어요.", quote_request: { size: "1호", flavor: "생크림" } };
     const response =
