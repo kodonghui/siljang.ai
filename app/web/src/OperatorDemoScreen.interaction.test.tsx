@@ -104,9 +104,18 @@ it("메시지 응답 카드와 대조 금액을 표시하고 삭제를 한 번 �
         },
       });
     if (url.endsWith("/deposit"))
-      return json({ ...seeded, deposits: [{ id: "deposit-demo", orderNo: "DEMO0001", paymentRequestId: order.paymentRequestId, amount: 34000 }] });
+      return json({
+        ...seeded,
+        deposits: [
+          { id: "deposit-demo", orderNo: "DEMO0001", paymentRequestId: order.paymentRequestId, amount: 34000 },
+        ],
+      });
     if (url.endsWith("/reconcile"))
-      return json({ ...seeded, orders: [{ ...order, paymentStatus: "mismatch" }], result: { reconciliation: "mismatch" } });
+      return json({
+        ...seeded,
+        orders: [{ ...order, paymentStatus: "mismatch" }],
+        result: { reconciliation: "mismatch" },
+      });
     if (url.endsWith("/clear")) return json(empty);
     return json(seeded);
   });
@@ -181,6 +190,32 @@ it("QA API에 실제 AI가 열려 있어도 화면은 선택한 가게의 모의
       JSON.stringify({ shopId, guest: 0, utterance: "합성 문의" }),
     ),
   );
+});
+
+it("대조가 거부되면 실패를 알리고 방금 기록한 입금을 화면에 유지한다", async () => {
+  const deposit = {
+    id: "demo-deposit",
+    orderNo: order.orderNo,
+    paymentRequestId: order.paymentRequestId,
+    amount: 35000,
+  };
+  const fetch = vi.fn(async (url: string) => {
+    if (url.endsWith("/deposit")) return json({ ...seeded, deposits: [deposit] });
+    if (url.endsWith("/reconcile")) {
+      return Response.json(
+        { type: "/problems/invalid_state", title: "지금 상태에서는 할 수 없어요", status: 409, code: "invalid_state" },
+        { status: 409, headers: { "content-type": "application/problem+json" } },
+      );
+    }
+    return json(seeded);
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "입금 넣기" }));
+  fireEvent.click(await screen.findByRole("button", { name: "대조 실행" }));
+  expect(await screen.findByRole("heading", { name: "지금 상태에서는 할 수 없어요" })).toBeTruthy();
+  expect(screen.getByText("DEMO0001 · 35,000원")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "대조 실행" })).toBeTruthy();
 });
 
 it("선택한 손님의 새 상담을 시작한다", async () => {

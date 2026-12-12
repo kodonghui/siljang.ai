@@ -1,6 +1,7 @@
 export const DEMO_SCREEN = "/operator/demo";
 export const DEMO_API = "/api/operator/demo";
 export const DEMO_SHOP_ID = "de000000-0000-4000-8000-000000000001";
+export const DEMO_SHOP = { id: DEMO_SHOP_ID, name: "[시연] 달빛 케이크" } as const;
 // 배포된 0059 SQL도 같은 값을 사용합니다. 두 구현의 값은 회귀 시험에서 대조합니다.
 export const DEMO_OWNER_ID = "de000000-0000-4000-8000-000000000002";
 export const DEMO_KAKAO_ACCOUNT_ID = -990001;
@@ -17,6 +18,10 @@ export const DEMO_ENABLED_HEADER = "Siljang-Operator-Demo";
 
 export function demoEnabled(env: Readonly<Record<string, unknown>>): boolean {
   return env.APP_ENV === "staging" && env.ENABLE_OPERATOR_DEMO === "true";
+}
+
+export function demoPaidAiEnabled(env: Readonly<Record<string, unknown>>): boolean {
+  return demoEnabled(env) && env.ENABLE_OPERATOR_DEMO_PAID_AI === "true";
 }
 
 export function demoPath(path: string, root: string): boolean {

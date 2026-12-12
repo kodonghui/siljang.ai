@@ -1550,8 +1550,8 @@ op(id="API-073", method="post", path="/kakao/skills/event", op="showNotice", tag
 # ═══ 스테이징 운영자 시연 ════════════════════════════════════════════════════
 op(id="API-085", method="get", path="/operator/demo", op="getOperatorDemo", tag="운영자",
    summary="운영자 시연 준비 상태 조회", spec=["SPEC-071"], auth="operator", staging=True,
-   desc="시연 기능을 켠 스테이징의 합성 가게 준비 상태와 주문·입금을 읽는다. 그 외 환경에서는 404다. "
-        "실제 AI 상담을 선택할 수 있는지 함께 읽는다. 생성·삭제·입금·예약 작업과 초기화 차단 응답은 연결된 내부 계약에 적는다.",
+   desc="시연 기능을 켠 스테이징의 선택 가능한 가게, 준비 상태와 주문·입금을 읽는다. 그 외 환경에서는 404다. "
+        "상담 QA의 실제 AI 사용 가능 여부를 함께 읽는다. 생성·삭제·입금·대조·예약 작업과 초기화 차단 응답은 연결된 내부 계약에 적는다.",
    ok=[(200, "OperatorDemoState", {"empty": {"seeded": False, "shopId": None, "orders": [], "deposits": [], "realAiAvailable": False}})],
    errors={404: ["not_found"]},
    omit={"403": O403_OPERATOR, "409": O409_READ, "422": O422_NOINPUT},
@@ -1561,7 +1561,7 @@ op(id="API-085", method="get", path="/operator/demo", op="getOperatorDemo", tag=
 op(id="API-086", method="post", path="/operator/demo/message", op="sendOperatorDemoMessage", tag="운영자",
    summary="합성 상담 메시지 수신", spec=["SPEC-071"], auth="operator", staging=True, idem=True,
    desc="시연 기능을 켠 스테이징의 고정 합성 가게 한 곳에서만 받는다. 같은 출처와 활성 2단계 인증 운영자 세션이 필요하다. "
-        "realAi가 true일 때만 실제 모델 처리를 요청하며 상담·가게 비용 한도를 확인한다. 카카오 콜백 주소를 받거나 발신하지 않는다. "
+        "스테이징에서 상담 QA의 유료 호출 설정을 별도로 켜고 realAi가 true일 때만 실제 모델 처리를 요청하며 상담·가게 비용 한도를 확인한다. 카카오 콜백 주소를 받거나 발신하지 않는다. "
         "같은 요청 키는 결과를 다시 읽고 모델 처리를 시작하지 않는다.",
    body="OperatorDemoMessageInput", body_examples={"simulation": {"guest": 0, "utterance": "1호 케이크를 예약하고 싶어요."}},
    ok=[(200, "OperatorDemoMessageState", {"answered": {
@@ -1576,7 +1576,7 @@ op(id="API-086", method="post", path="/operator/demo/message", op="sendOperatorD
 
 op(id="API-087", method="post", path="/operator/demo/card-action", op="pressOperatorDemoCard", tag="운영자",
    summary="합성 손님의 확인 카드와 전용 입력", spec=["SPEC-071", "SPEC-072", "SPEC-075", "SPEC-028"], auth="operator", staging=True, idem=True,
-   desc="스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 기존 실제 AI 상담을 사용한다. 결제 확인 카드 표시는 현재 상담의 합성 주문 하나로 모델 없이 준비하며 버튼과 입금자 입력은 기존 카드 처리기로 넘긴다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.",
+   desc="스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 상담 QA의 유료 호출 설정을 별도로 켠 경우에 기존 실제 AI 상담을 사용한다. 결제 확인 카드 표시는 현재 상담의 합성 주문 하나로 모델 없이 준비하며 버튼과 입금자 입력은 기존 카드 처리기로 넘긴다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.",
    body="OperatorDemoCardActionInput", body_examples={"decline": {"guest": 0, "latest": True, "action": "allergy_decline"}},
    ok=[(200, "OperatorDemoCardActionState", {"declined": {"seeded": True, "shopId": "de000000-0000-4000-8000-000000000001",
        "orders": [], "deposits": [], "realAiAvailable": True, "result": {"outcome": "allergy_declined"}, "outbound": []}})],

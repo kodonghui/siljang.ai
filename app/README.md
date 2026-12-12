@@ -4552,3 +4552,12 @@ API-067은 완성 사진과 후기 사진의 게시 목록과 후보를 각각 �
 - `npm run test -w web -- OwnerIssueReport.interaction`은 확인 창 취소·전송, 기다림·생략 표시와 문제 신고 전환을 검사합니다.
 - `PLAYWRIGHT_MODULE=<Playwright 모듈 경로> node app/web/scripts/owner-handoff-page-check.mjs`를 저장소 루트에서 실행하면 360px·1280px에서 API-041·042 응답의 화면 상태와 조작 영역을 검사합니다. 기존 신고 경로는 `ISSUE_CHECK_FILTER=API-083`으로 `owner-issue-report-page-check.mjs`를 실행합니다.
 - `owner-handoff-detail.test.ts`는 제한 역할에서 선택 필드, 최근 질문 선택 순서와 접속기록을 검사합니다.
+
+### 785. 스테이징 운영자 데이터 만들기 화면 (TASK-186)
+
+운영자로 로그인한 뒤 **데이터 만들기**에서 `[시연] 달빛 케이크`를 선택합니다. 메시지는 카카오와 같은 수신 처리기로 들어갑니다. **입금 넣기**는 시연 입금을 저장하고 **대조 실행**은 선택한 입금을 API-059와 같은 처리기로 넘깁니다. 사장님 입금 대조 목록과 상세는 결제 안내·주문을 읽고 사장님이 대조 결과를 입력하므로 별도의 공용 입금 자료원이 없습니다.
+
+- **픽업 전날 안내 만들기**와 **결제 기한 확인**은 서버 등록부의 두 작업입니다. 합성 가게로 실행 범위를 제한하고 공통 업무 처리기에 기준 시각을 넘깁니다.
+- 시연 화면·메뉴·API를 열려면 `APP_ENV=staging`과 `ENABLE_OPERATOR_DEMO=true`가 필요합니다. 상담 QA의 `realAi`와 `quote_accept`를 별도로 사용하려면 `app/server/wrangler.jsonc`의 `env.staging.vars`에 `"ENABLE_OPERATOR_DEMO_PAID_AI": "true"`를 지정합니다. 유료 QA를 마치면 그 설정을 제거합니다. 데이터 만들기 화면에서는 유료 요청을 사용하지 않습니다.
+- `npm run test -w server -- operator-demo.test.ts`로 제한 역할의 대조·가게 격리·요청 키·운영 로그를 확인합니다. 서버 시험에는 모든 마이그레이션을 적용한 로컬 시험용 PostgreSQL의 `TEST_DATABASE_URL`이 필요합니다. `npm run test -w web -- OperatorDemoScreen.interaction.test.tsx`로 메뉴 숨김과 버튼 조작을 확인합니다.
+- 배포 뒤 스테이징에서 운영자 2단계 로그인, 메시지 수신, 별도 입금 기록과 대조, 등록 작업, 실패 안내를 확인하고 Cloudflare 로그에서 합성 손님 개인정보 표식이 나타나는지 검사합니다. 운영 설정의 화면·API 404와 메뉴 숨김은 배포 환경에서도 확인합니다.

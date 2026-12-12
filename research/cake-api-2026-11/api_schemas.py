@@ -1676,6 +1676,7 @@ S["OriginalValue"] = all_required({
 S["OperatorDemoState"] = all_required({
     "seeded": boolean(),
     "shopId": nullable(UUID),
+    "availableShop": all_required({"id": UUID, "name": string(1)}),
     "realAiAvailable": boolean(),
     "orders": arr(all_required({
         "orderNo": ORDER_NO,
@@ -1689,19 +1690,21 @@ S["OperatorDemoState"] = all_required({
     "deposits": arr(all_required({
         "id": UUID,
         "orderNo": ORDER_NO,
+        "paymentRequestId": UUID,
         "amount": integer(1, 100000000),
         "receivedAt": DT,
-    }), hi=20),
-}, optional=["realAiAvailable"])
+    }, optional=["paymentRequestId"]), hi=20),
+}, optional=["realAiAvailable", "availableShop"])
 
 S["OperatorDemoMessageInput"] = all_required({
+    "shopId": UUID,
     "guest": integer(0, 3),
     "utterance": string(1, 500),
     "realAi": boolean(),
     "isFriend": boolean(),
     "allergyConsentRequired": boolean(),
     "privacyAudit": boolean(),
-}, optional=["realAi", "isFriend", "allergyConsentRequired", "privacyAudit"])
+}, optional=["shopId", "realAi", "isFriend", "allergyConsentRequired", "privacyAudit"])
 S["OperatorDemoGuestState"] = all_required({
     "guest": integer(0, 3), "consultationId": nullable(UUID), "isFriend": boolean(),
     "draft": nullable(all_required({
@@ -1748,12 +1751,13 @@ S["OperatorDemoMessageState"] = all_required({
         all_required({"outcome": string(1), "card": ref("SkillTemplateResponse")}),
         all_required({"ai": ref("OperatorDemoAiResult")}),
     ]},
-}, optional=["replayed", "result", "realAiAvailable", "guestState", "outbound", "privacy"])
+}, optional=["replayed", "result", "realAiAvailable", "availableShop", "guestState", "outbound", "privacy"])
 
 DEMO_ALLERGY_FIELD = string(0, 210, pattern=r"^[^\u0000]*$")
 DEMO_ORDERER_FIELDS = {"customerName": string(0, 210, pattern=r"^[^\u0000]*$"),
                        "customerPhone": string(4, 13, pattern=r"^(?:1234|010-0000-000[0-9]|0100000000[0-9])$")}
 S["OperatorDemoCardActionInput"] = obj({
+    "shopId": UUID,
     "guest": integer(0, 3), "cardKey": DEMO_CARD_REF, "latest": {"const": True},
     "action": enum(["quote_accept", "allergy_accept", "allergy_decline", "allergy_answer", "orderer_submit", "order_confirm", "order_cancel", "payment_claim_show", "payment_claim_confirm", "payment_claim_depositor", "payment_claim_decline", "amount_confirm_show", "amount_confirm_confirm", "amount_confirm_decline"]),
     "fields": obj({"allergyAnswer": DEMO_ALLERGY_FIELD, "depositorName": DEMO_ALLERGY_FIELD, **DEMO_ORDERER_FIELDS}),
@@ -1774,7 +1778,7 @@ S["OperatorDemoCardActionState"] = all_required({
     **S["OperatorDemoState"]["properties"], "replayed": boolean(),
     "guestState": ref("OperatorDemoGuestState"), "outbound": arr(ref("OperatorDemoOutbound")),
     "result": {"oneOf": [all_required({"outcome": string(1)}), all_required({"ai": ref("OperatorDemoAiResult")})]},
-}, optional=["replayed", "result", "realAiAvailable", "guestState", "outbound"])
+}, optional=["replayed", "result", "realAiAvailable", "availableShop", "guestState", "outbound"])
 S["OperatorDemoHandoff"] = all_required({
     **{key: value for key, value in S["Handoff"]["properties"].items() if key not in HANDOFF_OWNER_READ_FIELDS},
     "tasks": arr(all_required({"id": UUID, "kind": string(1), "closedAt": nullable(DT)})),
@@ -1784,6 +1788,7 @@ S["OperatorDemoHandoffs"] = all_required({
     "guest": integer(0, 3), "handoffs": arr(ref("OperatorDemoHandoff"), hi=30),
 })
 S["OperatorDemoOwnerAnswerInput"] = obj({
+    "shopId": UUID,
     "handoffId": UUID, "latestForGuest": integer(0, 3), "answer": string(1, 1000), "accept": boolean(),
 }, oneOf=[{"required": ["handoffId"]}, {"required": ["latestForGuest"]}],
    anyOf=[{"required": ["answer"]}, {"required": ["accept"]}])
@@ -1791,4 +1796,4 @@ S["OperatorDemoOwnerAnswerState"] = all_required({
     **S["OperatorDemoState"]["properties"], "replayed": boolean(),
     "outbound": arr(ref("OperatorDemoOutbound")),
     "result": all_required({"handoff": ref("OperatorDemoHandoff"), "delivery": enum(["sent", "deferred"]), "simulated": {"const": True}}),
-}, optional=["replayed", "result", "realAiAvailable", "outbound"])
+}, optional=["replayed", "result", "realAiAvailable", "availableShop", "outbound"])
