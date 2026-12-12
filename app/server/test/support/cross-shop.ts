@@ -11,6 +11,7 @@ import { readPrivacyPolicySettings } from "../../src/privacy-policy-settings";
 import { REQUEST_KEY_HEADER } from "../../src/request-key";
 import { type Method, type RouteDecl, routeKey } from "../../src/routes";
 import { Secret } from "../../src/settings";
+import { createShopScope } from "../../src/shop-scope";
 import { newUploadId } from "../../src/uploads";
 import { CLIENT_IP_HEADER, TEST_IPV4 } from "./access-log";
 import { comparableProblem, expectProblem } from "./contract";
@@ -83,7 +84,7 @@ interface OwnerTaskListCase {
 
 interface OwnerOrderListCase {
   readonly method: "GET";
-  readonly path: "/owner/orders" | "/owner/payment-requests";
+  readonly path: "/owner/orders" | "/owner/payment-requests" | "/owner/production-days/:day";
   readonly kind: "owner_orders";
 }
 
@@ -293,6 +294,7 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
   { method: "GET", path: "/owner/shop", kind: "self" },
   { method: "GET", path: "/owner/orders", kind: "owner_orders" },
   { method: "GET", path: "/owner/payment-requests", kind: "owner_orders" },
+  { method: "GET", path: "/owner/production-days/:day", kind: "owner_orders" },
   {
     method: "GET",
     path: "/owner/change-requests/:changeRequestId",
@@ -1369,6 +1371,57 @@ export async function runCrossShopCase(env: CrossShopEnv, c: CrossShopCase): Pro
       return;
     }
     if (c.kind === "owner_orders") {
+      if (c.path === "/owner/production-days/:day") {
+        // 다른 사례에서 공용으로 쓰는 결제 전 주문은 확정하지 않는다.
+        const { a, b } = await createShopPair(db);
+        for (const shop of [a, b]) {
+          const payment = newUuid();
+          await db.transaction(async (tx) => {
+            await tx.query(
+              "UPDATE payment_requests SET status='paid',arrived_amount=amount,arrived_at=now(),paid_at=now() WHERE id=$1",
+              [shop.paymentRequestId],
+            );
+            await tx.query(
+              "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,now())",
+              [payment, shop.shopId, shop.orderId, shop.paymentRequestId],
+            );
+            await tx.query(
+              "UPDATE orders SET status='confirmed',confirmed_payment_id=$2,confirmed_at=now(),lock_version=lock_version+1 WHERE id=$1",
+              [shop.orderId, payment],
+            );
+            await tx.query("INSERT INTO productions(shop_id,order_id) VALUES($1,$2)", [shop.shopId, shop.orderId]);
+          });
+        }
+        const day = (
+          await db.query<{ day: string }>("SELECT pickup_day::text AS day FROM orders WHERE id=$1", [a.orderId])
+        ).rows[0]?.day;
+        const current = {
+          ...env,
+          a,
+          b,
+          app: createApp({
+            scopes: { owner: async () => createShopScope(a.shopId, { kind: "owner", ownerId: a.ownerId }) },
+          }),
+        };
+        const before = await snapshots(db, current);
+        const response = await current.app.request(
+          `/api/owner/production-days/${day}?shopId=${b.shopId}&ownerId=${b.ownerId}`,
+          { headers: { "cf-connecting-ip": "203.0.113.24" } },
+          testEnv(),
+        );
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as { items: { order: { orderId: string } }[] };
+        expect(body.items.map((row) => row.order.orderId)).toEqual([a.orderId]);
+        expect(JSON.stringify(body)).not.toContain(b.orderId);
+        const after = await snapshots(db, current);
+        expect(after[1]).toEqual(before[1]);
+        const clean = (row: Record<string, string> | undefined) => {
+          const { access_logs: _access, ...rest } = row ?? {};
+          return rest;
+        };
+        expect(clean(after[0])).toEqual(clean(before[0]));
+        return;
+      }
       const response = await env.app.request(
         `/api${c.path}?shopId=${env.b.shopId}&ownerId=${env.b.ownerId}`,
         { headers: { ...env.as(env.a), "cf-connecting-ip": "203.0.113.24" } },
