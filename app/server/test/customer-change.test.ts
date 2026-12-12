@@ -696,6 +696,40 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     };
   }
   const CHANGE_PROMPT = "consultation-2026-12-11-change-request";
+  it.each([
+    ["문구를 지워 주세요", { lettering: "" }],
+    ["추가 옵션을 모두 빼 주세요", { extras: [] }],
+    ["초를 추가해 주세요", { extras: ["초", "리본"] }],
+  ] as const)("TASK-116 리뷰 P2: 필드 추가·삭제를 첫 변경 요청으로 받는다(%s)", async (utterance, proposed) => {
+    const orderDetail = (
+      await isolated.db.query<{ id: string }>(
+        "UPDATE order_details SET lettering='합성 문구' WHERE order_id=$1 RETURNING id",
+        [shop.orderId],
+      )
+    ).rows[0];
+    await isolated.db.query(
+      `INSERT INTO price_options(shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position)
+       VALUES($1,$2,'extra','초','fixed',100,false,1),($1,$2,'extra','리본','fixed',100,false,2)`,
+      [shop.shopId, shop.priceListId],
+    );
+    await isolated.db.query(
+      `INSERT INTO order_detail_extras(shop_id,order_detail_id,price_list_id,option_id)
+       SELECT shop_id,$1,price_list_id,id FROM price_options WHERE shop_id=$2 AND name='리본'`,
+      [orderDetail?.id, shop.shopId],
+    );
+    const turn = await changeConversationTurn(utterance, {
+      reply: "확인해 주세요",
+      card: { kind: "change_request", changes: { ...proposed } },
+    });
+    expect(turn.promptVersion).toBe(CHANGE_PROMPT);
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1 AND kind='change_request'", [
+          shop.shopId,
+        ])
+      ).rowCount,
+    ).toBe(1);
+  });
   async function askChange(utterance = "픽업 시간을 변경하고 싶어요") {
     const first = await changeConversationTurn(utterance, {
       reply: "어떤 시간으로 바꾸실까요?",
