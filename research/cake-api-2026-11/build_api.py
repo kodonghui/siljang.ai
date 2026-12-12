@@ -138,6 +138,8 @@ def problem(o, status, code, *, fields=None, detail=None, kinds=None):
     v = {"type": f"/problems/{code}", "title": e["message"], "status": status,
          "detail": detail or e["meaning"].split(". ")[0], "instance": instance(o), "code": code,
          "traceId": E.trace(o["id"] + ":" + code + ":" + str(len(fields or [])) + extra)}
+    if o["id"] == "API-050" and code == "already_decided":
+        v["refundId"] = E.REFUND["refundId"]
     if code == "validation_failed":
         v["errors"] = fields if fields is not None else field_errors(o)
     if code == "confirmation_required":

@@ -374,6 +374,7 @@ export interface ConfirmationNeeded {
 
 /** 06 Problem(RFC 9457 + code·traceId). 화면이 쓰는 것만 읽는다. */
 export interface Problem {
+  readonly refundId?: string;
   readonly conflicts?: readonly CalendarConflict[];
   readonly status: number;
   readonly code: ErrorCode;
@@ -428,6 +429,12 @@ export function parseProblem(body: unknown, status: number): Problem | null {
   const retry = body.retryAfterSeconds;
   return {
     ...(conflicts ? { conflicts } : {}),
+    ...(status === 409 &&
+    body.code === "already_decided" &&
+    typeof body.refundId === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.refundId)
+      ? { refundId: body.refundId }
+      : {}),
     status,
     code: body.code,
     title: typeof body.title === "string" ? body.title : codeInfo(body.code).message,
@@ -442,6 +449,7 @@ export function parseProblem(body: unknown, status: number): Problem | null {
 
 /** 실패한 응답 하나를 화면이 알릴 꼴로(G7). */
 export interface Failure {
+  readonly refundId?: string;
   readonly conflicts?: readonly CalendarConflict[];
   readonly outcome: Outcome;
   /** 06 오류 코드. 연결 실패·계약 밖 응답이면 null */
@@ -483,6 +491,7 @@ export function classify(status: number, problem: Problem | null, retryAfterSeco
   return {
     outcome: info.outcome,
     ...(problem.conflicts ? { conflicts: problem.conflicts } : {}),
+    ...(problem.refundId ? { refundId: problem.refundId } : {}),
     code: problem.code,
     status,
     state: info.state,

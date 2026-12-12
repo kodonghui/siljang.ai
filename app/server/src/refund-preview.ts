@@ -140,6 +140,7 @@ export async function calculateRefundPreview(
   const basis = quote.basis;
   return {
     order: { orderId: root.id, orderNo: root.order_no },
+    revision: String(requested.lock_version),
     cause,
     receivedAmount: funds.received,
     confirmedAmount: funds.confirmed,

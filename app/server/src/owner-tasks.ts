@@ -22,8 +22,12 @@ interface TaskRow {
   payment_request_id: string | null;
   refund_id: string | null;
   linked_order_id: string | null;
+  remake_of_order_id: string | null;
   order_no: string | null;
   customer_id: string | null;
+  refund_cause: string | null;
+  target_payment_id: string | null;
+  target_change_id: string | null;
   cursor_rank: number;
   cursor_phase: number;
   cursor_at: string;
@@ -110,6 +114,31 @@ function subject(row: TaskRow, shopId: string): { type: string; id: string | nul
   }
 }
 
+// detail의 자유 입력은 꺼내지 않고 열 수 있는 원인과 같은 가게·주문에서 확인한 ID만 보인다.
+function refundTarget(row: TaskRow) {
+  if (
+    row.kind !== "refund_decision" ||
+    row.order_id === null ||
+    row.linked_order_id !== row.order_id ||
+    row.payment_request_id !== row.target_payment_id ||
+    row.change_request_id !== row.target_change_id
+  )
+    return null;
+  const cause = row.refund_cause;
+  // 재제작 경로는 그 주문의 취소 환불만 결정할 수 있다(API-050).
+  if (row.remake_of_order_id !== null && cause !== "customer_cancel" && cause !== "shop_cancel") return null;
+  const paymentRequestId = row.target_payment_id,
+    changeRequestId = row.target_change_id;
+  if (cause === "change_reduced") {
+    if (!changeRequestId || paymentRequestId) return null;
+  } else if (cause === "paid_after_cancel" || cause === "over_received") {
+    if (!paymentRequestId || changeRequestId) return null;
+  } else if (cause === "customer_cancel" || cause === "shop_cancel") {
+    if (changeRequestId) return null;
+  } else return null;
+  return { cause, paymentRequestId, changeRequestId };
+}
+
 export async function listOwnerTasks(r: AccessRequest): Promise<Response> {
   const via = r.scope.via;
   if (via.kind !== "owner") throw new ApiError("not_found");
@@ -150,8 +179,11 @@ export async function listOwnerTasks(r: AccessRequest): Promise<Response> {
     const rows = (
       await db.run<TaskRow>(
         `SELECT t.id,t.kind,t.event_key,t.wait_status,t.wait_due_at,t.opened_at,t.closed_at,t.order_id,t.handoff_id,
-       t.change_request_id,t.issue_report_id,t.payment_request_id,t.refund_id,o.id AS linked_order_id,o.order_no,
-       coalesce(o.customer_id,c.customer_id) AS customer_id,${rank} AS cursor_rank,${phase} AS cursor_phase,
+       t.change_request_id,t.issue_report_id,t.payment_request_id,t.refund_id,o.id AS linked_order_id,o.remake_of_order_id,o.order_no,
+       coalesce(o.customer_id,c.customer_id) AS customer_id,
+       CASE WHEN t.kind='refund_decision' THEN t.detail->>'cause' END AS refund_cause,
+       CASE WHEN pr.order_id=coalesce(o.remake_of_order_id,o.id) THEN pr.id END AS target_payment_id,
+       CASE WHEN cr.order_id=o.id THEN cr.id END AS target_change_id,${rank} AS cursor_rank,${phase} AS cursor_phase,
        (${at})::bigint::text AS cursor_at
        FROM owner_tasks t
        LEFT JOIN handoffs h ON h.shop_id=$1 AND h.id=t.handoff_id
@@ -177,6 +209,7 @@ export async function listOwnerTasks(r: AccessRequest): Promise<Response> {
           waitDueAt: row.wait_due_at === null ? null : toShopIso(row.wait_due_at, owner.time_zone),
           order: row.linked_order_id === null ? null : { orderId: row.linked_order_id, orderNo: row.order_no },
           subject: subject(row, r.scope.shopId),
+          refundTarget: refundTarget(row),
           summary:
             row.kind === "ledger_relink"
               ? (ledgerDuplicateSummary(row.event_key, row.order_no) ?? TASK_LABELS[row.kind])

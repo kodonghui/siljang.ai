@@ -188,6 +188,17 @@ describeDb("TASK-124 / API-048 가게 사정 취소", () => {
     const preview = await call(`orders/${shop.orderId}/refund-preview?cause=shop_cancel`);
     expect(preview.status).toBe(200);
     expect(first.refundPreview).toEqual(await preview.json());
+    expect(first.refundPreview).toMatchObject({ revision: first.order.revision });
+    const tasks = await call("tasks?status=open");
+    expect(tasks.status).toBe(200);
+    expect(await tasks.json()).toMatchObject({
+      items: [
+        {
+          kind: "refund_decision",
+          refundTarget: { cause: "shop_cancel", paymentRequestId: null, changeRequestId: null },
+        },
+      ],
+    });
     expect((await cancel(shop.orderId, { baseRevision: "1", reason }, key)).headers.get("idempotency-replayed")).toBe(
       "true",
     );
