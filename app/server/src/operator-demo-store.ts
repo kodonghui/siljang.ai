@@ -156,7 +156,11 @@ export async function clearFixtures(db: ShopDb, operatorId: string, now: Date) {
     });
   }
   try {
-    return await changeFixtures(db, operatorId, null, now, true);
+    const result = await db.found<{ active: boolean }>(
+      "SELECT public.clear_demo_with_production_undos($2,$3) AS active FROM shops WHERE id=$1",
+      [operatorId, now],
+    );
+    return result.active;
   } catch (error) {
     // 이 호출의 외래 키 위반은 0059의 삭제 범위 밖에 참조 행이 남았다는 뜻이다.
     // 명령 트랜잭션이 롤백되므로 0059에서 먼저 지운 행도 복구된다.

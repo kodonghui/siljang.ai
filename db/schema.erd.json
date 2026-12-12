@@ -175,7 +175,6 @@
       "03h7y017ak6mnl5laa5cya6yq",
       "03h7y017ak6mnl5laa7j38t3l",
       "03h7y017ak6mnl5laa9qud41m",
-      "03h7y017ak6mnl5laacgleo3w",
       "03h7y017ak6mnl5laadzuhvj8",
       "03h7y017ak6mnl5laagd644tp",
       "03h7y017ak6mnl5laahse4bqi",
@@ -234,7 +233,8 @@
       "03h9ct9qwskzktttmtvnt3yqq",
       "03h9xki444h2zwa85yry3ketf",
       "03hboe4momxrc1pvpbht4tmuf",
-      "03hc2r0x23254mh6bigi1gbcj"
+      "03hc2r0x23254mh6bigi1gbcj",
+      "03hedg3g97uvc7c6fciwm4w47"
     ],
     "indexIds": [
       "03h7y017apioxvv0yn8m6arb8",
@@ -335,7 +335,8 @@
       "03ham39c5i4rw4twf7m7094lv",
       "03hb1q2qn8ban06qnln62zaf6",
       "03hc2r0x28m6abl36r30z2ura",
-      "03hc30se0pb71afx8kvdaaz4e"
+      "03hc30se0pb71afx8kvdaaz4e",
+      "03hedg3g9dcgs0h2b1viim77e"
     ],
     "memoIds": [
       "03h7y0184s9oftzxoejnroyg3"
@@ -1280,7 +1281,8 @@
           "03h7y0179huqyalz2bd1j0krf",
           "03h7y0179huqyalz2bfezttpz",
           "03h7y0179huqyalz2bgldz2aa",
-          "03h7y0179huqyalz2bigs799h"
+          "03h7y0179huqyalz2bigs799h",
+          "03hedg200dw2oholymq5m0iu7"
         ],
         "groupId": "03h7y017wfhgli8koxrqjoc9k",
         "ui": {
@@ -6028,7 +6030,7 @@
         "id": "03h7y0179huqyalz2bd1j0krf",
         "tableId": "03h7y0179huqyalz2b77t2pjs",
         "name": "production_id",
-        "comment": "제작",
+        "comment": "되돌릴 때의 제작 ID. 결제 확인 취소로 제작 행이 지워져도 보존",
         "dataType": "uuid",
         "options": 8
       },
@@ -6055,6 +6057,14 @@
         "comment": "되돌린 시각",
         "dataType": "timestamptz",
         "default": "now()",
+        "options": 8
+      },
+      "03hedg200dw2oholymq5m0iu7": {
+        "id": "03hedg200dw2oholymq5m0iu7",
+        "tableId": "03h7y0179huqyalz2b77t2pjs",
+        "name": "order_id",
+        "comment": "같은 가게의 주문",
+        "dataType": "uuid",
         "options": 8
       },
       "03h7y0179huqyalz2bmglevl8": {
@@ -10040,26 +10050,6 @@
           ]
         }
       },
-      "03h7y017ak6mnl5laacgleo3w": {
-        "id": "03h7y017ak6mnl5laacgleo3w",
-        "relationshipType": 4,
-        "onDelete": 32,
-        "onUpdate": 1,
-        "start": {
-          "tableId": "03h7y0179huqyalz2aetluqnw",
-          "columnIds": [
-            "03h7y0179huqyalz2ajsuthow",
-            "03h7y0179huqyalz2agywyire"
-          ]
-        },
-        "end": {
-          "tableId": "03h7y0179huqyalz2b77t2pjs",
-          "columnIds": [
-            "03h7y0179huqyalz2bad81ot3",
-            "03h7y0179huqyalz2bd1j0krf"
-          ]
-        }
-      },
       "03h7y017ak6mnl5laadzuhvj8": {
         "id": "03h7y017ak6mnl5laadzuhvj8",
         "relationshipType": 4,
@@ -11241,6 +11231,26 @@
             "03hc2r05prohn9xsx8t5ft6si"
           ]
         }
+      },
+      "03hedg3g97uvc7c6fciwm4w47": {
+        "id": "03hedg3g97uvc7c6fciwm4w47",
+        "relationshipType": 4,
+        "onDelete": 32,
+        "onUpdate": 1,
+        "start": {
+          "tableId": "03h7y01791hwo1dbakj3f6d7s",
+          "columnIds": [
+            "03h7y01791hwo1dbaknsm2x1p",
+            "03h7y01791hwo1dbakki2jxir"
+          ]
+        },
+        "end": {
+          "tableId": "03h7y0179huqyalz2b77t2pjs",
+          "columnIds": [
+            "03h7y0179huqyalz2bad81ot3",
+            "03hedg200dw2oholymq5m0iu7"
+          ]
+        }
       }
     },
     "indexEntities": {
@@ -12243,6 +12253,16 @@
           "03hc30se15qt5fcliwvh7rfil"
         ],
         "unique": true
+      },
+      "03hedg3g9dcgs0h2b1viim77e": {
+        "id": "03hedg3g9dcgs0h2b1viim77e",
+        "name": "production_undos_order_idx",
+        "tableId": "03h7y0179huqyalz2b77t2pjs",
+        "indexColumnIds": [
+          "03hedg3g9dcgs0h2b1zpl21f7",
+          "03hedg3g9iu8b0myt0kwardqr"
+        ],
+        "unique": false
       }
     },
     "indexColumnEntities": {
@@ -13492,6 +13512,18 @@
         "id": "03hc30se15qt5fcliwvh7rfil",
         "indexId": "03hc30se0pb71afx8kvdaaz4e",
         "columnId": "03hc2tr0t7q6x5bpeev9b6n4n",
+        "orderType": 1
+      },
+      "03hedg3g9dcgs0h2b1zpl21f7": {
+        "id": "03hedg3g9dcgs0h2b1zpl21f7",
+        "indexId": "03hedg3g9dcgs0h2b1viim77e",
+        "columnId": "03h7y0179huqyalz2bad81ot3",
+        "orderType": 1
+      },
+      "03hedg3g9iu8b0myt0kwardqr": {
+        "id": "03hedg3g9iu8b0myt0kwardqr",
+        "indexId": "03hedg3g9dcgs0h2b1viim77e",
+        "columnId": "03hedg200dw2oholymq5m0iu7",
         "orderType": 1
       }
     },

@@ -165,7 +165,7 @@ flowchart LR
   C3 -->|2| C0
   C3 -->|7| C2
   C3 -->|2| C6
-  C4 -->|1| C2
+  C4 -->|2| C2
   C5 -->|2| C2
   C5 -->|2| C4
   C7 -->|3| C0
@@ -544,14 +544,14 @@ erDiagram
   }
   production_undos {
     uuid id PK "되돌림 ID"
-    uuid production_id FK "제작"
+    uuid order_id FK "같은 가게의 주문"
   }
   completion_photos {
     uuid id PK "완성 사진 ID"
     uuid production_id FK "제작"
   }
   orders ||--o| productions : "order_id"
-  productions ||--o{ production_undos : "production_id"
+  orders ||--o{ production_undos : "order_id"
   productions ||--o{ completion_photos : "production_id"
 ```
 

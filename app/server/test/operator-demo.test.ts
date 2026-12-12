@@ -126,7 +126,7 @@ import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
 import { contractSchema, expectSchema } from "./support/contract";
-import { describeDb, newRequestKey, testDb } from "./support/db";
+import { describeDb, newRequestKey, newUuid, testDb } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
 import { seedOperatorSession } from "./support/operator";
@@ -493,6 +493,11 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       )
     ).rows[0];
     if (!otherCard || !otherHandoff) throw new Error("다른 합성 가게의 기록 없음");
+    await isolated.db.query(
+      `INSERT INTO production_undos(shop_id,order_id,production_id,mark,marked_at,undone_at)
+       VALUES($1,$2,$3,'production_started',$4,$4)`,
+      [realShop.shopId, realShop.orderId, newUuid(), now],
+    );
     const before = await snapshotShop(isolated.db, realShop);
     const countDemoLogs = async () =>
       (
@@ -631,7 +636,21 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       for (const table of ["ledger_rows", "ledger_writes", "refunds", "kept_records"]) {
         expect((await isolated.db.query(`SELECT id FROM ${table} WHERE shop_id=$1`, [DEMO_SHOP_ID])).rowCount).toBe(0);
       }
+      await isolated.db.query(
+        `INSERT INTO production_undos(shop_id,order_id,production_id,mark,marked_at,undone_at)
+         SELECT shop_id,order_id,id,'production_started',$2,$2 FROM productions WHERE shop_id=$1`,
+        [DEMO_SHOP_ID, now],
+      );
+      expect(
+        (await isolated.db.query("SELECT id FROM production_undos WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount,
+      ).toBeGreaterThan(0);
       expect((await ok(await post("clear"))).seeded).toBe(false);
+      expect(
+        (await isolated.db.query("SELECT id FROM production_undos WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount,
+      ).toBe(0);
+      expect(
+        (await isolated.db.query("SELECT id FROM production_undos WHERE shop_id=$1", [realShop.shopId])).rowCount,
+      ).toBe(1);
       expect((await ok(await post("clear"))).deposits).toEqual([]);
       const queue = await app.request(`${origin}/api/operator/shops?status=pending`, { headers: { cookie } }, env);
       expect(queue.status).toBe(200);

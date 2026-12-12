@@ -51,6 +51,7 @@ import { decideOwnerOverdueOrder } from "./owner-overdue-decision";
 import { reconcileOwnerPaymentRequest } from "./owner-payment-reconciliation";
 import { getOwnerPaymentRequest, listOwnerPaymentRequests } from "./owner-payment-requests";
 import { getProductionDay } from "./owner-production-day";
+import { markProduction, undoProductionMark } from "./owner-production-mark";
 import type { OwnerScope } from "./owner-scope";
 import { cancelOrderByShop } from "./owner-shop-cancel";
 import { listOwnerTasks } from "./owner-tasks";
@@ -204,6 +205,8 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("GET", "/owner/orders", "owner", "API-044", listOwnerOrders),
   accessRoute("GET", "/owner/orders/:orderId", "owner", "API-045", getOwnerOrder),
   accessRoute("GET", "/owner/production-days/:day", "owner", "API-051", getProductionDay),
+  accessRoute("POST", "/owner/orders/:orderId/production-marks", "owner", "API-052", markProduction),
+  accessRoute("POST", "/owner/orders/:orderId/production-marks/undo", "owner", "API-053", undoProductionMark),
   accessRoute("POST", "/owner/orders/:orderId/custom-decision", "owner", "API-046", decideOwnerCustomOrder),
   accessRoute("POST", "/owner/orders/:orderId/overdue-decision", "owner", "API-047", decideOwnerOverdueOrder),
   accessRoute("POST", "/owner/orders/:orderId/shop-cancel", "owner", "API-048", cancelOrderByShop),

@@ -1087,13 +1087,15 @@ COMMENT ON TABLE productions IS 'TBL-035 제작(TERM-050): 확정된 주문 하�
 CREATE TABLE production_undos (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- 되돌림 ID
   shop_id        uuid NOT NULL,                          -- 가게
-  production_id  uuid NOT NULL,                          -- 제작
+  production_id  uuid NOT NULL,                          -- 되돌릴 때의 제작 ID. 결제 확인 취소로 제작 행이 지워져도 보존
   mark           text NOT NULL CHECK (mark IN ('custom_material_ordered', 'production_started', 'completed')), -- 되돌린 표시
   marked_at      timestamptz NOT NULL,                   -- 되돌린 원래 시각
   undone_at      timestamptz NOT NULL DEFAULT now(),     -- 되돌린 시각
-  CONSTRAINT production_undos_production_fk FOREIGN KEY (shop_id, production_id) REFERENCES productions (shop_id, id) ON DELETE RESTRICT,
+  order_id       uuid NOT NULL,                          -- 같은 가게의 주문
+  CONSTRAINT production_undos_order_fk FOREIGN KEY (shop_id, order_id) REFERENCES orders (shop_id, id) ON DELETE RESTRICT,
   CONSTRAINT production_undos_window_chk CHECK (undone_at >= marked_at AND undone_at <= marked_at + interval '5 minutes') -- 되돌리기는 5분 안에만(SPEC-051)
 );
+CREATE INDEX production_undos_order_idx ON production_undos (shop_id,order_id);
 COMMENT ON TABLE production_undos IS 'TBL-036 제작 표시 되돌린 기록: 잘못 누른 시각을 5분 안에 되돌린 것';
 
 -- TBL-037 completion_photos (CTX-005) ← SPEC-011, SPEC-053, SPEC-063 | terms: TERM-050
@@ -7504,6 +7506,101 @@ BEGIN
 END
 $acl$;
 
+-- API-045·051의 읽기 값과 API-052·053의 잠금 후 비교에 같은 revision을 쓴다.
+CREATE FUNCTION public.production_revision(p_xmin xid,p_order_version integer)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,pg_temp
+AS $revision$ SELECT p_xmin::text || '.' || p_order_version::text $revision$;
+
+CREATE FUNCTION public.change_production_mark(p_shop uuid,p_order uuid,p_owner uuid,p_revision text,p_mark text,p_undo boolean)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $production_mark$
+DECLARE
+  ord public.orders%ROWTYPE;
+  prod record;
+  marked_at timestamptz;
+  changed_at timestamptz;
+  new_mark_at timestamptz;
+BEGIN
+  IF p_revision IS NULL OR p_revision !~ '^[A-Za-z0-9._-]{1,64}$'
+    OR p_mark IS NULL OR p_mark NOT IN ('custom_material_ordered','production_started','completed')
+    OR p_undo IS NULL THEN RETURN 'validation_failed'; END IF;
+  -- 다른 명령과 같은 순서(주문 → 제작)로 잠근 뒤 현재 상태와 revision을 확인한다.
+  SELECT o.* INTO ord FROM public.orders o JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
+    WHERE o.shop_id=p_shop AND o.id=p_order AND o.personal_data_purged_at IS NULL FOR UPDATE OF o;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  SELECT p.*,public.production_revision(p.xmin,ord.version) AS revision INTO prod
+    FROM public.productions p WHERE p.shop_id=p_shop AND p.order_id=p_order FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  changed_at := clock_timestamp();
+  IF ord.finished_at<=changed_at-interval '30 days' THEN RETURN 'not_found'; END IF;
+  IF ord.status<>'confirmed' OR ord.finished_at IS NOT NULL OR prod.handed_over_at IS NOT NULL
+    OR prod.no_pickup_at IS NOT NULL OR prod.discarded_at IS NOT NULL THEN RETURN 'invalid_state'; END IF;
+
+  marked_at := CASE p_mark
+    WHEN 'custom_material_ordered' THEN prod.custom_material_ordered_at
+    WHEN 'production_started' THEN prod.production_started_at
+    WHEN 'completed' THEN prod.completed_at
+  END;
+  IF (marked_at IS NULL)=p_undo THEN RETURN 'unchanged'; END IF;
+  IF prod.revision<>p_revision THEN RETURN 'version_conflict'; END IF;
+  IF p_undo THEN
+    IF changed_at<marked_at OR changed_at>=marked_at+interval '5 minutes' THEN RETURN 'undo_window_passed'; END IF;
+    IF p_mark='completed' AND EXISTS (
+      SELECT 1 FROM public.completion_photos cp WHERE cp.shop_id=p_shop AND cp.production_id=prod.id
+    ) THEN RETURN 'invalid_state'; END IF;
+    INSERT INTO public.production_undos(shop_id,order_id,production_id,mark,marked_at,undone_at)
+      VALUES(p_shop,p_order,prod.id,p_mark,marked_at,changed_at);
+  ELSE
+    new_mark_at := changed_at;
+  END IF;
+  UPDATE public.productions p SET
+    custom_material_ordered_at=CASE WHEN p_mark='custom_material_ordered' THEN new_mark_at ELSE p.custom_material_ordered_at END,
+    production_started_at=CASE WHEN p_mark='production_started' THEN new_mark_at ELSE p.production_started_at END,
+    completed_at=CASE WHEN p_mark='completed' THEN new_mark_at ELSE p.completed_at END
+    WHERE p.shop_id=p_shop AND p.id=prod.id;
+  RETURN 'done';
+END
+$production_mark$;
+
+-- 0059의 시연 초기화에 앞서 같은 트랜잭션에서 합성 제작 이력만 지운다.
+CREATE FUNCTION public.clear_demo_with_production_undos(p_operator uuid,p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $demo_clear$
+DECLARE demo_shop constant uuid := 'de000000-0000-4000-8000-000000000001';
+BEGIN
+  IF public.operator_demo_lock(p_operator) THEN
+    PERFORM 1 FROM public.orders WHERE shop_id=demo_shop ORDER BY id FOR UPDATE;
+    DELETE FROM public.production_undos WHERE shop_id=demo_shop;
+  END IF;
+  RETURN public.operator_demo_fixtures(p_operator,NULL,p_at,true);
+END
+$demo_clear$;
+
+REVOKE ALL ON FUNCTION public.production_revision(xid,integer),
+  public.change_production_mark(uuid,uuid,uuid,text,text,boolean),
+  public.clear_demo_with_production_undos(uuid,timestamptz) FROM PUBLIC;
+DO $production_mark_acl$
+DECLARE denied name;
+DECLARE signature text;
+BEGIN
+  FOREACH signature IN ARRAY ARRAY[
+    'public.production_revision(xid,integer)',
+    'public.change_production_mark(uuid,uuid,uuid,text,text,boolean)',
+    'public.clear_demo_with_production_undos(uuid,timestamptz)'
+  ] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+      EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO siljang_runtime',signature);
+    END IF;
+    FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+      EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',signature,denied);
+      IF pg_catalog.has_function_privilege(denied,signature,'EXECUTE') THEN
+        RAISE EXCEPTION '0084: 제작 함수의 공개 역할 실행 권한 상속';
+      END IF;
+    END LOOP;
+  END LOOP;
+END
+$production_mark_acl$;
+
 -- ▼ 컬럼 설명: build_erd.py가 각 컬럼 줄 끝의 설명에서 만듦. 이 아래는 손으로 고치지 않음.
 COMMENT ON COLUMN owners.id IS '사장님 ID';
 COMMENT ON COLUMN owners.kakao_account_id IS '카카오 로그인 사용자 번호. 사장님 알림을 보내는 Event API의 appUserId(SPEC-067, REQ-260). 카카오 토큰은 어디에도 두지 않음(SPEC-001, REQ-135)';
@@ -8002,10 +8099,11 @@ COMMENT ON COLUMN productions.discarded_at IS '미수령 케이크 폐기 시각
 COMMENT ON COLUMN productions.created_at IS '제작 목록에 오른 시각(주문 확정)';
 COMMENT ON COLUMN production_undos.id IS '되돌림 ID';
 COMMENT ON COLUMN production_undos.shop_id IS '가게';
-COMMENT ON COLUMN production_undos.production_id IS '제작';
+COMMENT ON COLUMN production_undos.production_id IS '되돌릴 때의 제작 ID. 결제 확인 취소로 제작 행이 지워져도 보존';
 COMMENT ON COLUMN production_undos.mark IS '되돌린 표시';
 COMMENT ON COLUMN production_undos.marked_at IS '되돌린 원래 시각';
 COMMENT ON COLUMN production_undos.undone_at IS '되돌린 시각';
+COMMENT ON COLUMN production_undos.order_id IS '같은 가게의 주문';
 COMMENT ON COLUMN completion_photos.id IS '완성 사진 ID';
 COMMENT ON COLUMN completion_photos.shop_id IS '가게';
 COMMENT ON COLUMN completion_photos.production_id IS '제작';

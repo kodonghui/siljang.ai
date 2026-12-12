@@ -295,6 +295,18 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
   { method: "GET", path: "/owner/orders", kind: "owner_orders" },
   { method: "GET", path: "/owner/payment-requests", kind: "owner_orders" },
   { method: "GET", path: "/owner/production-days/:day", kind: "owner_orders" },
+  ...["", "/undo"].map(
+    (suffix): OwnerCrossShopCase => ({
+      method: "POST",
+      path: `/owner/orders/:orderId/production-marks${suffix}`,
+      kind: "path",
+      ownStatus: 404,
+      request: (_own, target) => ({
+        url: `/owner/orders/${target.orderId}/production-marks${suffix}`,
+        body: { baseRevision: "1", mark: "production_started" },
+      }),
+    }),
+  ),
   {
     method: "GET",
     path: "/owner/change-requests/:changeRequestId",
