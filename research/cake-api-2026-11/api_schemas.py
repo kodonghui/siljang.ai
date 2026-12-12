@@ -144,6 +144,7 @@ S["Problem"] = obj({
     "errors": arr(ref("FieldError"), 1, 50, desc="validation_failed일 때 필드마다 사유"),
     "confirm": arr(ref("ConfirmationNeeded"), 1, 10, desc="confirmation_required일 때 확인할 것"),
     "conflicts": arr(ref("CalendarConflict"), 1, 400, desc="영업 캘린더의 confirmation_required일 때 바뀔 날짜와 그 가게의 관련 주문. 저장 전 확인용(REQ-261)"),
+    "refundId": dict(UUID, description="API-050 already_decided에서 같은 가게·주문에 중복 환불이 정확히 하나일 때 그 ID. 그 밖에는 생략"),
     "retryAfterSeconds": integer(1, 3600, desc="429일 때 다시 호출할 수 있을 때까지 초(Retry-After와 같음)"),
 }, ["type", "title", "status", "code", "traceId"],
     desc="RFC 9457 Problem Details에 code와 traceId를 더한 오류 형식. 모든 오류 응답이 이 형식(application/problem+json)")
@@ -828,10 +829,15 @@ S["OwnerTask"] = all_required({
         "type": enum(["handoff", "order", "change_request", "issue_report", "payment_request", "refund", "ledger", "shop", "calendar"]),
         "id": nullable(UUID),
     }, desc="열 화면")),
+    "refundTarget": nullable(all_required({
+        "cause": enum(["customer_cancel", "shop_cancel", "change_reduced", "paid_after_cancel", "over_received"]),
+        "paymentRequestId": nullable(UUID),
+        "changeRequestId": nullable(UUID),
+    }, desc="환불 결정의 원인과 같은 가게·주문에 속한 대상 ID. 해당 없음·확인 불가면 null")),
     "summary": string(0, 200, desc="보일 글감. 손님 연락처·계좌·알레르기 없음(SPEC-067)"),
     "openedAt": DT,
     "closedAt": nullable(DT),
-})
+}, optional=("refundTarget",))
 S["OwnerTaskList"] = all_required({
     "items": arr(ref("OwnerTask"), 0, 100),
     "nextCursor": nullable(CURSOR),
@@ -1008,7 +1014,9 @@ REFUND_CAUSES = ["customer_cancel", "shop_cancel", "change_reduced", "compensati
 S["RefundSummary"] = all_required({
     "refundId": UUID, "cause": enum(REFUND_CAUSES), "decision": enum(["full", "partial", "none"]),
     "amount": integer(0, 100000000), "decidedAt": DT, "sentAt": nullable(DT),
-})
+    "paymentRequestId": nullable(UUID), "changeRequestId": nullable(UUID),
+    "cancelledOrderId": dict(nullable(UUID), description="취소 환불의 실제 취소 주문 ID(재제작이면 재제작 주문), 해당 없음 null"),
+}, optional=("paymentRequestId", "changeRequestId", "cancelledOrderId"))
 S["ChangeSet"] = obj({
     "size": string(1, 30), "flavor": string(1, 30), "design": string(1, 30),
     "extras": arr(string(1, 30), 0, 20),
@@ -1116,6 +1124,7 @@ S["ShopCancelInput"] = obj({
 }, ["baseRevision", "reason"])
 S["RefundPreview"] = all_required({
     "order": ref("OrderRef"),
+    "revision": dict(ORDER_REVISION, description="계산과 같은 잠금 안에서 읽은 경로 주문의 revision. 재제작이면 재제작 주문의 값"),
     "cause": enum(REFUND_CAUSES),
     "receivedAmount": integer(0, 100000000, desc="받은 금액: 그 주문 결제 안내의 들어온 금액 합(REQ-165) = confirmedAmount + unconfirmedAmount"),
     "confirmedAmount": integer(0, 100000000, desc="확인된 결제의 합(결제 확인을 취소한 것은 빼고)"),
@@ -1126,12 +1135,12 @@ S["RefundPreview"] = all_required({
     "minAmount": integer(0, 100000000, desc="정할 수 있는 가장 작은 금액 = 계산값(REQ-170). 낮으면 422 below_calculated"),
     "maxAmount": integer(0, 100000000, desc="정할 수 있는 가장 큰 금액(0원 이상, 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액, REQ-165). 현재 감소 변경의 환불을 정할 때는 그 차액을 빼지 않음"),
     "basis": ref("RefundBasis"),
-}, desc="환불 계산 미리보기. order는 돈을 받고 환불을 남길 주문(재제작 주문이면 원래 주문, 그 재제작 주문은 basis.remakeOrder)")
+}, optional=("revision",), desc="환불 계산 미리보기. order는 돈을 받고 환불을 남길 주문(재제작 주문이면 원래 주문, 그 재제작 주문은 basis.remakeOrder)")
 S["ShopCancelResult"] = all_required({
     "outcome": outcome(),
     "order": ref("Order"),
     "refundPreview": nullable(ref("RefundPreview")),
-}, desc="받은 금액이 있으면 refundPreview를 보이고 환불 결정(API-050)으로 감")
+}, desc="받은 금액이 있으면 refundPreview를 보임. 열린 환불 결정 일이 있으면 API-050으로 감")
 S["ProductionMarkInput"] = obj({
     "baseRevision": BASE_REVISION,
     "mark": enum(["custom_material_ordered", "production_started", "completed"]),
