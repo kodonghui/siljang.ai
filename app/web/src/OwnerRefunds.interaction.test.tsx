@@ -63,8 +63,13 @@ beforeEach(() => {
             kind: "refund_decision",
             waitStatus: "waiting",
             waitDueAt: null,
-            order: preview.order,
-            subject: { type: "order", id },
+            order: { orderId: order.orderId, orderNo: order.orderNo },
+            subject: { type: "order", id: order.orderId },
+            refundTarget: {
+              cause: preview.cause,
+              paymentRequestId: ["over_received", "paid_after_cancel"].includes(preview.cause) ? paymentId : null,
+              changeRequestId: preview.cause === "change_reduced" ? paymentId : null,
+            },
             summary: "환불 결정",
             openedAt: "2026-11-13T03:00:00+09:00",
             closedAt: null,
@@ -127,16 +132,16 @@ async function confirmSent() {
   fireEvent.click(await screen.findByRole("button", { name: "보냄" }));
   fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "보냄" }));
 }
-it("정상 계산값·근거와 확인 창, 045→049→045 revision", async () => {
+it("정상 계산값·근거와 확인 창, 049 revision", async () => {
   open();
   await screen.findByText("환불 계산값 31,000원");
-  expect(orderReads).toBe(2);
+  expect(orderReads).toBe(0);
   expect(screen.getByText(/바탕 36,000원에서 수수료 5,000원/)).toBeTruthy();
   expect(screen.queryByLabelText("환불 없음")).toBeNull();
   await confirmDecision();
   await waitFor(() => expect(posts.length).toBe(1));
   expect(posts[0]?.body).toEqual({
-    baseRevision: order.revision,
+    baseRevision: preview.revision,
     cause: "customer_cancel",
     decision: "partial",
     amount: 31000,
@@ -145,8 +150,7 @@ it("정상 계산값·근거와 확인 창, 045→049→045 revision", async () 
 });
 it("결정의 version_conflict는 새 계산값과 기존 입력을 보존", async () => {
   post = () => {
-    order.revision = "new";
-    preview = { ...preview, calculatedAmount: 32000, minAmount: 32000 };
+    preview = { ...preview, revision: "new", calculatedAmount: 32000, minAmount: 32000 };
     return error(409, "version_conflict");
   };
   open();
@@ -271,18 +275,19 @@ it("확인 창을 닫으면 POST 없음", async () => {
   fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "돌아가기" }));
   expect(posts).toHaveLength(0);
 });
-it("계산값 사이 revision이 계속 바뀌면 두 번만 읽고 동작을 막음", async () => {
-  getOrder = () => json({ ...order, revision: String(orderReads) });
+it("049에 revision이 없는 예전 계산값에는 다른 조회의 번호를 붙이지 않고 동작을 막음", async () => {
+  delete preview.revision;
   open();
   await bannerText("그 사이 바뀌었어요. 지금 상태를 확인해 주세요");
-  expect(orderReads).toBe(4);
+  expect(orderReads).toBe(0);
   expect((screen.getByRole("button", { name: "환불 결정" }) as HTMLButtonElement).disabled).toBe(true);
 });
-it("한 번 revision 변경 뒤 안정된 045→049→045 값만 사용", async () => {
-  getOrder = () => json({ ...order, revision: orderReads === 1 ? "old" : "new" });
+it("045와 무관하게 049의 계산값과 revision을 한 쌍으로 사용", async () => {
+  preview.revision = "new";
+  order.revision = "old";
   open();
   await screen.findByText("환불 계산값 31,000원");
-  expect(orderReads).toBe(4);
+  expect(orderReads).toBe(0);
   await confirmDecision();
   expect(posts[0]?.body.baseRevision).toBe("new");
 });
@@ -298,16 +303,20 @@ it("원인이 여러 업무로 모호하면 할 일의 일반 경로에서 결�
   await bannerText("지금 상태에서는 할 수 없어요");
   expect(screen.queryByRole("button", { name: "환불 결정" })).toBeNull();
 });
-it.each([0, 1, 2])("050 already_decided 동일 원인 요약 %s건", async (count) => {
+it.each([0, 1, 2])("050 already_decided 정확한 ID와 동일 원인 요약 %s건", async (count) => {
   post = () => {
     const f = decisions.decided.value.refund;
-    order.refunds = Array.from({ length: count }, (_, i) => ({ ...f, refundId: i === 0 ? refundId : paymentId }));
-    return error(409, "already_decided");
+    order.refunds = Array.from({ length: count }, (_, i) => ({
+      ...f,
+      cancelledOrderId: id,
+      refundId: i === 0 ? refundId : paymentId,
+    }));
+    return error(409, "already_decided", { refundId });
   };
   open();
   await confirmDecision();
   await bannerText("이미 처리됐어요");
-  if (count === 1)
+  if (count > 0)
     expect((await screen.findByRole("link", { name: "환불 송금" })).getAttribute("href")).toBe(refundRoute);
   else expect(screen.getByRole("link", { name: "주문 상세" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "환불 결정" })).toBeNull();
@@ -502,7 +511,7 @@ it("같은 가게 재확인에서 화면 입력을 유지하고 새 revision을 
   open();
   fireEvent.change(await screen.findByLabelText("일부 환불 금액"), { target: { value: "35000" } });
   fireEvent.change(screen.getByLabelText("사유"), { target: { value: "검토 내용" } });
-  order.revision = "after-return";
+  preview.revision = "after-return";
   preview.calculatedAmount = 32000;
   preview.minAmount = 32000;
   fireEvent(document, new Event("visibilitychange"));
@@ -510,4 +519,16 @@ it("같은 가게 재확인에서 화면 입력을 유지하고 새 revision을 
   await bannerText("그 사이 바뀌었어요. 지금 상태를 확인해 주세요");
   expect(screen.getByDisplayValue("35000")).toBeTruthy();
   expect(screen.getByDisplayValue("검토 내용")).toBeTruthy();
+});
+
+it("050 과거 재응답에 refundId가 없으면 같은 원인 환불 한 건도 추측하지 않는다", async () => {
+  post = () => {
+    order.refunds = [{ ...decisions.decided.value.refund, refundId, cancelledOrderId: id }];
+    return error(409, "already_decided");
+  };
+  open();
+  await confirmDecision();
+  await bannerText("이미 처리됐어요");
+  expect(screen.getByRole("link", { name: "주문 상세" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "환불 송금" })).toBeNull();
 });
