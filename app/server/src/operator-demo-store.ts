@@ -127,7 +127,8 @@ async function expireDemoPayments(db: ShopDb, now: Date): Promise<number> {
     `SELECT p.id FROM payment_requests p
        JOIN orders o ON o.shop_id=$1 AND o.id=p.order_id
        WHERE p.shop_id=$1 AND p.kind<>'difference' AND o.status IN ('awaiting_payment','payment_overdue')
-         AND o.personal_data_purged_at IS NULL AND p.status='open' AND p.due_at<=$2
+         AND o.personal_data_purged_at IS NULL
+         AND ((p.status='open' AND p.due_at<=$2) OR (p.status='claimed' AND p.due_cap_at<=$2))
        ORDER BY p.due_at,p.id LIMIT 20`,
     [now],
   );

@@ -197,6 +197,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       `'${requested}'`,
     );
   const now = new Date("2026-11-29T06:00:00Z");
+  let requestTime = now;
   const { fc: fieldCrypto } = singleKeyCrypto();
   let demoQaAllowed = true;
   const env: Bindings = {
@@ -229,7 +230,11 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     };
   }
   const logs = collectLogs();
-  const app = createApp({ connect: () => connect(), services: { now: () => now, fieldCrypto }, logSink: logs.sink });
+  const app = createApp({
+    connect: () => connect(),
+    services: { now: () => requestTime, fieldCrypto },
+    logSink: logs.sink,
+  });
   const origin = "https://demo.example";
   function post(action: string, body: object = {}, key = newRequestKey(), requestOrigin = origin) {
     return app.request(
@@ -744,6 +749,55 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();
+    }
+  });
+
+  it("결제 확인 요청은 기한 상한에 이르면 만료하고 가예약을 해제한다", async () => {
+    const seeded = await ok(await post("seed"));
+    try {
+      const paymentRequestId = seeded.orders[0]?.paymentRequestId;
+      expect(paymentRequestId).toBeDefined();
+      const dueAt = new Date(+now + 30 * 60_000);
+      const dueCapAt = new Date(+now + 60 * 60_000);
+      await isolated.db.query("UPDATE payment_requests SET due_at=$3,due_cap_at=$4 WHERE shop_id=$1 AND id=$2", [
+        DEMO_SHOP_ID,
+        paymentRequestId,
+        dueAt,
+        dueCapAt,
+      ]);
+      await ok(await post("card-action", { guest: 1, latest: true, action: "payment_claim_show" }));
+      const claimed = await ok(await post("card-action", { guest: 1, latest: true, action: "payment_claim_confirm" }));
+      expect(claimed.orders[0]).toMatchObject({ status: "awaiting_payment", paymentStatus: "claimed" });
+
+      requestTime = new Date(+dueCapAt - 1);
+      const beforeCap = await ok(await post("job", { job: "payment_due" }));
+      expect(beforeCap.result).toEqual({ job: "payment_due", changed: 0 });
+      expect(beforeCap.orders[0]).toMatchObject({ status: "awaiting_payment", paymentStatus: "claimed" });
+
+      requestTime = dueCapAt;
+      const expired = await ok(await post("job", { job: "payment_due" }));
+      expect(expired.result).toEqual({ job: "payment_due", changed: 1 });
+      expect(expired.orders[0]).toMatchObject({ status: "payment_overdue", paymentStatus: "expired" });
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT status,release_reason FROM slot_holds WHERE shop_id=$1 AND payment_request_id=$2",
+            [DEMO_SHOP_ID, paymentRequestId],
+          )
+        ).rows,
+      ).toEqual([{ status: "released", release_reason: "payment_overdue" }]);
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT kind,wait_status FROM owner_tasks WHERE shop_id=$1 AND payment_request_id=$2 ORDER BY kind",
+            [DEMO_SHOP_ID, paymentRequestId],
+          )
+        ).rows,
+      ).toMatchObject([{ kind: "payment_claim", wait_status: "closed_no_answer" }, { kind: "payment_overdue" }]);
+      expect((await ok(await post("job", { job: "payment_due" }))).result).toEqual({ job: "payment_due", changed: 0 });
+    } finally {
+      requestTime = now;
+      await ok(await post("clear"));
     }
   });
 
