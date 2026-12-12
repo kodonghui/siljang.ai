@@ -48,7 +48,7 @@ it("API-087 입력 계약이 카드 참조·동작별 필드·한도 설정의 �
 });
 
 const disabledEnvs = [
-  { APP_ENV: "production", ENABLE_OPERATOR_DEMO: "true" },
+  { APP_ENV: "production", ENABLE_OPERATOR_DEMO: "true", ENABLE_OPERATOR_DEMO_PAID_AI: "true" },
   { APP_ENV: "development", ENABLE_OPERATOR_DEMO: "true" },
   { ENABLE_OPERATOR_DEMO: "true" },
   { APP_ENV: "staging" },
@@ -71,6 +71,7 @@ describe("운영자 시연 기능 접근", () => {
       ["POST", "/api/operator/demo/clear"],
       ["POST", "/api/operator/demo/message"],
       ["POST", "/api/operator/demo/deposit"],
+      ["POST", "/api/operator/demo/reconcile"],
       ["POST", "/api/operator/demo/job"],
       ["POST", "/api/operator/demo/new-consultation"],
       ["POST", "/api/operator/demo/card-action"],
@@ -92,6 +93,8 @@ describe("운영자 시연 기능 접근", () => {
     const env = { ...testEnv(), APP_ENV: "staging", ENABLE_OPERATOR_DEMO: "true" };
     expect((await app.request("/api/operator/demo", {}, env)).status).toBe(401);
     expect((await app.request("/api/operator/demo/seed", { method: "POST" }, env)).status).toBe(401);
+    for (const action of ["message", "deposit", "reconcile", "job"])
+      expect((await app.request(`/api/operator/demo/${action}`, { method: "POST" }, env)).status).toBe(401);
     expect((await app.request("/api/operator/demo/card-action", { method: "POST" }, env)).status).toBe(401);
     expect((await app.request("/api/operator/demo/handoffs?guest=0", {}, env)).status).toBe(401);
     expect((await app.request("/api/operator/demo/owner-answer", { method: "POST" }, env)).status).toBe(401);
@@ -127,7 +130,7 @@ import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
 import { contractSchema, expectSchema } from "./support/contract";
-import { describeDb, newRequestKey, newUuid, testDb } from "./support/db";
+import { collectLogs, describeDb, newRequestKey, newUuid, testDb } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
 import { seedOperatorSession } from "./support/operator";
@@ -194,6 +197,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       `'${requested}'`,
     );
   const now = new Date("2026-11-29T06:00:00Z");
+  let requestTime = now;
   const { fc: fieldCrypto } = singleKeyCrypto();
   let demoQaAllowed = true;
   const env: Bindings = {
@@ -225,7 +229,12 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       },
     };
   }
-  const app = createApp({ connect: () => connect(), services: { now: () => now, fieldCrypto } });
+  const logs = collectLogs();
+  const app = createApp({
+    connect: () => connect(),
+    services: { now: () => requestTime, fieldCrypto },
+    logSink: logs.sink,
+  });
   const origin = "https://demo.example";
   function post(action: string, body: object = {}, key = newRequestKey(), requestOrigin = origin) {
     return app.request(
@@ -250,7 +259,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     return body as {
       seeded: boolean;
       orders: { status: string; paymentStatus: string; paymentRequestId: string }[];
-      deposits: { amount: number }[];
+      deposits: { id: string; amount: number }[];
       result: { card: unknown };
     };
   }
@@ -546,6 +555,14 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
        VALUES($1,$2,$3,'production_started',$4,$4)`,
       [realShop.shopId, realShop.orderId, newUuid(), now],
     );
+    const otherDepositId = newUuid();
+    await expect(
+      isolated.db.query(
+        `INSERT INTO operator_demo_deposits(id,shop_id,payment_request_id,amount,received_at)
+       VALUES($1,$2,$3,35000,$4)`,
+        [otherDepositId, realShop.shopId, realShop.paymentRequestId, now],
+      ),
+    ).rejects.toMatchObject({ code: "23514", constraint: "operator_demo_deposits_shop_id_check" });
     const before = await snapshotShop(isolated.db, realShop);
     const countDemoLogs = async () =>
       (
@@ -649,7 +666,12 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(await ok(replay)).toMatchObject({ replayed: true, deposits: [{ amount: 34000 }] });
       expect((await post("deposit", { ...deposit, amount: 35000 }, key)).status).toBe(422);
       expect((await post("deposit", { ...deposit, paymentRequestId: realShop.paymentRequestId })).status).toBe(404);
+      expect((await post("reconcile", { depositId: otherDepositId })).status).toBe(404);
+      expect((await post("message", { shopId: realShop.shopId, guest: 0, utterance: "합성 문의" })).status).toBe(404);
       expect((await post("job", { job: "unregistered" })).status).toBe(422);
+      expect((await post("job", { job: "payment_due", scheduledTime: now.getTime() })).status).toBe(422);
+      expect((await post("job", { job: "ledger_write" })).status).toBe(422);
+      expect((await post("job", { shopId: realShop.shopId, job: "payment_due" })).status).toBe(404);
       const overdue = await ok(await post("job", { job: "payment_due" }));
       expect(overdue.result).toEqual({ job: "payment_due", changed: 1 });
       expect(overdue.orders[0]).toMatchObject({ status: "payment_overdue", paymentStatus: "expired" });
@@ -729,6 +751,131 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       outside.mockRestore();
     }
   });
+
+  it("결제 확인 요청은 기한 상한에 이르면 만료하고 가예약을 해제한다", async () => {
+    const seeded = await ok(await post("seed"));
+    try {
+      const paymentRequestId = seeded.orders[0]?.paymentRequestId;
+      expect(paymentRequestId).toBeDefined();
+      const dueAt = new Date(+now + 30 * 60_000);
+      const dueCapAt = new Date(+now + 60 * 60_000);
+      await isolated.db.query("UPDATE payment_requests SET due_at=$3,due_cap_at=$4 WHERE shop_id=$1 AND id=$2", [
+        DEMO_SHOP_ID,
+        paymentRequestId,
+        dueAt,
+        dueCapAt,
+      ]);
+      await ok(await post("card-action", { guest: 1, latest: true, action: "payment_claim_show" }));
+      const claimed = await ok(await post("card-action", { guest: 1, latest: true, action: "payment_claim_confirm" }));
+      expect(claimed.orders[0]).toMatchObject({ status: "awaiting_payment", paymentStatus: "claimed" });
+
+      requestTime = new Date(+dueCapAt - 1);
+      const beforeCap = await ok(await post("job", { job: "payment_due" }));
+      expect(beforeCap.result).toEqual({ job: "payment_due", changed: 0 });
+      expect(beforeCap.orders[0]).toMatchObject({ status: "awaiting_payment", paymentStatus: "claimed" });
+
+      requestTime = dueCapAt;
+      const expired = await ok(await post("job", { job: "payment_due" }));
+      expect(expired.result).toEqual({ job: "payment_due", changed: 1 });
+      expect(expired.orders[0]).toMatchObject({ status: "payment_overdue", paymentStatus: "expired" });
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT status,release_reason FROM slot_holds WHERE shop_id=$1 AND payment_request_id=$2",
+            [DEMO_SHOP_ID, paymentRequestId],
+          )
+        ).rows,
+      ).toEqual([{ status: "released", release_reason: "payment_overdue" }]);
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT kind,wait_status FROM owner_tasks WHERE shop_id=$1 AND payment_request_id=$2 ORDER BY kind",
+            [DEMO_SHOP_ID, paymentRequestId],
+          )
+        ).rows,
+      ).toMatchObject([{ kind: "payment_claim", wait_status: "closed_no_answer" }, { kind: "payment_overdue" }]);
+      expect((await ok(await post("job", { job: "payment_due" }))).result).toEqual({ job: "payment_due", changed: 0 });
+    } finally {
+      requestTime = now;
+      await ok(await post("clear"));
+    }
+  });
+
+  it.each([
+    [35_000, "paid", "confirmed", "order_confirmed"],
+    [34_000, "mismatch", "awaiting_payment", "payment_mismatch"],
+  ] as const)(
+    "기록한 %i원은 대조 명령에서만 반영하고 같은 요청 키의 효과는 한 번만 남긴다",
+    async (amount, paymentStatus, orderStatus, notice) => {
+      const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("시연의 외부 호출 금지"));
+      try {
+        const state = await ok(await post("seed", { shopId: DEMO_SHOP_ID }));
+        const paymentRequestId = state.orders[0]?.paymentRequestId;
+        expect(state).toMatchObject({ availableShop: { id: DEMO_SHOP_ID, name: "[시연] 달빛 케이크" } });
+        const start = logs.lines.length;
+        const markers = ["합성손님로그표식", "010-0000-0009", "demo-log-marker@example.com"];
+        await ok(await post("message", { shopId: DEMO_SHOP_ID, guest: 0, utterance: markers.join(" ") }));
+        const deposit = await ok(await post("deposit", { shopId: DEMO_SHOP_ID, paymentRequestId, amount }));
+        expect(deposit.orders[0]).toMatchObject({ status: "awaiting_payment", paymentStatus: "open" });
+        expect(deposit.deposits).toEqual([expect.objectContaining({ amount })]);
+        const depositId = deposit.deposits[0]?.id;
+        expect(typeof depositId).toBe("string");
+        expect((await post("reconcile", { depositId: newUuid() })).status).toBe(404);
+        expect((await post("reconcile", { depositId, amount: 1 })).status).toBe(422);
+        await isolated.db.query(
+          `INSERT INTO ledger_links(shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref)
+           VALUES($1,$2,'합성 장부','{}',$3)`,
+          [DEMO_SHOP_ID, newUuid(), newUuid()],
+        );
+        expect((await post("reconcile", { depositId })).status).toBe(409);
+        await isolated.db.query("DELETE FROM ledger_links WHERE shop_id=$1", [DEMO_SHOP_ID]);
+        const key = newRequestKey();
+        const reconciled = await post("reconcile", { shopId: DEMO_SHOP_ID, depositId }, key);
+        expect(reconciled.status, logs.lines.slice(start).join("\n")).toBe(200);
+        const response = await ok(reconciled);
+        expect(response.orders[0]).toMatchObject({ status: orderStatus, paymentStatus });
+        const replay = await post("reconcile", { shopId: DEMO_SHOP_ID, depositId }, key);
+        expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
+        expect((await ok(replay)).deposits).toHaveLength(1);
+        expect(
+          (
+            await isolated.db.query("SELECT kind,status FROM notifications WHERE shop_id=$1 AND kind=$2", [
+              DEMO_SHOP_ID,
+              notice,
+            ])
+          ).rows,
+        ).toEqual([{ kind: notice, status: "deferred" }]);
+        expect(
+          (await isolated.db.query("SELECT id FROM ledger_writes WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount,
+        ).toBe(0);
+        const audit = await isolated.db.query<{ action: string; subject_ids: string[] }>(
+          `SELECT action,subject_ids FROM access_logs WHERE shop_id=$1 AND operator_id=$2
+           AND request_path='/api/operator/demo/reconcile' AND api_id='API-085'
+           AND subject_ids @> (SELECT jsonb_build_array(customer_id) FROM orders WHERE shop_id=$1 AND order_no='DEMO0001')
+           ORDER BY action`,
+          [DEMO_SHOP_ID, operatorId],
+        );
+        expect(audit.rows).toEqual([
+          { action: "change", subject_ids: [expect.any(String)] },
+          { action: "read", subject_ids: [expect.any(String)] },
+        ]);
+        const auditRecords = await isolated.db.query(
+          "SELECT * FROM access_logs WHERE shop_id=$1 AND operator_id=$2 AND request_path LIKE '/api/operator/demo/%'",
+          [DEMO_SHOP_ID, operatorId],
+        );
+        const operational = logs.lines.slice(start);
+        expect(operational.length).toBeGreaterThan(0);
+        for (const marker of markers) {
+          expect(operational.join("\n")).not.toContain(marker);
+          expect(JSON.stringify(auditRecords.rows)).not.toContain(marker);
+        }
+        expect(outside).not.toHaveBeenCalled();
+      } finally {
+        outside.mockRestore();
+        await ok(await post("clear"));
+      }
+    },
+  );
 
   it("시연 초기화는 폐기한 미수령 주문과 제작 기록을 지운다", async () => {
     await ok(await post("seed"));
@@ -1215,7 +1362,14 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     });
     const body = { guest: 0, utterance: "문구는 생일 축하로 해 주세요. 010-1234-5678", realAi: true };
     const key = newRequestKey();
-    const send = (requestKey: string, input: object = body, bindings = env, requestOrigin = origin, session = cookie) =>
+    const paidEnv = { ...env, ENABLE_OPERATOR_DEMO_PAID_AI: "true" };
+    const send = (
+      requestKey: string,
+      input: object = body,
+      bindings: Bindings = paidEnv,
+      requestOrigin = origin,
+      session = cookie,
+    ) =>
       paid.request(
         `${origin}/api/operator/demo/message`,
         {
@@ -1247,6 +1401,13 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
 
       await ok(await post("seed"));
       await isolated.db.query("UPDATE privacy_policies SET published_at=$2 WHERE shop_id=$1", [DEMO_SHOP_ID, now]);
+      for (const flag of [undefined, "TRUE", "false", " true "]) {
+        const disabled = flag === undefined ? env : { ...env, ENABLE_OPERATOR_DEMO_PAID_AI: flag };
+        expect((await send(newRequestKey(), body, disabled)).status).toBe(404);
+        const state = await paid.request(`${origin}/api/operator/demo`, { headers: { cookie } }, disabled);
+        expect(await ok(state)).toMatchObject({ realAiAvailable: false });
+      }
+      expect(vendor.seen).toHaveLength(0);
       const initial = Promise.resolve(send(key));
       try {
         await Promise.race([
@@ -1540,7 +1701,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       },
       logSink: () => {},
     });
-    const send = (action: string, body: object, key = newRequestKey(), target = qa) => {
+    const send = (action: string, body: object, key = newRequestKey(), target = qa, paidAi = "true") => {
       qaNow = new Date(qaNow.getTime() + 1000);
       return target.request(
         `${origin}/api/operator/demo/${action}`,
@@ -1555,7 +1716,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
           },
           body: JSON.stringify(body),
         },
-        env,
+        { ...env, ENABLE_OPERATOR_DEMO_PAID_AI: paidAi },
       );
     };
     const card = async (guest: number, action: string, fields?: object, extra: object = {}) => {
@@ -1672,6 +1833,11 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     };
     const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("실제 네트워크 금지"));
     try {
+      expect(
+        (await send("card-action", { guest: 1, latest: true, action: "quote_accept" }, newRequestKey(), qa, "false"))
+          .status,
+      ).toBe(404);
+      expect(vendor.seen).toHaveLength(0);
       const consent = await start(1, false);
       expect(consent.outbound).toEqual([
         expect.objectContaining({

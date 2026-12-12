@@ -8,7 +8,9 @@ import {
   DEMO_CHANNEL_ID,
   DEMO_HANDOFF_API_ID,
   DEMO_MESSAGE_API_ID,
+  DEMO_OWNER_ID,
   DEMO_SHOP_ID,
+  demoPaidAiEnabled,
 } from "./demo-config";
 import { type KakaoMessageOutput, type KakaoQuickReply, kakaoMessageOutputs } from "./kakao-message-content";
 import { isKakaoPhotoUtterance } from "./kakao-photo-inbound";
@@ -39,10 +41,13 @@ import {
   active,
   changeFixtures,
   clearFixtures,
+  demoDepositSubjects,
   demoSubjects,
   hasDemoAnchor,
+  isDemoJob,
   type Job,
   readActive,
+  reconcileDemoDeposit,
   recordDeposit,
   runJob,
   snapshot,
@@ -61,10 +66,30 @@ async function limitDemoQa(services: Services, operatorId: string) {
     throw new ApiError("rate_limited", { retryAfterSeconds: DEMO_QA_RATE.periodSeconds });
 }
 
-type Action = "seed" | "clear" | "message" | "deposit" | "job" | "new-consultation" | "card-action" | "owner-answer";
+const ACTIONS = [
+  "seed",
+  "clear",
+  "message",
+  "deposit",
+  "reconcile",
+  "job",
+  "new-consultation",
+  "card-action",
+  "owner-answer",
+] as const;
+type Action = (typeof ACTIONS)[number];
 
-function aiAvailable(services: Services): boolean {
-  return services.aiConfigured && services.privacyPolicy !== null && services.publicAppOrigin !== null;
+function aiAvailable(services: Services, env: Readonly<Record<string, unknown>>): boolean {
+  return (
+    demoPaidAiEnabled(env) &&
+    services.aiConfigured &&
+    services.privacyPolicy !== null &&
+    services.publicAppOrigin !== null
+  );
+}
+
+function requireDemoShop(id: unknown) {
+  if (id !== undefined && id !== DEMO_SHOP_ID) throw new ApiError("not_found");
 }
 
 type DemoInput =
@@ -80,26 +105,27 @@ type DemoInput =
       readonly privacyAudit?: true;
     }
   | { readonly kind: "deposit"; readonly paymentRequestId: string; readonly amount: number }
+  | { readonly kind: "reconcile"; readonly depositId: string }
   | { readonly kind: "job"; readonly job: Job }
   | DemoCardInput
   | DemoAnswerInput;
 
-function inputFor(action: Action, body: unknown): DemoInput {
-  if (!body || typeof body !== "object" || Array.isArray(body)) throw fieldError("/", "bad_format");
-  if (action === "card-action") return demoCardInput(body as Record<string, unknown>);
-  if (action === "owner-answer") return demoAnswerInput(body as Record<string, unknown>);
+function inputFor(action: Action, raw: unknown): DemoInput {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw fieldError("/", "bad_format");
+  const { shopId, ...body } = raw as Record<string, unknown>;
+  if (shopId !== undefined && !isUuid(shopId)) throw fieldError("/shopId", "bad_format");
+  requireDemoShop(shopId);
+  if (action === "card-action") return demoCardInput(body);
+  if (action === "owner-answer") return demoAnswerInput(body);
   if (action === "new-consultation") {
-    const { guest, isFriend } = body as Record<string, unknown>;
+    const { guest, isFriend } = body;
     if (typeof guest !== "number" || ![0, 1, 2, 3].includes(guest)) throw fieldError("/guest", "not_allowed");
     if (isFriend !== undefined && typeof isFriend !== "boolean") throw fieldError("/isFriend", "bad_format");
     if (Object.keys(body).some((key) => key !== "guest" && key !== "isFriend")) throw fieldError("/", "not_allowed");
     return { kind: action, guest, ...(isFriend === undefined ? {} : { isFriend }) };
   }
   if (action === "message") {
-    const { utterance, guest, realAi, isFriend, allergyConsentRequired, privacyAudit } = body as Record<
-      string,
-      unknown
-    >;
+    const { utterance, guest, realAi, isFriend, allergyConsentRequired, privacyAudit } = body;
     if (typeof guest !== "number" || ![0, 1, 2, 3].includes(guest)) throw fieldError("/guest", "not_allowed");
     if (typeof utterance !== "string" || !utterance.trim() || utterance.includes("\0")) {
       throw fieldError("/utterance", "bad_format");
@@ -129,34 +155,49 @@ function inputFor(action: Action, body: unknown): DemoInput {
     } as const;
   }
   if (action === "deposit") {
-    const { paymentRequestId, amount } = body as Record<string, unknown>;
+    const { paymentRequestId, amount } = body;
+    if (Object.keys(body).some((key) => key !== "paymentRequestId" && key !== "amount"))
+      throw fieldError("/", "not_allowed");
     if (!isUuid(paymentRequestId)) throw fieldError("/paymentRequestId", "bad_format");
     if (typeof amount !== "number" || !Number.isInteger(amount) || amount < 1 || amount > 100000000) {
       throw fieldError("/amount", "not_allowed");
     }
     return { kind: action, paymentRequestId, amount } as const;
   }
+  if (action === "reconcile") {
+    const { depositId } = body;
+    if (Object.keys(body).some((key) => key !== "depositId")) throw fieldError("/", "not_allowed");
+    if (!isUuid(depositId)) throw fieldError("/depositId", "bad_format");
+    return { kind: action, depositId };
+  }
   if (action === "job") {
-    const { job } = body as Record<string, unknown>;
-    if (job !== "day_before_notice" && job !== "payment_due") throw fieldError("/job", "not_allowed");
+    const { job } = body;
+    if (Object.keys(body).some((key) => key !== "job")) throw fieldError("/", "not_allowed");
+    if (!isDemoJob(job)) throw fieldError("/job", "not_allowed");
     return { kind: action, job } as const;
   }
+  if (Object.keys(body).length !== 0) throw fieldError("/", "not_allowed");
   return { kind: action } as const;
 }
 
 export const operatorDemoRoutes = [
   operatorDemoRoute("GET", API, async (c, { operatorId }) => {
+    requireDemoShop(c.req.query("shopId"));
     const scope = createShopScope(DEMO_SHOP_ID, { kind: "operator", operatorId });
     const data = await c.get("db").transaction(async (tx) => {
       // 읽기 전체에 한 스냅샷을 사용해 생성·삭제 명령과 별도 잠금 없이 일관성을 유지한다.
       await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
       const db = shopDb(scope, tx);
       const seeded = await readActive(db, operatorId);
-      return { ...(await snapshot(db, seeded)), realAiAvailable: seeded && aiAvailable(c.get("services")) };
+      return {
+        ...(await snapshot(db, seeded)),
+        realAiAvailable: seeded && aiAvailable(c.get("services"), c.env ?? {}),
+      };
     });
     return c.json(data, 200, { "cache-control": "no-store" });
   }),
   operatorDemoRoute("GET", `${API}/handoffs`, async (c, { operatorId }) => {
+    requireDemoShop(c.req.query("shopId"));
     await limitDemoQa(c.get("services"), operatorId);
     const raw = c.req.query("guest");
     if (raw === undefined || !/^[0-3]$/.test(raw)) throw fieldError("/guest", "bad_format");
@@ -173,7 +214,8 @@ export const operatorDemoRoutes = [
     recorder.assertLogged(200);
     return c.json(data, 200, { "cache-control": "no-store" });
   }),
-  ...(["seed", "clear", "message", "deposit", "job", "new-consultation", "card-action", "owner-answer"] as const).map(
+  ...ACTIONS.map(
+    // 생성과 수신·대조·작업에서 같은 운영자 인증과 요청 키를 사용한다.
     (action) =>
       operatorDemoRoute("POST", `${API}/${action}`, async (c, { operatorId }) => {
         const actor = { kind: "operator", id: operatorId } as const;
@@ -191,7 +233,7 @@ export const operatorDemoRoutes = [
         const utterance = input.kind === "message" ? input.utterance : "이 금액으로 주문할게요.";
         // 서버에서 직접 답하는 내 주문은 realAi를 요청했더라도 모델에 보내지 않는다.
         const realAi = requestedAi && !(input.kind === "message" && myOrderIntent(utterance) !== null);
-        const canUseAi = aiAvailable(services);
+        const canUseAi = aiAvailable(services, c.env ?? {});
         if (realAi && !canUseAi) throw new ApiError("not_found");
         // 기존 시뮬레이션의 요청 키 지문을 유지합니다.
         const apiId =
@@ -381,6 +423,11 @@ export const operatorDemoRoutes = [
                 resultRef = { handoffId: answered.handoffId, delivery: answered.delivery };
               } else if (input.kind === "deposit") {
                 await recordDeposit(db, input.paymentRequestId, input.amount, now);
+              } else if (input.kind === "reconcile") {
+                const ownerDb = shopDb(createShopScope(DEMO_SHOP_ID, { kind: "owner", ownerId: DEMO_OWNER_ID }), tx);
+                const reconciled = await reconcileDemoDeposit(ownerDb, input.depositId, now);
+                result = { reconciliation: reconciled.reconciliation };
+                subjects = [reconciled.customerId];
               } else if (input.kind === "job") {
                 result = await runJob(db, input.job, now);
               }
@@ -398,6 +445,7 @@ export const operatorDemoRoutes = [
             const seeded = await active(db, operatorId);
             let subjects =
               "guest" in input && seeded ? await demoSubjects(db, `siljang-demo-guest-${input.guest}`) : [];
+            if (seeded && input.kind === "reconcile") subjects = await demoDepositSubjects(db, input.depositId);
             const answered =
               seeded && input.kind === "owner-answer" && isUuid(stored.ref.handoffId)
                 ? await demoHandoffDetail(db, { scope, req: c.req, services }, stored.ref.handoffId)

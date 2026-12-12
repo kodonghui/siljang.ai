@@ -201,7 +201,7 @@ export function accessRow(ctx: AccessContext, entry: AccessEntry): AccessRow {
   const demo =
     actor.kind === "operator" &&
     ((ctx.api === DEMO_API_ID &&
-      /^\/(seed|clear|message|deposit|job|new-consultation)$/.test(ctx.path.slice(DEMO_API.length)) &&
+      /^\/(seed|clear|message|deposit|reconcile|job|new-consultation)$/.test(ctx.path.slice(DEMO_API.length)) &&
       ctx.path.startsWith(DEMO_API)) ||
       (ctx.api === DEMO_MESSAGE_API_ID && ctx.path === `${DEMO_API}/message`) ||
       (ctx.api === DEMO_CARD_API_ID && ctx.path === `${DEMO_API}/card-action`) ||
