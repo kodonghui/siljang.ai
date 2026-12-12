@@ -293,6 +293,13 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
     expect(await listMissed()).toEqual([]);
     const missed = await result(await command("no-pickup", listRevision));
     expect(missed.status).toBe("no_pickup");
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM notifications WHERE shop_id=$1 AND kind='review_request'", [
+          shop.shopId,
+        ])
+      ).rowCount,
+    ).toBe(0);
     expect(missed.production.noPickupAt).toBeTypeOf("string");
     expect(missed.production.handedOverAt).toBeNull();
     expect(await listMissed()).toEqual([
@@ -322,8 +329,8 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
       await request(path("handover"), { baseRevision: missed.revision, kind: "courier" }),
       "already_decided",
     );
-    const rows = await isolated.db.query(
-      `SELECT o.finished_at,p.handed_over_at,n.status,n.sent_at,
+    const rows = await isolated.db.query<{ scheduled_for: Date; finished_at: Date; handed_over_at: Date }>(
+      `SELECT o.finished_at,p.handed_over_at,n.status,n.sent_at,n.scheduled_for,
          to_char(n.scheduled_for AT TIME ZONE s.time_zone,'HH24:MI') AS send_time,
          (n.scheduled_for AT TIME ZONE s.time_zone)::date-(p.handed_over_at AT TIME ZONE s.time_zone)::date AS days
        FROM orders o JOIN shops s ON s.id=o.shop_id JOIN productions p ON p.order_id=o.id
@@ -334,6 +341,7 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
       {
         finished_at: expect.any(Date),
         handed_over_at: expect.any(Date),
+        scheduled_for: expect.any(Date),
         status: "deferred",
         sent_at: null,
         send_time: "15:40",
@@ -348,6 +356,44 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
       (await isolated.db.query("SELECT status,ended_at FROM consultations WHERE id=$1", [shop.consultationId])).rows,
     ).toEqual(ended.rows);
     expect(await scoped((db) => purgeOrder(db, shop.orderId, new Date(+before + 30 * day)), "purge")).toBe(0);
+    const scheduled = rows.rows[0]?.scheduled_for;
+    if (!scheduled) throw new Error("합성 후기 부탁 시각 없음");
+    const skillKey = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
+    for (const [step, offset, shown] of [
+      [1, -1, false],
+      [2, 0, true],
+      [3, 3000, false],
+    ] as const) {
+      const at = new Date(scheduled.getTime() + offset);
+      const response = await createApp({
+        connect,
+        services: { now: () => at, fieldCrypto: fc },
+        logSink: logs.sink,
+      }).request(
+        "/api/kakao/skills/message",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", "Siljang-Skill-Key": skillKey },
+          body: JSON.stringify({
+            bot: { id: shop.botId },
+            userRequest: { utterance: `합성 후기 일정 질문 ${step}`, user: { id: shop.userKey, type: "botUserKey" } },
+            action: { id: "synthetic-review-after-handover", params: {} },
+          }),
+        },
+        testEnv(),
+      );
+      expect(response.status).toBe(200);
+      const text = JSON.stringify(await response.json());
+      expect(text.includes("후기 남기기")).toBe(shown);
+    }
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT status,sent_at FROM notifications WHERE shop_id=$1 AND order_id=$2 AND kind='review_request'",
+          [shop.shopId, shop.orderId],
+        )
+      ).rows,
+    ).toEqual([{ status: "delivered_on_reply", sent_at: scheduled }]);
     expect(await scoped((db) => purgeOrder(db, shop.orderId, new Date(+after + 30 * day + 1)), "purge")).toBe(1);
     expect(await scoped((db) => purgeOrder(db, shop.orderId, new Date(+after + 31 * day)), "purge")).toBe(0);
     expect(
@@ -374,6 +420,13 @@ describeDb("TASK-136·137 / API-054·055·056 인도·미수령·폐기", () => 
     expect(discarded.status).toBe("no_pickup");
     expect(await result(await command("discard", missed.revision), "unchanged")).toEqual(discarded);
     await expectProblem(await command("handover", discarded.revision), "invalid_state");
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM notifications WHERE shop_id=$1 AND kind='review_request'", [
+          shop.shopId,
+        ])
+      ).rowCount,
+    ).toBe(0);
   });
 
   it("픽업일 전에는 퀵 인도를 확인받고 픽업 일시 전에는 미수령을 막는다", async () => {

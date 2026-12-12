@@ -146,6 +146,27 @@ describeDb("예약 안내의 스킬 읽기와 다음 대화 전달", () => {
                   : "deferred",
             sent_at: mode === "message" && condition === "valid" ? now : null,
           });
+          if (kind === "review_request" && mode === "message" && condition === "valid") {
+            const replay = await app.request(
+              "/api/kakao/skills/event",
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+                body: JSON.stringify({
+                  bot: { id: shop.botId },
+                  userRequest: {
+                    utterance: "",
+                    params: { noticeKey: id },
+                    user: { id: shop.userKey, type: "botUserKey" },
+                  },
+                  action: { id: "synthetic-scheduled-notice", params: {} },
+                }),
+              },
+              testEnv(),
+            );
+            expect(replay.headers.get("Siljang-Outcome")).toBe("notice_gone");
+            expect(JSON.stringify(await replay.json())).not.toContain("후기 남기기");
+          }
         },
       );
 });

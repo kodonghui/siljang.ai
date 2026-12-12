@@ -170,7 +170,10 @@ export async function consumeKakaoCallback(
           {
             now: () => now().getTime(),
             ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-            beforeSend: () => validateDeferredKakaoCallback(db, claim.customer_id, previous, callbackClaim, now()),
+            beforeSend: () =>
+              db.transaction((tx) =>
+                validateDeferredKakaoCallback(tx, claim.customer_id, previous, callbackClaim, now()),
+              ),
           },
         )) === "delivered"
           ? now()
@@ -319,7 +322,10 @@ export async function consumeKakaoCallback(
         {
           now: () => now().getTime(),
           ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-          beforeSend: () => validateDeferredKakaoCallback(db, claim.customer_id, previous, callbackClaim, now()),
+          beforeSend: () =>
+            db.transaction((tx) =>
+              validateDeferredKakaoCallback(tx, claim.customer_id, previous, callbackClaim, now()),
+            ),
         },
       )) === "delivered"
         ? now()

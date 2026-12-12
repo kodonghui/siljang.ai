@@ -18,6 +18,7 @@ import {
   scheduledNoticeReadySql,
   shopCancellationNoticeMeaningSql,
 } from "./customer-notice-lifecycle";
+import { lockReviewNoticeOrder } from "./customer-notice-presentation";
 import { recordPaymentNoticeDelivery } from "./customer-notice-store";
 import { refreshDeferredDayBeforeNotices } from "./day-before-notice";
 import type { FieldCrypto } from "./field-crypto";
@@ -295,6 +296,15 @@ export async function deferredKakaoBatch(
     );
     scanLimited = next.rows[0]?.pending === true;
   }
+  // 후기 안내는 취소/발송 선점과 같은 주문→안내 순서로 잠근다.
+  await db.run(
+    `SELECT o.id FROM orders o
+      WHERE o.shop_id=$1 AND o.customer_id=$2 AND EXISTS (
+        SELECT 1 FROM notifications n WHERE n.shop_id=$1 AND n.order_id=o.id AND n.customer_id=$2
+          AND n.kind='review_request' AND n.status='deferred' AND n.sent_at IS NULL
+      ) ORDER BY o.id FOR UPDATE OF o`,
+    [customerId],
+  );
   // 결제 안내는 표시 자료를 늦게 만들고 실제 전달 표시와 같은 트랜잭션에서 시계를 시작한다.
   await db.run(
     `UPDATE notifications n SET status='dropped',next_attempt_at=NULL,reply_claim_id=NULL,reply_claim_until=NULL FROM orders o
@@ -608,6 +618,16 @@ export async function validateDeferredKakaoCallback(
       return false;
     if (row.source !== "notification") continue;
     if (row.callbackClaim?.id !== claim.id || row.callbackClaim.until.getTime() !== claim.until.getTime()) return false;
+    if (
+      row.contents?.some(
+        (content) =>
+          typeof content !== "string" &&
+          content.kind === "customer_notice" &&
+          content.view.state === "normal" &&
+          content.view.notice.kind === "review_request",
+      )
+    )
+      await lockReviewNoticeOrder(db, { id: row.id, customerId });
     const valid = await db.run<{ kind: string }>(
       `SELECT n.kind FROM notifications n
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=n.customer_id

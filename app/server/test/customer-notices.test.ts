@@ -291,11 +291,26 @@ describeDb("손님 안내 일 실행기(TASK-104)", () => {
     await run(() => events, true);
     expect(events.requestNotice).toHaveBeenCalledTimes(1);
   });
-  it.each(["day_changed", "day_expired", "day_ok", "day_future", "closed_issue", "remake", "review_ok"] as const)(
+  const scheduledCases = [
+    "day_changed",
+    "day_expired",
+    "day_ok",
+    "day_future",
+    "closed_issue",
+    "remake",
+    "review_ok",
+    "cancelled_shop",
+    "cancelled_customer",
+    "purged",
+    "withdrawn",
+  ] as const;
+  it.each(scheduledCases)(
+    // 예약 당시 상태와 현재 상태가 달라졌어도 현재 주문으로 발송을 결정한다.
     "예약 안내는 현재 주문의 의미(%s)를 다시 확인한다",
     async (kind) => {
       const paid = newUuid();
       const dayNotice = kind.startsWith("day_");
+      const cancelKind = kind === "cancelled_shop" ? "shop" : kind === "cancelled_customer" ? "customer" : null;
       await isolated.db.transaction(async (tx) => {
         await tx.query(
           "UPDATE payment_requests SET status='paid',paid_at=$2,arrived_amount=amount,arrived_at=$2 WHERE id=$1",
@@ -305,13 +320,19 @@ describeDb("손님 안내 일 실행기(TASK-104)", () => {
           "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,$5)",
           [paid, shop.shopId, shop.orderId, shop.paymentRequestId, NOW],
         );
-        await tx.query("UPDATE orders SET status=$2,confirmed_at=$3,confirmed_payment_id=$4 WHERE id=$1", [
-          shop.orderId,
-          dayNotice ? "confirmed" : "received",
-          NOW,
-          paid,
-        ]);
-        if (!dayNotice)
+        await tx.query(
+          `UPDATE orders SET status=$2,confirmed_at=$3,confirmed_payment_id=$4,cancel_kind=$5,
+              cancelled_at=CASE WHEN $5::text IS NULL THEN NULL ELSE $3::timestamptz END,
+              cancel_reason=CASE WHEN $5='shop' THEN '합성 가게 사정' END WHERE id=$1`,
+          [
+            shop.orderId,
+            dayNotice ? "confirmed" : cancelKind === null ? "received" : "cancelled",
+            NOW,
+            paid,
+            cancelKind,
+          ],
+        );
+        if (!dayNotice && cancelKind === null)
           await tx.query(
             "INSERT INTO productions(shop_id,order_id,handed_over_at,handover_kind) VALUES($1,$2,$3,'pickup')",
             [shop.shopId, shop.orderId, NOW],
@@ -323,6 +344,26 @@ describeDb("손님 안내 일 실행기(TASK-104)", () => {
           NOW,
         ]);
       });
+      if (kind === "purged") {
+        await isolated.db.query("UPDATE orders SET finished_at=$2,personal_data_purged_at=$3 WHERE id=$1", [
+          shop.orderId,
+          new Date(NOW.getTime() - 31 * 86400_000),
+          NOW,
+        ]);
+      }
+      if (kind === "withdrawn") {
+        const photo = newUuid();
+        await isolated.db.query(
+          `INSERT INTO completion_photos(id,shop_id,production_id,position,storage_key,content_type,byte_size)
+              SELECT $1,shop_id,id,1,'synthetic/completion.jpg','image/jpeg',1 FROM productions WHERE order_id=$2`,
+          [photo, shop.orderId],
+        );
+        await isolated.db.query(
+          `INSERT INTO photo_consents(shop_id,order_id,scope,completion_photo_id,consented,withdrawn_at,publishable)
+              VALUES($1,$2,'completion_photo',$3,true,$4,false)`,
+          [shop.shopId, shop.orderId, photo, NOW],
+        );
+      }
       if (kind === "day_expired" || kind === "day_ok" || kind === "day_future") {
         const row = (
           await isolated.db.query<{ day: string }>("SELECT pickup_day::text AS day FROM orders WHERE id=$1", [
@@ -361,12 +402,12 @@ describeDb("손님 안내 일 실행기(TASK-104)", () => {
         await isolated.db.transaction(async (tx) => {
           await tx.query(
             `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,kind,status,version,price_list_id,operating_rules_id,pickup_at,pickup_day,amount,remake_of_order_id,confirmed_at)
-          SELECT $2,shop_id,$3,customer_id,consultation_id,'standard','received',1,price_list_id,operating_rules_id,pickup_at,pickup_day,0,id,$4 FROM orders WHERE id=$1`,
+              SELECT $2,shop_id,$3,customer_id,consultation_id,'standard','received',1,price_list_id,operating_rules_id,pickup_at,pickup_day,0,id,$4 FROM orders WHERE id=$1`,
             [shop.orderId, remake, remake.replaceAll("-", "").slice(0, 8).toUpperCase(), NOW],
           );
           await tx.query(
             `INSERT INTO order_details(shop_id,order_id,version,source,price_list_id,pickup_at,allergy_consent,allergy_consent_version,allergy_consent_at,amount)
-          SELECT shop_id,$2,1,'remake',price_list_id,pickup_at,allergy_consent,allergy_consent_version,allergy_consent_at,0 FROM order_details WHERE order_id=$1 AND version=1`,
+              SELECT shop_id,$2,1,'remake',price_list_id,pickup_at,allergy_consent,allergy_consent_version,allergy_consent_at,0 FROM order_details WHERE order_id=$1 AND version=1`,
             [shop.orderId, remake],
           );
           await tx.query("UPDATE notifications SET order_id=$2 WHERE id=$1", [id, remake]);
@@ -377,10 +418,9 @@ describeDb("손님 안내 일 실행기(TASK-104)", () => {
         });
       }
       await run(() => events, true);
-      expect((await state())?.status).toBe(
-        kind === "review_ok" || kind === "day_ok" ? "confirming" : kind === "day_future" ? "pending" : "dropped",
-      );
-      expect(events.requestNotice).toHaveBeenCalledTimes(kind === "review_ok" || kind === "day_ok" ? 1 : 0);
+      const eligible = kind === "review_ok" || kind === "day_ok" || kind === "withdrawn";
+      expect((await state())?.status).toBe(eligible ? "confirming" : kind === "day_future" ? "pending" : "dropped");
+      expect(events.requestNotice).toHaveBeenCalledTimes(eligible ? 1 : 0);
     },
   );
   it("다른 실행기가 임대를 바꾼 뒤 옛 결과는 새 상태를 덮어쓰지 않는다", async () => {

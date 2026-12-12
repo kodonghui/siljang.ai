@@ -1,4 +1,8 @@
-import { currentConfirmationNoticeSql } from "./customer-notice-lifecycle";
+import {
+  currentConfirmationNoticeSql,
+  scheduledNoticeMeaningSql,
+  scheduledNoticeReadySql,
+} from "./customer-notice-lifecycle";
 /** 확정 시점의 표시를 저장하고, 주문에 고정한 규정과 연결 채널의 버튼만 읽는다. */
 
 import type { KakaoMessageContent } from "./kakao-message-content";
@@ -116,16 +120,22 @@ export async function confirmedNoticeContents(
   ];
 }
 
-export async function reviewNoticeContents(
-  db: ShopDb,
-  notice: NoticeIdentity,
-): Promise<readonly KakaoMessageContent[] | null> {
+/** 신고·취소·정리와 같은 주문 잠금에서 후속 조회의 현재 값을 본다. */
+export async function lockReviewNoticeOrder(db: ShopDb, notice: NoticeIdentity): Promise<void> {
   await db.run(
     `SELECT o.id FROM orders o JOIN notifications n ON n.shop_id=$1 AND n.order_id=o.id
      WHERE o.shop_id=$1 AND o.customer_id=$3 AND n.id=$2 AND n.customer_id=$3
        AND n.kind='review_request' FOR UPDATE OF o`,
     [notice.id, notice.customerId],
   );
+}
+
+export async function reviewNoticeContents(
+  db: ShopDb,
+  notice: NoticeIdentity,
+  now: Date,
+): Promise<readonly KakaoMessageContent[] | null> {
+  await lockReviewNoticeOrder(db, notice);
   const row = (
     await db.run<{ order_no: string; review_block_id: string | null }>(
       `SELECT o.order_no,ch.review_block_id FROM notifications n
@@ -133,11 +143,13 @@ export async function reviewNoticeContents(
       JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=n.customer_id
       JOIN customers u ON u.shop_id=$1 AND u.id=n.customer_id
       JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id AND ch.status='linked'
-      WHERE n.shop_id=$1 AND n.id=$2 AND n.customer_id=$3 AND n.kind='review_request' AND n.status<>'dropped'
-        AND o.personal_data_purged_at IS NULL AND c.status<>'deleted' AND o.status='received'
-        AND o.remake_of_order_id IS NULL AND NOT EXISTS (
-          SELECT 1 FROM issue_reports reported WHERE reported.shop_id=$1 AND reported.order_id=o.id)`,
-      [notice.id, notice.customerId],
+      JOIN shops s ON s.id=$1
+      WHERE n.shop_id=$1 AND n.id=$2 AND n.customer_id=$3 AND n.kind='review_request'
+        AND n.status IN ('deferred','pending','retrying','confirming') AND n.sent_at IS NULL
+        AND (n.reply_claim_until IS NULL OR n.reply_claim_until<=$4)
+        AND o.consultation_id=n.consultation_id AND o.personal_data_purged_at IS NULL AND c.status<>'deleted'
+        AND ${scheduledNoticeMeaningSql(4)} AND ${scheduledNoticeReadySql(4)}`,
+      [notice.id, notice.customerId, now],
     )
   ).rows[0];
   if (!row?.review_block_id) return null;
