@@ -633,6 +633,20 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       ).toBe(1);
       expect((await ok(await post("job", { job: "day_before_notice" }))).result).toMatchObject({ changed: 1 });
       expect((await ok(await post("job", { job: "day_before_notice" }))).result).toMatchObject({ changed: 0 });
+      const disposition = await isolated.db.query(
+        `SELECT public.record_order_disposition(o.shop_id,o.id,s.owner_id,o.lock_version::text,
+          'handover','pickup',true) AS outcome FROM orders o JOIN shops s ON s.id=o.shop_id
+         WHERE o.shop_id=$1 AND o.status='confirmed'`,
+        [DEMO_SHOP_ID],
+      );
+      expect(disposition.rows).toEqual([{ outcome: "done" }]);
+      expect(
+        (
+          await isolated.db.query("SELECT id FROM notifications WHERE shop_id=$1 AND kind='review_request'", [
+            DEMO_SHOP_ID,
+          ])
+        ).rowCount,
+      ).toBe(1);
       for (const table of ["ledger_rows", "ledger_writes", "refunds", "kept_records"]) {
         expect((await isolated.db.query(`SELECT id FROM ${table} WHERE shop_id=$1`, [DEMO_SHOP_ID])).rowCount).toBe(0);
       }
@@ -645,6 +659,9 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         (await isolated.db.query("SELECT id FROM production_undos WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount,
       ).toBeGreaterThan(0);
       expect((await ok(await post("clear"))).seeded).toBe(false);
+      for (const table of ["orders", "productions", "notifications"]) {
+        expect((await isolated.db.query(`SELECT id FROM ${table} WHERE shop_id=$1`, [DEMO_SHOP_ID])).rowCount).toBe(0);
+      }
       expect(
         (await isolated.db.query("SELECT id FROM production_undos WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount,
       ).toBe(0);
@@ -663,6 +680,38 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     } finally {
       outside.mockRestore();
     }
+  });
+
+  it("시연 초기화는 폐기한 미수령 주문과 제작 기록을 지운다", async () => {
+    await ok(await post("seed"));
+    await isolated.db.transaction(async (tx) => {
+      // 시연 기준일과 무관하게 실제 서버 시각으로 픽업 일시가 지난 주문을 만든다.
+      await tx.query(
+        `WITH moved AS (
+           UPDATE orders SET pickup_at=now()-interval '1 hour',
+             pickup_day=((now()-interval '1 hour') AT TIME ZONE 'Asia/Seoul')::date
+           WHERE shop_id=$1 AND status='confirmed' RETURNING id,pickup_at
+         )
+         UPDATE order_details d SET pickup_at=m.pickup_at FROM moved m WHERE d.order_id=m.id`,
+        [DEMO_SHOP_ID],
+      );
+    });
+    const missed = await isolated.db.query(
+      `SELECT public.record_order_disposition(o.shop_id,o.id,s.owner_id,o.lock_version::text,
+        'no_pickup',NULL,false) AS outcome FROM orders o JOIN shops s ON s.id=o.shop_id
+       WHERE o.shop_id=$1 AND o.status='confirmed'`,
+      [DEMO_SHOP_ID],
+    );
+    expect(missed.rows).toEqual([{ outcome: "done" }]);
+    const discarded = await isolated.db.query(
+      `SELECT public.record_order_disposition(o.shop_id,o.id,s.owner_id,o.lock_version::text,
+        'discard',NULL,false) AS outcome FROM orders o JOIN shops s ON s.id=o.shop_id
+       WHERE o.shop_id=$1 AND o.status='no_pickup'`,
+      [DEMO_SHOP_ID],
+    );
+    expect(discarded.rows).toEqual([{ outcome: "done" }]);
+    expect((await ok(await post("clear"))).seeded).toBe(false);
+    expect((await isolated.db.query("SELECT id FROM productions WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(0);
   });
 
   it("API-087: 모델 없이 결제 확인 카드를 표시하고 같은 처리기로 입금 알림을 한 번 저장한다", async () => {
