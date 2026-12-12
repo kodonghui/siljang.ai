@@ -276,3 +276,51 @@ describeDb("0076 환불 결정/보냄 제한 함수 권한", () => {
     }
   }, 30000);
 });
+
+describeDb("0077 확인 취소 뒤 재요청 제한 함수 권한", () => {
+  it("기본 실행 권한과 삭제 역할을 제외하고 앱 역할에만 실행을 허용", async () => {
+    const isolated = await isolatedTestDb({ lastMigration: 76 });
+    try {
+      await isolated.db
+        .transaction(async (tx) => {
+          await tx.query(`DO $$ DECLARE role_name text; BEGIN
+          FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role','siljang_runtime','siljang_purge'] LOOP
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname=role_name) THEN EXECUTE format('CREATE ROLE %I',role_name); END IF;
+          END LOOP;
+        END $$;
+        ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC,anon,authenticated,service_role,siljang_purge;`);
+          await tx.query(
+            readFileSync(new URL("../../../db/migrations/0077_reclaim_after_void.sql", import.meta.url), "utf8"),
+          );
+          const fn = "public.reclaim_payment_claim(uuid,uuid,uuid,integer,uuid,uuid,timestamptz,text,boolean)";
+          expect(
+            (await tx.query("SELECT prosecdef,proconfig FROM pg_proc WHERE oid=$1::regprocedure", [fn])).rows,
+          ).toEqual([{ prosecdef: true, proconfig: ["search_path=pg_catalog, pg_temp"] }]);
+          expect(
+            (await tx.query("SELECT has_function_privilege('siljang_runtime',$1,'EXECUTE') AS allowed", [fn])).rows,
+          ).toEqual([{ allowed: true }]);
+          expect(
+            (
+              await tx.query(
+                `SELECT count(*)::int AS n FROM pg_proc p,LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+          WHERE p.oid=$1::regprocedure AND a.grantee=0 AND a.privilege_type='EXECUTE'`,
+                [fn],
+              )
+            ).rows,
+          ).toEqual([{ n: 0 }]);
+          for (const role of ["anon", "authenticated", "service_role", "siljang_purge"]) {
+            expect(
+              (await tx.query("SELECT has_function_privilege($1,$2,'EXECUTE') AS allowed", [role, fn])).rows,
+            ).toEqual([{ allowed: false }]);
+          }
+          throw new Error("rollback roles");
+        })
+        .catch((error) => {
+          if (error instanceof Error && error.message === "rollback roles") return;
+          throw error;
+        });
+    } finally {
+      await isolated.close();
+    }
+  }, 30000);
+});

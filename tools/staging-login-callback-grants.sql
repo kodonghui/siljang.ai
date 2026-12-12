@@ -392,3 +392,7 @@ GRANT SELECT (cancelled_order_id) ON refunds TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.decide_order_refund(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,integer,jsonb,text,integer,integer,timestamptz),
   public.mark_order_refund_sent(uuid,uuid,text,text,text,text,text,text,timestamptz),
   public.read_order_refund(uuid,uuid), public.read_order_refund_account(uuid,uuid) TO :"runtime_role";
+
+-- 항목 539: 확인 취소 뒤의 입금 확인 요청 제한 함수.
+GRANT EXECUTE ON FUNCTION public.reclaim_payment_claim(uuid,uuid,uuid,integer,uuid,uuid,timestamptz,text,boolean) TO :"runtime_role";
+GRANT SELECT (claim_card_id) ON payment_requests TO :"runtime_role";
