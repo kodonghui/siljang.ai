@@ -2426,6 +2426,12 @@ SELECT pg_temp.expect_left('손님 취소 함수는 카드 및 필수 인자 빠
 SELECT pg_temp.expect_left('환불 계좌 수신 시각은 nullable timestamptz',$$SELECT data_type || '/' || is_nullable FROM information_schema.columns WHERE table_schema='public' AND table_name='refunds' AND column_name='refund_account_received_at'$$,'timestamp with time zone/YES');
 SELECT pg_temp.expect_left('환불 계좌 저장은 전용 제한 함수만 사용',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text)'::regprocedure$$,'true/true/true');
 
+-- TASK-116 / SPEC-041: 변경 요청 원본과 저장은 제한 함수에만 허용한다.
+SELECT pg_temp.expect_left('변경 원본 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.lock_customer_change_source(uuid,uuid,uuid,uuid,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('변경 저장 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.request_customer_change(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('변경 저장 함수는 필수 인자 빠짐을 거절',$$SELECT public.request_customer_change(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)$$,'invalid_state');
+SELECT pg_temp.expect_left('변경 원본 함수는 확인되지 않은 대상을 읽지 않음',$$SELECT (public.lock_customer_change_source(NULL,NULL,NULL,NULL,NULL) IS NULL)::text$$,'true');
+
 SELECT count(*) FILTER (WHERE ok) AS blocked, count(*) FILTER (WHERE NOT ok) AS not_blocked FROM rule_results \gset
 SELECT name, detail FROM rule_results WHERE NOT ok ORDER BY name;
 SELECT 'rule_tests: ' || :blocked || ' blocked, ' || :not_blocked || ' not blocked' AS summary;

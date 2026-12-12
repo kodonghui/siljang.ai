@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { supportedCardProposal } from "../src/ai-confirm-card";
 import {
   AI_TURN_OUTPUT_SCHEMA,
   checkTurnOutput,
@@ -79,6 +80,16 @@ describe("AiTurnOutput(06 DEC-17)", () => {
       expect(ours.ok, JSON.stringify(value).slice(0, 80)).toBe(v(value));
     }
   });
+
+  it.each(["cancel", "payment_claim"] as const)(
+    "TASK-116 변경 차례의 %s 제안은 받고 다른 종류의 변경값은 받지 않음",
+    (kind) => {
+      const card = { kind };
+      expect(checkTurnOutput({ reply: "내용을 확인해 주세요", card }, "change_request").ok).toBe(true);
+      expect(supportedCardProposal(card)).toBe(true);
+      expect(supportedCardProposal({ ...card, changes: { lettering: "합성 문구" } })).toBe(false);
+    },
+  );
 
   it("어긋나면 위치만 알려 준다(값·글은 싣지 않음)", () => {
     const bad = checkTurnOutput({ reply: "비밀 글".repeat(200), card: { kind: "없는종류" } });

@@ -68,7 +68,12 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureKinds: rea
     return;
   }
   // 어떤 소스가 먼저 실행되어도 닫는 시각에는 지연 안내를 만들지 않는다.
-  if (closureKinds.some((kind) => kind === subject.kind) && subject.ends_at !== null && subject.ends_at <= now) return;
+  if (
+    (subject.kind === "change_request" || closureKinds.some((kind) => kind === subject.kind)) &&
+    subject.ends_at !== null &&
+    subject.ends_at <= now
+  )
+    return;
   // 답변·새 질문·개인정보 삭제가 손님/상담/인계를 먼저 잠갔다면 할 일을 잡은 채 기다리지 않는다.
   if (subject.handoff_id !== null && !(await lockHandoffRecipient(db, subject.handoff_id))) return;
   // 닫힘 처리가 주문을 잡고 할 일을 기다릴 수 있으므로 안내의 외래 키 잠금은 기다리지 않는다.
@@ -78,7 +83,7 @@ async function markLate(db: ShopDb, taskId: string, now: Date, closureKinds: rea
     ]);
     if (locked.rowCount === 0) return;
   }
-  if (["payment_claim", "payment_mismatch", "refund_decision"].includes(subject.kind)) {
+  if (["payment_claim", "payment_mismatch", "refund_decision", "change_request"].includes(subject.kind)) {
     const recipient = await db.run(
       `SELECT c.id FROM consultations c JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
        WHERE c.shop_id=$1 AND c.id=$2 AND u.id=$3 FOR KEY SHARE OF c,u SKIP LOCKED`,

@@ -526,15 +526,13 @@ describeDb("사장님 답 기다림(SPEC-024, A28)", () => {
       closed_at: allClosures ? deadline : null,
       decided_at: null,
     });
-    expect(await taskState(task)).toMatchObject({ wait_status: allClosures ? "closed_no_answer" : "late" });
-    expect(await notices()).toEqual([
-      expect.objectContaining({ kind: allClosures ? "no_answer_closed" : "delay_notice" }),
-    ]);
-    expect(await alerts()).toHaveLength(allClosures ? 0 : 1);
+    expect(await taskState(task)).toMatchObject({ wait_status: allClosures ? "closed_no_answer" : "waiting" });
+    expect(await notices()).toEqual(allClosures ? [expect.objectContaining({ kind: "no_answer_closed" })] : []);
+    expect(await alerts()).toHaveLength(0);
     if (!allClosures)
       expect(
         (await scope().transaction((tx) => deferredKakaoBatch(tx, shop.customerId, { now: deadline }))).messages,
-      ).toHaveLength(1);
+      ).toHaveLength(0);
   });
 
   it("#4 7일째 에스컬레이션을 닫고 문의 끊김 이후에 닫힘 안내만 전한다", async () => {

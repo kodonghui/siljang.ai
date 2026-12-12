@@ -16,6 +16,7 @@ import {
   readPreparedConsentWithdrawalCard,
 } from "./consent-withdrawal-card-presentation";
 import { submitCustomerCancellation } from "./customer-cancel";
+import { submitCustomerChange } from "./customer-change";
 import { CustomerNoticeTemporarilyUnavailable } from "./customer-notice-content";
 import { type IssueCardBinding, type IssueCardSource, readPreparedIssueCard } from "./issue-card-presentation";
 import { type KakaoCancelCard, kakaoCancelCardMessage } from "./kakao-cancel-card-message";
@@ -86,8 +87,9 @@ export interface ShowConfirmCard extends Identity {
   readonly sourceMessageId?: string;
   /** 한도 초과 이전 카드와 새 카드의 전달 대상을 구분한다. */
   readonly retryHandoffId?: string;
-  /** 서버에서 준비한 변경 제안. 카카오 params/clientExtra와 AI 출력에서 직접 받지 않는다. */
+  /** 현재 발화와 주문을 서버가 확인할 변경 제안. 카카오 params/clientExtra에서는 받지 않는다. */
   readonly proposedChanges?: Readonly<Record<string, unknown>>;
+  readonly changePickupParts?: readonly ("date" | "time")[];
   readonly ordererQuoteId?: string;
   readonly acceptedQuoteId?: string | undefined;
   readonly quoteSourceMessageId?: string | undefined;
@@ -195,6 +197,7 @@ interface CardRow {
     consentWithdrawalBinding?: ConsentWithdrawalBinding;
     cancelBinding?: string;
     proposedChanges?: Readonly<Record<string, unknown>>;
+    changeBinding?: string;
     nextOrderCardKey?: string;
     ordererQuoteId?: string;
     acceptedQuoteId?: string;
@@ -284,7 +287,7 @@ const SUCCESS_OUTCOMES: Record<CustomerCommandKind, string> = {
 function validNow(now: Date) {
   if (!Number.isFinite(now.getTime())) throw new RangeError("invalid card time");
 }
-async function identityAvailable(db: ShopDb, identity: Identity): Promise<boolean> {
+export async function identityAvailable(db: ShopDb, identity: Identity): Promise<boolean> {
   const customer = await db.run("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE", [
     pathId(identity.customerId),
   ]);
@@ -520,6 +523,25 @@ function issueCardChanged(card: CardRow, source: Source): boolean {
     current = source.issueReport.binding;
   return previous?.detailsId !== current.detailsId || previous.sourceHash !== current.sourceHash;
 }
+function storedChangeProposal(card: CardRow): Pick<ShowConfirmCard, "proposedChanges" | "changePickupParts"> {
+  if (card.payload.proposedChanges === undefined) return {};
+  const proposedChanges = card.payload.proposedChanges;
+  if (card.payload.changeBinding === undefined || typeof proposedChanges.pickupAt !== "string")
+    return { proposedChanges };
+  // 날짜와 시간이 함께 저장되는 ChangeSet에서도 카드에서 실제로 바꾼 부분만 유지한다.
+  const binding = JSON.parse(card.payload.changeBinding) as { presentation?: { changes?: { label: string }[] } };
+  const parts: ("date" | "time")[] = [];
+  if (binding.presentation?.changes?.some((c) => c.label === "픽업 날짜")) parts.push("date");
+  if (binding.presentation?.changes?.some((c) => c.label === "픽업 시간")) parts.push("time");
+  return { proposedChanges, ...(parts.length ? { changePickupParts: parts } : {}) };
+}
+function changeCardChanged(card: CardRow, source: Source): boolean {
+  return (
+    card.kind === "change_request" &&
+    source.changeRequest?.available === true &&
+    card.payload.changeBinding !== source.changeRequest.binding
+  );
+}
 function cancelCardChanged(card: CardRow, source: Source): boolean {
   return (
     card.kind === "cancel" && source.cancel?.available === true && card.payload.cancelBinding !== source.cancel.binding
@@ -684,10 +706,14 @@ async function insertCard(
         ...(source.consentWithdrawal?.available === true
           ? { consentWithdrawalBinding: source.consentWithdrawal.binding }
           : {}),
-        ...(source.changeRequest?.available === true ? { proposedChanges: source.changeRequest.proposal } : {}),
+        ...(source.changeRequest?.available === true
+          ? { proposedChanges: source.changeRequest.proposal, changeBinding: source.changeRequest.binding }
+          : {}),
       }),
       input.now,
-      cardExpiresAt(input.now),
+      source.changeRequest?.available === true
+        ? new Date(Math.min(cardExpiresAt(input.now).getTime(), source.changeRequest.changeDeadline.getTime()))
+        : cardExpiresAt(input.now),
     ],
   );
   return presentation;
@@ -1120,7 +1146,7 @@ async function processVerifiedCard(
     ...(initial.draft_id === null ? {} : { draftId: initial.draft_id }),
     ...(initial.payload.sourceMessageId === undefined ? {} : { sourceMessageId: initial.payload.sourceMessageId }),
     ...(initial.payload.retryHandoffId === undefined ? {} : { retryHandoffId: initial.payload.retryHandoffId }),
-    ...(initial.payload.proposedChanges === undefined ? {} : { proposedChanges: initial.payload.proposedChanges }),
+    ...storedChangeProposal(initial),
     ...(initial.payload.acceptedQuoteId === undefined ? {} : { acceptedQuoteId: initial.payload.acceptedQuoteId }),
     ...(initial.payload.quoteSourceMessageId === undefined
       ? {}
@@ -1196,6 +1222,7 @@ async function processVerifiedCard(
     (await orderCardChanged(card, source)) ||
     paymentClaimChanged(card, source) ||
     cancelCardChanged(card, source) ||
+    changeCardChanged(card, source) ||
     consentWithdrawalCardChanged(card, source) ||
     issueCardChanged(card, source)
   ) {
@@ -1260,6 +1287,17 @@ async function processVerifiedCard(
     });
     if (result.outcome === "payment_claimed") await storeOrderPressResult(tx, card, input, result);
     return { ...result, kind: "payment_claim" };
+  }
+  if (execute === undefined && card.kind === "change_request" && source.changeRequest?.available === true) {
+    const result = await submitCustomerChange(tx, {
+      cardId: card.id,
+      customerId: input.customerId,
+      consultationId: input.consultationId,
+      source: source.changeRequest,
+      now: input.now,
+    });
+    if (result.outcome === "change_requested") await storeOrderPressResult(tx, card, input, result);
+    return { ...result, kind: "change_request" };
   }
   if (execute === undefined && card.kind === "cancel" && source.cancel?.available === true) {
     const result = await submitCustomerCancellation(tx, {
@@ -1727,7 +1765,7 @@ async function replayCardReplacement(
     ...(original.draft_id === null ? {} : { draftId: original.draft_id }),
     ...(current.payload.sourceMessageId === undefined ? {} : { sourceMessageId: current.payload.sourceMessageId }),
     ...(current.payload.retryHandoffId === undefined ? {} : { retryHandoffId: current.payload.retryHandoffId }),
-    ...(current.payload.proposedChanges === undefined ? {} : { proposedChanges: current.payload.proposedChanges }),
+    ...storedChangeProposal(current),
     ...(current.payload.ordererQuoteId === undefined ? {} : { ordererQuoteId: current.payload.ordererQuoteId }),
     ...(current.payload.acceptedQuoteId === undefined ? {} : { acceptedQuoteId: current.payload.acceptedQuoteId }),
     ...(current.payload.quoteSourceMessageId === undefined
@@ -1784,6 +1822,7 @@ async function replayCardReplacement(
     (await orderCardChanged(current, source)) ||
     paymentClaimChanged(current, source) ||
     cancelCardChanged(current, source) ||
+    changeCardChanged(current, source) ||
     issueCardChanged(current, source) ||
     consentWithdrawalCardChanged(current, source);
   const replacementState = expired ? "expired" : stale ? "stale" : parent.outcome === "expired" ? "expired" : "stale";
@@ -1958,7 +1997,7 @@ export async function readConfirmCardDelivery(
     ...(initial.payload.retryHandoffId === undefined ? {} : { retryHandoffId: initial.payload.retryHandoffId }),
     ...(initial.order_id === null ? {} : { orderId: initial.order_id }),
     ...(initial.draft_id === null ? {} : { draftId: initial.draft_id }),
-    ...(initial.payload.proposedChanges === undefined ? {} : { proposedChanges: initial.payload.proposedChanges }),
+    ...storedChangeProposal(initial),
     ...(initial.payload.ordererQuoteId === undefined ? {} : { ordererQuoteId: initial.payload.ordererQuoteId }),
     acceptedQuoteId: initial.payload.acceptedQuoteId,
     quoteSourceMessageId: initial.payload.quoteSourceMessageId,
@@ -2030,6 +2069,7 @@ export async function readConfirmCardDelivery(
     (await orderCardChanged(card, source)) ||
     paymentClaimChanged(card, source) ||
     cancelCardChanged(card, source) ||
+    changeCardChanged(card, source) ||
     consentWithdrawalCardChanged(card, source) ||
     issueCardChanged(card, source);
   if (source.consentWithdrawal?.available === true)

@@ -406,3 +406,8 @@ GRANT EXECUTE ON FUNCTION public.lock_customer_cancel_source(uuid,uuid,uuid,uuid
 
 -- TASK-125: 손님 환불 계좌 쓰기만 제한 함수에 위임. 계좌/수신 시각 컬럼 직접 조회·수정 없음.
 GRANT EXECUTE ON FUNCTION public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text) TO :"runtime_role";
+
+-- TASK-116: 변경 요청의 읽기 및 제한된 쓰기. 직접 INSERT 권한은 주지 않는다.
+GRANT SELECT (new_pickup_at,needs_owner_day,reject_reason,applied_version,applied_at,closed_at) ON change_requests TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.lock_customer_change_source(uuid,uuid,uuid,uuid,timestamptz),
+  public.request_customer_change(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz) TO :"runtime_role";
