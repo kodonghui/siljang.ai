@@ -46,6 +46,8 @@ export interface ApiSuccess<T> {
   readonly data: T;
   /** 같은 요청 키로 다시 보낸 요청에 처음 결과를 돌려줌(06 Idempotency-Replayed) */
   readonly replayed: boolean;
+  /** 응답 Date 헤더로 보정한 서버 시계와 단말 시계의 차이(ms). */
+  readonly clockOffsetMs?: number;
 }
 
 export interface ApiFailure {
@@ -101,10 +103,13 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   if (options.signal !== undefined) init.signal = options.signal;
   if (options.cache !== undefined) init.cache = options.cache;
   const call = options.fetch ?? globalThis.fetch.bind(globalThis);
+  let clockOffsetMs: number | undefined;
   let res: Response;
   let text: string;
   try {
     res = await call(apiUrl(path, options.base), init);
+    const serverDate = Date.parse(res.headers.get("date") ?? "");
+    if (Number.isFinite(serverDate)) clockOffsetMs = serverDate - Date.now();
     text = await res.text();
   } catch (error) {
     if (options.signal?.aborted) throw error;
@@ -120,7 +125,13 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }
   if (res.ok) {
     if (body === undefined) return { ok: false, status: res.status, problem: null, retryAfterSeconds: null };
-    return { ok: true, status: res.status, data: body as T, replayed: res.headers.get(REPLAYED_HEADER) === "true" };
+    return {
+      ok: true,
+      status: res.status,
+      data: body as T,
+      replayed: res.headers.get(REPLAYED_HEADER) === "true",
+      ...(clockOffsetMs === undefined ? {} : { clockOffsetMs }),
+    };
   }
   const problem = parseProblem(body, res.status);
   return {

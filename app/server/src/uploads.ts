@@ -199,6 +199,12 @@ function uploadInput(form: FormData): UploadInput {
  */
 export async function createUpload(r: OwnerRequest): Promise<Response> {
   const { owner, services } = r;
+  const expectedShop = r.req.header("X-Expected-Shop-Id");
+  if (
+    expectedShop !== undefined &&
+    (!isUuid(expectedShop) || expectedShop.toLowerCase() !== owner.profile?.shop?.shopId)
+  )
+    throw new ApiError("unauthenticated");
   if (!(await services.limiter(UPLOAD_RATE).limit(`upload:${owner.ownerId}`))) {
     throw new ApiError("rate_limited", { retryAfterSeconds: UPLOAD_RATE.periodSeconds });
   }

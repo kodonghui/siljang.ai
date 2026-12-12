@@ -36,6 +36,16 @@ function open(id = example("confirmed").orderId) {
     </MemoryRouter>,
   );
 }
+it("주문 상세에서 가게의 픽업 날짜로 제작·픽업 목록을 연결한다", async () => {
+  const order = example("confirmed");
+  open(order.orderId);
+  expect((await screen.findByRole("link", { name: "제작 목록 보기" })).getAttribute("href")).toBe(
+    `/owner/production?day=${order.pickupDay}`,
+  );
+  expect(screen.getByRole("link", { name: "픽업 목록 보기" }).getAttribute("href")).toBe(
+    `/owner/pickups?day=${order.pickupDay}`,
+  );
+});
 it("열린 변경 요청의 정확한 ID로 이동한다", async () => {
   const order = example("confirmed");
   const change = structuredClone(

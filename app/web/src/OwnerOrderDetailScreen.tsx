@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { CONNECTION_FAILED } from "./api";
+import { isCalendarDate } from "./calendar-date";
 import { InfoRows, OrderContent, OrderPhotos, orderStatusText, QuoteSummary, time } from "./OwnerOrderParts";
 import { changeRequestHref } from "./owner-change-request-api";
 import { awaitingAmount, cancelOrderByShop, fetchOwnerOrder, quoteText } from "./owner-order-detail-api";
@@ -8,6 +9,7 @@ import type { Order, ShopCancelInput, ShopCancelResult } from "./owner-order-typ
 import { money, ORDER_KIND, orderHref, PAYMENT_STATUS } from "./owner-orders-api";
 import { type RefundTarget, refundDecisionHref, refundSendHref } from "./owner-refund-path";
 import { listOpenRefundTasks, openRefundTargets, readRefundCalculation } from "./owner-refunds-api";
+import { PICKUP_PATH, PRODUCTION_PATH, workDayHref } from "./owner-work-day";
 import { classify } from "./problems";
 import { Button, CommandStatus, ConfirmDialog, Field, fieldErrorsFor, LoadFailure, OwnerLayout, Skeleton } from "./ui";
 import { useCommand } from "./useCommand";
@@ -506,6 +508,30 @@ export function OwnerOrderDetailScreen(props: OwnerOrderProps) {
                   <dd>{o.version}</dd>
                 </div>
               </dl>
+              {isCalendarDate(o.pickupDay) &&
+              (o.status === "confirmed" || o.status === "received" || o.status === "no_pickup") ? (
+                <div className="ui-actions">
+                  {(o.status === "confirmed"
+                    ? ([PRODUCTION_PATH, PICKUP_PATH] as const)
+                    : ([PICKUP_PATH] as const)
+                  ).map((path) => {
+                    const href = workDayHref(path, o.pickupDay);
+                    return (
+                      <a
+                        key={path}
+                        href={href}
+                        className="ui-button ui-button--secondary"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          go(href);
+                        }}
+                      >
+                        {path === PRODUCTION_PATH ? "제작 목록 보기" : "픽업 목록 보기"}
+                      </a>
+                    );
+                  })}
+                </div>
+              ) : null}
               {o.cancelledAt ? <p>닫힌 시각 {time(o.cancelledAt)}</p> : null}
               {o.remakeOf ? (
                 <p>

@@ -2,6 +2,7 @@ import { matchPath } from "react-router";
 import { type ApiFailure, type ApiResult, request } from "./api";
 import { INVALID_API_RESPONSE as INVALID, isApiObject as object, UUID_PATTERN as UUID } from "./api-response";
 import { parseRefundTarget } from "./owner-refund-path";
+import { isWorkListPath, parseWorkDay } from "./owner-work-day";
 import { classify, ERROR_CODES, type Failure } from "./problems";
 import { clearRegistrationDraft } from "./registration-draft";
 
@@ -67,6 +68,8 @@ export function ownerReturnTo(value: unknown): string | null {
       url.origin !== origin ||
       !OWNER_PATHS.some((path) => matchPath({ path, caseSensitive: true, end: true }, url.pathname))
     )
+      return null;
+    if (isWorkListPath(url.pathname.replace(/\/+$/, "")) && (url.hash || parseWorkDay(url.search) === undefined))
       return null;
     const decision = matchPath({ path: "/owner/orders/:orderId/refund-decision", end: true }, url.pathname);
     const refund = matchPath({ path: "/owner/refunds/:refundId", end: true }, url.pathname);

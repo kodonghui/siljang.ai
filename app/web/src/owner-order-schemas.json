@@ -366,6 +366,37 @@
     },
     "type": "object"
   },
+  "HandoverInput": {
+    "additionalProperties": false,
+    "properties": {
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "confirm": {
+        "description": "409 confirmation_required로 받은 확인할 것 가운데 사장님이 확인한 것(DEC-06)",
+        "items": {
+          "enum": ["not_pickup_day"],
+          "type": "string"
+        },
+        "maxItems": 1,
+        "minItems": 0,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "kind": {
+        "description": "픽업 완료됨·퀵으로 보냄",
+        "enum": ["pickup", "courier"],
+        "type": "string",
+        "x-corthex-column": "productions.handover_kind"
+      }
+    },
+    "required": ["baseRevision", "kind"],
+    "type": "object"
+  },
   "IssueReportSummary": {
     "additionalProperties": false,
     "properties": {
@@ -1192,6 +1223,194 @@
       "undoableUntil",
       "revision"
     ],
+    "type": "object"
+  },
+  "ProductionDay": {
+    "additionalProperties": false,
+    "properties": {
+      "day": {
+        "format": "date",
+        "type": "string"
+      },
+      "items": {
+        "description": "확정된 주문과 재제작 주문만, 픽업 일시 순(SPEC-050). 알레르기 답·빼야 할 재료·더하는 옵션까지(REQ-177). 비면 화면이 '이날 만들 주문이 없어요'",
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "courierPickup": {
+              "type": "boolean"
+            },
+            "isRemake": {
+              "type": "boolean"
+            },
+            "order": {
+              "$ref": "#/components/schemas/OrderRef"
+            },
+            "pickupAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "production": {
+              "$ref": "#/components/schemas/Production"
+            },
+            "status": {
+              "enum": ["confirmed", "received", "no_pickup"],
+              "type": "string"
+            },
+            "summary": {
+              "additionalProperties": false,
+              "description": "주문 내용 현재 버전(SPEC-050, 설계 재검토 H6)",
+              "properties": {
+                "allergyAnswer": {
+                  "description": "알레르기 답('없음'도 답). 알레르기 정보에 동의하지 않은 주문은 null. 그 주문의 행에만 보이고 할 일 요약·사장님 알림·장부에는 넣지 않음(REQ-236, REQ-177)",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": ["string", "null"],
+                  "x-corthex-column": "order_details.allergy_answer"
+                },
+                "allergyConsent": {
+                  "description": "알레르기 정보 동의. declined면 allergyAnswer가 null이고 화면은 '알레르기: 동의 안 함(빼야 할 재료만 받음)'(REQ-203, SPEC-050)",
+                  "enum": ["agreed", "declined", "not_required"],
+                  "type": "string"
+                },
+                "colors": {
+                  "maxLength": 100,
+                  "minLength": 0,
+                  "type": ["string", "null"]
+                },
+                "design": {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": ["string", "null"]
+                },
+                "designNotes": {
+                  "maxLength": 500,
+                  "minLength": 0,
+                  "type": ["string", "null"]
+                },
+                "designOption": {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": ["string", "null"]
+                },
+                "excludedIngredients": {
+                  "description": "빼야 할 재료. 없으면 null이고 화면은 '없음'(REQ-177)",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": ["string", "null"],
+                  "x-corthex-column": "order_details.excluded_ingredients"
+                },
+                "extras": {
+                  "description": "더하는 옵션 이름(REQ-177)",
+                  "items": {
+                    "maxLength": 30,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 20,
+                  "minItems": 0,
+                  "type": "array"
+                },
+                "flavor": {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": ["string", "null"]
+                },
+                "lettering": {
+                  "maxLength": 50,
+                  "minLength": 0,
+                  "type": ["string", "null"]
+                },
+                "referencePhotoCount": {
+                  "description": "참고 사진 수. 사진은 주문 화면(SCR-028)에서 봄",
+                  "maximum": 10,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "size": {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": ["string", "null"]
+                }
+              },
+              "required": [
+                "size",
+                "flavor",
+                "designOption",
+                "design",
+                "lettering",
+                "colors",
+                "designNotes",
+                "extras",
+                "allergyAnswer",
+                "allergyConsent",
+                "excludedIngredients",
+                "referencePhotoCount"
+              ],
+              "type": "object"
+            }
+          },
+          "required": ["order", "status", "pickupAt", "courierPickup", "isRemake", "summary", "production"],
+          "type": "object"
+        },
+        "maxItems": 100,
+        "minItems": 0,
+        "type": "array"
+      }
+    },
+    "required": ["day", "items"],
+    "type": "object"
+  },
+  "ProductionMarkInput": {
+    "additionalProperties": false,
+    "properties": {
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "mark": {
+        "enum": ["custom_material_ordered", "production_started", "completed"],
+        "type": "string"
+      },
+      "photoUploadIds": {
+        "description": "완성 사진(용도 completion_photo). completed만, 5장까지(SPEC-053)",
+        "items": {
+          "description": "POST /owner/uploads가 준 ID. 1시간 안에 써야 함(DEC-09)",
+          "maxLength": 204,
+          "minLength": 24,
+          "pattern": "^upl_[A-Za-z0-9_-]{20,200}$",
+          "type": "string"
+        },
+        "maxItems": 5,
+        "minItems": 0,
+        "type": "array",
+        "uniqueItems": true
+      }
+    },
+    "required": ["baseRevision", "mark"],
+    "type": "object"
+  },
+  "ProductionResult": {
+    "additionalProperties": false,
+    "properties": {
+      "completionPhotoNotice": {
+        "description": "완성 사진 안내: 보냄·다음 대화 때·안 보냄(기능 꺼짐·사진 없음·픽업 지남)",
+        "enum": ["sent", "deferred", "not_sent", null],
+        "type": ["string", "null"]
+      },
+      "outcome": {
+        "description": "done: 바꿈, unchanged: 이미 그 상태라 아무것도 바꾸지 않음(DEC-03)",
+        "enum": ["done", "unchanged"],
+        "type": "string"
+      },
+      "production": {
+        "$ref": "#/components/schemas/Production"
+      }
+    },
+    "required": ["outcome", "production", "completionPhotoNotice"],
     "type": "object"
   },
   "QuoteView": {

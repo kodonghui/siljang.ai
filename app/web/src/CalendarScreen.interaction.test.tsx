@@ -123,6 +123,16 @@ it("처리 중 첫 요청은1초 뒤 같은 본문/키로 한 번 더 보내고 
   expect(sends[1]).toEqual(sends[0]);
   expect(main().getAllByText("그날 주문을 마감했어요")).toHaveLength(1);
 });
+it("캘린더의 선택일을 제작 목록과 픽업 목록 링크에 쓴다", async () => {
+  area();
+  await select();
+  expect(screen.getByRole("link", { name: "제작 목록 보기" }).getAttribute("href")).toBe(
+    "/owner/production?day=2026-11-21",
+  );
+  expect(screen.getByRole("link", { name: "픽업 목록 보기" }).getAttribute("href")).toBe(
+    "/owner/pickups?day=2026-11-21",
+  );
+});
 it("보내는 동안 연속 제출과 날짜 이동/설정 링크를 막는다", async () => {
   const view = area();
   const form = await select();

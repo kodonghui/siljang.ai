@@ -18,6 +18,7 @@ import { OwnerPaymentScreen } from "./OwnerPaymentScreen";
 import { OwnerPaymentsScreen } from "./OwnerPaymentsScreen";
 import { OwnerRefundDecisionScreen, OwnerRefundSentScreen } from "./OwnerRefundScreens";
 import { OwnerTasksScreen, type OwnerTaskTabFocusRequest } from "./OwnerTasksScreen";
+import { OwnerPickupsScreen, OwnerProductionScreen } from "./OwnerWorkScreen";
 import {
   fetchOwner,
   OWNER_HOME,
@@ -28,6 +29,7 @@ import {
   ownerReturnTo,
   signOutOwner,
 } from "./owner";
+import { isWorkListPath, PICKUP_PATH, PRODUCTION_PATH } from "./owner-work-day";
 import { PaymentDestinationEditor } from "./PaymentDestinationEditor";
 import { PriceListEditor } from "./PriceListEditor";
 import { PriceListHistory } from "./PriceListHistory";
@@ -42,6 +44,8 @@ const shopScreens = [
   // 보류 중에도 사유와 수정 경로를 찾는 읽기 전용 목록은 연다. 로그인 기본 착지는 그대로다.
   { path: OWNER_HOME, Screen: OwnerTasksScreen, checkDestination: false },
   { path: "/owner/orders", Screen: OwnerOrdersScreen, checkDestination: false },
+  { path: PRODUCTION_PATH, Screen: OwnerProductionScreen, checkDestination: true },
+  { path: PICKUP_PATH, Screen: OwnerPickupsScreen, checkDestination: true },
   { path: "/owner/payment-requests", Screen: OwnerPaymentsScreen, checkDestination: false },
   { path: "/owner/shop", Screen: ShopSettings, checkDestination: false },
   { path: "/owner/ledger", Screen: LedgerScreen, checkDestination: false },
@@ -85,7 +89,9 @@ function pathWithoutCursor(search: string, path = OWNER_HOME): string | null {
 export function OwnerArea() {
   const location = useLocation();
   const navigate = useNavigate();
-  const requested = ownerReturnTo(location.pathname + location.search + location.hash);
+  const workList = isWorkListPath(location.pathname);
+  const requested =
+    ownerReturnTo(location.pathname + location.search + location.hash) ?? (workList ? location.pathname : null);
   const shopPath = requested?.split(/[?#]/)[0]?.replace(/\/+$/, "");
   const historyRoute = matchHistory(shopPath);
   const shopRoute = shopScreens.find((route) => route.path === shopPath);
@@ -165,7 +171,8 @@ export function OwnerArea() {
     };
     const visible = () => {
       // 목록/상담보다 신원을 먼저 확인해 다른 계정의 가게와 섞이지 않게 한다.
-      if ((shopPath === OWNER_HOME || isConsultation || isOrders) && document.visibilityState === "visible") recheck();
+      if ((shopPath === OWNER_HOME || isConsultation || isOrders || workList) && document.visibilityState === "visible")
+        recheck();
     };
     window.addEventListener("pageshow", restore);
     document.addEventListener("visibilitychange", visible);
@@ -173,7 +180,7 @@ export function OwnerArea() {
       window.removeEventListener("pageshow", restore);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [shopPath, isConsultation, isOrders]);
+  }, [shopPath, isConsultation, isOrders, workList]);
   useEffect(() => {
     if (!requested) return;
     const controller = new AbortController();
@@ -281,6 +288,7 @@ export function OwnerArea() {
           replace
           state={{
             returnTo: requested,
+            ownerSessionExpired: workList,
             paymentSessionExpired:
               isPayments ||
               overdueRoute !== null ||
@@ -354,6 +362,7 @@ export function OwnerArea() {
                 replace: true,
                 state: {
                   returnTo: requested,
+                  ownerSessionExpired: workList,
                   paymentSessionExpired:
                     isPayments ||
                     overdueRoute !== null ||
@@ -363,7 +372,12 @@ export function OwnerArea() {
                 },
               });
           }}
-          onRegisterShop={() => navigate(OWNER_REGISTER, { replace: true, state: { paymentShopMissing: isPayments } })}
+          onRegisterShop={() =>
+            navigate(OWNER_REGISTER, {
+              replace: true,
+              state: { paymentShopMissing: isPayments, ownerShopMissing: workList },
+            })
+          }
           onLogout={() => void logOut()}
           logoutPending={logout === "pending"}
           logoutFailure={
@@ -386,7 +400,9 @@ export function OwnerArea() {
             onRetry={() => setRevision((r) => r + 1)}
           />
         ) : null}
-        {location.state?.paymentShopMissing === true ? <p role="status">가게를 먼저 등록해 주세요</p> : null}
+        {location.state?.paymentShopMissing === true || location.state?.ownerShopMissing === true ? (
+          <p role="status">가게를 먼저 등록해 주세요</p>
+        ) : null}
         <ShopRegistration
           key={candidate.owner.ownerId}
           ownerId={candidate.owner.ownerId}
@@ -433,6 +449,7 @@ export function OwnerArea() {
           replace
           state={{
             returnTo: requested,
+            ownerSessionExpired: workList,
             paymentSessionExpired:
               isPayments ||
               overdueRoute !== null ||
@@ -465,7 +482,14 @@ export function OwnerArea() {
   const destination = ownerDestination(session.data, requested);
   if (destination !== requested)
     return (
-      <Navigate to={destination} replace state={{ paymentShopMissing: isPayments && destination === OWNER_REGISTER }} />
+      <Navigate
+        to={destination}
+        replace
+        state={{
+          paymentShopMissing: isPayments && destination === OWNER_REGISTER,
+          ownerShopMissing: workList && destination === OWNER_REGISTER,
+        }}
+      />
     );
   return (
     <main>
