@@ -1,5 +1,7 @@
 # AGENTS.md: siljang.ai 개발 에이전트 안내
 
+**개발 환경:** 코드 실행·테스트·패키지 설치는 반드시 `./dev run <명령>`으로 프로젝트 컨테이너에서 한다. 최초 준비는 `./dev setup`, 시험 DB는 `./dev db up`을 쓴다. git·gh·orca·rg는 호스트에서 쓰며 커밋과 push도 호스트에서 한다.
+
 이 저장소에서 11단계 개발을 맡은 코딩 에이전트(Codex 등)가 먼저 읽는 파일이다.
 
 - **지금 지시:** [docs/handover/codex-finish.md](docs/handover/codex-finish.md)를 처음부터 끝까지 읽는다. WBS의 작업을 끝까지 진행하고, 진짜 계정·카카오·배포 확인도 Aside CLI·agent-desktop·wrangler로 직접 한다(동희님 지시 2026-11-19).

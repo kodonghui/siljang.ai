@@ -1,0 +1,49 @@
+services:
+  # rootless Docker에서는 컨테이너 root가 호스트 사용자로 매핑됩니다.
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    image: ${SEOUL_DEV_IMAGE:?run through ./dev}
+    pull_policy: build
+    command: ["sleep", "infinity"]
+    init: true
+    working_dir: ${SEOUL_DEV_WORKTREE:?run through ./dev}
+    ports:
+      - "127.0.0.1::5173"
+    volumes:
+      - ${SEOUL_DEV_WORKTREE}:${SEOUL_DEV_WORKTREE}
+      - ${SEOUL_DEV_GIT_COMMON}:${SEOUL_DEV_GIT_COMMON}:ro
+      - ${SEOUL_DEV_WORKTREE}/.git:${SEOUL_DEV_WORKTREE}/.git:ro
+      - seoul-cache-npm:/root/.npm
+    labels:
+      com.corthex.seoul-dev: "1"
+      com.corthex.worktree: ${SEOUL_DEV_WORKTREE}
+  db:
+    profiles: ["db"]
+    image: postgres:17.11-bookworm@sha256:665dc7b37ac52a17e298511414c21d23ffa4e6a6ef6225b3e5d59c7afb35e994
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: app_test
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d app_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    labels:
+      com.corthex.seoul-dev: "1"
+      com.corthex.worktree: ${SEOUL_DEV_WORKTREE}
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${SEOUL_DEV_SUBNET:?run through ./dev}
+volumes:
+  db-data:
+    labels:
+      com.corthex.seoul-dev: "1"
+      com.corthex.ephemeral: "1"
+      com.corthex.worktree: ${SEOUL_DEV_WORKTREE}
+  seoul-cache-npm: {external: true}

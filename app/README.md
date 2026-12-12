@@ -12,40 +12,22 @@
 
 ## Docker로 개발 환경 띄우기
 
-저장소 루트에서 실행합니다. Supabase와 같은 주 버전인 PostgreSQL 17만 사용합니다. 앱 CI는 PostgreSQL 16에서도 실행하므로 로컬 통과가 CI 통과를 보장하지 않습니다. DB 시험은 SQL 직접 접속을 사용하므로 Supabase Auth·Storage 전체 스택은 필요하지 않습니다. DB는 로컬 합성 자료 전용이며 암호 없는 trust 접속이므로 공유 서버의 다른 사용자도 접속할 수 있습니다. 실제 계정이나 운영 자료는 넣지 마세요.
+저장소 루트에서 실행합니다. Supabase와 같은 주 버전인 PostgreSQL 17만 사용합니다. 앱 CI는 PostgreSQL 16에서도 실행하므로 로컬 통과가 CI 통과를 보장하지 않습니다. DB 시험은 SQL 직접 접속을 사용하므로 Supabase Auth·Storage 전체 스택은 필요하지 않습니다. DB는 합성 시험 자료 전용입니다. 실제 계정이나 운영 자료는 넣지 마세요. 작업공간마다 컨테이너와 시험 DB가 분리되며 DB 호스트 포트는 열지 않습니다.
 
-서울 서버에서는 아래 명령으로 Docker context와 환경 변수의 설정 여부를 먼저 확인합니다.
-
-```bash
-docker context show
-printf 'DOCKER_HOST=%s\nDOCKER_CONTEXT=%s\n' "${DOCKER_HOST:+설정됨}" "${DOCKER_CONTEXT:+설정됨}"
-```
-
-첫 출력이 `rootless`이고 두 환경 변수 모두 비어 있어야 아래 명령을 실행할 수 있습니다. 다른 엔진을 가리키지 않도록 설정된 변수를 해제하고 rootless context를 선택한 뒤 다시 확인하세요.
+rootless Docker와 외부 볼륨 `seoul-cache-npm`이 필요합니다. 컨테이너의 root는 rootless Docker에서 호스트 사용자로 매핑되어 생성 파일을 호스트에서 관리할 수 있습니다. `./dev`는 Docker의 rootless 보안 옵션을 확인합니다. 덤프 보관을 구현할 때 PostgreSQL 17 서버의 덤프는 DB 컨테이너의 `pg_dump`를 사용해야 합니다(개발 이미지의 클라이언트는 15).
 
 ```bash
-docker compose -p siljang-dev up -d --wait
-# 빈 app_test DB에만 실행합니다. psql 클라이언트가 필요합니다.
-bash tools/db-migrate.sh 'host=127.0.0.1 port=35600 user=postgres dbname=app_test'
+./dev setup
+./dev db up
+./dev run bash tools/db-migrate.sh 'host=db port=5432 user=postgres dbname=app_test'
 cd app
-npm ci
-TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:35600/app_test REQUIRE_DATABASE_TESTS=1 npm test
+../dev run env TEST_DATABASE_URL=postgresql://postgres@db:5432/app_test REQUIRE_DATABASE_TESTS=1 npm test
 cd ..
-docker compose -p siljang-dev exec postgres psql -U postgres -d app_test
-docker compose -p siljang-dev stop
-# 컨테이너와 네트워크만 내립니다 (볼륨 유지).
-docker compose -p siljang-dev down
+./dev db psql -U postgres -d app_test
+./dev down
 ```
 
-시험용 데이터베이스를 완전히 초기화할 때만 Docker context·환경 변수와 `-p`의 프로젝트 이름을 다시 확인한 뒤 아래 명령을 실행합니다. **주의: 이 프로젝트의 데이터베이스 볼륨과 합성 자료가 모두 지워집니다.** 자료를 보존하려면 위의 `down`을 사용하세요.
-
-```bash
-docker compose -p siljang-dev down -v
-```
-
-초기화 뒤에는 위의 `up -d --wait`로 컨테이너를 다시 띄우고 마이그레이션 명령(`bash tools/db-migrate.sh ...`)을 다시 실행합니다.
-
-`.env.example`을 `.env`로 복사하고 `SILJANG_PG_PORT`를 35600~35699의 빈 포트로 바꾸면 포트를 변경할 수 있습니다. 다른 워크트리와 함께 사용할 때는 `COMPOSE_PROJECT_NAME`도 각기 다르게 정하고 위 명령의 `-p siljang-dev`를 그 이름으로 바꾸세요. 접속 문자열의 포트도 함께 바꿉니다. 마이그레이션은 빈 데이터베이스에서 한 번만 실행합니다. 앱 개발에 DB가 필요하면 별도 로컬 데이터베이스를 만들고 `app/server/.dev.vars`의 `DATABASE_URL`에 그 주소를 설정합니다. 시험용 DB는 개발 데이터와 분리합니다. 외부 인증과 객체 저장소는 별도의 모의 설정이 필요합니다.
+`down`은 dev와 DB 컨테이너 및 작업공간 네트워크를 내리고 DB 볼륨은 보존합니다. 이전 네트워크를 사용하는 작업공간은 작업을 멈춘 뒤 `./dev down`과 `./dev setup`으로 전환합니다. 호스트에 Python 3와 `ip` 명령이 필요합니다. 기존 `siljang-dev_postgres-data` 볼륨은 자동 연결하거나 삭제하지 않습니다. 새 DB에는 합성 시험 자료만 넣습니다. DB 보관 설정은 안전한 덤프 검증이 마련되기 전까지 비워 두어 자동 삭제를 보류합니다.
 
 TASK-098 결제 기한 지남·픽업 자동 취소와 사장님 선택 API는 482번에 기록합니다.
 
@@ -4188,6 +4170,9 @@ Node 22의 [상담 플로우 시연 QA](../tools/staging-qa/README.md)로 7개 �
 
 공모전 심사에서 반려된 실행 이미지를 Node 22.23.5 / Alpine 3.24.4로 교체했습니다. OS 패키지 업데이트와 불필요한 Node 패키지 관리자 제거 뒤 기존 번들만 복사하고 일반 사용자로 실행합니다. 두 Dockerfile의 로컬 Trivy 및 Grype 검사에서 Critical·High 0건을 확인하고 CI에 Critical 차단을 추가했습니다. 기존 MCP HTTP 시험과 포트·서명·Origin 설정은 유지합니다. [후보 비교·검사 방법](../bma/README.md#실행-이미지-보안-검사-2026-12-06). 태그 생성·배포·심사 플랫폼 재검사는 하지 않았습니다.
 
+### 471. 작업공간별 Docker 개발 환경
+
+개발 명령은 `./dev run`, 시험 DB는 `./dev db up`으로 실행합니다. DB 볼륨은 작업공간별로 분리됩니다.
 
 ### 472. 에스컬레이션 7일 닫힘 활성화
 

@@ -116,3 +116,13 @@ $$RRF\_Score(d) = \sum_{m \in \{dense, sparse\}} \frac{1}{k + rank_m(d)} \quad (
 - **기획자:** 고동희 (@kodonghui2)
 - **기획안 원본:** 2026-11-07 05:12 (Asia/Seoul) 작성
 - **접근 제한:** 비공개(Private) 저장소
+
+개발 컨테이너는 악성 코드에 대한 완전한 격리 장치가 아니다. 없던 최상위 단일 설정 파일은 생성될 수 있고 Git 무시 규칙에 따라 보이지 않을 수 있으며, 추적되는 실행기와 Compose 파일은 수정 가능하므로 git diff를 확인해야 한다. 하위 폴더의 중첩 Git 저장소는 루트 git status에 안 보일 수 있으므로 모르는 하위 저장소에서 호스트 Git을 실행하지 않는다.
+
+실행 중인 컨테이너 설정이 같으면 재사용해 여러 `./dev run`을 동시에 실행한다. 재생성이 필요하면 기존 컨테이너를 멈춘 뒤 보호 경로를 다시 검사하고 생성 후 마운트를 검증하며, 실행 중인 작업이 있으면 보류한다. 작업공간 상태는 XDG_STATE_HOME을 따른다.
+
+개발 컨테이너는 필요한 공용 캐시가 없으면 rootless Docker에 생성하고 현재 의존성 해시와 컨테이너를 기준으로 준비 상태를 확인한다.
+
+## 개발 컨테이너 웹 미리보기
+
+`./dev setup` 후 각각 별도 터미널에서 `./dev run npm --prefix app run dev -w server`와 `./dev run npm --prefix app run dev -w web -- --host 0.0.0.0 --port 5173 --strictPort`를 실행한다. 호스트에서 `./dev port dev 5173`으로 표시된 루프백 주소를 브라우저에 연다. Vite의 `/api` 프록시는 같은 컨테이너의 Wrangler에 연결되며 DB 포트는 호스트에 공개하지 않는다.
