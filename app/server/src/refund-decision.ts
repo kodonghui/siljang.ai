@@ -220,7 +220,7 @@ export async function decideRefund(r: AccessRequest) {
         ).rowCount
       )
         throw fieldError("/changeRequestId", "reference_not_found");
-      const duplicate = await db.run(
+      const duplicate = await db.run<{ id: string }>(
         `SELECT id FROM refunds WHERE shop_id=$1 AND order_id=$2 AND
          (cancelled_order_id=$3 OR change_request_id=$4 OR (payment_request_id=$5 AND counted_arrived_amount=$6))`,
         [
@@ -231,7 +231,10 @@ export async function decideRefund(r: AccessRequest) {
           payment?.arrived ?? null,
         ],
       );
-      if (duplicate.rowCount) throw new ApiError("already_decided");
+      if (duplicate.rowCount) {
+        const row = duplicate.rows.length === 1 ? duplicate.rows[0] : undefined;
+        throw new ApiError("already_decided", row ? { refundId: row.id } : {});
+      }
       if (String(requested.lock_version) !== input.baseRevision) throw new ApiError("version_conflict");
       if (requested.finished_at !== null || root.finished_at !== null) throw new ApiError("invalid_state");
       if (

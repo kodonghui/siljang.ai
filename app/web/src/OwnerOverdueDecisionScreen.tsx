@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatSeoulTime } from "./format-date";
 import { InfoRows, orderStatusText, time } from "./OwnerOrderParts";
-import { quoteText } from "./owner-order-detail-api";
+import { awaitingAmount, quoteText } from "./owner-order-detail-api";
 import type { Order, OrderCommandResult } from "./owner-order-types";
 import { money, orderHref } from "./owner-orders-api";
 import { decideOverdueOrder, type OverdueDecisionInput, overdueChoices } from "./owner-overdue-decision-api";
@@ -25,7 +25,11 @@ import "./owner-overdue-decision.css";
 type Decision = OverdueDecisionInput["decision"];
 const labels = { wait: "결제 기한 연장", cancel: "주문 취소" } as const;
 const doneText = (result: OrderCommandResult) =>
-  result.paymentRequest ? "결제 기한을 연장했어요. 새 결제 안내를 보냈어요" : "취소했어요. 손님에게 알렸어요";
+  result.paymentRequest === null
+    ? "취소했어요. 손님에게 알렸어요"
+    : awaitingAmount(result.paymentRequest)
+      ? "결제 기한을 연장했어요. 손님이 새 금액을 확인하면 결제 안내가 가요"
+      : "결제 기한을 연장했어요. 새 결제 안내를 보냈어요";
 const dateText = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric" });
 const expiryText = (v: string) => `${dateText.format(new Date(v))} ${formatSeoulTime(v)}`;
 

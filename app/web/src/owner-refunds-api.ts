@@ -2,10 +2,10 @@ import { type ApiFailure, type ApiResult, request } from "./api";
 import { INVALID_API_RESPONSE, isApiObject } from "./api-response";
 import { fetchOwnerOrder } from "./owner-order-detail-api";
 import schemas from "./owner-order-schemas.json";
-import type { Order, Refund, RefundInput, RefundPreview, RefundResult, RefundSentInput } from "./owner-order-types";
+import type { Refund, RefundInput, RefundPreview, RefundResult, RefundSentInput } from "./owner-order-types";
 import { uuid } from "./owner-orders-api";
 import type { RefundTarget } from "./owner-refund-path";
-import { fetchOwnerTasks } from "./owner-tasks-api";
+import { fetchOwnerTasks, type OwnerTask, uniqueTaskTargets } from "./owner-tasks-api";
 import { parseProblem } from "./problems";
 import { type Schema, sanitize } from "./schema-response";
 
@@ -29,55 +29,72 @@ function cleaned<T>(value: unknown, name: keyof typeof schemas): T | null {
   const v = sanitize(value, schemas[name] as Schema, schemas);
   return isApiObject(v) ? (v as T) : null;
 }
-function matchesOrder(preview: Pick<RefundPreview, "order" | "basis">, o: Order) {
-  return (
-    preview.order.orderId === (o.remakeOf?.orderId ?? o.orderId) &&
-    (o.remakeOf ? preview.basis.remakeOrder?.orderId === o.orderId : preview.basis.remakeOrder === null)
-  );
+function matchesOrder(preview: Pick<RefundPreview, "order" | "basis">, id: string) {
+  return preview.basis.remakeOrder
+    ? preview.basis.remakeOrder.orderId === id && preview.order.orderId !== id
+    : preview.order.orderId === id;
 }
-export function cancellationTarget(o: Order): RefundTarget | null {
-  if (o.remakeOf || o.status !== "cancelled" || !["customer", "shop"].includes(o.cancelKind ?? "")) return null;
-  const cause = o.cancelKind === "customer" ? "customer_cancel" : "shop_cancel";
-  if (
-    o.refunds.some((f) => f.cause === cause) ||
-    (!o.paymentRequests.some((p) => (p.arrivedAmount ?? 0) > 0) && !o.payments.some((p) => !p.voidedAt && p.amount > 0))
-  )
-    return null;
-  return { cause };
+function sameTarget(a: RefundTarget, b: RefundTarget) {
+  return a.cause === b.cause && a.paymentRequestId === b.paymentRequestId && a.changeRequestId === b.changeRequestId;
 }
-export async function openCancellationTarget(
-  o: Order,
-  shopId: string,
-  signal: AbortSignal,
-): Promise<ApiResult<RefundTarget | null>> {
-  const target = cancellationTarget(o);
-  const success = (data: RefundTarget | null) => ({ ok: true, status: 200, data, replayed: false }) as const;
-  if (!target) return success(null);
+export async function listOpenRefundTasks(shopId: string, signal: AbortSignal): Promise<ApiResult<OwnerTask[]>> {
   let cursor: string | null = null;
-  let count = 0;
+  const rows: OwnerTask[] = [];
   const visited = new Set<string>();
   do {
     const r = await fetchOwnerTasks({ status: "open", limit: 100, cursor }, shopId, signal);
     if (!r.ok) return safeFailure(r);
-    count += r.data.items.filter(
-      (t) =>
-        t.kind === "refund_decision" && t.order?.orderId === o.orderId && t.subject?.id === o.orderId && !t.closedAt,
-    ).length;
-    if (count > 1) return success(null);
+    rows.push(...r.data.items.filter((row) => row.kind === "refund_decision" && row.closedAt === null));
     cursor = r.data.nextCursor;
-    if (!cursor) return success(count === 1 ? target : null);
+    if (!cursor) return { ...r, data: rows };
     if (visited.has(cursor)) return INVALID_API_RESPONSE;
     visited.add(cursor);
   } while (!signal.aborted);
   return INVALID_API_RESPONSE;
 }
-
+export async function openRefundTargets(
+  id: string,
+  shopId: string,
+  signal: AbortSignal,
+): Promise<ApiResult<RefundTarget[]>> {
+  const result = await listOpenRefundTasks(shopId, signal);
+  return result.ok ? { ...result, data: uniqueTaskTargets(result.data, id) } : result;
+}
 export type PreviewView = {
   preview: RefundPreview | null;
   target: RefundTarget | null;
   revision: string;
   stable: boolean;
 };
+/** 금액은 049 응답의 주문 revision과 한 쌍. 048의 확인 창에서도 같은 계산을 사용한다. */
+export async function readRefundCalculation(
+  id: string,
+  shopId: string,
+  target: RefundTarget,
+  signal: AbortSignal,
+): Promise<ApiResult<RefundPreview>> {
+  if (!uuid(id)) return missing;
+  if (!uuid(shopId)) return invalidInput;
+  const p = await request<unknown>(`/owner/orders/${id}/refund-preview?${new URLSearchParams(target)}`, {
+    cache: "no-store",
+    expectedShopId: shopId,
+    signal,
+  });
+  if (!p.ok) return safeFailure(p);
+  const preview = cleaned<RefundPreview>(p.data, "RefundPreview");
+  if (
+    !preview ||
+    preview.cause !== target.cause ||
+    !matchesOrder(preview, id) ||
+    preview.calculatedAmount !== preview.minAmount ||
+    preview.minAmount > preview.maxAmount ||
+    preview.maxAmount !== Math.max(0, preview.receivedAmount - preview.refundedAmount) ||
+    preview.basis.receivedAmount !== preview.receivedAmount ||
+    preview.receivedAmount !== preview.confirmedAmount + preview.unconfirmedAmount
+  )
+    return INVALID_API_RESPONSE;
+  return { ...p, data: preview };
+}
 export async function readRefundPreview(
   id: string,
   shopId: string,
@@ -86,47 +103,28 @@ export async function readRefundPreview(
 ): Promise<ApiResult<PreviewView>> {
   if (!uuid(id)) return missing;
   if (!uuid(shopId) || requested === null) return invalidInput;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const first = await fetchOwnerOrder(id, shopId, signal);
-    if (!first.ok) return safeFailure(first);
-    const o = first.data;
-    let target: RefundTarget | null = requested === "infer" ? null : requested;
+  // 명시된 경로는 없는 주문의 404도 049 계약 그대로 받는다.
+  const explicit = requested === "infer" ? null : await readRefundCalculation(id, shopId, requested, signal);
+  if (explicit && !explicit.ok) return explicit;
+  const open = await openRefundTargets(id, shopId, signal);
+  if (!open.ok) return open;
+  const target =
+    requested === "infer"
+      ? open.data.length === 1
+        ? open.data[0]
+        : undefined
+      : open.data.find((x) => sameTarget(x, requested));
+  if (!target) {
     if (requested === "infer") {
-      const found = await openCancellationTarget(o, shopId, signal);
-      if (!found.ok) return safeFailure(found);
-      target = found.data;
+      const order = await fetchOwnerOrder(id, shopId, signal);
+      if (!order.ok) return safeFailure(order);
     }
-    if (!target)
-      return {
-        ...first,
-        data: { preview: null, target: null, revision: o.revision, stable: true },
-      };
-    const p = await request<unknown>(`/owner/orders/${id}/refund-preview?${new URLSearchParams(target)}`, {
-      cache: "no-store",
-      expectedShopId: shopId,
-      signal,
-    });
-    if (!p.ok) return safeFailure(p);
-    const preview = cleaned<RefundPreview>(p.data, "RefundPreview");
-    if (
-      !preview ||
-      preview.cause !== target.cause ||
-      !matchesOrder(preview, o) ||
-      preview.calculatedAmount !== preview.minAmount ||
-      preview.minAmount > preview.maxAmount ||
-      preview.maxAmount !== Math.max(0, preview.receivedAmount - preview.refundedAmount) ||
-      preview.basis.receivedAmount !== preview.receivedAmount ||
-      preview.receivedAmount !== preview.confirmedAmount + preview.unconfirmedAmount
-    )
-      return INVALID_API_RESPONSE;
-    const last = await fetchOwnerOrder(id, shopId, signal);
-    if (!last.ok) return safeFailure(last);
-    const stable = o.revision === last.data.revision;
-    if (stable || attempt === 1) {
-      return { ...p, data: { preview, target, stable, revision: last.data.revision } };
-    }
+    return { ...open, data: { preview: null, target: null, revision: "", stable: true } };
   }
-  return INVALID_API_RESPONSE;
+  const p = explicit ?? (await readRefundCalculation(id, shopId, target, signal));
+  if (!p.ok) return p;
+  // 구 계약의 계산값에 다른 조회의 revision을 끼워 넣지 않는다.
+  return { ...p, data: { preview: p.data, target, stable: Boolean(p.data.revision), revision: p.data.revision ?? "" } };
 }
 
 export async function readRefund(id: string, shopId: string, signal: AbortSignal): Promise<ApiResult<Refund>> {
