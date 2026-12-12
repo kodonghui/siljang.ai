@@ -929,3 +929,6 @@ TASK-159: 사용자님이 2026-11-27 오랑이 재개 지시(Orca 메시지 msg_
 2026-12-11 TASK-103: API-087의 합성 시연 카드에 `amount_confirm_show`·`amount_confirm_confirm`·`amount_confirm_decline`을 더했습니다. 기존 API-070·071·073의 계약과 결과 코드는 그대로입니다. 기존 동작을 제거하거나 응답 필드를 바꾸지 않았습니다.
 
 2026-12-11 DEC-34 · TASK-094: API-059 확인 취소 뒤 같은 결제 안내의 새 입금 알리기를 허용하도록 API-070·071의 동작 설명을 고쳤습니다. 기존 요청·응답 형식, 결과 코드와 카드 30분 기한은 그대로입니다.
+
+
+2026-12-11 TASK-131(실장님 확인 `msg_391a97b94634`): PR #391 뒤의 환불 대상 계약을 보완했습니다. API-040 `OwnerTask.refundTarget`은 원인·결제 안내 ID·변경 요청 ID(그 가게·주문의 참조만, 확인 불가면 null)를, API-045 `RefundSummary`는 `paymentRequestId`·`changeRequestId`·`cancelledOrderId`(해당 없음 null, 재제작 취소의 실제 취소 주문 ID)를 제공합니다. API-049 `RefundPreview.revision`은 계산과 같은 잠금의 경로 주문 번호입니다. API-050의 409 `already_decided`에는 동일 가게·주문의 실제 중복 환불이 정확히 하나일 때만 `refundId`를 더하고 예전 요청 키 오류 재응답은 기존 형식을 유지합니다. 전부 선택적 응답 필드로 추가하며 기존 필드·요청·오류 코드를 바꾸지 않습니다. API-048의 환불 미리보기와 실제 열린 환불 결정 업무는 구분합니다. [예시·검사](../records/owner-shop-cancel/2026-12-11/checks.md).
