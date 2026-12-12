@@ -853,7 +853,7 @@ op(id="API-042", method="post", path="/owner/handoffs/{handoffId}/answer", op="a
           "외부": ["example:deferred"], "노출": ["closed"], "화면": ["screen"]})
 
 op(id="API-083", method="post", path="/owner/handoffs/{handoffId}/issue-report", op="reportIssueFromHandoff", tag="에스컬레이션 건·상담",
-   summary="에스컬레이션 건에서 문제 신고로 남기기", spec=["SPEC-079", "SPEC-058", "SPEC-059"], auth="owner", idem=True,
+   summary="에스컬레이션 건에서 문제 신고로 남기기", spec=["SPEC-079", "SPEC-058", "SPEC-059", "SPEC-074"], auth="owner", idem=True,
    desc="주문자가 아닌 카카오 사용자가 받은 주문의 문제를 말해 넘어온 에스컬레이션 건(사유 other_user, REQ-253)에서 사장님이 '이 주문의 문제 신고로 남기기'를 누른다. "
         "서버는 그 건의 상담에 신고 내용(설명, 사진 없음)을 신고됨으로 두고, 그 건의 관련 주문에 문제 신고(reportedBy owner_from_handoff, 그 건)를 남긴다. "
         "신고 기한은 그 건이 생긴 시각으로 보고 기한 뒤면 사장님 화면에만 '기한 뒤'(late). 같은 주문에 열린 신고가 있으면 받되 첫 신고에 잇는다(SPEC-058과 같음). "
@@ -1309,7 +1309,7 @@ op(id="API-064", method="get", path="/owner/issue-reports/{issueReportId}", op="
    summary="문제 신고 하나", spec=["SPEC-058", "SPEC-059", "SPEC-057", "SPEC-079"], auth="owner",
    desc="신고 사진·설명·주문 내용 버전·결제 금액, 기한 뒤인지, 먹고 아프다는 말인지, 같은 주문의 뒤 신고. "
         "보상을 정했으면 문제 종류·보상과 보상 없음의 사유나 그 밖의 보상의 한 일·금액(사장님 화면에만, SPEC-059). "
-        "신고한 사람이 주문자인지 사장님이 에스컬레이션 건에서 남긴 것인지와 그 건(SPEC-079). '기한 뒤'(late)는 사장님 화면에만 보이고 손님 안내에는 쓰지 않는다(REQ-250).",
+        "신고한 사람이 주문자인지 사장님이 에스컬레이션 건에서 남긴 것인지와 그 건(SPEC-079). '기한 뒤'(late)는 사장님 화면에만 보이고 손님 안내에는 쓰지 않는다(REQ-250). 주문이 보관 기록으로 전환되면 이 조회는 404를 반환한다.",
    params=[pid("issueReportId", "문제 신고", E.ISSUE["issueReportId"])],
    ok=[(200, "IssueReport", {"reported": E.ISSUE, "remake_decided": E.ISSUE_REMAKE, "other_compensation": E.ISSUE_OTHER,
                              "from_handoff": E.ISSUE_FROM_HANDOFF})],

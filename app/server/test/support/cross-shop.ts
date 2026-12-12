@@ -203,6 +203,23 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
     }),
   },
   {
+    method: "GET",
+    path: "/owner/issue-reports/:issueReportId",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({ url: `/owner/issue-reports/${target.orderId}` }),
+  },
+  {
+    method: "POST",
+    path: "/owner/handoffs/:handoffId/issue-report",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({
+      url: `/owner/handoffs/${target.orderId}/issue-report`,
+      body: { baseRevision: "a", description: "합성 신고 설명" },
+    }),
+  },
+  {
     method: "POST",
     path: "/owner/handoffs/:handoffId/answer",
     kind: "path",

@@ -443,3 +443,7 @@ GRANT EXECUTE ON FUNCTION public.collect_customer_issue(uuid,uuid,uuid,uuid,uuid
 GRANT EXECUTE ON FUNCTION public.read_collecting_issue(uuid,uuid,uuid) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.submit_customer_issue(uuid,uuid,uuid,uuid,uuid,uuid,timestamptz) TO :"runtime_role";
 GRANT EXECUTE ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid,uuid,integer,text,text,integer) TO :"runtime_role";
+
+-- TASK-140 사장님 신고 상세와 에스컬레이션 건 전환
+GRANT EXECUTE ON FUNCTION public.read_owner_issue_report(uuid,uuid,uuid) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.report_issue_from_handoff(uuid,uuid,uuid,text,timestamptz) TO :"runtime_role";

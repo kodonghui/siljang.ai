@@ -1,0 +1,330 @@
+import { readFileSync } from "node:fs";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { createApp } from "../src/app";
+import { type DbConnector, pgConnector } from "../src/db";
+import { ApiError } from "../src/problem";
+import { purgeOrder } from "../src/purge-order";
+import { claimRequestKey, requestHash } from "../src/request-key";
+import { Secret } from "../src/settings";
+import { createShopScope, shopRequestDb } from "../src/shop-scope";
+import { failingAccessInsert } from "./support/access-log";
+import { expectProblem, expectSchema } from "./support/contract";
+import { describeDb, newRequestKey, newUuid, TEST_DATABASE_URL, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
+import { isolatedTestDb } from "./support/isolated-db";
+import { createShop, type ShopFixture } from "./support/shops";
+
+const NOW = new Date("2026-11-29T06:00:00Z");
+describeDb("사장님 신고 상세와 에스컬레이션 전환 (API-064·083)", () => {
+  let db: Awaited<ReturnType<typeof isolatedTestDb>>, shop: ShopFixture, handoffId: string, guestId: string;
+  const role = `owner_issue_${newUuid().replaceAll("-", "")}`;
+  let runtime: DbConnector;
+  beforeAll(async () => {
+    db = await isolatedTestDb();
+    await db.db.query(`CREATE ROLE "${role}" LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`);
+    await db.db.query(
+      readFileSync(new URL("../../../tools/staging-login-callback-grants.sql", import.meta.url), "utf8").replaceAll(
+        ':"runtime_role"',
+        `"${role}"`,
+      ),
+    );
+    const url = new URL(TEST_DATABASE_URL);
+    url.pathname = `/${(await db.db.query<{ name: string }>("SELECT current_database() AS name")).rows[0]?.name}`;
+    url.username = role;
+    url.password = "";
+    runtime = () => pgConnector(new Secret(url.toString()));
+  }, 30000);
+  afterAll(async () => {
+    await db?.close();
+    const admin = testDb();
+    try {
+      await admin.query(`DROP ROLE IF EXISTS "${role}"`);
+    } finally {
+      await admin.close();
+    }
+  });
+  beforeEach(async () => {
+    shop = await createShop(db.db, "합성 신고 가게");
+    handoffId = newUuid();
+    const paid = newUuid();
+    guestId = newUuid();
+    const consultation = newUuid();
+    const source = newUuid();
+    const received = new Date(NOW.getTime() - 40 * 3600_000);
+    await db.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE payment_requests SET status='paid',paid_at=$2,arrived_at=$2,arrived_amount=amount WHERE id=$1",
+        [shop.paymentRequestId, received],
+      );
+      await tx.query(
+        "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,$5)",
+        [paid, shop.shopId, shop.orderId, shop.paymentRequestId, received],
+      );
+      await tx.query(
+        "UPDATE orders SET status='received',confirmed_at=$2,confirmed_payment_id=$3,finished_at=$2 WHERE id=$1",
+        [shop.orderId, received, paid],
+      );
+      await tx.query(
+        "INSERT INTO productions(shop_id,order_id,completed_at,handed_over_at,handover_kind,created_at) VALUES($1,$2,$3,$3,'pickup',$3)",
+        [shop.shopId, shop.orderId, received],
+      );
+      await tx.query(
+        "INSERT INTO customers(id,shop_id,kakao_channel_id,kakao_user_key) VALUES($1,$2,$3,$1::uuid::text)",
+        [guestId, shop.shopId, shop.channelId],
+      );
+      await tx.query("INSERT INTO consultations(id,shop_id,customer_id,status) VALUES($1,$2,$3,'awaiting_owner')", [
+        consultation,
+        shop.shopId,
+        guestId,
+      ]);
+      await tx.query(
+        "INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked) VALUES($1,$2,$3,'inbound','customer','text',$1::uuid::text,'선물 받은 케이크에 이물질이 있어요')",
+        [source, shop.shopId, consultation],
+      );
+      await tx.query(
+        "INSERT INTO handoffs(id,shop_id,consultation_id,source_message_id,reason,order_id,created_at) VALUES($1,$2,$3,$4,'other_user',$5,$6)",
+        [handoffId, shop.shopId, consultation, source, shop.orderId, new Date(NOW.getTime() - 20 * 3600_000)],
+      );
+    });
+  });
+
+  const app = (authenticated = true, target = shop, connect = runtime) =>
+    createApp({
+      connect,
+      scopes: {
+        owner: async () => {
+          if (!authenticated) throw new ApiError("unauthenticated");
+          return createShopScope(target.shopId, { kind: "owner", ownerId: target.ownerId });
+        },
+      },
+      services: { now: () => NOW },
+      logSink: () => {},
+    });
+  const headers = { "CF-Connecting-IP": "203.0.113.24" };
+  const post = (
+    baseRevision: string,
+    description = "선물 받은 케이크에 이물질이 있었습니다",
+    options: { key?: string | null; id?: string; client?: ReturnType<typeof app> } = {},
+  ) =>
+    (options.client ?? app()).request(
+      `https://siljang.example/api/owner/handoffs/${options.id ?? handoffId}/issue-report`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/json",
+          ...(options.key === null ? {} : { "Idempotency-Key": options.key ?? newRequestKey() }),
+        },
+        body: JSON.stringify({ baseRevision, description }),
+      },
+      testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+    );
+  const get = (id: string, client = app()) =>
+    client.request(
+      `https://siljang.example/api/owner/issue-reports/${id}`,
+      { headers },
+      testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+    );
+  async function revision() {
+    const res = await app().request(
+      `https://siljang.example/api/owner/handoffs/${handoffId}`,
+      { headers },
+      testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+    );
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { revision: string }).revision;
+  }
+
+  it("201 접수, 200 상세와 재요청, 사장님만·기한은 건 시각·별도 알림 없음 (A38)", async () => {
+    const key = newRequestKey();
+    const before = await revision();
+    const created = await post(before, undefined, { key });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const result = (await created.json()) as { issueReport: { issueReportId: string } };
+    expectSchema("IssueFromHandoffResult", result);
+    expect(result).toMatchObject({
+      outcome: "done",
+      handoff: { status: "open" },
+      issueReport: {
+        late: false,
+        reportedBy: "owner_from_handoff",
+        photos: [],
+        paidAmount: 35000,
+        handoff: { handoffId },
+        problemKind: null,
+        compensation: null,
+      },
+    });
+    const id = result.issueReport.issueReportId;
+    const detail = await get(id);
+    expect(detail.status).toBe(200);
+    expectSchema("IssueReport", await detail.json());
+    await expectProblem(await get(id, app(false)), "unauthenticated");
+    await expectProblem(await get(id, app(true, await createShop(db.db, "다른 합성 가게"))), "not_found");
+    await expectProblem(await get("wrong-id"), "not_found");
+    const replay = await post(before, undefined, { key });
+    expect(replay.status).toBe(201);
+    expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
+    await expectProblem(await post(before, "다른 설명", { key }), "idempotency_key_reused");
+    const unchanged = await post("stale", "다른 설명");
+    expect(unchanged.status).toBe(200);
+    expect(await unchanged.json()).toMatchObject({ outcome: "unchanged", issueReport: { issueReportId: id } });
+    expect((await db.db.query("SELECT status FROM issue_details WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+      { status: "reported" },
+    ]);
+    expect((await db.db.query("SELECT kind FROM owner_tasks WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+      { kind: "issue_report" },
+    ]);
+    for (const sql of [
+      "SELECT id FROM owner_alerts WHERE shop_id=$1",
+      "SELECT id FROM notifications WHERE shop_id=$1",
+      "SELECT id FROM ledger_writes WHERE shop_id=$1",
+    ])
+      expect((await db.db.query(sql, [shop.shopId])).rowCount).toBe(0);
+  });
+
+  it("전환·두 재요청·상세 조회에서 주문자와 신고자를 접속기록에 남긴다", async () => {
+    const version = await revision();
+    const failing = app(true, shop, failingAccessInsert(runtime));
+    await expectProblem(await post(version, undefined, { client: failing }), "internal");
+    expect((await db.db.query("SELECT id FROM issue_reports WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(0);
+    expect((await db.db.query("SELECT id FROM owner_tasks WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(0);
+    expect(
+      (await db.db.query("SELECT finished_at FROM orders WHERE id=$1", [shop.orderId])).rows[0]?.finished_at,
+    ).toBeInstanceOf(Date);
+    const key = newRequestKey();
+    const description = "선물로 받은 케이크의 포장 안에 이물질이 있었어요";
+    const created = await post(version, description, { key });
+    expect(created.status).toBe(201);
+    const { issueReport } = (await created.json()) as { issueReport: { issueReportId: string } };
+    expect((await post(version)).status).toBe(200);
+    expect((await post(version, description, { key })).status).toBe(201);
+    await expectProblem(await post(version, undefined, { client: failing }), "internal");
+    await expectProblem(await post(version, description, { client: failing, key }), "internal");
+    const rows = (
+      await db.db.query<{ action: string; subject_ids: string[] }>(
+        "SELECT action,subject_ids FROM access_logs WHERE shop_id=$1 AND api_id='API-083' ORDER BY accessed_at",
+        [shop.shopId],
+      )
+    ).rows;
+    expect(rows).toHaveLength(3);
+    expect(rows.map((row) => row.action)).toEqual(["change", "read", "read"]);
+    for (const row of rows) expect(new Set(row.subject_ids)).toEqual(new Set([shop.customerId, guestId]));
+
+    const detail = await get(issueReport.issueReportId);
+    expect(detail.status).toBe(200);
+    const body = await detail.json();
+    expect(body).toMatchObject({ description });
+    expect(JSON.stringify(body)).not.toContain(guestId);
+    await expectProblem(await get(issueReport.issueReportId, failing), "internal");
+    const detailLogs = (
+      await db.db.query<{ action: string; subject_ids: string[] }>(
+        "SELECT action,subject_ids FROM access_logs WHERE shop_id=$1 AND api_id='API-064'",
+        [shop.shopId],
+      )
+    ).rows;
+    expect(detailLogs).toHaveLength(1);
+    expect(detailLogs[0]?.action).toBe("read");
+    expect(new Set(detailLogs[0]?.subject_ids)).toEqual(new Set([shop.customerId, guestId]));
+  });
+
+  it("전환으로 열린 주문은 정리를 건너뛰고 보관 전환 뒤 신고 상세는 404다", async () => {
+    const created = await post(await revision());
+    expect(created.status).toBe(201);
+    const id = ((await created.json()) as { issueReport: { issueReportId: string } }).issueReport.issueReportId;
+    const scope = shopRequestDb(createShopScope(shop.shopId, { kind: "job", job: "purge" }), db.db);
+    const future = new Date(NOW.getTime() + 31 * 86_400_000);
+    const purge = () => scope.transaction((tx) => purgeOrder(tx, shop.orderId, future));
+    expect(await purge()).toBe(0);
+    expect((await get(id)).status).toBe(200);
+    await db.db.query("UPDATE orders SET finished_at=$2 WHERE id=$1", [shop.orderId, NOW]);
+    expect(await purge()).toBe(1);
+    expect(
+      (await db.db.query("SELECT description FROM issue_details WHERE shop_id=$1", [shop.shopId])).rows[0]?.description,
+    ).toBeTruthy();
+    await expectProblem(await get(id), "not_found");
+  });
+
+  it("요청 키와 입력, 401·404·409 응답은 계약대로 반환한다", async () => {
+    await expectProblem(await post("a", undefined, { client: app(false) }), "unauthenticated");
+    await expectProblem(await post("a", undefined, { id: newUuid() }), "not_found");
+    await expectProblem(await post("a", undefined, { id: "wrong-id" }), "not_found");
+    await expectProblem(await post("a", "가".repeat(1001)), "validation_failed");
+    await expectProblem(await post("a", undefined, { key: null }), "validation_failed");
+    await expectProblem(await post("stale"), "version_conflict");
+    await db.db.query("UPDATE handoffs SET reason='edibility' WHERE id=$1", [handoffId]);
+    await expectProblem(await post(await revision()), "invalid_state");
+    expect((await db.db.query("SELECT id FROM issue_reports WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(0);
+  });
+  it("같은 건을 동시에 전환하면 신고와 할 일을 하나씩만 만든다", async () => {
+    const version = await revision();
+    const results = await Promise.all([post(version), post(version)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 201]);
+    expect((await db.db.query("SELECT id FROM issue_reports WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(1);
+    expect((await db.db.query("SELECT id FROM owner_tasks WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(1);
+  });
+
+  it("API-083 같은 키 처리 중 409, 서버 실패는 변경을 되돌리고 default 500", async () => {
+    const current = await revision();
+    const key = newRequestKey();
+    const description = "합성 신고 설명";
+    await claimRequestKey(
+      db.db,
+      { actor: { kind: "owner", id: shop.ownerId }, requestKey: key },
+      "API-083",
+      await requestHash(new Secret(TEST_HASH_KEY), "API-083", [handoffId], { baseRevision: current, description }),
+    );
+    await expectProblem(await post(current, description, { key }), "request_in_progress");
+    // 사장님 전환 뒤 상세를 읽는 단계에서 실패하면 앞의 신고·할 일이 같은 트랜잭션으로 돌아간다.
+    await db.db.query(`REVOKE EXECUTE ON FUNCTION public.read_owner_issue_report(uuid,uuid,uuid) FROM "${role}"`);
+    try {
+      await expectProblem(await post(current), "internal");
+      expect((await db.db.query("SELECT id FROM issue_reports WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(0);
+      expect((await db.db.query("SELECT id FROM owner_tasks WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(0);
+    } finally {
+      await db.db.query(`GRANT EXECUTE ON FUNCTION public.read_owner_issue_report(uuid,uuid,uuid) TO "${role}"`);
+    }
+  });
+
+  it("열린 신고에 이어서 남기고 상세의 신고 사진은 서명 주소만 표시한다", async () => {
+    const first = await post(await revision());
+    expect(first.status).toBe(201);
+    const firstReport = ((await first.json()) as { issueReport: { issueReportId: string } }).issueReport.issueReportId;
+    const photoKey = `shops/${shop.shopId}/issue/${newUuid()}/1`;
+    await db.db.query(
+      `INSERT INTO issue_photos(shop_id,issue_details_id,position,storage_key,content_type,byte_size)
+      SELECT shop_id,issue_details_id,1,$2,'image/png',4 FROM issue_reports WHERE id=$1`,
+      [firstReport, photoKey],
+    );
+    const shown = await get(firstReport);
+    expect(shown.status).toBe(200);
+    const shownBody = (await shown.json()) as { photos: { url: string }[] };
+    expectSchema("IssueReport", shownBody);
+    const url = new URL(shownBody.photos[0]?.url ?? "");
+    expect(url.searchParams.has("sig")).toBe(true);
+    expect(JSON.stringify(shownBody)).not.toContain(photoKey);
+    await expectProblem(await get(firstReport, app(true, shop, failingAccessInsert(runtime))), "internal");
+
+    const fresh = newUuid();
+    const message = newUuid();
+    await db.db.transaction(async (tx) => {
+      await tx.query("UPDATE handoffs SET status='closed_no_answer',closed_at=$2 WHERE id=$1", [handoffId, NOW]);
+      await tx.query(
+        `INSERT INTO messages(id,shop_id,consultation_id,direction,author,kind,kakao_message_id,body_masked)
+          SELECT $2,shop_id,consultation_id,'inbound','customer','text',$2::uuid::text,'합성 두 번째 문의'
+          FROM handoffs WHERE id=$1`,
+        [handoffId, message],
+      );
+      await tx.query(
+        `INSERT INTO handoffs(id,shop_id,consultation_id,source_message_id,reason,order_id,created_at)
+         SELECT $2,shop_id,consultation_id,$4,reason,order_id,$3 FROM handoffs WHERE id=$1`,
+        [handoffId, fresh, NOW, message],
+      );
+    });
+    handoffId = fresh;
+    const second = await post(await revision());
+    expect(second.status, await second.clone().text()).toBe(201);
+    expect(await second.json()).toMatchObject({ issueReport: { late: true } });
+    const again = await get(firstReport);
+    expect(await again.json()).toMatchObject({ followUps: [{ issueReportId: expect.any(String) }] });
+  });
+});
