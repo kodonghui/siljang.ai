@@ -26,6 +26,26 @@ let preview: Response;
 let tasks: Response;
 let calls: { body: Record<string, unknown>; key: string | null }[];
 let hold: Promise<void> | null;
+function refundTask(p: typeof claimed, cause: string) {
+  return json({
+    items: [
+      {
+        taskId: "11111111-1111-4111-8111-111111111111",
+        kind: "refund_decision",
+        order: p.order,
+        subject: { type: "order", id: p.order.orderId },
+        refundTarget: { cause, paymentRequestId: p.paymentRequestId, changeRequestId: null },
+        waitStatus: "waiting",
+        waitDueAt: null,
+        openedAt: "2026-11-13T03:00:00+09:00",
+        closedAt: null,
+        summary: "환불 결정",
+      },
+    ],
+    nextCursor: null,
+    alertChannelFriend: false,
+  });
+}
 function Location() {
   const loc = useLocation();
   return <output>{loc.pathname + loc.search}</output>;
@@ -369,6 +389,7 @@ it("취소와 경합한 입금됨 계약 응답은 주문 확정이 아니라 �
   open();
   fireEvent.click(await screen.findByRole("button", { name: "입금됨" }));
   write = json(command.paid_after_cancel.value);
+  tasks = refundTask(command.paid_after_cancel.value.paymentRequest, "paid_after_cancel");
   fireEvent.click(screen.getByRole("dialog").querySelector("button:last-child") as HTMLButtonElement);
   await screen.findAllByText("취소된 주문에 들어온 입금이에요. 환불을 정해 주세요");
   expect(screen.getByRole("link", { name: "환불 결정" }).getAttribute("href")).toBe(
@@ -392,6 +413,7 @@ it("확인된 입금의 더 들어온 금액이 새 환불 계산값이면 정�
   read = json(paid.paymentRequest);
   order = json(paid.order);
   preview = json(examples("/owner/orders/{orderId}/refund-preview").over_received.value);
+  tasks = refundTask(paid.paymentRequest, "over_received");
   open(`${path}/${paid.paymentRequest.paymentRequestId}`);
   const link = await screen.findByRole("link", { name: "환불 결정" });
   expect(link.getAttribute("href")).toBe(

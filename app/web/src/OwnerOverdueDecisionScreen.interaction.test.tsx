@@ -273,7 +273,27 @@ it("새 금액 미확인 · 전달되지 않음 구분 및 연장 안내", async
   open();
   await screen.findByText("손님 확인 기다림");
   expect(screen.getByText("아직 못 전함")).toBeTruthy();
-  expect((await choose()).getByText(/새 금액 확인 카드/)).toBeTruthy();
+  const renewed = result("waited");
+  if (!renewed.paymentRequest) throw new Error("다시 낸 결제 안내 예시 누락");
+  const nextPayment = {
+    ...renewed.paymentRequest,
+    needsAmountConfirm: true,
+    amountConfirmedAt: null,
+    amountDeclinedAt: null,
+    deliveredAt: null,
+  };
+  renewed.paymentRequest = nextPayment;
+  renewed.order.paymentRequests = renewed.order.paymentRequests.map((item) =>
+    item.paymentRequestId === nextPayment.paymentRequestId ? nextPayment : item,
+  );
+  post = () => json(renewed);
+  const dialog = await choose();
+  expect(dialog.getByText(/새 금액 확인 카드/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "결제 기한 연장하기" }));
+  await screen.findByText("결제 기한을 연장했어요. 손님이 새 금액을 확인하면 결제 안내가 가요", {
+    selector: ".ui-banner__text",
+  });
+  expect(screen.queryByText("결제 기한을 연장했어요. 새 결제 안내를 보냈어요")).toBeNull();
 });
 it("주문 상세에서 진입하고 상위 주문 상세로 복귀", async () => {
   open(detail);
