@@ -4545,3 +4545,7 @@ API-067은 완성 사진과 후기 사진의 게시 목록과 후보를 각각 �
 - 시연 화면·메뉴·API를 열려면 `APP_ENV=staging`과 `ENABLE_OPERATOR_DEMO=true`가 필요합니다. 상담 QA의 `realAi`와 `quote_accept`를 별도로 사용하려면 `app/server/wrangler.jsonc`의 `env.staging.vars`에 `"ENABLE_OPERATOR_DEMO_PAID_AI": "true"`를 지정합니다. 유료 QA를 마치면 그 설정을 제거합니다. 데이터 만들기 화면에서는 유료 요청을 사용하지 않습니다.
 - `npm run test -w server -- operator-demo.test.ts`로 제한 역할의 대조·가게 격리·요청 키·운영 로그를 확인합니다. 결제 확인 요청은 기한 상한 직전에 유지하고, 상한에 이르면 만료와 가예약 해제 및 할 일 전이를 한 번만 처리하는지 검사합니다. 서버 시험에는 모든 마이그레이션을 적용한 로컬 시험용 PostgreSQL의 `TEST_DATABASE_URL`이 필요합니다. `npm run test -w web -- OperatorDemoScreen.interaction.test.tsx`로 메뉴 숨김과 버튼 조작을 확인합니다.
 - 배포 뒤 스테이징에서 운영자 2단계 로그인, 메시지 수신, 별도 입금 기록과 대조, 등록 작업, 실패 안내를 확인하고 Cloudflare 로그에서 합성 손님 개인정보 표식이 나타나는지 검사합니다. 운영 설정의 화면·API 404와 메뉴 숨김은 배포 환경에서도 확인합니다.
+
+### 786. 주문 한도 건의 결제 기다림 문구 (TASK-088)
+
+SCR-017은 API-041이 반환한 주문을 ‘이 손님의 결제 기다림 주문’ 아래 표시합니다. 이 손님의 목록이 비면 ‘이 손님이 지금 결제를 기다리는 주문은 없어요.’를 표시합니다. 기존 브라우저 검사에서 `HANDOFF_CHECK_FILTER=API-041/order_limit`을 지정하면 주문 링크와 다른 손님의 결제 기다림 주문이 있는 빈 목록 사례를 360px·1280px에서 확인합니다.

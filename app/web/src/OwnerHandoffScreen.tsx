@@ -317,7 +317,7 @@ export function OwnerHandoffScreen(props: Props) {
               ) : null}
               {handoff.reason === "order_limit" ? (
                 <div className="issue-linked">
-                  <h3>결제를 기다리는 주문</h3>
+                  <h3>이 손님의 결제 기다림 주문</h3>
                   {handoff.awaitingPaymentOrders.length ? (
                     <ul className="issue-list">
                       {handoff.awaitingPaymentOrders.map((order) => (
@@ -330,7 +330,7 @@ export function OwnerHandoffScreen(props: Props) {
                       ))}
                     </ul>
                   ) : (
-                    <p>결제를 기다리는 주문이 없어요.</p>
+                    <p>이 손님이 지금 결제를 기다리는 주문은 없어요.</p>
                   )}
                 </div>
               ) : null}
