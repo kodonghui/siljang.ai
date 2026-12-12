@@ -433,7 +433,18 @@ export async function runKakaoAiTurn(
         /상했|상해|상한|상하|상함|변질|이물|머리카락|아프|썩|벌레|곰팡|파손|깨졌|녹았|쉰\s*냄새|이상한\s*냄새|맛이\s*이상|틀렸|틀려|누락|빠졌|(?:사진|문구|색깔|색상|크기|디자인).{0,16}(?:다르|달라|틀리|틀렸)/u.test(
           sourceText,
         );
-      if (issue && (reference?.kind === "explicit" || (reference?.kind === "none" && relationship))) {
+      // 취소 자체는 사정이 아니다. 다른 사람이 주문했거나 선물로 받은 주문이라는
+      // 원문의 명시적 사정만 SPEC-040의 같은 이관 경로로 보낸다.
+      // 사거나 주문한 주체와 받은 곳을 각각 본다. 선물 대상이나 조사 없는 말은 이관 근거가 아니다.
+      const otherCancellation =
+        /취소/u.test(sourceText) &&
+        /선물(?:로|을)?\s*받(?:은|았|아서)|(?:다른\s*사람|친구|지인|가족)(?:(?:이|가|께서)\s*(?:주문(?:한|했|해\s*준|해\s*줬)|사\s*(?:준|줘|줬)|선물(?:한|했|해\s*준|해\s*줬))|(?:한테서?|에게서?|께(?:서)?)\s*받(?:은|았|아서))/u.test(
+          sourceText,
+        );
+      if (
+        (issue || otherCancellation) &&
+        (reference?.kind === "explicit" || (reference?.kind === "none" && (relationship || otherCancellation)))
+      ) {
         const order =
           reference?.kind === "explicit"
             ? (

@@ -2415,6 +2415,12 @@ SELECT pg_temp.expect_left('재확인 요청 함수는 필수 인자 빠짐을 �
 SELECT pg_temp.expect_left('가게 사정 취소 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.cancel_order_by_shop(uuid,uuid,integer,timestamptz,text,timestamptz)'::regprocedure$$,'true/true/true');
 SELECT pg_temp.expect_left('가게 사정 취소 함수는 필수 인자 빠짐을 거절',$$SELECT public.cancel_order_by_shop(NULL,NULL,NULL,NULL,NULL,NULL)$$,'invalid_state');
 
+-- TASK-122: 손님 취소의 제한 함수와 비공개 공통부.
+SELECT pg_temp.expect_left('손님 취소 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.cancel_order_by_customer(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('손님 취소 원본의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.lock_customer_cancel_source(uuid,uuid,uuid,uuid)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('취소 공통부는 SECURITY INVOKER이고 공개 실행 금지',$$SELECT (NOT prosecdef)::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.cancel_order_core(uuid,uuid,integer,timestamptz,text,text,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('손님 취소 함수는 카드 및 필수 인자 빠짐을 거절',$$SELECT public.cancel_order_by_customer(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)$$,'invalid_state');
+
 -- 결과
 SELECT count(*) FILTER (WHERE ok) AS blocked, count(*) FILTER (WHERE NOT ok) AS not_blocked FROM rule_results \gset
 SELECT name, detail FROM rule_results WHERE NOT ok ORDER BY name;

@@ -104,7 +104,12 @@ function retainedCancellationAmount(row: RefundPaymentFacts): number {
 }
 
 /** 호출자는 주문을 잠근 트랜잭션에서 이 함수를 사용한다. */
-export async function readRefundLedger(db: ShopDb, orderId: string, includeClaimed: boolean) {
+export async function readRefundLedger(
+  db: ShopDb,
+  orderId: string,
+  includeClaimed: boolean,
+  conditionalClaimId?: string | null,
+) {
   const order = await db.found<{ id: string; remake_of_order_id: string | null }>(
     "SELECT id,remake_of_order_id FROM orders WHERE shop_id=$1 AND id=$2 AND personal_data_purged_at IS NULL FOR UPDATE",
     [pathId(orderId)],
@@ -132,7 +137,9 @@ export async function readRefundLedger(db: ShopDb, orderId: string, includeClaim
       arrived: p.arrived,
       confirmed: p.confirmed,
       counted: p.counted,
-      claimed: p.status === "claimed" ? p.amount : 0,
+      // 취소 카드는 닫을 현 안내의 미거절 확인 요청만 가정한다.
+      // 기존 미리보기 호출에는 기존 동작을 유지한다.
+      claimed: (conditionalClaimId === undefined ? p.status === "claimed" : p.id === conditionalClaimId) ? p.amount : 0,
       retained: retainedCancellationAmount(p),
       separate: ["paid", "expired", "closed"].includes(p.status),
     })),

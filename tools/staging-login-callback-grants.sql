@@ -399,3 +399,7 @@ GRANT SELECT (claim_card_id) ON payment_requests TO :"runtime_role";
 
 -- TASK-124: 가게 사정 취소의 제한 함수만 실행.
 GRANT EXECUTE ON FUNCTION public.cancel_order_by_shop(uuid,uuid,integer,timestamptz,text,timestamptz) TO :"runtime_role";
+
+-- TASK-122: 손님 취소 계산 잠금 및 확인 카드의 제한 함수. 공통부는 실행 권한 없음.
+GRANT EXECUTE ON FUNCTION public.lock_customer_cancel_source(uuid,uuid,uuid,uuid),
+  public.cancel_order_by_customer(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz) TO :"runtime_role";

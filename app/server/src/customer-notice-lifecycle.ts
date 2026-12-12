@@ -39,7 +39,7 @@ export const currentConfirmationNoticeSql = `(n.kind<>'order_confirmed' OR (
       SELECT 1 FROM payments prior WHERE prior.shop_id=$1 AND prior.order_id=o.id AND prior.voided_at IS NOT NULL))
   )))`;
 
-/** 0078이 이미 선점한 안내는 건드리지 않는다. 선점 재검사/재시도에서도 취소 전 안내는 새로 전하지 않는다. */
-export const shopCancellationNoticeMeaningSql = `(o.cancel_kind IS DISTINCT FROM 'shop' OR
+/** 0078·0079는 이미 선점한 안내를 건드리지 않는다. 두 취소 모두 재검사/재시도 때 취소 전 안내를 새로 전하지 않는다. */
+export const shopCancellationNoticeMeaningSql = `(coalesce(o.cancel_kind,'') NOT IN ('shop','customer') OR
   n.kind NOT IN ('order_confirmed','payment_request','payment_mismatch','payment_corrected','day_before',
     'completion_photo','change_result','change_not_applied'))`;
