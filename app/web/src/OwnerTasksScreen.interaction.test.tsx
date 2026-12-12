@@ -218,3 +218,21 @@ it("장부 충돌은 주문별로 시트를 확인한 뒤 확인 버튼을 누�
   await screen.findByText("장부 확인을 마쳤어요");
   expect(submitted).toBe(true);
 });
+
+it("다른 페이지의 같은 원인 환불 업무도 확인해 결정 화면을 열지 않고 주문 상세로 간다", async () => {
+  const task = structuredClone(examples.refund_tasks.value.items[0]);
+  const duplicate = { ...task, taskId: "11111111-1111-4111-8111-111111111111" };
+  taskResponse = async (path) => {
+    const second = new URL(path, "https://siljang.example").searchParams.has("cursor");
+    return json({
+      items: [second ? duplicate : task],
+      nextCursor: second ? null : "next_page",
+      alertChannelFriend: false,
+    });
+  };
+  home("/owner?limit=1");
+  fireEvent.click((await screen.findAllByRole("link", { name: "환불 결정" }))[0] as HTMLElement);
+  await screen.findByRole("heading", { name: "주문 상세" });
+  expect(calls.some((path) => path.includes("cursor=next_page"))).toBe(true);
+  expect(calls.some((path) => path.includes("/refund-preview?"))).toBe(false);
+});
