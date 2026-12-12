@@ -33,8 +33,8 @@ try {
     const title = production ? "제작 목록" : "픽업 목록";
     const action = production ? "제작 시작" : "픽업 완료";
     const cases = production ? states : [...states, "confirm-notify", "confirm"];
-    for (const width of [360, 1280])
-      for (const state of cases) {
+    for (const width of [360, 768, 1024, 1259, 1260, 1280])
+      for (const state of width === 360 || width === 1280 ? cases : ["normal"]) {
         const context = await browser.newContext({
           viewport: { width, height: 800 },
           locale: "ko-KR",
@@ -144,6 +144,15 @@ try {
           }
 
           await page.evaluate(() => document.fonts.ready);
+          if (state === "normal") {
+            const columns = await page
+              .locator(".work-row")
+              .first()
+              .evaluate((row) => getComputedStyle(row).gridTemplateColumns.split(" ").length);
+            const wide = await page.locator(".ui-layout__side").isVisible();
+            if (wide !== width >= 1260 || columns !== (wide ? 3 : 1))
+              throw new Error(`메뉴 ${wide ? "넓은 화면" : "좁은 화면"} · 주문 행 ${columns}열`);
+          }
           const { pass: checkerPass, issues } = await page.evaluate(checker);
           const dimensions = await page.evaluate(() => ({
             x: document.documentElement.scrollWidth - innerWidth,

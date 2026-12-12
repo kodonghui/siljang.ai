@@ -8479,7 +8479,7 @@ paths:
       operationId: listOwnerTasks
       summary: 할 일 목록
       description: |-
-        사장님이 정할 일(에스컬레이션 건·맞춤 주문·결제 확인 요청·맞추는 중·결제 기한 지남·변경 요청·문제 신고·환불 결정·취소 뒤 들어온 입금·장부 다시 연결·영업 신고 보류·영업 캘린더 기준을 넘는 날·환불 보내기(REQ-173)·들어온 입금 대조(REQ-167)). 환불 보내기는 '보냄'을 표시하면 닫히고, 정한 뒤 24시간이 지나면 한 번 다시 알린다. 기다림 상태(waitStatus)는 에스컬레이션 건·맞춤 주문·변경 요청·문제 신고·결제 확인 요청·맞추는 중·환불 결정에만(SPEC-024, REQ-215): 기다림·지연·답함·답 없어 닫힘. 답 없어 닫힘은 에스컬레이션 건(7일)·맞춤 주문(그 픽업 날짜의 주문 마감)·변경 요청(변경 마감)·결제 확인 요청(결제 기한 상한)만이고, 맞추는 중·환불 결정·문제 신고는 지연 뒤에도 할 일 목록에 남는다(1-7). subject가 열 화면. 알림은 우리 서비스 채널로 가고, 사장님이 채널 친구가 아니면 alertChannelFriend false(SPEC-067). 순서: 열린 할 일은 지연(waitStatus late)이 앞, 그다음 기다림 기한(waitDueAt)이 이른 것, 기다림 기한이 없는 할 일은 그 뒤에 연 시각(openedAt) 순. 닫힌 할 일은 닫힌 시각(closedAt)이 늦은 것이 앞. 같으면 할 일 ID 순(DEC-14, 설계 재검토 RD-13).
+        사장님이 정할 일(에스컬레이션 건·맞춤 주문·결제 확인 요청·맞추는 중·결제 기한 지남·변경 요청·문제 신고·환불 결정·취소 뒤 들어온 입금·장부 다시 연결·영업 신고 보류·영업 캘린더 기준을 넘는 날·환불 보내기(REQ-173)·들어온 입금 대조(REQ-167)). 환불 보내기는 '보냄'을 표시하면 닫히고, 정한 뒤 24시간이 지나면 한 번 다시 알린다. 기다림 상태(waitStatus)는 에스컬레이션 건·맞춤 주문·변경 요청·문제 신고·결제 확인 요청·맞추는 중·환불 결정에만(SPEC-024, REQ-215): 기다림·지연·답함·답 없어 닫힘. 답 없어 닫힘은 에스컬레이션 건(7일)·맞춤 주문(그 픽업 날짜의 주문 마감)·변경 요청(변경 마감)·결제 확인 요청(결제 기한 상한)만이고, 맞추는 중·환불 결정·문제 신고는 지연 뒤에도 할 일 목록에 남는다(1-7). subject가 열 화면. refundTarget은 환불 결정 업무의 원인과 같은 가게·주문의 대상 ID만 제공하고 확인할 수 없으면 null. 알림은 우리 서비스 채널로 가고, 사장님이 채널 친구가 아니면 alertChannelFriend false(SPEC-067). 순서: 열린 할 일은 지연(waitStatus late)이 앞, 그다음 기다림 기한(waitDueAt)이 이른 것, 기다림 기한이 없는 할 일은 그 뒤에 연 시각(openedAt) 순. 닫힌 할 일은 닫힌 시각(closedAt)이 늦은 것이 앞. 같으면 할 일 ID 순(DEC-14, 설계 재검토 RD-13).
 
         SPEC: SPEC-067, SPEC-022, SPEC-024, SPEC-037
       tags:
@@ -8508,7 +8508,7 @@ paths:
       - ownerSession: []
       responses:
         "200":
-          description: '성공. 예시: open_tasks, not_friend, empty'
+          description: '성공. 예시: open_tasks, refund_tasks, not_friend, empty'
           content:
             application/json:
               schema:
@@ -8530,6 +8530,7 @@ paths:
                       summary: 맞춤 주문 11/20 16:00, 그날 남은 자리 0
                       openedAt: '2026-11-12T14:10:00+09:00'
                       closedAt: null
+                      refundTarget: null
                     - taskId: 549a3602-384d-585a-a030-5a53b3b6f421
                       kind: handoff
                       waitStatus: waiting
@@ -8541,6 +8542,7 @@ paths:
                       summary: 먹어도 되는지 묻는 질문
                       openedAt: '2026-11-12T12:40:00+09:00'
                       closedAt: null
+                      refundTarget: null
                     - taskId: 072547ab-400d-5fbf-b9d9-ff0fd681db16
                       kind: payment_claim
                       waitStatus: waiting
@@ -8554,6 +8556,7 @@ paths:
                       summary: 결제 확인 요청 36,000원
                       openedAt: '2026-11-12T13:40:00+09:00'
                       closedAt: null
+                      refundTarget: null
                     - taskId: 347d9bb5-9466-5e90-b531-530314e2bde1
                       kind: arrival_check
                       waitStatus: null
@@ -8567,6 +8570,7 @@ paths:
                       summary: 입금했다고 알린 뒤 취소한 주문의 들어온 입금 대조 75,000원
                       openedAt: '2026-11-13T09:12:00+09:00'
                       closedAt: null
+                      refundTarget: null
                     - taskId: a21cdbdb-b6eb-5654-bc35-7fb11387bfc7
                       kind: refund_send
                       waitStatus: null
@@ -8580,6 +8584,46 @@ paths:
                       summary: 환불 보내기 31,000원(정한 지 24시간 지남)
                       openedAt: '2026-11-14T10:00:00+09:00'
                       closedAt: null
+                      refundTarget: null
+                    nextCursor: null
+                    alertChannelFriend: true
+                refund_tasks:
+                  value:
+                    items:
+                    - taskId: 4d28d497-121a-59a3-93d9-ab4408a9ba25
+                      kind: refund_decision
+                      waitStatus: waiting
+                      waitDueAt: '2026-11-14T12:00:00+09:00'
+                      order:
+                        orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                        orderNo: K7Q3M9
+                      subject:
+                        type: order
+                        id: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                      summary: 환불 결정
+                      openedAt: '2026-11-14T10:00:00+09:00'
+                      closedAt: null
+                      refundTarget:
+                        cause: shop_cancel
+                        paymentRequestId: null
+                        changeRequestId: null
+                    - taskId: de089251-fca3-59f6-912e-5a0899767a9a
+                      kind: refund_decision
+                      waitStatus: waiting
+                      waitDueAt: '2026-11-14T13:00:00+09:00'
+                      order:
+                        orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                        orderNo: K7Q3M9
+                      subject:
+                        type: order
+                        id: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                      summary: 환불 결정
+                      openedAt: '2026-11-14T11:00:00+09:00'
+                      closedAt: null
+                      refundTarget:
+                        cause: over_received
+                        paymentRequestId: 319cfb99-4f34-5128-b1ed-e1197c6449b3
+                        changeRequestId: null
                     nextCursor: null
                     alertChannelFriend: true
                 not_friend:
@@ -8598,6 +8642,7 @@ paths:
                       summary: 맞춤 주문 11/20 16:00, 그날 남은 자리 0
                       openedAt: '2026-11-12T14:10:00+09:00'
                       closedAt: null
+                      refundTarget: null
                     nextCursor: null
                     alertChannelFriend: false
                 empty:
@@ -9835,7 +9880,7 @@ paths:
       operationId: getOrder
       summary: 주문 하나
       description: |-
-        주문 내용 버전(새 버전이 앞), 참고 사진, 견적과 계산 근거(사장님께 전부, SPEC-013), 픽업 날의 자리, 결제 안내·결제·환불·변경 요청·제작(완성 사진과 사진마다의 게시 동의)·문제 신고. 주문 내용 버전마다 알레르기 정보 동의(동의함·동의 안 함·동의 필요 없음)와 알레르기 답(동의 안 함이면 없음, REQ-203). 다른 가게 주문과 끝나고 30일이 지나 보관 기록이 된 주문(SPEC-065, REQ-187)이면 404(SPEC-068).
+        주문 내용 버전(새 버전이 앞), 참고 사진, 견적과 계산 근거(사장님께 전부, SPEC-013), 픽업 날의 자리, 결제 안내·결제·환불·변경 요청·제작(완성 사진과 사진마다의 게시 동의)·문제 신고. 환불 요약에는 해당 결제 안내·변경 요청·실제 취소 주문 ID가 포함된다(해당 없음 null). 주문 내용 버전마다 알레르기 정보 동의(동의함·동의 안 함·동의 필요 없음)와 알레르기 답(동의 안 함이면 없음, REQ-203). 다른 가게 주문과 끝나고 30일이 지나 보관 기록이 된 주문(SPEC-065, REQ-187)이면 404(SPEC-068).
 
         SPEC: SPEC-031, SPEC-013, SPEC-045, SPEC-068
       tags:
@@ -11650,7 +11695,7 @@ paths:
       operationId: cancelOrderByShop
       summary: 가게 사정 취소
       description: |-
-        주문을 '가게 사정으로 취소됨'으로 두고 자리를 풀고 손님에게 알리고 장부 쓰기를 남긴다. 운영규정에 가게 사정 취소의 보상 조문이 있으면 손님 안내에 그 효과 글을 붙이고 계산에는 넣지 않는다. 받은 금액(결제 안내의 들어온 금액 합, REQ-165)이 있으면 받은 금액에서 이미 정한 환불과 따로 정할 환불을 뺀 바탕 전액을 계산값으로 한 refundPreview를 반환하고 화면은 환불 결정(API-050)으로 간다. 재제작 주문이면 원래 주문의 돈으로 셈하고(refundPreview.order는 원래 주문, basis.remakeOrder는 이 주문) 환불은 원래 주문에 남긴다(SPEC-060). 결제 확인 요청 중이었으면 들어온 입금 대조 할 일을 남긴다(SPEC-071). 받은 주문은 409 invalid_state, 이미 가게 사정으로 취소했으면 unchanged, 다른 사유로 취소된 주문은 409 already_decided.
+        주문을 '가게 사정으로 취소됨'으로 두고 자리를 풀고 손님에게 알리고 장부 쓰기를 남긴다. 운영규정에 가게 사정 취소의 보상 조문이 있으면 손님 안내에 그 효과 글을 붙이고 계산에는 넣지 않는다. 받은 금액(결제 안내의 들어온 금액 합, REQ-165)이 있으면 받은 금액에서 이미 정한 환불과 따로 정할 환불을 뺀 바탕 전액을 계산값으로 한 refundPreview를 반환한다. API-040에 열린 해당 환불 결정 일이 있을 때만 화면은 환불 결정(API-050)으로 간다. 재제작 주문이면 원래 주문의 돈으로 셈하고(refundPreview.order는 원래 주문, basis.remakeOrder는 이 주문) 환불은 원래 주문에 남긴다(SPEC-060). 결제 확인 요청 중이었으면 들어온 입금 대조 할 일을 남긴다(SPEC-071). 받은 주문은 409 invalid_state, 이미 가게 사정으로 취소했으면 unchanged, 다른 사유로 취소된 주문은 409 already_decided.
 
         SPEC: SPEC-048, SPEC-016, SPEC-015, SPEC-071
       tags:
@@ -11817,6 +11862,7 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      revision: 3d5e3ac001c0
                       cause: shop_cancel
                       receivedAmount: 36000
                       confirmedAmount: 36000
@@ -12264,7 +12310,7 @@ paths:
       operationId: getRefundPreview
       summary: 환불 계산 미리보기(가게 규칙)
       description: |-
-        그 주문이 받은 운영규정 버전, 취소 시각(아직이면 지금), 맞춤 재료 주문·제작 시작 시각, 받은 금액으로 계산값과 근거를 낸다. 받은 금액은 결제 안내의 들어온 금액 합(확인된 결제와 결제로 확인하지 않은 들어온 금액, REQ-165). 주문의 받은 금액 합이 1억 원을 넘으면 자동 계산하지 않고 직접 처리 안내와 422 validation_failed(out_of_range)를 반환한다. 정할 수 있는 가장 작은 금액은 계산값(REQ-170), 가장 큰 금액은 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액(현재의 감소 변경 쪽 환불을 정할 때만 그 차액은 빼지 않음). 받은 금액이 0원이면 0원(SPEC-016). 같은 입력이면 같은 값. 손님 취소는 SPEC-016의 차례로 셈한다: 바탕 = 받은 금액 - basis.excludedAmount(이미 정한 환불 + 따로 정할 환불의 계산값) → 맞춤 재료 주문·제작 시작 전이면 제작 전 비율, 뒤면 기준 픽업 일시(basis.pickupBasisAt)까지 남은 시간(1시간 미만 버림, 지났으면 0)이 든 단계의 비율(단계가 없는 버전은 제작 전 비율) → 고정 취소 수수료를 먼저 뺌(바탕보다 크면 0원) → 비율을 곱해 원 미만 버림 → 0원 이상 바탕 이하(예시 after_start: (36,000 - 5,000) × 50% = 15,500원). 가게 사정 취소는 바탕 전액, 금액이 내려간 변경은 내려간 금액. orderId가 재제작 주문이면 원래 주문의 받은 금액·이미 정한 환불·운영규정 버전과 재제작 주문의 시각·픽업 일시로 셈하고, order는 원래 주문, basis.remakeOrder는 재제작 주문(예시 remake_cancel, SPEC-060). 취소 뒤 들어온 입금·더 들어온 금액(SPEC-071)은 paymentRequestId로 그 결제 안내에서 결제로 확인하지 않은 몫(그 결제 안내의 들어온 금액 - 결제 확인을 취소하지 않은 확인된 결제)을 계산값으로 낸다: 닫힘·기한 지남 결제 안내는 들어온 금액 전액, 더 들어온 채 확인된 결제 안내는 넘은 몫만(차액 20,000원에 21,000원이면 1,000원, SPEC-016). 그 결제 안내의 들어온 금액을 셈한 환불을 이미 정했으면 앞 환불이 셈한 몫(basis.excludedAmount)을 빼 새로 들어온 몫만 낸다(예시 over_received_again: 1,000원을 정한 뒤 20,000원이 또 들어오면 20,000원, 설계 재검토 남은 빈 곳).
+        그 주문이 받은 운영규정 버전, 취소 시각(아직이면 지금), 맞춤 재료 주문·제작 시작 시각, 받은 금액으로 계산값과 근거를 낸다. 같은 잠금의 경로 주문 revision을 함께 제공한다. 받은 금액은 결제 안내의 들어온 금액 합(확인된 결제와 결제로 확인하지 않은 들어온 금액, REQ-165). 주문의 받은 금액 합이 1억 원을 넘으면 자동 계산하지 않고 직접 처리 안내와 422 validation_failed(out_of_range)를 반환한다. 정할 수 있는 가장 작은 금액은 계산값(REQ-170), 가장 큰 금액은 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액(현재의 감소 변경 쪽 환불을 정할 때만 그 차액은 빼지 않음). 받은 금액이 0원이면 0원(SPEC-016). 같은 입력이면 같은 값. 손님 취소는 SPEC-016의 차례로 셈한다: 바탕 = 받은 금액 - basis.excludedAmount(이미 정한 환불 + 따로 정할 환불의 계산값) → 맞춤 재료 주문·제작 시작 전이면 제작 전 비율, 뒤면 기준 픽업 일시(basis.pickupBasisAt)까지 남은 시간(1시간 미만 버림, 지났으면 0)이 든 단계의 비율(단계가 없는 버전은 제작 전 비율) → 고정 취소 수수료를 먼저 뺌(바탕보다 크면 0원) → 비율을 곱해 원 미만 버림 → 0원 이상 바탕 이하(예시 after_start: (36,000 - 5,000) × 50% = 15,500원). 가게 사정 취소는 바탕 전액, 금액이 내려간 변경은 내려간 금액. orderId가 재제작 주문이면 원래 주문의 받은 금액·이미 정한 환불·운영규정 버전과 재제작 주문의 시각·픽업 일시로 셈하고, order는 원래 주문, basis.remakeOrder는 재제작 주문(예시 remake_cancel, SPEC-060). 취소 뒤 들어온 입금·더 들어온 금액(SPEC-071)은 paymentRequestId로 그 결제 안내에서 결제로 확인하지 않은 몫(그 결제 안내의 들어온 금액 - 결제 확인을 취소하지 않은 확인된 결제)을 계산값으로 낸다: 닫힘·기한 지남 결제 안내는 들어온 금액 전액, 더 들어온 채 확인된 결제 안내는 넘은 몫만(차액 20,000원에 21,000원이면 1,000원, SPEC-016). 그 결제 안내의 들어온 금액을 셈한 환불을 이미 정했으면 앞 환불이 셈한 몫(basis.excludedAmount)을 빼 새로 들어온 몫만 낸다(예시 over_received_again: 1,000원을 정한 뒤 20,000원이 또 들어오면 20,000원, 설계 재검토 남은 빈 곳).
 
         SPEC: SPEC-016, SPEC-047, SPEC-071
       tags:
@@ -12323,6 +12369,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 124a78ef40fc
                     cause: customer_cancel
                     receivedAmount: 36000
                     confirmedAmount: 36000
@@ -12350,6 +12397,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 3d5e3ac001c0
                     cause: shop_cancel
                     receivedAmount: 36000
                     confirmedAmount: 36000
@@ -12377,6 +12425,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 124a78ef40fc
                     cause: over_received
                     receivedAmount: 57000
                     confirmedAmount: 56000
@@ -12403,6 +12452,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 124a78ef40fc
                     cause: over_received
                     receivedAmount: 77000
                     confirmedAmount: 56000
@@ -12429,6 +12479,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 124a78ef40fc
                     cause: customer_cancel
                     receivedAmount: 36000
                     confirmedAmount: 36000
@@ -12456,6 +12507,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 124a78ef40fc
                     cause: customer_cancel
                     receivedAmount: 36000
                     confirmedAmount: 36000
@@ -12587,7 +12639,7 @@ paths:
       operationId: decideRefund
       summary: 환불 결정
       description: |-
-        전액 환불·일부 환불·환불 없이 취소 가운데 하나를 고른다. 보상이 아닌 환불은 계산값보다 낮을 수 없고(422 below_calculated, REQ-170) 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액을 넘을 수 없다(422 exceeds_received, 현재 감소 변경의 차액은 빼지 않음). 계산값과 다르면(보상이 아니라 높을 때만 됨) 사유 1~200자가 꼭 있다(422 required, REQ-084). 환불 없이 취소는 계산값이 0원일 때만. 금액이 내려간 변경(change_reduced)은 차액 돌려주기라 partial만 받고(계산값이 0원이면 none) full이면 422 not_allowed(SPEC-047). orderId가 재제작 주문이면 원래 주문의 돈으로 셈해 환불을 원래 주문에 남긴다(refund.order는 원래 주문, SPEC-060). 손님에게 환불 금액과 받는 방법을 한 번 알리고 장부 쓰기를 남긴다. 돌려줄 금액이 있으면 할 일 '환불 보내기'를 열고(정한 뒤 24시간이 지나면 한 번 다시 알림, REQ-173), 계좌로 돌려줄 환불에 손님 계좌가 없으면 상담에서 묻는다(REQ-171). 취소 뒤 들어온 입금·더 들어온 금액은 paymentRequestId가 꼭 있다(SPEC-071). 본문의 changeRequestId·paymentRequestId가 없거나 그 주문 것이 아니면 422 reference_not_found(DEC-02). 우리는 돈을 옮기지 않는다: 사장님이 가게 계좌에서 반환한 뒤 API-061로 '보냄'을 표시한다(REQ-079). 보상 환불은 API-065. 같은 사유의 환불을 이미 정했으면 409 already_decided. 취소 뒤 들어온 입금·더 들어온 금액의 환불은 그 결제 안내의 지금 들어온 금액까지 셈한 것으로 남아, 새로 들어온 몫 없이 같은 결제 안내의 환불을 또 정하면 409 already_decided이고, 환불을 정한 뒤 같은 결제 안내에 또 들어온 입금(API-059 arrived)은 새 환불로 정한다(예시 over_received_again, SPEC-047, SPEC-071).
+        전액 환불·일부 환불·환불 없이 취소 가운데 하나를 고른다. 보상이 아닌 환불은 계산값보다 낮을 수 없고(422 below_calculated, REQ-170) 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액을 넘을 수 없다(422 exceeds_received, 현재 감소 변경의 차액은 빼지 않음). 계산값과 다르면(보상이 아니라 높을 때만 됨) 사유 1~200자가 꼭 있다(422 required, REQ-084). 환불 없이 취소는 계산값이 0원일 때만. 금액이 내려간 변경(change_reduced)은 차액 돌려주기라 partial만 받고(계산값이 0원이면 none) full이면 422 not_allowed(SPEC-047). orderId가 재제작 주문이면 원래 주문의 돈으로 셈해 환불을 원래 주문에 남긴다(refund.order는 원래 주문, SPEC-060). 손님에게 환불 금액과 받는 방법을 한 번 알리고 장부 쓰기를 남긴다. 돌려줄 금액이 있으면 할 일 '환불 보내기'를 열고(정한 뒤 24시간이 지나면 한 번 다시 알림, REQ-173), 계좌로 돌려줄 환불에 손님 계좌가 없으면 상담에서 묻는다(REQ-171). 취소 뒤 들어온 입금·더 들어온 금액은 paymentRequestId가 꼭 있다(SPEC-071). 본문의 changeRequestId·paymentRequestId가 없거나 그 주문 것이 아니면 422 reference_not_found(DEC-02). 우리는 돈을 옮기지 않는다: 사장님이 가게 계좌에서 반환한 뒤 API-061로 '보냄'을 표시한다(REQ-079). 보상 환불은 API-065. 같은 사유의 환불을 이미 정했으면 409 already_decided. 정확히 하나의 같은 가게·주문 중복 환불을 찾았으면 refundId를 함께 반환한다(요청 키 재응답에는 생략할 수 있음). 취소 뒤 들어온 입금·더 들어온 금액의 환불은 그 결제 안내의 지금 들어온 금액까지 셈한 것으로 남아, 새로 들어온 몫 없이 같은 결제 안내의 환불을 또 정하면 409 already_decided이고, 환불을 정한 뒤 같은 결제 안내에 또 들어온 입금(API-059 arrived)은 새 환불로 정한다(예시 over_received_again, SPEC-047, SPEC-071).
 
         SPEC: SPEC-047, SPEC-016, SPEC-066, SPEC-064, SPEC-067, SPEC-049, SPEC-071
       tags:
@@ -12791,6 +12843,7 @@ paths:
                     instance: /owner/orders/f8471919-f9c2-5b67-9a89-b047fb281ba4/refunds
                     code: already_decided
                     traceId: 6674a0619dcfec779ceed2ba6c8e27bf
+                    refundId: ab9a070a-a48f-5384-b325-937dc5cf94d4
                 invalid_state:
                   value:
                     type: /problems/invalid_state
@@ -25182,6 +25235,10 @@ components:
           minItems: 1
           maxItems: 400
           description: 영업 캘린더의 confirmation_required일 때 바뀔 날짜와 그 가게의 관련 주문. 저장 전 확인용(REQ-261)
+        refundId:
+          type: string
+          format: uuid
+          description: API-050 already_decided에서 같은 가게·주문에 중복 환불이 정확히 하나일 때 그 ID. 그 밖에는 생략
         retryAfterSeconds:
           type: integer
           minimum: 1
@@ -29010,6 +29067,35 @@ components:
               - "null"
               format: uuid
           additionalProperties: false
+        refundTarget:
+          type:
+          - object
+          - "null"
+          description: 환불 결정의 원인과 같은 가게·주문에 속한 대상 ID. 해당 없음·확인 불가면 null
+          required:
+          - cause
+          - paymentRequestId
+          - changeRequestId
+          properties:
+            cause:
+              type: string
+              enum:
+              - customer_cancel
+              - shop_cancel
+              - change_reduced
+              - paid_after_cancel
+              - over_received
+            paymentRequestId:
+              type:
+              - string
+              - "null"
+              format: uuid
+            changeRequestId:
+              type:
+              - string
+              - "null"
+              format: uuid
+          additionalProperties: false
         summary:
           type: string
           minLength: 0
@@ -30129,6 +30215,22 @@ components:
           - string
           - "null"
           format: date-time
+        paymentRequestId:
+          type:
+          - string
+          - "null"
+          format: uuid
+        changeRequestId:
+          type:
+          - string
+          - "null"
+          format: uuid
+        cancelledOrderId:
+          type:
+          - string
+          - "null"
+          format: uuid
+          description: 취소 환불의 실제 취소 주문 ID(재제작이면 재제작 주문), 해당 없음 null
       additionalProperties: false
     ChangeSet:
       type: object
@@ -30808,6 +30910,12 @@ components:
       properties:
         order:
           $ref: '#/components/schemas/OrderRef'
+        revision:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[A-Za-z0-9._-]+$
+          description: 계산과 같은 잠금 안에서 읽은 경로 주문의 revision. 재제작이면 재제작 주문의 값
         cause:
           type: string
           enum:
@@ -30857,7 +30965,7 @@ components:
       additionalProperties: false
     ShopCancelResult:
       type: object
-      description: 받은 금액이 있으면 refundPreview를 보이고 환불 결정(API-050)으로 감
+      description: 받은 금액이 있으면 refundPreview를 보임. 열린 환불 결정 일이 있으면 API-050으로 감
       required:
       - outcome
       - order

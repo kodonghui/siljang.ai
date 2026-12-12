@@ -519,6 +519,33 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     expect(card).not.toMatch(/부주의|책임|환불|재제작|권리|기한/u);
   });
 
+  it("받은 주문의 문제 신고 중에도 사장님 연결 요청을 기록한다", async () => {
+    await confirmIssueOrder("received");
+    await send(shop.userKey, "케이크가 무너졌어요. 사장님과 직접 이야기하고 싶어요", true);
+    const callback = await consume(
+      required(jobs[0]),
+      consultationModel({ reply: "", handoff: { reason: "customer_request" } }),
+    );
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("사장님 확인");
+    expect(
+      (await isolated.db.query("SELECT reason,order_id FROM handoffs WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ reason: "customer_request", order_id: shop.orderId }]);
+  });
+
+  it.each(["사진은 없어요", "사진이 없어요"])("사진 유무만 답하면 신고 설명을 보존한다 (%s)", async (answer) => {
+    await confirmIssueOrder("received");
+    const description = "케이크가 무너졌어요";
+    await send(shop.userKey, description, true);
+    await consume(required(jobs[0]), consultationModel({ reply: "" }));
+    jobs.length = 0;
+    await send(shop.userKey, answer, true);
+    const callback = await consume(required(jobs[0]), consultationModel({ reply: "" }));
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("문제 신고");
+    expect(
+      (await isolated.db.query("SELECT description FROM issue_details WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ description }]);
+  });
+
   it.each(["received", "confirmed"] as const)(
     "먹고 아프면 진료 안내를 보내고 같은 상담 건강 알림은 한 번만 만든다 (%s)",
     async (status) => {
