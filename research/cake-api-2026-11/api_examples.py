@@ -499,10 +499,10 @@ REFUND_BASIS = {
     "customMaterialOrderedAt": None, "productionStartedAt": None, "tierRefundPct": None, "preProductionRefundPct": 100,
     "pickupBasisAt": None, "cancellationFeeKrw": 5000, "receivedAmount": 36000, "excludedAmount": 0, "remakeOrder": None,
 }
-REFUND_PREVIEW = {"order": ORDER_REF, "cause": "customer_cancel", "receivedAmount": 36000, "confirmedAmount": 36000,
+REFUND_PREVIEW = {"order": ORDER_REF, "revision": ORDER_CANCELLED_BY_CUSTOMER["revision"], "cause": "customer_cancel", "receivedAmount": 36000, "confirmedAmount": 36000,
                   "unconfirmedAmount": 0, "refundedAmount": 0, "calculatedAmount": 31000, "minAmount": 31000, "maxAmount": 36000,
                   "basis": REFUND_BASIS}
-REFUND_PREVIEW_SHOP = dict(REFUND_PREVIEW, cause="shop_cancel", calculatedAmount=36000, minAmount=36000,
+REFUND_PREVIEW_SHOP = dict(REFUND_PREVIEW, revision=ORDER_CANCELLED_BY_SHOP["revision"], cause="shop_cancel", calculatedAmount=36000, minAmount=36000,
                            basis=dict(REFUND_BASIS, clauseTitles=["가게 사정 취소"], cancellationFeeKrw=0, preProductionRefundPct=None))
 # 차액 20,000원 안내에 21,000원이 들어와 차액 결제를 확인함(SPEC-071). 계산값은 그 결제 안내의 들어온 금액 - 확인된 결제 = 1,000원(SPEC-016)
 REFUND_PREVIEW_OVER = dict(REFUND_PREVIEW, cause="over_received", receivedAmount=57000, confirmedAmount=56000, unconfirmedAmount=1000,
@@ -527,7 +527,7 @@ REFUND = {
 REFUND_WITH_ACCOUNT = dict(REFUND, refundAccount={"bankName": "하늘은행", "accountNumber": "110-123-456789", "holderName": "이지우"},
                            revision=rev("refund:1:account"))
 REFUND_SENT = dict(REFUND_WITH_ACCOUNT, method="bank_transfer", sentAt=t("11-14", "11:30"), revision=rev("refund:1:sent"))
-REFUND_SUMMARY = {"refundId": REFUND["refundId"], "cause": "customer_cancel", "decision": "partial", "amount": 31000,
+REFUND_SUMMARY = {"refundId": REFUND["refundId"], "cancelledOrderId": ORDER_ID, "paymentRequestId": None, "changeRequestId": None, "cause": "customer_cancel", "decision": "partial", "amount": 31000,
                   "decidedAt": t("11-14", "10:00"), "sentAt": None}
 REFUND_INPUT = {"baseRevision": ORDER_CANCELLED_BY_CUSTOMER["revision"], "cause": "customer_cancel", "decision": "partial",
                 "amount": 31000}
@@ -705,6 +705,18 @@ TASKS = {"items": [
     {"taskId": uid("task:4"), "kind": "refund_send", "waitStatus": None, "waitDueAt": None, "order": ORDER_REF,
      "subject": {"type": "refund", "id": REFUND["refundId"]}, "summary": "환불 보내기 31,000원(정한 지 24시간 지남)",
      "openedAt": t("11-14", "10:00"), "closedAt": None}
+], "nextCursor": None, "alertChannelFriend": True}
+for item in TASKS["items"]:
+    item["refundTarget"] = None
+TASKS_REFUND = {"items": [
+    {"taskId": uid("task:refund_shop"), "kind": "refund_decision", "waitStatus": "waiting",
+     "waitDueAt": t("11-14", "12:00"), "order": ORDER_REF, "subject": {"type": "order", "id": ORDER_ID},
+     "summary": "환불 결정", "openedAt": t("11-14", "10:00"), "closedAt": None,
+     "refundTarget": {"cause": "shop_cancel", "paymentRequestId": None, "changeRequestId": None}},
+    {"taskId": uid("task:refund_over"), "kind": "refund_decision", "waitStatus": "waiting",
+     "waitDueAt": t("11-14", "13:00"), "order": ORDER_REF, "subject": {"type": "order", "id": ORDER_ID},
+     "summary": "환불 결정", "openedAt": t("11-14", "11:00"), "closedAt": None,
+     "refundTarget": {"cause": "over_received", "paymentRequestId": PR_CLAIMED["paymentRequestId"], "changeRequestId": None}},
 ], "nextCursor": None, "alertChannelFriend": True}
 TASKS_NOT_FRIEND = dict(TASKS, items=TASKS["items"][:1], alertChannelFriend=False)
 TASKS_EMPTY = {"items": [], "nextCursor": None, "alertChannelFriend": True}

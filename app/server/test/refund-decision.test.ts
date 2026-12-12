@@ -229,7 +229,46 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
     expect(notice.rows[0]?.body).toContain("카드로 결제하셨다면 계좌는 적지 않으셔도 돼요");
 
     expect((await decision(40000, "2", {}, key)).headers.get("idempotency-replayed")).toBe("true");
-    await expectProblem(await decision(40000, await revision()), "already_decided");
+    expect(await expectProblem(await decision(40000, await revision()), "already_decided")).toMatchObject({
+      refundId: id,
+    });
+    const orderDetail = await call(`orders/${shop.orderId}`);
+    expect(orderDetail.status).toBe(200);
+    expect(await orderDetail.json()).toMatchObject({
+      refunds: [
+        { refundId: id, paymentRequestId: shop.paymentRequestId, changeRequestId: null, cancelledOrderId: null },
+      ],
+    });
+    // 같은 요청 키의 기존 오류 저장 형식은 유지한다. 새 응답에서만 ID가 붙을 수 있다.
+    const duplicateKey = newRequestKey();
+    const duplicateRevision = await revision();
+    expect(
+      await expectProblem(await decision(40000, duplicateRevision, {}, duplicateKey), "already_decided"),
+    ).toMatchObject({ refundId: id });
+    const duplicateReplay = await decision(40000, duplicateRevision, {}, duplicateKey);
+    expect(duplicateReplay.headers.get("idempotency-replayed")).toBe("true");
+    expect(await expectProblem(duplicateReplay, "already_decided")).not.toHaveProperty("refundId");
+    const original = shop;
+    const other = await createShop(isolated.db, "다른 가게 환불 ID 차단");
+    shop = other;
+    try {
+      const foreign = await expectProblem(
+        await call(`orders/${original.orderId}/refunds`, {
+          baseRevision: duplicateRevision,
+          cause: "paid_after_cancel",
+          paymentRequestId: original.paymentRequestId,
+          decision: "full",
+          amount: 40000,
+        }),
+        "not_found",
+      );
+      expect(foreign).not.toHaveProperty("refundId");
+      const detail = await expectProblem(await call(`orders/${original.orderId}`), "not_found");
+      expect(JSON.stringify(detail)).not.toContain(id);
+      expect(detail).not.toHaveProperty("refundId");
+    } finally {
+      shop = original;
+    }
     await jobs("refund_send_realert", new Date(+now + 86399999));
     const alerts = async () =>
       (
@@ -652,7 +691,7 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
       200,
       "RefundPreview",
     );
-    expect(preview.calculatedAmount).toBe(35000);
+    expect(preview).toMatchObject({ calculatedAmount: 35000, revision: "1" });
     // 향후 차액 결제 확인이 만드는 합성 상태. 재제작의 revision은 바꾸지 않는다.
     await isolated.db.transaction(async (tx) => {
       const card = newUuid(),
@@ -679,6 +718,14 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
       );
       await tx.query("UPDATE orders SET lock_version=lock_version+1 WHERE id=$1", [shop.orderId]);
     });
+    expect(
+      await response(await call(`orders/${remake}/refund-preview?cause=shop_cancel`), 200, "RefundPreview"),
+    ).toMatchObject({
+      calculatedAmount: 45000,
+      revision: "1",
+      order: { orderId: shop.orderId },
+      basis: { remakeOrder: { orderId: remake } },
+    });
     const input = { baseRevision: "1", cause: "shop_cancel", decision: "full", amount: 35000 };
     const stale = await call(`orders/${remake}/refunds`, input);
     expect(await expectProblem(stale, "validation_failed")).toMatchObject({
@@ -698,6 +745,22 @@ describeDb("TASK-123 환불 결정과 보냄", () => {
       (await isolated.db.query("SELECT order_id,cancelled_order_id FROM refunds WHERE id=$1", [saved.refund.refundId]))
         .rows[0],
     ).toEqual({ order_id: shop.orderId, cancelled_order_id: remake });
+    const root = await call(`orders/${shop.orderId}`);
+    expect(root.status).toBe(200);
+    expect(await root.json()).toMatchObject({
+      refunds: [
+        { refundId: saved.refund.refundId, cancelledOrderId: remake, paymentRequestId: null, changeRequestId: null },
+      ],
+    });
+    expect(
+      await expectProblem(await call(`orders/${remake}/refunds`, { ...input, amount: 45000 }), "already_decided"),
+    ).toMatchObject({ refundId: saved.refund.refundId });
+    const invalidTask = await task("over_received", remake, shop.paymentRequestId);
+    const tasks = await call("tasks?status=open");
+    expect(tasks.status).toBe(200);
+    expect(await tasks.json()).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ taskId: invalidTask, refundTarget: null })]),
+    });
     now = new Date(+now + 3000);
     const intake = await customerConsume(needJob((await customerSend(`주문 REMAKE1 국민 ${ACCOUNT} MICHAEL`)).job), {
       ...accountProposal(),
