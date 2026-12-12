@@ -966,6 +966,20 @@ SELECT pg_temp.expect_fail('E2 없는 버전을 현재 버전으로', 'orders_cu
   UPDATE orders SET version = 4 WHERE id = 'd0000000-0000-0000-0000-000000000003'$$]);
 SELECT pg_temp.expect_fail('SPEC-048 사유 없는 가게 사정 취소', 'orders_shop_cancel_reason_chk', ARRAY[$$
   UPDATE orders SET cancel_kind = 'shop' WHERE id = 'd0000000-0000-0000-0000-000000000004'$$]);
+SELECT pg_temp.expect_ok('SPEC-048·065 취소 사유는 개인정보 삭제 전까지 보존하고 최초 삭제 전환에 제거', ARRAY[$$
+  UPDATE orders SET cancel_kind='shop',cancel_reason='합성 사유',finished_at=now() WHERE id='d0000000-0000-0000-0000-000000000004'$$,$$
+  DO $test$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM orders WHERE id='d0000000-0000-0000-0000-000000000004'
+      AND cancel_reason='합성 사유' AND personal_data_purged_at IS NULL) THEN
+      RAISE EXCEPTION '삭제 전 취소 사유' USING ERRCODE='23514';
+    END IF;
+    UPDATE orders SET personal_data_purged_at=now() WHERE id='d0000000-0000-0000-0000-000000000004';
+    IF NOT EXISTS (SELECT 1 FROM orders WHERE id='d0000000-0000-0000-0000-000000000004'
+      AND cancel_reason IS NULL AND personal_data_purged_at IS NOT NULL) THEN
+      RAISE EXCEPTION '삭제 뒤 취소 사유' USING ERRCODE='23514';
+    END IF;
+  END $test$;
+  $$]);
 SELECT pg_temp.expect_fail('SPEC-045 같은 버전의 주문 내용 둘', 'order_details_version_uq', ARRAY[$$
   INSERT INTO order_details (shop_id, order_id, version, source, price_list_id, pickup_at, amount, amount_change_reason, allergy_consent, allergy_consent_at)
   VALUES ('a2000000-0000-0000-0000-000000000001', 'd0000000-0000-0000-0000-000000000003', 3, 'owner_amount_change',
@@ -1362,8 +1376,9 @@ SELECT pg_temp.expect_fail('A27 인도한 주문을 미수령으로', 'orders_pr
 SELECT pg_temp.expect_fail('SPEC-055 폐기한 케이크를 인도함', 'productions_discard_chk', ARRAY[$$
   UPDATE productions SET no_pickup_at = now(), discarded_at = now() WHERE id = 'f0000000-0000-0000-0000-000000000001'$$]);
 SELECT pg_temp.expect_fail('SPEC-051 5분 지나 되돌림', 'production_undos_window_chk', ARRAY[$$
-  INSERT INTO production_undos (shop_id, production_id, mark, marked_at, undone_at)
-  VALUES ('a2000000-0000-0000-0000-000000000001', 'f0000000-0000-0000-0000-000000000003', 'production_started', now() - interval '6 minutes', now())$$]);
+  INSERT INTO production_undos (shop_id, production_id, order_id, mark, marked_at, undone_at)
+  VALUES ('a2000000-0000-0000-0000-000000000001', 'f0000000-0000-0000-0000-000000000003',
+    'd0000000-0000-0000-0000-000000000003', 'production_started', now() - interval '6 minutes', now())$$]);
 SELECT pg_temp.expect_fail('SPEC-062 주문마다 지금 후기 둘', 'reviews_one_current_per_order', ARRAY[$$
   INSERT INTO reviews (shop_id, order_id, version, body) VALUES ('a2000000-0000-0000-0000-000000000001', 'd0000000-0000-0000-0000-000000000001', 2, '또 씀')$$]);
 SELECT pg_temp.expect_fail('REQ-209 사진 없는 포트폴리오 항목', 'portfolio_items_one_photo_chk', ARRAY[$$
@@ -2385,7 +2400,39 @@ SELECT pg_temp.expect_left('보류 아닌 가게의 새 재업로드는 거절',
 UPDATE owner_sessions SET ended_at=now() WHERE owner_id='0e360000-0000-4000-8000-000000000001' AND token_hash=repeat('3',64);
 SELECT pg_temp.expect_left('직전에 끝난 자기 세션의 재업로드 거절',$$SELECT pg_temp.resubmit_license_call(NULL)$$,'unauthenticated');
 
+-- TASK-102: 제한 함수의 공개 실행 차단과 필수 인자 확인.
+SELECT pg_temp.expect_left('들어온 입금 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.record_unmatched_payment(uuid,uuid,uuid,integer,timestamptz,integer,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('들어온 입금 함수는 필수 인자 빠짐을 거절',$$SELECT public.record_unmatched_payment(NULL,NULL,NULL,NULL,NULL,NULL,NULL)::text$$,'false');
+
+-- TASK-101: 제한 함수의 고정 검색 경로·필수 인자·공개 실행 금지.
+SELECT pg_temp.expect_left('결제 확인 취소 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.void_first_payment(uuid,uuid,uuid,integer,timestamptz,text)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('결제 확인 취소 함수는 필수 인자 빠짐을 거절',$$SELECT (public.void_first_payment(NULL,NULL,NULL,NULL,NULL,NULL) IS NULL)::text$$,'true');
+
+-- 항목 539: 확인 취소 뒤 재요청 제한 함수.
+SELECT pg_temp.expect_left('재확인 요청 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.reclaim_payment_claim(uuid,uuid,uuid,integer,uuid,uuid,timestamptz,text,boolean)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('재확인 요청 함수는 필수 인자 빠짐을 거절',$$SELECT public.reclaim_payment_claim(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)::text$$,'false');
+
+-- TASK-124: 가게 사정 취소 제한 함수 및 삭제 시각 전환의 사유 제거.
+SELECT pg_temp.expect_left('가게 사정 취소 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.cancel_order_by_shop(uuid,uuid,integer,timestamptz,text,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('가게 사정 취소 함수는 필수 인자 빠짐을 거절',$$SELECT public.cancel_order_by_shop(NULL,NULL,NULL,NULL,NULL,NULL)$$,'invalid_state');
+
+-- TASK-122: 손님 취소의 제한 함수와 비공개 공통부.
+SELECT pg_temp.expect_left('손님 취소 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.cancel_order_by_customer(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('손님 취소 원본의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.lock_customer_cancel_source(uuid,uuid,uuid,uuid)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('취소 공통부는 SECURITY INVOKER이고 공개 실행 금지',$$SELECT (NOT prosecdef)::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.cancel_order_core(uuid,uuid,integer,timestamptz,text,text,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('손님 취소 함수는 카드 및 필수 인자 빠짐을 거절',$$SELECT public.cancel_order_by_customer(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)$$,'invalid_state');
+
 -- 결과
+-- TASK-125 / SPEC-049: 시각은 nullable, 저장 함수만 공개 실행 금지 및 고정 검색 경로.
+SELECT pg_temp.expect_left('환불 계좌 수신 시각은 nullable timestamptz',$$SELECT data_type || '/' || is_nullable FROM information_schema.columns WHERE table_schema='public' AND table_name='refunds' AND column_name='refund_account_received_at'$$,'timestamp with time zone/YES');
+SELECT pg_temp.expect_left('환불 계좌 저장은 전용 제한 함수만 사용',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text)'::regprocedure$$,'true/true/true');
+
+-- TASK-116 / SPEC-041: 변경 요청 원본과 저장은 제한 함수에만 허용한다.
+SELECT pg_temp.expect_left('변경 원본 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.lock_customer_change_source(uuid,uuid,uuid,uuid,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('변경 저장 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.request_customer_change(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('변경 저장 함수는 필수 인자 빠짐을 거절',$$SELECT public.request_customer_change(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)$$,'invalid_state');
+SELECT pg_temp.expect_left('변경 원본 함수는 확인되지 않은 대상을 읽지 않음',$$SELECT (public.lock_customer_change_source(NULL,NULL,NULL,NULL,NULL) IS NULL)::text$$,'true');
+
 SELECT count(*) FILTER (WHERE ok) AS blocked, count(*) FILTER (WHERE NOT ok) AS not_blocked FROM rule_results \gset
 SELECT name, detail FROM rule_results WHERE NOT ok ORDER BY name;
 SELECT 'rule_tests: ' || :blocked || ' blocked, ' || :not_blocked || ' not blocked' AS summary;

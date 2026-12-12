@@ -98,7 +98,15 @@ describe("서버 안의 일 등록부(06 10절과 견줌)", () => {
   });
 
   it("처리가 붙은 지우기를 실행기에 넘기고 요청 안의 일은 넘기지 않음", () => {
-    expect(Object.keys(JOB_HANDLERS)).toEqual(["consultation_idle", "day_before_notice", "owner_wait", "purge"]);
+    expect(Object.keys(JOB_HANDLERS)).toEqual([
+      "consultation_idle",
+      "day_before_notice",
+      "difference_due",
+      "owner_wait",
+      "payment_due",
+      "purge",
+      "refund_send_realert",
+    ]);
     const waitSources = [
       "owner_task_wait",
       "handoff_open",
@@ -107,15 +115,33 @@ describe("서버 안의 일 등록부(06 10절과 견줌)", () => {
       "payment_claim_cap",
     ];
     expect(runnableJobs()).toMatchObject([
-      { name: "owner_wait", every: "minute", sources: ["owner_task_wait"], handler: { mode: "transaction" } },
+      {
+        name: "owner_wait",
+        every: "minute",
+        sources: ["owner_task_wait", "handoff_open", "payment_claim_cap", "change_wait_end"],
+        handler: { mode: "transaction" },
+      },
       {
         name: "consultation_idle",
         every: "minute",
         sources: ["consultation_open", "consultation_ordered", "consultation_waiting"],
         handler: { mode: "transaction" },
       },
+      {
+        name: "payment_due",
+        every: "minute",
+        sources: ["payment_due", "payment_overdue_pickup"],
+        handler: { mode: "transaction" },
+      },
+      {
+        name: "difference_due",
+        every: "minute",
+        sources: ["difference_due", "difference_claim_cap"],
+        handler: { mode: "transaction" },
+      },
       { name: "day_before_notice", every: "minute", sources: ["order_day_before"], handler: { mode: "transaction" } },
       { name: "purge", every: "day", handler: { mode: "sweep" } },
+      { name: "refund_send_realert", every: "minute", sources: ["refund_send_wait"], handler: { mode: "transaction" } },
     ]);
     const handler: ItemHandler = { mode: "transaction", run: async () => {} };
     const cutoff = (_s: DueSourceName, now: Date) => new Date(now.getTime() - 7 * 86_400_000);

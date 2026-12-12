@@ -11,8 +11,10 @@ import { readPrivacyPolicySettings } from "../../src/privacy-policy-settings";
 import { REQUEST_KEY_HEADER } from "../../src/request-key";
 import { type Method, type RouteDecl, routeKey } from "../../src/routes";
 import { Secret } from "../../src/settings";
+import { createShopScope } from "../../src/shop-scope";
 import { newUploadId } from "../../src/uploads";
 import { CLIENT_IP_HEADER, TEST_IPV4 } from "./access-log";
+import { createConsentWithdrawalFixture } from "./consent-withdrawal-fixture";
 import { comparableProblem, expectProblem } from "./contract";
 import { newRequestKey, newUuid, TEST_HASH_KEY, testDb, testEnv } from "./db";
 import { seedOperatorSession } from "./operator";
@@ -79,6 +81,24 @@ interface OwnerTaskListCase {
   readonly method: "GET";
   readonly path: "/owner/tasks";
   readonly kind: "owner_tasks";
+}
+
+interface OwnerOrderListCase {
+  readonly method: "GET";
+  readonly path: "/owner/orders" | "/owner/payment-requests" | "/owner/production-days/:day";
+  readonly kind: "owner_orders";
+}
+
+interface OwnerReviewListCase {
+  readonly method: "GET";
+  readonly path: "/owner/reviews";
+  readonly kind: "owner_reviews";
+}
+
+interface OwnerPortfolioCase {
+  readonly method: Method;
+  readonly path: "/owner/portfolio" | "/owner/portfolio/items" | "/owner/portfolio/items/:portfolioItemId";
+  readonly kind: "owner_portfolio";
 }
 
 interface ShopSettingsCase {
@@ -171,6 +191,9 @@ export type CrossShopCase =
   | SkillCrossShopCase
   | OwnShopCase
   | OwnerTaskListCase
+  | OwnerOrderListCase
+  | OwnerReviewListCase
+  | OwnerPortfolioCase
   | ShopSettingsCase
   | LicenseResubmissionCase
   | CalendarShopCase
@@ -186,12 +209,76 @@ export type CrossShopCase =
 export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
   {
     method: "POST",
+    path: "/owner/orders/:orderId/shop-cancel",
+    kind: "path",
+    ownStatus: 409,
+    request: (_own, target) => ({
+      url: `/owner/orders/${target.orderId}/shop-cancel`,
+      body: { baseRevision: "stale", reason: "합성 취소" },
+    }),
+  },
+  {
+    method: "GET",
+    path: "/owner/issue-reports/:issueReportId",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({ url: `/owner/issue-reports/${target.orderId}` }),
+  },
+  {
+    method: "POST",
+    path: "/owner/issue-reports/:issueReportId/compensation",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({
+      url: `/owner/issue-reports/${target.orderId}/compensation`,
+      body: { baseRevision: "1", problemKind: "other", compensation: "none" },
+    }),
+  },
+  {
+    method: "POST",
+    path: "/owner/handoffs/:handoffId/issue-report",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({
+      url: `/owner/handoffs/${target.orderId}/issue-report`,
+      body: { baseRevision: "a", description: "합성 신고 설명" },
+    }),
+  },
+  {
+    method: "POST",
     path: "/owner/handoffs/:handoffId/answer",
     kind: "path",
     ownStatus: 404,
     request: (_own, target) => ({
       url: `/owner/handoffs/${target.orderId}/answer`,
       body: { baseRevision: "a", text: "시험 답변" },
+    }),
+  },
+  {
+    method: "POST",
+    path: "/owner/orders/:orderId/refunds",
+    kind: "path",
+    ownStatus: 409,
+    request: (_own, target) => ({
+      url: `/owner/orders/${target.orderId}/refunds`,
+      body: { baseRevision: "1", cause: "customer_cancel", decision: "none", amount: 0 },
+    }),
+  },
+  {
+    method: "GET",
+    path: "/owner/refunds/:refundId",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({ url: `/owner/refunds/${target.orderId}` }),
+  },
+  {
+    method: "POST",
+    path: "/owner/refunds/:refundId/sent",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({
+      url: `/owner/refunds/${target.orderId}/sent`,
+      body: { baseRevision: "1", method: "card_cancel" },
     }),
   },
   {
@@ -247,6 +334,98 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
       }) as const,
   ),
   { method: "GET", path: "/owner/shop", kind: "self" },
+  { method: "GET", path: "/owner/orders", kind: "owner_orders" },
+  { method: "GET", path: "/owner/reviews", kind: "owner_reviews" },
+  { method: "GET", path: "/owner/portfolio", kind: "owner_portfolio" },
+  { method: "POST", path: "/owner/portfolio/items", kind: "owner_portfolio" },
+  { method: "DELETE", path: "/owner/portfolio/items/:portfolioItemId", kind: "owner_portfolio" },
+  { method: "GET", path: "/owner/payment-requests", kind: "owner_orders" },
+  { method: "GET", path: "/owner/production-days/:day", kind: "owner_orders" },
+  ...["", "/undo"].map(
+    (suffix): OwnerCrossShopCase => ({
+      method: "POST",
+      path: `/owner/orders/:orderId/production-marks${suffix}`,
+      kind: "path",
+      ownStatus: 404,
+      request: (_own, target) => ({
+        url: `/owner/orders/${target.orderId}/production-marks${suffix}`,
+        body: { baseRevision: "1", mark: "production_started" },
+      }),
+    }),
+  ),
+  ...["handover", "no-pickup", "discard"].map(
+    (action): OwnerCrossShopCase => ({
+      method: "POST",
+      path: `/owner/orders/:orderId/${action}`,
+      kind: "path",
+      ownStatus: 409,
+      request: (_own, target) => ({
+        url: `/owner/orders/${target.orderId}/${action}`,
+        body: action === "handover" ? { baseRevision: "1", kind: "pickup" } : { baseRevision: "1" },
+      }),
+    }),
+  ),
+  {
+    method: "GET",
+    path: "/owner/change-requests/:changeRequestId",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({ url: `/owner/change-requests/${target.orderId}` }),
+  },
+  {
+    method: "POST",
+    path: "/owner/change-requests/:changeRequestId/decision",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({
+      url: `/owner/change-requests/${target.orderId}/decision`,
+      body: { baseRevision: "1", decision: "accept", amountDirection: "same" },
+    }),
+  },
+  {
+    method: "GET",
+    path: "/owner/payment-requests/:paymentRequestId",
+    kind: "path",
+    request: (_own, target) => ({ url: `/owner/payment-requests/${target.paymentRequestId}` }),
+    ownStatus: 200,
+  },
+  {
+    method: "POST",
+    path: "/owner/payment-requests/:paymentRequestId/reconciliation",
+    kind: "path",
+    request: (_own, target) => ({
+      url: `/owner/payment-requests/${target.paymentRequestId}/reconciliation`,
+      body: { baseRevision: "1", result: "not_received" },
+    }),
+    ownStatus: 409,
+  },
+  {
+    method: "GET",
+    path: "/owner/orders/:orderId",
+    kind: "path",
+    request: (_own, target) => ({ url: `/owner/orders/${target.orderId}` }),
+    ownStatus: 200,
+  },
+  {
+    method: "POST",
+    path: "/owner/orders/:orderId/custom-decision",
+    kind: "path",
+    request: (_own, target) => ({
+      url: `/owner/orders/${target.orderId}/custom-decision`,
+      body: { baseRevision: "1", decision: "accept" },
+    }),
+    ownStatus: 409,
+  },
+  {
+    method: "POST",
+    path: "/owner/orders/:orderId/overdue-decision",
+    kind: "path",
+    request: (_own, target) => ({
+      url: `/owner/orders/${target.orderId}/overdue-decision`,
+      body: { baseRevision: "1", decision: "cancel" },
+    }),
+    ownStatus: 409,
+  },
   { method: "GET", path: "/owner/tasks", kind: "owner_tasks" },
   { method: "PATCH", path: "/owner/shop", kind: "shop_settings" },
   { method: "PUT", path: "/owner/shop/license", kind: "license_resubmission" },
@@ -1261,6 +1440,154 @@ export async function runCrossShopCase(env: CrossShopEnv, c: CrossShopCase): Pro
       await checkSkillChannel(env, c, db);
       return;
     }
+    if (c.kind === "owner_reviews") {
+      const now = new Date();
+      const own = await createConsentWithdrawalFixture(db, now);
+      const foreign = await createConsentWithdrawalFixture(db, now);
+      const app = createApp({
+        scopes: { owner: async () => createShopScope(own.shop.shopId, { kind: "owner", ownerId: own.shop.ownerId }) },
+        services: { now: () => now },
+      });
+      const before = await snapshotShop(db, foreign.shop);
+      const response = await app.request(
+        `/api${c.path}?shopId=${foreign.shop.shopId}&ownerId=${foreign.shop.ownerId}`,
+        { headers: { [CLIENT_IP_HEADER]: TEST_IPV4 } },
+        testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { items: { reviewId: string }[] };
+      expect(body.items.map((row) => row.reviewId)).toEqual([own.review]);
+      expect(JSON.stringify(body)).not.toContain(foreign.review);
+      expect(await snapshotShop(db, foreign.shop)).toEqual(before);
+      return;
+    }
+    if (c.kind === "owner_portfolio") {
+      const now = new Date();
+      const own = await createConsentWithdrawalFixture(db, now);
+      const foreign = await createConsentWithdrawalFixture(db, now);
+      const app = createApp({
+        scopes: { owner: async () => createShopScope(own.shop.shopId, { kind: "owner", ownerId: own.shop.ownerId }) },
+        services: { now: () => now },
+      });
+      const before = await snapshotShop(db, foreign.shop);
+      const request = (path: string, body?: unknown) =>
+        app.request(
+          `/api${path}`,
+          {
+            method: c.method,
+            headers: {
+              [CLIENT_IP_HEADER]: TEST_IPV4,
+              [REQUEST_KEY_HEADER]: newRequestKey(),
+              "content-type": "application/json",
+            },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          },
+          testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+        );
+      if (c.method === "GET") {
+        const response = await request(`${c.path}?shopId=${foreign.shop.shopId}`);
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body).toMatchObject({
+          candidates: expect.arrayContaining([
+            {
+              photoId: own.reviewPhoto,
+              source: "review_photo",
+              url: expect.any(String),
+              order: expect.any(Object),
+              consent: "consented",
+            },
+          ]),
+        });
+        expect(JSON.stringify(body)).not.toContain(foreign.reviewPhoto);
+      } else if (c.method === "POST") {
+        for (const id of [foreign.reviewPhoto, foreign.reviewPhoto.toUpperCase(), newUuid()]) {
+          const error = await expectProblem(
+            await request(c.path, { source: "review_photo", photoId: id }),
+            "validation_failed",
+          );
+          expect(error.errors).toEqual([{ field: "/photoId", code: "reference_not_found" }]);
+        }
+        expect((await request(c.path, { source: "review_photo", photoId: own.reviewPhoto })).status).toBe(201);
+      } else {
+        const item = async (shopId: string) =>
+          (await db.query<{ id: string }>("SELECT id FROM portfolio_items WHERE shop_id=$1", [shopId])).rows[0]?.id ??
+          "";
+        const foreignId = await item(foreign.shop.shopId);
+        for (const id of [foreignId, foreignId.toUpperCase(), newUuid(), "invalid"]) {
+          await expectProblem(await request(c.path.replace(":portfolioItemId", id)), "not_found");
+        }
+        expect((await request(c.path.replace(":portfolioItemId", await item(own.shop.shopId)))).status).toBe(200);
+      }
+      expect(await snapshotShop(db, foreign.shop)).toEqual(before);
+      return;
+    }
+    if (c.kind === "owner_orders") {
+      if (c.path === "/owner/production-days/:day") {
+        // 다른 사례에서 공용으로 쓰는 결제 전 주문은 확정하지 않는다.
+        const { a, b } = await createShopPair(db);
+        for (const shop of [a, b]) {
+          const payment = newUuid();
+          await db.transaction(async (tx) => {
+            await tx.query(
+              "UPDATE payment_requests SET status='paid',arrived_amount=amount,arrived_at=now(),paid_at=now() WHERE id=$1",
+              [shop.paymentRequestId],
+            );
+            await tx.query(
+              "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,now())",
+              [payment, shop.shopId, shop.orderId, shop.paymentRequestId],
+            );
+            await tx.query(
+              "UPDATE orders SET status='confirmed',confirmed_payment_id=$2,confirmed_at=now(),lock_version=lock_version+1 WHERE id=$1",
+              [shop.orderId, payment],
+            );
+            await tx.query("INSERT INTO productions(shop_id,order_id) VALUES($1,$2)", [shop.shopId, shop.orderId]);
+          });
+        }
+        const day = (
+          await db.query<{ day: string }>("SELECT pickup_day::text AS day FROM orders WHERE id=$1", [a.orderId])
+        ).rows[0]?.day;
+        const current = {
+          ...env,
+          a,
+          b,
+          app: createApp({
+            scopes: { owner: async () => createShopScope(a.shopId, { kind: "owner", ownerId: a.ownerId }) },
+          }),
+        };
+        const before = await snapshots(db, current);
+        const response = await current.app.request(
+          `/api/owner/production-days/${day}?shopId=${b.shopId}&ownerId=${b.ownerId}`,
+          { headers: { "cf-connecting-ip": "203.0.113.24" } },
+          testEnv(),
+        );
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as { items: { order: { orderId: string } }[] };
+        expect(body.items.map((row) => row.order.orderId)).toEqual([a.orderId]);
+        expect(JSON.stringify(body)).not.toContain(b.orderId);
+        const after = await snapshots(db, current);
+        expect(after[1]).toEqual(before[1]);
+        const clean = (row: Record<string, string> | undefined) => {
+          const { access_logs: _access, ...rest } = row ?? {};
+          return rest;
+        };
+        expect(clean(after[0])).toEqual(clean(before[0]));
+        return;
+      }
+      const response = await env.app.request(
+        `/api${c.path}?shopId=${env.b.shopId}&ownerId=${env.b.ownerId}`,
+        { headers: { ...env.as(env.a), "cf-connecting-ip": "203.0.113.24" } },
+        testEnv(),
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { items: { orderId: string; paymentRequestId: string }[] };
+      if (c.path === "/owner/payment-requests") {
+        expect(body.items.map((row) => row.paymentRequestId)).toEqual([env.a.paymentRequestId]);
+        expect(JSON.stringify(body)).not.toContain(env.b.paymentRequestId);
+      } else expect(body.items.map((row) => row.orderId)).toEqual([env.a.orderId]);
+      expect(JSON.stringify(body)).not.toContain(env.b.orderId);
+      return;
+    }
     if (c.kind === "owner_tasks") {
       const ids = [newUuid(), newUuid()];
       for (const [i, shop] of [env.a, env.b].entries())
@@ -1316,6 +1643,12 @@ export async function runCrossShopCase(env: CrossShopEnv, c: CrossShopCase): Pro
       ["없는 ID", missingIds()],
       ["다른 가게 ID(대문자)", upper(other)],
     ];
+    if (c.path === "/owner/orders/:orderId") {
+      await db.query(
+        "INSERT INTO business_calendars(shop_id,daily_capacity,order_cutoff_days,order_cutoff_time) VALUES($1,2,2,'18:00') ON CONFLICT DO NOTHING",
+        [env.a.shopId],
+      );
+    }
     if (c.kind === "path") {
       variants.push(["형식이 틀린 ID", malformedIds("not-a-uuid")], ["101자 ID", malformedIds("a".repeat(101))]);
     }

@@ -5,7 +5,7 @@
 ## 1. 한눈에
 
 <!-- BEGIN generated:counts -->
-작업 186개 · 크기 합 253.5일 · 반복 10개 · 동희님 17개 · Claude 169개 · SPEC 79개 · 수락 기준 335개 · API 84개 · 화면 50개(상태 368개, 09에서 그린 161개, 그리지 않은 207개) · 테이블 64개 · 앱 규칙 40개 · 공통 규칙 10개 · 열린 질문 1개 · 미룸 16개 · 구현됨 100개 · 끝난 작업 36개.
+작업 186개 · 크기 합 253.5일 · 반복 10개 · 동희님 17개 · Claude 169개 · SPEC 79개 · 수락 기준 336개 · API 84개 · 화면 50개(상태 368개, 09에서 그린 161개, 그리지 않은 207개) · 테이블 64개 · 앱 규칙 40개 · 공통 규칙 10개 · 열린 질문 1개 · 미룸 16개 · 구현됨 100개 · 끝난 작업 36개.
 <!-- END generated:counts -->
 
 - 작업 표는 [`wbs.md`](wbs.md)입니다. 작업마다 출처(SPEC·REQ·OPEN·DEC·규칙), 닿는 것(API·테이블·화면), 앞선 작업, 맡은 이, 크기, 끝난 조건이 있고, 끝에 SPEC·API·화면·테이블·규칙에서 작업을 찾는 부록 A~E가 있습니다.
@@ -25,11 +25,11 @@
 | 01 | `docs/01-domain/domain.md` | 용어집의 금지어 109개 |
 | 02 | `docs/02-prd/requirements.md` | 요구사항 269개(제외 31개), SPEC 행에 없는 유효 요구사항 8개(REQ-139, REQ-145, REQ-147, REQ-148, REQ-149, REQ-267, REQ-268, REQ-269) |
 | 03 | `docs/03-user-flow/FL-*.md` | 플로우 14개(출처 ID) |
-| 04 | `research/cake-spec-2026-11/spec_rows.py`, `docs/04-functional-spec/spec.md` | SPEC 79개, 수락 기준 335개, 공통 규칙 10개 |
+| 04 | `research/cake-spec-2026-11/spec_rows.py`, `docs/04-functional-spec/spec.md` | SPEC 79개, 수락 기준 336개, 공통 규칙 10개 |
 | 05 | `db/schema.sql`, `docs/05-erd/README.md`, `research/cake-erd-2026-11/erd_map.py` | 테이블 64개, 앱 규칙 40개, SPEC마다 닿는 테이블 |
-| 06 | `api/openapi.yaml`, `research/cake-api-2026-11/api_ops.py`·`api_catalog.py` | API 84개(응답 425개), 카카오 스킬 API 넷의 결과 코드 58개, 열린 질문 1개, 결정 사항 30개 |
+| 06 | `api/openapi.yaml`, `research/cake-api-2026-11/api_ops.py`·`api_catalog.py` | API 84개(응답 425개), 카카오 스킬 API 넷의 결과 코드 58개, 열린 질문 1개, 결정 사항 31개 |
 | 07 | `docs/07-sitemap/sitemap.yaml` | 화면 50개와 화면마다 부르는 API |
-| 08 | `research/cake-screens-2026-11/screens_*.py`, `docs/08-screens/SCR-*.md` | 상태 368개, 응답 행 987개 |
+| 08 | `research/cake-screens-2026-11/screens_*.py`, `docs/08-screens/SCR-*.md` | 상태 368개, 응답 행 990개 |
 | 09 | `research/cake-mockup-2026-11/gen_screens.py` | 그리는 상태 이름 12개(empty·error·confirm-notify·confirm·expired·not-sent·deferred·allergy·orderer·amount-confirm·depositor·photo-consent), 그린 상태 161개 |
 <!-- END generated:inputs -->
 
@@ -227,6 +227,10 @@ Claude Code 채팅의 결정 카드로 9-2의 1·2를 확인 요청드렸고, �
 
 | 날짜 | 고친 것 | 이유와 근거 | PR |
 | --- | --- | --- | --- |
+| 2026-12-11 | TASK-075 맞춤 주문 자동 닫힘의 활성화 조건 보완 | 0065의 조건 없는 보존 시각 기록을 A22의 전체 업무 종료 판정으로 교체하고 열린 업무가 남는 반례를 시험한 뒤 활성화합니다. 0073의 정기 복구는 빈 값만 대상입니다(실장님 확인). | 이 변경 |
+| 2026-12-11 | TASK-095의 입금됨·미입금 서버 범위와 미완료 조건을 구분 | SPEC-034·036 입금 대조·주문 확정과 이관 결제 시험은 이번 변경; 기존 환불 결정 할 일·사유 보존·arrival_check 종료 시 A22 보존 시계 조건은 TASK-102/SPEC-071에서 이어 시험. 완료 조건·작업 수·의존 관계 유지 | 이 변경 |
+| 2026-12-11 | TASK-095의 이관 결제 대조 및 취소 주문 보존 시계의 시험 조건, TASK-098·099의 구현 근거 보완 | SPEC-033·034·038·039·071 및 A22 해석에 따라 늦은 확인 요청을 연장하거나 취소하는 PR #382의 후속 입금 대조를 명시. 기존 작업 수·의존 관계는 유지 | [PR #382](https://github.com/kodonghui/siljang.ai/pull/382) |
+| 2026-12-11 | TASK-074·075의 대상별 닫힘 활성화 및 TASK-092·098·117의 후속 조건 명시 | API-042가 합쳐져 에스컬레이션 7일 닫힘만 활성화합니다. 맞춤·변경·일반 결제 확인 요청은 사장님 응답 경로 연결 전까지 지연 안내와 다시 알림만 유지합니다. SPEC-024의 수락 기준은 그대로입니다. | 이 변경 |
 | 2026-12-01 | TASK-074의 결제 기다림 한도 예외 저장과 TASK-083의 예외 소비 시험을 연결 | 답변에서 정한 예외는 주문과 자리 생성이 성공할 때만 사용 처리합니다. 두 작업의 역할을 명시하고 SPEC-023 수락 기준을 유지합니다. | 이 변경 |
 | 2026-12-01 | 사장님 답 작업(TASK-074)에 기한 도달 시 닫힘을 활성화하고 확인하는 조건을 추가 | 사장님 응답 경로가 준비되기 전에는 손님 지연 안내와 다시 알림만 처리하도록 조정자가 결정 | [PR #345](https://github.com/kodonghui/siljang.ai/pull/345) |
 | 2026-12-01 | 합성 시연 자료와 운영자 화면의 스테이징 확인 결과·미확인 항목을 대조하고 TASK-185의 구현 근거를 표시 | 실장님 전달 결과는 [실제 환경 확인 기록](../records/hands-on.md#2026-12-01-13271335-kst--스테이징-합성-시연-확인). 끝난 조건은 그대로 유지 | 이 변경 |

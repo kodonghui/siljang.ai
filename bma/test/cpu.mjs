@@ -59,12 +59,13 @@ for (let repeat = 0; repeat <= 100; repeat += 1) {
   const hold = await tool("hold_slot", pickup);
   assert.equal(hold.status, "held");
   const order = await tool("create_order_request", {
-    hold_token: hold.token, ...selection, name: "시연 손님", contact: "010-0000-1234", excluded_ingredients: null,
+    hold_id: hold.id, ...selection, name: "시연 손님", contact: "010-0000-1234", excluded_ingredients: [],
   });
   assert.equal(order.status, "pending_owner");
-  const handoff = await tool("escalate_to_owner", { question: "우유 알레르기 있는데 먹어도 돼요?" });
+  const handoff = await tool("escalate_to_owner", { reason: "edibility", topic: "allergy" });
   assert.equal(handoff.reason, "edibility");
-  assert.equal((await tool("get_request_status", { token: order.token, simulate_owner_decision: "accept" })).status, "accepted");
+  assert.equal((await tool("get_request_status", { id: order.id }, "get_request_status(pending)")).status, "pending_owner");
+  assert.equal((await tool("get_request_status", { id: order.id }, "get_request_status(accepted)")).status, "accepted");
 }
 
 const percentile = (sorted, p) => sorted[Math.ceil(sorted.length * p) - 1];

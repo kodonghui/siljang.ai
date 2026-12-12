@@ -24,6 +24,7 @@ type Outcome =
   | (typeof KAKAO_COMMON_OUTCOMES)[number]
   | KakaoPhotoOutcome
   | "notice_gone"
+  | "handed_over"
   | "masking_failed"
   | "review_saved"
   | "review_not_allowed"
@@ -33,6 +34,7 @@ export const KAKAO_HANDOFF_TEXT = KAKAO_CONSULTATION_TEXT.handoff;
 const TEXT: Readonly<Record<TextOutcome, string>> = {
   ...KAKAO_PHOTO_TEXT,
   ...KAKAO_REVIEW_TEXT,
+  handed_over: KAKAO_HANDOFF_TEXT,
   masking_failed: KAKAO_HANDOFF_TEXT,
   ai_unavailable: KAKAO_HANDOFF_TEXT,
   ai_timeout: KAKAO_HANDOFF_TEXT,
@@ -72,7 +74,13 @@ export function kakaoReply(
     readonly repeatReviewText?: string;
   } = {},
 ): Response {
-  const headers = { "Siljang-Outcome": outcome, "Cache-Control": "no-store" };
+  const skillOutcome =
+    outcome === "issue_photo_full" || outcome === "issue_photo_order_needed"
+      ? "photo_rejected"
+      : outcome === "issue_photo_retry"
+        ? "photo_download_failed"
+        : outcome;
+  const headers = { "Siljang-Outcome": skillOutcome, "Cache-Control": "no-store" };
   if (outcome === "callback_pending") {
     return r.json(kakaoConsultationMessage({ state: "loading" }), 200, headers);
   }

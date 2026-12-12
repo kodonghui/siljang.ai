@@ -5,6 +5,8 @@ import {
   ensureLockedCalendarDay,
   lockCalendarDate,
   lockCalendarDay,
+  type ReissueConfirmation,
+  reissueConfirmationsAfterLock,
 } from "./calendar";
 import { calendarBookingDate } from "./calendar-input";
 import { eventKeys } from "./event-keys";
@@ -20,6 +22,8 @@ export interface OrderSlotInput {
 export interface HoldOrderSlotInput extends OrderSlotInput {
   readonly paymentRequestId: string;
   readonly ownerConfirmed?: boolean;
+  /** API-046·047은 실제 확인 사유까지 지정해 휴무일·마감을 섞지 않는다. */
+  readonly ownerConfirmationKinds?: readonly ReissueConfirmation[];
   readonly expectedChangeRevision?: number;
 }
 export interface SlotResult {
@@ -28,6 +32,7 @@ export interface SlotResult {
   readonly status?: string;
   readonly day?: string;
   readonly reason?: "closed" | "day_off";
+  readonly confirmations?: readonly ReissueConfirmation[];
 }
 interface Order {
   id: string;
@@ -109,11 +114,23 @@ export async function holdOrderSlotInTransaction(db: ShopDb, input: HoldOrderSlo
       : undefined;
   if (!difference && (await pickupDay(db, order.pickup_at, input.now)) !== targetDay) return { kind: "not_applicable" };
   await lockSlotDays(db, oldDay === undefined ? [targetDay] : [oldDay, targetDay]);
-  const availability = await calendarSlotStatusAfterLock(db, targetDay, input.now);
   const ownerMayChoose = via.kind === "owner" && (difference || order.kind === "custom" || payment.kind === "reissue");
-  const choice = chooseSlot(availability, ownerMayChoose, input.ownerConfirmed, approval !== undefined);
-  if (choice.kind !== "allowed") return choice;
-  const overbooked = choice.overbooked;
+  let overbooked: boolean;
+  if (payment.kind === "reissue" && ownerMayChoose) {
+    const kinds = await reissueConfirmationsAfterLock(db, targetDay, input.now);
+    const missing = kinds.filter((kind) => !input.ownerConfirmationKinds?.includes(kind));
+    if (missing.length) return { kind: "confirmation_required", day: targetDay, confirmations: missing };
+    overbooked = kinds.length !== 0;
+  } else {
+    const availability = await calendarSlotStatusAfterLock(db, targetDay, input.now);
+    const confirmed =
+      input.ownerConfirmed &&
+      (input.ownerConfirmationKinds === undefined ||
+        input.ownerConfirmationKinds.includes(availability.status === "day_off" ? "closed_day" : "overbooking"));
+    const choice = chooseSlot(availability, ownerMayChoose, confirmed, approval !== undefined);
+    if (choice.kind !== "allowed") return choice;
+    overbooked = choice.overbooked;
+  }
   await ensureLockedCalendarDay(db, targetDay);
   const saved = await db.found<{ id: string }>(
     "INSERT INTO slot_holds(shop_id,day,order_id,payment_request_id,hold_key,status,overbooked,created_at) VALUES($1,$2,$3,$4,$5,'held',$6,$7) RETURNING id",
@@ -208,7 +225,7 @@ export async function expireOrderSlotInTransaction(db: ShopDb, input: HoldOrderS
       [change.id, input.now, change.lock_version],
     );
     if (updated.rowCount !== 1) throw new Error("change changed after order lock");
-  } else {
+  } else if (order.status !== "payment_overdue") {
     const updated = await db.run(
       "UPDATE orders SET status='payment_overdue',lock_version=lock_version+1 WHERE shop_id=$1 AND id=$2 AND lock_version=$3 AND status IN('awaiting_payment','payment_overdue')",
       [order.id, order.lock_version],

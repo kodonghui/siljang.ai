@@ -10,14 +10,34 @@ export const OPERATOR_DEMO_PATH = "/operator/demo";
 type DemoCommand =
   | { action: "seed" | "clear"; body: Record<string, never> }
   | { action: "new-consultation"; body: { guest: number } }
-  | { action: "message"; body: { guest: number; utterance: string; realAi?: true } }
+  | { action: "message"; body: { guest: number; utterance: string } }
+  | {
+      action: "card-action";
+      body: {
+        guest: number;
+        action:
+          | "order_confirm"
+          | "amount_confirm_show"
+          | "amount_confirm_confirm"
+          | "amount_confirm_decline"
+          | "payment_claim_show"
+          | "payment_claim_confirm"
+          | "payment_claim_decline";
+        latest: true;
+      };
+    }
+  | {
+      action: "card-action";
+      body: { guest: number; action: "payment_claim_depositor"; latest: true; fields: { depositorName: string } };
+    }
   | { action: "deposit"; body: { paymentRequestId: string; amount: number } }
+  | { action: "reconcile"; body: { depositId: string } }
   | { action: "job"; body: { job: "payment_due" | "day_before_notice" } };
 
 interface DemoState {
   readonly seeded: boolean;
   readonly shopId: string | null;
-  readonly realAiAvailable?: boolean;
+  readonly availableShop: { id: string; name: string };
   readonly orders: readonly {
     orderNo: string;
     status: string;
@@ -27,37 +47,20 @@ interface DemoState {
     amount: number;
     hasPickupNotice: boolean;
   }[];
-  readonly deposits: readonly { id: string; orderNo: string; amount: number; receivedAt: string }[];
+  readonly deposits: readonly {
+    id: string;
+    orderNo: string;
+    paymentRequestId: string;
+    amount: number;
+    receivedAt: string;
+  }[];
   readonly replayed?: boolean;
-  readonly result?: { outcome: string; card: unknown } | { job: string; changed: number } | { ai: DemoAiResult };
+  readonly outbound?: readonly { kind: string; title: string | null; body: string }[];
+  readonly result?:
+    | { outcome: string; card?: unknown }
+    | { job: string; changed: number }
+    | { reconciliation: "received" | "mismatch" };
 }
-
-interface DemoAiResult {
-  readonly status: "pending" | "answered" | "handed_over" | "cost_limit" | "not_received" | "no_reply";
-  readonly reply: string | null;
-  readonly disclosure: string | null;
-  readonly handoff: string | null;
-  readonly draft: {
-    pickupDay: string | null;
-    pickupTime: string | null;
-    size: string | null;
-    flavor: string | null;
-    design: string | null;
-    lettering: string | null;
-  } | null;
-  readonly costKrw: string | null;
-  readonly calls: number;
-  readonly unpricedCalls: number;
-}
-
-const AI_STATUS: Record<DemoAiResult["status"], string> = {
-  pending: "실제 AI 답을 준비하고 있어요.",
-  answered: "AI 답을 확인했어요.",
-  handed_over: "사장님 확인으로 전달했어요.",
-  cost_limit: "AI 비용 한도에 도달했어요.",
-  not_received: "같은 메시지이거나 지금은 받을 수 없어요.",
-  no_reply: "저장된 AI 답이 없어요.",
-};
 
 const ORDER_STATUS: Record<string, string> = {
   awaiting_payment: "결제 기다림",
@@ -76,60 +79,6 @@ const money = (amount: number) => `${amount.toLocaleString("ko-KR")}원`;
 
 function readDemo(signal: AbortSignal) {
   return request<DemoState>(OPERATOR_DEMO_PATH, { cache: "no-store", signal });
-}
-
-async function sendDemoCommand(input: DemoCommand, key: string): Promise<ApiResult<DemoState>> {
-  const send = () =>
-    request<DemoState>(`${OPERATOR_DEMO_PATH}/${input.action}`, { method: "POST", body: input.body, key });
-  const deadline = Date.now() + 55_000;
-  let response = await send();
-  while (
-    response.ok &&
-    response.data.result &&
-    "ai" in response.data.result &&
-    response.data.result.ai.status === "pending" &&
-    Date.now() < deadline
-  ) {
-    // 같은 요청 키로 저장된 결과만 읽습니다.
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    response = await send();
-  }
-  return response;
-}
-
-function AiResult({ result }: { result: DemoAiResult }) {
-  const draft = result.draft;
-  const cost =
-    result.costKrw !== null
-      ? `${result.costKrw}원`
-      : result.calls > 0 || result.status === "pending" || result.status === "no_reply"
-        ? "미확인"
-        : "0원";
-  return (
-    <section aria-live="polite">
-      <h3>실제 AI 상담 결과</h3>
-      <p role="status">{AI_STATUS[result.status]}</p>
-      {result.disclosure ? <p>{result.disclosure}</p> : null}
-      {result.reply ? <p className="operator-demo__reply">{result.reply}</p> : null}
-      <dl>
-        <dt>초안</dt>
-        <dd>
-          {draft
-            ? [draft.pickupDay, draft.pickupTime, draft.size, draft.flavor, draft.design, draft.lettering]
-                .filter(Boolean)
-                .join(" · ") || "미입력"
-            : "없음"}
-        </dd>
-        <dt>사장님 전달</dt>
-        <dd>{result.handoff ? "있음" : "없음"}</dd>
-        <dt>기록된 비용</dt>
-        <dd>
-          {result.calls}회 · {cost}
-          {result.unpricedCalls > 0 ? ` · 비용 미기록 ${result.unpricedCalls}회` : ""}
-        </dd>
-      </dl>
-    </section>
-  );
 }
 
 export function OperatorDemoLink({ onClick }: { onClick: MouseEventHandler<HTMLAnchorElement> }) {
@@ -170,11 +119,19 @@ export function OperatorDemoScreen({
   const [revision, setRevision] = useState(0);
   const [guest, setGuest] = useState(0);
   const [utterance, setUtterance] = useState("");
-  const [realAi, setRealAi] = useState(false);
+  const [shopChoice, setShopChoice] = useState<string>();
   const [paymentRequestId, setPaymentRequestId] = useState("");
   const [amount, setAmount] = useState("35000");
   const [confirmClear, setConfirmClear] = useState(false);
-  const command = useCommand<DemoCommand, DemoState>(sendDemoCommand);
+  const command = useCommand<DemoCommand & { shopId: string }, DemoState>(async (input, key) => {
+    const result = await request<DemoState>(`${OPERATOR_DEMO_PATH}/${input.action}`, {
+      method: "POST",
+      body: { shopId: input.shopId, ...input.body },
+      key,
+    });
+    if (result.ok) setLoaded({ revision, result });
+    return result;
+  });
   useEffect(() => {
     const abort = new AbortController();
     void readDemo(abort.signal)
@@ -204,35 +161,41 @@ export function OperatorDemoScreen({
       />
     );
   const data = command.state.kind === "done" ? command.state.data : load.data;
-  const disabled = blocked || command.busy || command.blocked;
+  const shopId = shopChoice ?? data.availableShop.id;
+  const hasShop = shopId === data.availableShop.id;
+  const submit = (input: DemoCommand) => hasShop && command.submit({ ...input, shopId });
+  const busy = blocked || command.busy || command.blocked;
+  const disabled = busy || !hasShop;
   const open = data.orders.filter((order) => ["open", "claimed", "mismatch"].includes(order.paymentStatus));
   const selected = open.some((order) => order.paymentRequestId === paymentRequestId)
     ? paymentRequestId
     : (open[0]?.paymentRequestId ?? "");
-  const result = data.result;
+  const result = command.state.kind === "done" ? data.result : undefined;
 
   return (
     <div className="operator-demo">
-      <p>스테이징 전용 합성 가게 · [시연] 달빛 케이크</p>
+      <label>
+        가게
+        <select disabled={busy} value={shopId} onChange={(event) => setShopChoice(event.target.value)}>
+          <option value="">가게를 선택해 주세요</option>
+          <option value={data.availableShop.id}>{data.availableShop.name}</option>
+        </select>
+      </label>
       <div className="operator-demo__actions">
-        <Button
-          kind="primary"
-          disabled={disabled || data.seeded}
-          onClick={() => command.submit({ action: "seed", body: {} })}
-        >
+        <Button kind="primary" disabled={disabled || data.seeded} onClick={() => submit({ action: "seed", body: {} })}>
           시연 자료 만들기
         </Button>
         <Button disabled={disabled || !data.seeded} onClick={() => setConfirmClear(true)}>
           시연 자료 지우기
         </Button>
       </div>
-      {confirmClear && data.seeded ? (
+      {confirmClear && data.seeded && hasShop ? (
         <p>
           합성 주문·상담·입금 기록을 지웁니다. 운영자 접속기록은 보존됩니다.{" "}
           <Button
             disabled={disabled}
             onClick={() => {
-              if (command.submit({ action: "clear", body: {} })) setConfirmClear(false);
+              if (submit({ action: "clear", body: {} })) setConfirmClear(false);
             }}
           >
             지우기
@@ -255,16 +218,14 @@ export function OperatorDemoScreen({
       {command.state.kind === "done" ? (
         <p role="status">{data.replayed ? "이미 처리한 요청입니다." : "처리했습니다."}</p>
       ) : null}
-      {data.seeded ? (
+      {data.seeded && hasShop ? (
         <>
           <h2>카카오 메시지 시뮬레이션</h2>
           <p>합성 주문 정보만 입력해 주세요.</p>
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              const paid = data.realAiAvailable && realAi;
-              if (command.submit({ action: "message", body: { guest, utterance, ...(paid ? { realAi: true } : {}) } }))
-                setRealAi(false);
+              submit({ action: "message", body: { guest, utterance } });
             }}
           >
             <p>
@@ -279,7 +240,7 @@ export function OperatorDemoScreen({
                 </select>
               </label>
             </p>
-            <Button disabled={disabled} onClick={() => command.submit({ action: "new-consultation", body: { guest } })}>
+            <Button disabled={disabled} onClick={() => submit({ action: "new-consultation", body: { guest } })}>
               새 상담 시작
             </Button>
             <p>
@@ -294,24 +255,92 @@ export function OperatorDemoScreen({
                 />
               </label>
             </p>
-            {data.realAiAvailable ? (
-              <p>
-                <label className="operator-demo__paid-choice">
-                  <input
-                    type="checkbox"
-                    checked={realAi}
-                    disabled={disabled}
-                    onChange={(event) => setRealAi(event.target.checked)}
-                  />
-                  실제 AI로 보내기(유료)
-                </label>
-              </p>
-            ) : null}
             <Button type="submit" disabled={disabled || !utterance.trim()}>
               메시지 보내기
             </Button>
           </form>
-          {result && "ai" in result ? <AiResult result={result.ai} /> : null}
+          <Button
+            disabled={disabled}
+            onClick={() => submit({ action: "card-action", body: { guest, action: "order_confirm", latest: true } })}
+          >
+            준비된 주문 요청 확인
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              submit({ action: "card-action", body: { guest, action: "payment_claim_show", latest: true } })
+            }
+          >
+            결제 확인 카드 보기
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              submit({ action: "card-action", body: { guest, action: "payment_claim_confirm", latest: true } })
+            }
+          >
+            결제 확인 요청
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              submit({
+                action: "card-action",
+                body: {
+                  guest,
+                  action: "payment_claim_depositor",
+                  latest: true,
+                  fields: { depositorName: "합성 입금자" },
+                },
+              })
+            }
+          >
+            합성 입금자 이름으로 요청
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              submit({ action: "card-action", body: { guest, action: "payment_claim_decline", latest: true } })
+            }
+          >
+            결제 확인 요청 안 함
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              submit({ action: "card-action", body: { guest, action: "amount_confirm_show", latest: true } })
+            }
+          >
+            새 금액 카드 보기
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              submit({ action: "card-action", body: { guest, action: "amount_confirm_confirm", latest: true } })
+            }
+          >
+            이 금액으로 할게요
+          </Button>
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              submit({ action: "card-action", body: { guest, action: "amount_confirm_decline", latest: true } })
+            }
+          >
+            안 할래요
+          </Button>
+          {result && "outcome" in result && !("card" in result) ? (
+            <section aria-live="polite">
+              <h3>확인 카드 응답</h3>
+              {data.outbound?.length ? (
+                <p className="operator-demo__reply">
+                  {data.outbound.map((item) => (item.title ? `${item.title}\n${item.body}` : item.body)).join("\n\n")}
+                </p>
+              ) : (
+                <p>지금은 표시할 응답이 없어요.</p>
+              )}
+            </section>
+          ) : null}
           {result && "card" in result ? (
             <section aria-live="polite">
               <h3>응답 카드</h3>
@@ -323,11 +352,11 @@ export function OperatorDemoScreen({
             </section>
           ) : null}
           <h2>시연 입금 기록</h2>
-          <p>기록한 금액을 주문의 안내 금액과 대조할 수 있어요. 결제 확인은 주문을 처리하는 단계에서 진행합니다.</p>
+          <p>입금을 기록한 뒤 주문의 안내 금액과 대조해 주세요.</p>
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              command.submit({ action: "deposit", body: { paymentRequestId: selected, amount: Number(amount) } });
+              submit({ action: "deposit", body: { paymentRequestId: selected, amount: Number(amount) } });
             }}
           >
             <p>
@@ -361,26 +390,44 @@ export function OperatorDemoScreen({
               </label>
             </p>
             <Button type="submit" disabled={disabled || !selected}>
-              입금 기록 추가
+              입금 넣기
             </Button>
           </form>
           <ul>
-            {data.deposits.map((deposit) => (
-              <li key={deposit.id}>
-                {deposit.orderNo} · {money(deposit.amount)}
-              </li>
-            ))}
+            {data.deposits.map((deposit) => {
+              const order = open.find(({ paymentRequestId }) => paymentRequestId === deposit.paymentRequestId);
+              return (
+                <li key={deposit.id}>
+                  {deposit.orderNo} · {money(deposit.amount)}
+                  {order && (order.paymentStatus === "open" || order.paymentStatus === "claimed") ? (
+                    <div>
+                      <p>안내 금액 {money(order.amount)}</p>
+                      <Button
+                        disabled={disabled}
+                        onClick={() => submit({ action: "reconcile", body: { depositId: deposit.id } })}
+                      >
+                        대조 실행
+                      </Button>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
+          {result && "reconciliation" in result ? (
+            <p role="status">
+              {result.reconciliation === "received"
+                ? "입금액이 일치해 주문을 확정했어요."
+                : "입금액이 달라 금액 불일치로 기록했어요."}
+            </p>
+          ) : null}
           {data.deposits.length === 0 ? <p>등록된 시연 입금이 없어요.</p> : null}
           <h2>자동 작업</h2>
           <div className="operator-demo__actions">
-            <Button
-              disabled={disabled}
-              onClick={() => command.submit({ action: "job", body: { job: "day_before_notice" } })}
-            >
+            <Button disabled={disabled} onClick={() => submit({ action: "job", body: { job: "day_before_notice" } })}>
               픽업 전날 안내 만들기
             </Button>
-            <Button disabled={disabled} onClick={() => command.submit({ action: "job", body: { job: "payment_due" } })}>
+            <Button disabled={disabled} onClick={() => submit({ action: "job", body: { job: "payment_due" } })}>
               결제 기한 확인
             </Button>
           </div>

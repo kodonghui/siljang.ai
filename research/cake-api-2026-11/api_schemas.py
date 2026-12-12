@@ -144,6 +144,7 @@ S["Problem"] = obj({
     "errors": arr(ref("FieldError"), 1, 50, desc="validation_failed일 때 필드마다 사유"),
     "confirm": arr(ref("ConfirmationNeeded"), 1, 10, desc="confirmation_required일 때 확인할 것"),
     "conflicts": arr(ref("CalendarConflict"), 1, 400, desc="영업 캘린더의 confirmation_required일 때 바뀔 날짜와 그 가게의 관련 주문. 저장 전 확인용(REQ-261)"),
+    "refundId": dict(UUID, description="API-050 already_decided에서 같은 가게·주문에 중복 환불이 정확히 하나일 때 그 ID. 그 밖에는 생략"),
     "retryAfterSeconds": integer(1, 3600, desc="429일 때 다시 호출할 수 있을 때까지 초(Retry-After와 같음)"),
 }, ["type", "title", "status", "code", "traceId"],
     desc="RFC 9457 Problem Details에 code와 traceId를 더한 오류 형식. 모든 오류 응답이 이 형식(application/problem+json)")
@@ -828,10 +829,15 @@ S["OwnerTask"] = all_required({
         "type": enum(["handoff", "order", "change_request", "issue_report", "payment_request", "refund", "ledger", "shop", "calendar"]),
         "id": nullable(UUID),
     }, desc="열 화면")),
+    "refundTarget": nullable(all_required({
+        "cause": enum(["customer_cancel", "shop_cancel", "change_reduced", "paid_after_cancel", "over_received"]),
+        "paymentRequestId": nullable(UUID),
+        "changeRequestId": nullable(UUID),
+    }, desc="환불 결정의 원인과 같은 가게·주문에 속한 대상 ID. 해당 없음·확인 불가면 null")),
     "summary": string(0, 200, desc="보일 글감. 손님 연락처·계좌·알레르기 없음(SPEC-067)"),
     "openedAt": DT,
     "closedAt": nullable(DT),
-})
+}, optional=("refundTarget",))
 S["OwnerTaskList"] = all_required({
     "items": arr(ref("OwnerTask"), 0, 100),
     "nextCursor": nullable(CURSOR),
@@ -846,6 +852,7 @@ S["CustomerLine"] = all_required({
     "reason": enum(HANDOFF_REASONS, desc="이 말의 사유. 첫 줄은 에스컬레이션 건의 사유이고, 덧붙은 질문은 질문마다 남은 사유(05단계 handoff_questions). 마감된 날 질문은 날짜마다, 결제 기다림 주문 한도는 상담마다 덧붙지 않고 따로 건이 됨(SPEC-022)"),
     "order": dict(nullable(ref("OrderRef")), description="이 말과 관련된 주문. 첫 줄은 에스컬레이션 건의 주문, 덧붙은 질문은 질문마다 남은 주문. 없으면 null"),
 })
+HANDOFF_OWNER_READ_FIELDS = ["omittedQuestionCount", "waitStatus", "waitDueAt"]
 S["Handoff"] = all_required({
     "handoffId": UUID,
     "consultationId": UUID,
@@ -853,7 +860,11 @@ S["Handoff"] = all_required({
     "status": enum(["open", "answered", "closed_no_answer"], desc="열림·답함·답 없어 닫힘(남긴 지 7일 동안 사장님 답이 없음, REQ-216)"),
     "requestedDay": nullable(DATE),
     "order": nullable(ref("OrderRef")),
-    "customerLines": arr(ref("CustomerLine"), 1, 50, desc="에스컬레이션한 손님 말과 그 뒤 이 건에 덧붙은 질문(질문마다 사유와 관련 주문, SPEC-022)"),
+    "customerLines": arr(ref("CustomerLine"), 1, 50, desc="첫 말과 가장 최근 덧붙은 질문 최대 49개를 시간순으로 표시(질문마다 사유와 관련 주문, SPEC-022)"),
+    "omittedQuestionCount": integer(0, 2147483647, desc="첫 말과 가장 최근 49개 질문 사이에서 생략한 덧붙은 질문 수"),
+    "waitStatus": nullable(enum(["waiting", "late", "answered", "closed_no_answer"],
+                                desc="이 건에 연결된 할 일의 기다림 상태. 할 일이 없으면 null")),
+    "waitDueAt": nullable(dict(DT, description="이 건에 연결된 할 일의 지연 안내 시각. 기한이 없으면 null")),
     "customerChannelFriend": boolean(),
     "answerText": nullable(string(1, 1000)),
     "dayDecision": nullable(enum(["accepted", "declined"])),
@@ -870,7 +881,7 @@ S["Handoff"] = all_required({
     "closedAt": nullable(dict(DT, description="답 없어 닫힌 시각(남긴 지 7일, REQ-216). 닫힌 건에 답하면 409 invalid_state")),
     "createdAt": DT,
     "revision": REVISION,
-})
+}, optional=HANDOFF_OWNER_READ_FIELDS)
 S["HandoffAnswerInput"] = obj({
     "baseRevision": BASE_REVISION,
     "text": string(1, 1000, col="handoffs.answer_text", desc="손님에게 그대로 전할 답(AI가 고치지 않음)"),
@@ -1003,7 +1014,9 @@ REFUND_CAUSES = ["customer_cancel", "shop_cancel", "change_reduced", "compensati
 S["RefundSummary"] = all_required({
     "refundId": UUID, "cause": enum(REFUND_CAUSES), "decision": enum(["full", "partial", "none"]),
     "amount": integer(0, 100000000), "decidedAt": DT, "sentAt": nullable(DT),
-})
+    "paymentRequestId": nullable(UUID), "changeRequestId": nullable(UUID),
+    "cancelledOrderId": dict(nullable(UUID), description="취소 환불의 실제 취소 주문 ID(재제작이면 재제작 주문), 해당 없음 null"),
+}, optional=("paymentRequestId", "changeRequestId", "cancelledOrderId"))
 S["ChangeSet"] = obj({
     "size": string(1, 30), "flavor": string(1, 30), "design": string(1, 30),
     "extras": arr(string(1, 30), 0, 20),
@@ -1111,6 +1124,7 @@ S["ShopCancelInput"] = obj({
 }, ["baseRevision", "reason"])
 S["RefundPreview"] = all_required({
     "order": ref("OrderRef"),
+    "revision": dict(ORDER_REVISION, description="계산과 같은 잠금 안에서 읽은 경로 주문의 revision. 재제작이면 재제작 주문의 값"),
     "cause": enum(REFUND_CAUSES),
     "receivedAmount": integer(0, 100000000, desc="받은 금액: 그 주문 결제 안내의 들어온 금액 합(REQ-165) = confirmedAmount + unconfirmedAmount"),
     "confirmedAmount": integer(0, 100000000, desc="확인된 결제의 합(결제 확인을 취소한 것은 빼고)"),
@@ -1119,14 +1133,14 @@ S["RefundPreview"] = all_required({
     "calculatedAmount": integer(0, 100000000, desc="가게 규칙의 계산값(maxAmount를 넘지 않음). 손님이 취소 카드에서 본 금액. 손님 취소는 바탕에서 수수료를 먼저 빼고(바탕보다 크면 0원) 비율을 곱해 원 미만 버림(basis, SPEC-016). "
                                                "취소 뒤 들어온 입금·더 들어온 금액은 그 결제 안내에서 결제로 확인하지 않은 몫(들어온 금액 - 확인된 결제)에서 앞 환불이 셈한 몫(basis.excludedAmount)을 뺀 값. 환불을 정한 뒤 같은 결제 안내에 또 들어온 입금이면 새로 들어온 몫(SPEC-016·071)"),
     "minAmount": integer(0, 100000000, desc="정할 수 있는 가장 작은 금액 = 계산값(REQ-170). 낮으면 422 below_calculated"),
-    "maxAmount": integer(0, 100000000, desc="정할 수 있는 가장 큰 금액(받은 금액 - 이미 정한 환불, REQ-165)"),
+    "maxAmount": integer(0, 100000000, desc="정할 수 있는 가장 큰 금액(0원 이상, 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액, REQ-165). 현재 감소 변경의 환불을 정할 때는 그 차액을 빼지 않음"),
     "basis": ref("RefundBasis"),
-}, desc="환불 계산 미리보기. order는 돈을 받고 환불을 남길 주문(재제작 주문이면 원래 주문, 그 재제작 주문은 basis.remakeOrder)")
+}, optional=("revision",), desc="환불 계산 미리보기. order는 돈을 받고 환불을 남길 주문(재제작 주문이면 원래 주문, 그 재제작 주문은 basis.remakeOrder)")
 S["ShopCancelResult"] = all_required({
     "outcome": outcome(),
     "order": ref("Order"),
     "refundPreview": nullable(ref("RefundPreview")),
-}, desc="받은 금액이 있으면 refundPreview를 보이고 환불 결정(API-050)으로 감")
+}, desc="받은 금액이 있으면 refundPreview를 보임. 열린 환불 결정 일이 있으면 API-050으로 감")
 S["ProductionMarkInput"] = obj({
     "baseRevision": BASE_REVISION,
     "mark": enum(["custom_material_ordered", "production_started", "completed"]),
@@ -1198,7 +1212,7 @@ S["RefundInput"] = obj({
     "paymentRequestId": dict(UUID, description="돌려줄 들어온 입금의 결제 안내(cause가 paid_after_cancel·over_received일 때 꼭, SPEC-071)"),
     "decision": enum(["full", "partial", "none"], col="refunds.decision",
                      desc="전액 환불·일부 환불·환불 없이 취소(계산값이 0원일 때만, REQ-170). 금액이 내려간 변경(change_reduced)은 차액 돌려주기라 partial(계산값 0원이면 none)만, full이면 필드 오류 not_allowed(SPEC-047)"),
-    "amount": integer(0, 100000000, col="refunds.amount", desc="none이면 0. 계산값보다 낮으면 필드 오류 below_calculated(REQ-170), 받은 금액 - 이미 정한 환불을 넘으면 exceeds_received"),
+    "amount": integer(0, 100000000, col="refunds.amount", desc="none이면 0. 계산값보다 낮으면 필드 오류 below_calculated(REQ-170), 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액을 넘으면 exceeds_received"),
     "overrideReason": string(1, 200, col="refunds.override_reason", desc="계산값과 다른 금액(보상이 아니라 높은 금액만 됨)이면 꼭 1~200자(없으면 필드 오류 required, REQ-084). 같으면 보내지 않음"),
 }, ["baseRevision", "cause", "decision", "amount"], desc="주문의 baseRevision으로 정함. 같은 사유의 환불은 한 번(G2). 우리는 돈을 옮기지 않음(REQ-079). "
                                                       "경로의 주문이 재제작 주문이면 원래 주문의 돈으로 셈해 환불을 원래 주문에 남김(SPEC-060)")
@@ -1236,12 +1250,20 @@ S["RefundSentInput"] = obj({
 }, ["baseRevision", "method"], desc="사장님이 반환한 뒤 '보냄'을 표시. 우리는 돈을 옮기지 않음(REQ-079)")
 
 # ── 변경 요청 ───────────────────────────────────────────────────────────────
+S["ChangeBaseDetails"] = all_required({
+    "size": nullable(string(1, 30)), "flavor": nullable(string(1, 30)), "design": nullable(string(1, 30)),
+    "extras": arr(string(1, 30), 0, 20),
+    "designNotes": nullable(string(0, 500)), "lettering": nullable(string(0, 50)), "colors": nullable(string(0, 100)),
+    "pickupAt": DT, "courierPickup": boolean(),
+}, desc="변경 요청이 본 주문 버전(baseVersion)의 비교용 값. 주문자 이름·전화번호·알레르기·제외할 재료는 포함하지 않음")
 S["ChangeRequest"] = all_required({
     "changeRequestId": UUID,
     "order": ref("OrderRef"),
     "baseVersion": integer(1, 2147483647, desc="손님 카드에 묶였던 주문 버전"),
     "orderVersion": integer(1, 2147483647, desc="지금 주문 버전. 다르면 반영하지 않음(REQ-133)"),
     "orderAmount": integer(0, 10000000, col="order_details.amount", desc="지금 주문 버전의 금액(원, 재제작 주문은 0). 변경 요청 화면이 수락 전 결과 한 줄의 새 금액(지금 금액에 고른 방향과 차이 금액을 더하거나 뺌)과 내려감의 한도(지금 금액 이하)를 보임(SPEC-042)"),
+    "baseDetails": ref("ChangeBaseDetails"),
+    "isRemake": boolean("재제작 주문인지"),
     "changes": ref("ChangeSet"),
     "newPickupAt": nullable(DT),
     "needsOwnerDay": boolean("새 날이 휴무·마감이라 받을지 사장님이 정함"),
@@ -1276,13 +1298,17 @@ S["ChangeDecisionResult"] = all_required({
 S["IssueReport"] = all_required({
     "issueReportId": UUID,
     "order": ref("OrderRef"),
+    "originalOrder": dict(nullable(ref("OrderRef")), description="재제작 주문에 들어온 신고의 원래 주문. 그 밖에는 null"),
     "orderVersion": integer(1, 2147483647),
     "paidAmount": integer(0, 100000000, desc="결제 금액(받은 금액, REQ-165). 재제작 주문에 들어온 신고(다시 신고)면 원래 주문의 받은 금액(SPEC-059)"),
+    "refundableAmount": dict(type="integer", minimum=0, description="원래 주문의 받은 금액에서 이미 기록된 환불 합계를 뺀 금액(원). 음수면 0"),
     "late": boolean("신고 기한 뒤에 옴(REQ-072). 사장님 화면에만 보이고 손님 안내·카드에는 쓰지 않음(REQ-250). 사장님이 에스컬레이션 건에서 남긴 신고는 그 건이 생긴 시각으로 봄(DEC-24)"),
     "status": enum(["reported", "decided", "closed"]),
     "description": nullable(string(1, 1000)),
     "healthConcern": boolean("먹고 아프다는 말(SPEC-057)"),
     "photos": arr(all_required({"url": SIGNED_URL}), 0, 5),
+    "firstReport": nullable(all_required({"issueReportId": UUID, "status": enum(["reported", "decided", "closed"])},
+                                         desc="같은 주문의 첫 신고에 연결된 경우 첫 신고와 현재 상태. 연결되지 않았으면 null")),
     "followUps": arr(all_required({"issueReportId": UUID, "reportedAt": DT}), 0, 20, desc="같은 주문의 뒤 신고(연결)"),
     "problemKind": nullable(enum(["spoiled", "foreign_matter", "other"], desc="사장님이 보상을 정할 때 고른 문제 종류: 상함·변질·이물·그 밖(REQ-247). 정하기 전에는 null")),
     "compensation": nullable(enum(["remake", "partial_refund", "full_refund", "other_compensation", "none"])),
@@ -1350,7 +1376,7 @@ S["Portfolio"] = all_required({
     "items": arr(ref("PortfolioItem"), 0, 200),
     "candidates": arr(all_required({
         "source": enum(["review_photo", "completion_photo"]), "photoId": UUID, "url": SIGNED_URL,
-        "order": ref("OrderRef"), "consent": enum(["consented", "not_consented", "withdrawn"]),
+        "order": {**nullable(ref("OrderRef")), "description": "30일 정리 뒤에는 주문 참조를 돌려주지 않음"}, "consent": enum(["consented", "not_consented", "withdrawn"]),
     }), 0, 200, desc="올릴 수 있는지 보이는 완성 사진·후기 사진. consented(동의하고 철회하지 않음)만 올릴 수 있음(REQ-209)"),
 })
 S["PortfolioInput"] = obj({
@@ -1659,6 +1685,7 @@ S["OriginalValue"] = all_required({
 S["OperatorDemoState"] = all_required({
     "seeded": boolean(),
     "shopId": nullable(UUID),
+    "availableShop": all_required({"id": UUID, "name": string(1)}),
     "realAiAvailable": boolean(),
     "orders": arr(all_required({
         "orderNo": ORDER_NO,
@@ -1672,19 +1699,21 @@ S["OperatorDemoState"] = all_required({
     "deposits": arr(all_required({
         "id": UUID,
         "orderNo": ORDER_NO,
+        "paymentRequestId": UUID,
         "amount": integer(1, 100000000),
         "receivedAt": DT,
-    }), hi=20),
-}, optional=["realAiAvailable"])
+    }, optional=["paymentRequestId"]), hi=20),
+}, optional=["realAiAvailable", "availableShop"])
 
 S["OperatorDemoMessageInput"] = all_required({
+    "shopId": UUID,
     "guest": integer(0, 3),
     "utterance": string(1, 500),
     "realAi": boolean(),
     "isFriend": boolean(),
     "allergyConsentRequired": boolean(),
     "privacyAudit": boolean(),
-}, optional=["realAi", "isFriend", "allergyConsentRequired", "privacyAudit"])
+}, optional=["shopId", "realAi", "isFriend", "allergyConsentRequired", "privacyAudit"])
 S["OperatorDemoGuestState"] = all_required({
     "guest": integer(0, 3), "consultationId": nullable(UUID), "isFriend": boolean(),
     "draft": nullable(all_required({
@@ -1731,33 +1760,36 @@ S["OperatorDemoMessageState"] = all_required({
         all_required({"outcome": string(1), "card": ref("SkillTemplateResponse")}),
         all_required({"ai": ref("OperatorDemoAiResult")}),
     ]},
-}, optional=["replayed", "result", "realAiAvailable", "guestState", "outbound", "privacy"])
+}, optional=["replayed", "result", "realAiAvailable", "availableShop", "guestState", "outbound", "privacy"])
 
 DEMO_ALLERGY_FIELD = string(0, 210, pattern=r"^[^\u0000]*$")
 DEMO_ORDERER_FIELDS = {"customerName": string(0, 210, pattern=r"^[^\u0000]*$"),
                        "customerPhone": string(4, 13, pattern=r"^(?:1234|010-0000-000[0-9]|0100000000[0-9])$")}
 S["OperatorDemoCardActionInput"] = obj({
+    "shopId": UUID,
     "guest": integer(0, 3), "cardKey": DEMO_CARD_REF, "latest": {"const": True},
-    "action": enum(["quote_accept", "allergy_accept", "allergy_decline", "allergy_answer", "orderer_submit", "order_confirm", "order_cancel"]),
-    "fields": obj({"allergyAnswer": DEMO_ALLERGY_FIELD, **DEMO_ORDERER_FIELDS}),
+    "action": enum(["quote_accept", "allergy_accept", "allergy_decline", "allergy_answer", "orderer_submit", "order_confirm", "order_cancel", "payment_claim_show", "payment_claim_confirm", "payment_claim_depositor", "payment_claim_decline", "amount_confirm_show", "amount_confirm_confirm", "amount_confirm_decline"]),
+    "fields": obj({"allergyAnswer": DEMO_ALLERGY_FIELD, "depositorName": DEMO_ALLERGY_FIELD, **DEMO_ORDERER_FIELDS}),
     "allergyConsentRequired": boolean(), "limitFixture": {"const": True},
 }, ["guest", "action"], oneOf=[{"required": ["cardKey"]}, {"required": ["latest"]}],
    allOf=[
-       {"if": {"properties": {"action": {"const": "quote_accept"}}}, "then": {"required": ["latest"]}},
+       {"if": {"properties": {"action": enum(["quote_accept", "payment_claim_show", "amount_confirm_show"])}}, "then": {"required": ["latest"]}},
        {"if": {"required": ["limitFixture"]}, "then": {"properties": {"action": {"const": "order_confirm"}}}},
        {"if": {"properties": {"action": enum(["allergy_accept", "allergy_answer"])}},
         "then": {"properties": {"fields": obj({"allergyAnswer": DEMO_ALLERGY_FIELD})}},
         "else": {"if": {"properties": {"action": {"const": "orderer_submit"}}},
                  "then": {"properties": {"fields": obj(DEMO_ORDERER_FIELDS)}},
-                 "else": {"properties": {"fields": obj({})}}}},
+                 "else": {"if": {"properties": {"action": {"const": "payment_claim_depositor"}}},
+                          "then": {"properties": {"fields": obj({"depositorName": DEMO_ALLERGY_FIELD})}},
+                          "else": {"properties": {"fields": obj({})}}}}},
    ])
 S["OperatorDemoCardActionState"] = all_required({
     **S["OperatorDemoState"]["properties"], "replayed": boolean(),
     "guestState": ref("OperatorDemoGuestState"), "outbound": arr(ref("OperatorDemoOutbound")),
     "result": {"oneOf": [all_required({"outcome": string(1)}), all_required({"ai": ref("OperatorDemoAiResult")})]},
-}, optional=["replayed", "result", "realAiAvailable", "guestState", "outbound"])
+}, optional=["replayed", "result", "realAiAvailable", "availableShop", "guestState", "outbound"])
 S["OperatorDemoHandoff"] = all_required({
-    **S["Handoff"]["properties"],
+    **{key: value for key, value in S["Handoff"]["properties"].items() if key not in HANDOFF_OWNER_READ_FIELDS},
     "tasks": arr(all_required({"id": UUID, "kind": string(1), "closedAt": nullable(DT)})),
     "alerts": arr(all_required({"id": UUID, "kind": string(1), "status": string(1)})),
 })
@@ -1765,6 +1797,7 @@ S["OperatorDemoHandoffs"] = all_required({
     "guest": integer(0, 3), "handoffs": arr(ref("OperatorDemoHandoff"), hi=30),
 })
 S["OperatorDemoOwnerAnswerInput"] = obj({
+    "shopId": UUID,
     "handoffId": UUID, "latestForGuest": integer(0, 3), "answer": string(1, 1000), "accept": boolean(),
 }, oneOf=[{"required": ["handoffId"]}, {"required": ["latestForGuest"]}],
    anyOf=[{"required": ["answer"]}, {"required": ["accept"]}])
@@ -1772,4 +1805,4 @@ S["OperatorDemoOwnerAnswerState"] = all_required({
     **S["OperatorDemoState"]["properties"], "replayed": boolean(),
     "outbound": arr(ref("OperatorDemoOutbound")),
     "result": all_required({"handoff": ref("OperatorDemoHandoff"), "delivery": enum(["sent", "deferred"]), "simulated": {"const": True}}),
-}, optional=["replayed", "result", "realAiAvailable", "outbound"])
+}, optional=["replayed", "result", "realAiAvailable", "availableShop", "outbound"])

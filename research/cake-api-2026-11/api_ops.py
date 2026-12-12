@@ -802,12 +802,12 @@ op(id="API-040", method="get", path="/owner/tasks", op="listOwnerTasks", tag="�
    summary="할 일 목록", spec=["SPEC-067", "SPEC-022", "SPEC-024", "SPEC-037"], auth="owner",
    desc="사장님이 정할 일(에스컬레이션 건·맞춤 주문·결제 확인 요청·맞추는 중·결제 기한 지남·변경 요청·문제 신고·환불 결정·취소 뒤 들어온 입금·장부 다시 연결·영업 신고 보류·영업 캘린더 기준을 넘는 날·환불 보내기(REQ-173)·들어온 입금 대조(REQ-167)). 환불 보내기는 '보냄'을 표시하면 닫히고, 정한 뒤 24시간이 지나면 한 번 다시 알린다. "
         "기다림 상태(waitStatus)는 에스컬레이션 건·맞춤 주문·변경 요청·문제 신고·결제 확인 요청·맞추는 중·환불 결정에만(SPEC-024, REQ-215): 기다림·지연·답함·답 없어 닫힘. "
-        "답 없어 닫힘은 에스컬레이션 건(7일)·맞춤 주문(그 픽업 날짜의 주문 마감)·변경 요청(변경 마감)·결제 확인 요청(결제 기한 상한)만이고, 맞추는 중·환불 결정·문제 신고는 지연 뒤에도 할 일 목록에 남는다(1-7). subject가 열 화면. "
+        "답 없어 닫힘은 에스컬레이션 건(7일)·맞춤 주문(그 픽업 날짜의 주문 마감)·변경 요청(변경 마감)·결제 확인 요청(결제 기한 상한)만이고, 맞추는 중·환불 결정·문제 신고는 지연 뒤에도 할 일 목록에 남는다(1-7). subject가 열 화면. refundTarget은 환불 결정 업무의 원인과 같은 가게·주문의 대상 ID만 제공하고 확인할 수 없으면 null. "
         "알림은 우리 서비스 채널로 가고, 사장님이 채널 친구가 아니면 alertChannelFriend false(SPEC-067). 순서: 열린 할 일은 지연(waitStatus late)이 앞, 그다음 기다림 기한(waitDueAt)이 이른 것, 기다림 기한이 없는 할 일은 그 뒤에 연 시각(openedAt) 순. 닫힌 할 일은 닫힌 시각(closedAt)이 늦은 것이 앞. 같으면 할 일 ID 순(DEC-14, 설계 재검토 RD-13).",
    params=[q("status", {"type": "string", "enum": ["open", "closed"]}, "열림·닫힘. 없으면 open", "open"), CURSOR, LIMIT,
            {"name": "X-Expected-Shop-Id", "in": "header", "required": False, "schema": {"type": "string", "format": "uuid"},
             "description": "API-002로 확인한 가게. 사장님 웹은 첫 조회·새로 고침·추가 조회에 항상 보낸다. 현재 세션의 가게와 다르거나 형식이 틀리면 목록을 읽기 전에 401 unauthenticated이고 웹은 내 정보를 다시 확인한다. 권한이나 조회 대상을 고르는 값이 아니며 가게는 세션으로만 정한다. 헤더가 없는 기존 호출도 허용한다."}],
-   ok=[(200, "OwnerTaskList", {"open_tasks": E.TASKS, "not_friend": E.TASKS_NOT_FRIEND, "empty": E.TASKS_EMPTY})],
+   ok=[(200, "OwnerTaskList", {"open_tasks": E.TASKS, "refund_tasks": E.TASKS_REFUND, "not_friend": E.TASKS_NOT_FRIEND, "empty": E.TASKS_EMPTY})],
    errors={404: ["shop_not_registered"]},
    fields=[("query:status", "not_allowed")],
    omit={"403": O403, "409": O409_READ},
@@ -819,6 +819,7 @@ op(id="API-040", method="get", path="/owner/tasks", op="listOwnerTasks", tag="�
 op(id="API-041", method="get", path="/owner/handoffs/{handoffId}", op="getHandoff", tag="에스컬레이션 건·상담",
    summary="에스컬레이션 건 하나", spec=["SPEC-022", "SPEC-023", "SPEC-021", "SPEC-079"], auth="owner",
    desc="에스컬레이션한 사유와 손님 말(전화번호·계좌번호는 원래 값으로 되돌린 글, 카드번호는 플레이스홀더와 끝 4자리, 긴 숫자는 플레이스홀더만, SPEC-021), 그 뒤 이 건에 덧붙은 질문(질문마다 사유와 관련 주문). 마감된 날 질문이면 requestedDay(마감된 날 질문은 열린 건에 덧붙지 않고 상담과 날짜마다 따로 건, SPEC-022). 다른 카카오 사용자의 사정도 관련 주문이 있으면 열린 건에 덧붙지 않고 상담과 주문마다 따로 건(SPEC-022). 추가 수락을 쓴 주문 요청이 있으면 dayUsedOrder. 결제 기다림 주문 한도 건(사유 order_limit)도 열린 건에 덧붙지 않고 상담마다 따로 건이고(SPEC-022), 그 손님의 결제 기다림 주문을 awaitingPaymentOrders로, 사장님이 고른 것을 limitDecision으로, 한도를 넘겨 받은 것을 쓴 주문 요청을 limitUsedOrder로 본다(SPEC-023). "
+        "첫 말과 가장 최근 덧붙은 질문 최대 49개를 시간순으로 제공하고, 생략한 질문 수는 omittedQuestionCount로 본다. 지연 안내 시각과 기다림 상태는 연결된 할 일의 waitDueAt·waitStatus로 본다. "
         "남긴 지 7일 동안 사장님 답이 없으면 서버가 status closed_no_answer와 closedAt으로 닫고 손님에게 다시 물어 달라고 한 번 알린다(REQ-216). "
         "사유가 다른 카카오 사용자(other_user)이고 관련 주문이 받은 주문인 열린 건이면 화면이 '이 주문의 문제 신고로 남기기'(API-083)를 보이고, 남긴 신고는 issueReport로 본다(SPEC-079). "
         "그 손님에게는 주문 내용·금액·주문자를 보이지 않았고, 관련 주문은 사장님 화면에만 보인다(REQ-252).",
@@ -853,7 +854,7 @@ op(id="API-042", method="post", path="/owner/handoffs/{handoffId}/answer", op="a
           "외부": ["example:deferred"], "노출": ["closed"], "화면": ["screen"]})
 
 op(id="API-083", method="post", path="/owner/handoffs/{handoffId}/issue-report", op="reportIssueFromHandoff", tag="에스컬레이션 건·상담",
-   summary="에스컬레이션 건에서 문제 신고로 남기기", spec=["SPEC-079", "SPEC-058", "SPEC-059"], auth="owner", idem=True,
+   summary="에스컬레이션 건에서 문제 신고로 남기기", spec=["SPEC-079", "SPEC-058", "SPEC-059", "SPEC-074"], auth="owner", idem=True,
    desc="주문자가 아닌 카카오 사용자가 받은 주문의 문제를 말해 넘어온 에스컬레이션 건(사유 other_user, REQ-253)에서 사장님이 '이 주문의 문제 신고로 남기기'를 누른다. "
         "서버는 그 건의 상담에 신고 내용(설명, 사진 없음)을 신고됨으로 두고, 그 건의 관련 주문에 문제 신고(reportedBy owner_from_handoff, 그 건)를 남긴다. "
         "신고 기한은 그 건이 생긴 시각으로 보고 기한 뒤면 사장님 화면에만 '기한 뒤'(late). 같은 주문에 열린 신고가 있으면 받되 첫 신고에 잇는다(SPEC-058과 같음). "
@@ -914,7 +915,7 @@ op(id="API-044", method="get", path="/owner/orders", op="listOrders", tag="주�
 
 op(id="API-045", method="get", path="/owner/orders/{orderId}", op="getOrder", tag="주문",
    summary="주문 하나", spec=["SPEC-031", "SPEC-013", "SPEC-045", "SPEC-068"], auth="owner",
-   desc="주문 내용 버전(새 버전이 앞), 참고 사진, 견적과 계산 근거(사장님께 전부, SPEC-013), 픽업 날의 자리, 결제 안내·결제·환불·변경 요청·제작(완성 사진과 사진마다의 게시 동의)·문제 신고. 주문 내용 버전마다 알레르기 정보 동의(동의함·동의 안 함·동의 필요 없음)와 알레르기 답(동의 안 함이면 없음, REQ-203). "
+   desc="주문 내용 버전(새 버전이 앞), 참고 사진, 견적과 계산 근거(사장님께 전부, SPEC-013), 픽업 날의 자리, 결제 안내·결제·환불·변경 요청·제작(완성 사진과 사진마다의 게시 동의)·문제 신고. 환불 요약에는 해당 결제 안내·변경 요청·실제 취소 주문 ID가 포함된다(해당 없음 null). 주문 내용 버전마다 알레르기 정보 동의(동의함·동의 안 함·동의 필요 없음)와 알레르기 답(동의 안 함이면 없음, REQ-203). "
         "다른 가게 주문과 끝나고 30일이 지나 보관 기록이 된 주문(SPEC-065, REQ-187)이면 404(SPEC-068).",
    params=[pid("orderId", "주문", E.ORDER_ID)],
    ok=[(200, "Order", {"custom_requested": E.CUSTOM_REQUESTED, "confirmed": E.ORDER_CONFIRMED, "changed": E.ORDER_CHANGED,
@@ -975,7 +976,7 @@ op(id="API-047", method="post", path="/owner/orders/{orderId}/overdue-decision",
 op(id="API-048", method="post", path="/owner/orders/{orderId}/shop-cancel", op="cancelOrderByShop", tag="주문",
    summary="가게 사정 취소", spec=["SPEC-048", "SPEC-016", "SPEC-015", "SPEC-071"], auth="owner", idem=True,
    desc="주문을 '가게 사정으로 취소됨'으로 두고 자리를 풀고 손님에게 알리고 장부 쓰기를 남긴다. 운영규정에 가게 사정 취소의 보상 조문이 있으면 손님 안내에 그 효과 글을 붙이고 계산에는 넣지 않는다. "
-        "받은 금액(결제 안내의 들어온 금액 합, REQ-165)이 있으면 받은 금액에서 이미 정한 환불과 따로 정할 환불을 뺀 바탕 전액을 계산값으로 한 refundPreview를 반환하고 화면은 환불 결정(API-050)으로 간다. "
+        "받은 금액(결제 안내의 들어온 금액 합, REQ-165)이 있으면 받은 금액에서 이미 정한 환불과 따로 정할 환불을 뺀 바탕 전액을 계산값으로 한 refundPreview를 반환한다. API-040에 열린 해당 환불 결정 일이 있을 때만 화면은 환불 결정(API-050)으로 간다. "
         "재제작 주문이면 원래 주문의 돈으로 셈하고(refundPreview.order는 원래 주문, basis.remakeOrder는 이 주문) 환불은 원래 주문에 남긴다(SPEC-060). "
         "결제 확인 요청 중이었으면 들어온 입금 대조 할 일을 남긴다(SPEC-071). "
         "받은 주문은 409 invalid_state, 이미 가게 사정으로 취소했으면 unchanged, 다른 사유로 취소된 주문은 409 already_decided.",
@@ -995,10 +996,10 @@ op(id="API-048", method="post", path="/owner/orders/{orderId}/shop-cancel", op="
 
 op(id="API-049", method="get", path="/owner/orders/{orderId}/refund-preview", op="getRefundPreview", tag="환불",
    summary="환불 계산 미리보기(가게 규칙)", spec=["SPEC-016", "SPEC-047", "SPEC-071"], auth="owner",
-   desc="그 주문이 받은 운영규정 버전, 취소 시각(아직이면 지금), 맞춤 재료 주문·제작 시작 시각, 받은 금액으로 계산값과 근거를 낸다. "
+   desc="그 주문이 받은 운영규정 버전, 취소 시각(아직이면 지금), 맞춤 재료 주문·제작 시작 시각, 받은 금액으로 계산값과 근거를 낸다. 같은 잠금의 경로 주문 revision을 함께 제공한다. "
         "받은 금액은 결제 안내의 들어온 금액 합(확인된 결제와 결제로 확인하지 않은 들어온 금액, REQ-165). "
         "주문의 받은 금액 합이 1억 원을 넘으면 자동 계산하지 않고 직접 처리 안내와 422 validation_failed(out_of_range)를 반환한다. "
-        "정할 수 있는 가장 작은 금액은 계산값(REQ-170), 가장 큰 금액은 받은 금액 - 이미 정한 환불. 받은 금액이 0원이면 0원(SPEC-016). 같은 입력이면 같은 값. "
+        "정할 수 있는 가장 작은 금액은 계산값(REQ-170), 가장 큰 금액은 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액(현재의 감소 변경 쪽 환불을 정할 때만 그 차액은 빼지 않음). 받은 금액이 0원이면 0원(SPEC-016). 같은 입력이면 같은 값. "
         "손님 취소는 SPEC-016의 차례로 셈한다: 바탕 = 받은 금액 - basis.excludedAmount(이미 정한 환불 + 따로 정할 환불의 계산값) → 맞춤 재료 주문·제작 시작 전이면 제작 전 비율, "
         "뒤면 기준 픽업 일시(basis.pickupBasisAt)까지 남은 시간(1시간 미만 버림, 지났으면 0)이 든 단계의 비율(단계가 없는 버전은 제작 전 비율) → 고정 취소 수수료를 먼저 뺌(바탕보다 크면 0원) "
         "→ 비율을 곱해 원 미만 버림 → 0원 이상 바탕 이하(예시 after_start: (36,000 - 5,000) × 50% = 15,500원). 가게 사정 취소는 바탕 전액, 금액이 내려간 변경은 내려간 금액. "
@@ -1020,13 +1021,13 @@ op(id="API-049", method="get", path="/owner/orders/{orderId}/refund-preview", op
 
 op(id="API-050", method="post", path="/owner/orders/{orderId}/refunds", op="decideRefund", tag="환불",
    summary="환불 결정", spec=["SPEC-047", "SPEC-016", "SPEC-066", "SPEC-064", "SPEC-067", "SPEC-049", "SPEC-071"], auth="owner", idem=True,
-   desc="전액 환불·일부 환불·환불 없이 취소 가운데 하나를 고른다. 보상이 아닌 환불은 계산값보다 낮을 수 없고(422 below_calculated, REQ-170) 받은 금액 - 이미 정한 환불을 넘을 수 없다(422 exceeds_received). "
+   desc="전액 환불·일부 환불·환불 없이 취소 가운데 하나를 고른다. 보상이 아닌 환불은 계산값보다 낮을 수 없고(422 below_calculated, REQ-170) 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액을 넘을 수 없다(422 exceeds_received, 현재 감소 변경의 차액은 빼지 않음). "
         "계산값과 다르면(보상이 아니라 높을 때만 됨) 사유 1~200자가 꼭 있다(422 required, REQ-084). 환불 없이 취소는 계산값이 0원일 때만. "
         "금액이 내려간 변경(change_reduced)은 차액 돌려주기라 partial만 받고(계산값이 0원이면 none) full이면 422 not_allowed(SPEC-047). "
         "orderId가 재제작 주문이면 원래 주문의 돈으로 셈해 환불을 원래 주문에 남긴다(refund.order는 원래 주문, SPEC-060). 손님에게 환불 금액과 받는 방법을 한 번 알리고 장부 쓰기를 남긴다. "
         "돌려줄 금액이 있으면 할 일 '환불 보내기'를 열고(정한 뒤 24시간이 지나면 한 번 다시 알림, REQ-173), 계좌로 돌려줄 환불에 손님 계좌가 없으면 상담에서 묻는다(REQ-171). "
         "취소 뒤 들어온 입금·더 들어온 금액은 paymentRequestId가 꼭 있다(SPEC-071). 본문의 changeRequestId·paymentRequestId가 없거나 그 주문 것이 아니면 422 reference_not_found(DEC-02). "
-        "우리는 돈을 옮기지 않는다: 사장님이 가게 계좌에서 반환한 뒤 API-061로 '보냄'을 표시한다(REQ-079). 보상 환불은 API-065. 같은 사유의 환불을 이미 정했으면 409 already_decided. "
+        "우리는 돈을 옮기지 않는다: 사장님이 가게 계좌에서 반환한 뒤 API-061로 '보냄'을 표시한다(REQ-079). 보상 환불은 API-065. 같은 사유의 환불을 이미 정했으면 409 already_decided. 정확히 하나의 같은 가게·주문 중복 환불을 찾았으면 refundId를 함께 반환한다(요청 키 재응답에는 생략할 수 있음). "
         "취소 뒤 들어온 입금·더 들어온 금액의 환불은 그 결제 안내의 지금 들어온 금액까지 셈한 것으로 남아, 새로 들어온 몫 없이 같은 결제 안내의 환불을 또 정하면 409 already_decided이고, "
         "환불을 정한 뒤 같은 결제 안내에 또 들어온 입금(API-059 arrived)은 새 환불로 정한다(예시 over_received_again, SPEC-047, SPEC-071).",
    params=[pid("orderId", "주문", E.ORDER_ID)],
@@ -1185,7 +1186,7 @@ op(id="API-059", method="post", path="/owner/payment-requests/{paymentRequestId}
         "같은 결제 안내에 또 들어온 입금은 그 결제 안내의 지금 revision으로 들어옴을 다시 남겨 들어온 금액에 더한다(같은 결과여도 unchanged가 아님, 같은 요청 키는 처음 응답, 옛 revision은 409 version_conflict). "
         "그 결제 안내의 들어온 금액을 셈한 환불을 이미 정했으면 새로 들어온 몫을 돌려줄 '더 들어온 금액' 환불 정할 일을 새로 남기고, 아직 정하지 않았으면 그 정할 일의 계산값이 커진다(예시 arrived_again, 설계 재검토 남은 빈 곳). "
         "확인된 결제 안내의 들어옴은 결제 뒤 더 들어온 입금이라 already_decided가 아니다. "
-        "결제 확인 취소(void)는 제작을 시작하지 않은 확인된 결제에만: 사유와 시각을 남기고 결제 안내는 나감, 주문은 결제 기다림, 자리는 가예약으로 되돌리고 손님에게 정정 안내를 한 번 보낸다(SPEC-070, REQ-169). "
+        "결제 확인 취소(void)는 제작을 시작하지 않은 확인된 결제에만: 사유와 시각을 남기고 결제 안내는 나감, 주문은 결제 기다림, 자리는 가예약으로 되돌리고 손님에게 정정 안내를 한 번 보낸다(SPEC-070, REQ-169). 마지막 손님의 확인 요청보다 나중에 취소한 경우 같은 안내의 새 카드로 한 번 더 확인 요청을 받는다(SPEC-033, DEC-34). "
         "제작을 시작했거나, 차액 결제이거나, 반영됐거나 열린 변경 요청이나 정한 환불이 있거나, 들어온 금액이 안내 금액보다 많으면(더 들어온 금액의 환불이 먼저) 409 invalid_state(SPEC-070).",
    params=[pid("paymentRequestId", "결제 안내", E.PR_CLAIMED["paymentRequestId"])],
    body="ReconciliationInput",
@@ -1260,7 +1261,7 @@ op(id="API-061", method="post", path="/owner/refunds/{refundId}/sent", op="markR
 # ═══ 변경 요청 ════════════════════════════════════════════════════════════════
 op(id="API-062", method="get", path="/owner/change-requests/{changeRequestId}", op="getChangeRequest", tag="변경 요청",
    summary="변경 요청 하나", spec=["SPEC-042", "SPEC-041", "SPEC-043", "SPEC-044"], auth="owner",
-   desc="바꾸려는 내용, 묶인 주문 버전과 현재 버전, 변경 마감 시각, 새 날을 사장님이 정해야 하는지, 차액 결제(손님의 새 금액 확인 포함, SPEC-076). "
+   desc="바꾸려는 내용, 묶인 주문 버전의 비교용 값(baseDetails), 재제작 여부(isRemake), 묶인 주문 버전과 현재 버전, 변경 마감 시각, 새 날을 사장님이 정해야 하는지, 차액 결제(손님의 새 금액 확인 포함, SPEC-076). "
         "차액 결제 기한이 지나거나 손님이 새 금액을 받지 않으면 서버가 '차액 없어 닫힘'으로 두고 차액을 기다리며 잡아 둔 새 날 자리를 푼다(SPEC-044, REQ-233, REQ-234). "
         "맞추는 중인 차액 결제는 기한으로 닫지 않고 사장님의 '대조 완료'나 '변경 닫기'(API-059)로만 끝난다(REQ-235). "
         "변경 마감까지 사장님 답이 없으면 서버가 '답 없어 닫힘'(closed_no_answer)으로 닫고 주문은 원래대로 둔다(REQ-214).",
@@ -1307,12 +1308,13 @@ op(id="API-063", method="post", path="/owner/change-requests/{changeRequestId}/d
 # ═══ 문제 신고 ════════════════════════════════════════════════════════════════
 op(id="API-064", method="get", path="/owner/issue-reports/{issueReportId}", op="getIssueReport", tag="문제 신고",
    summary="문제 신고 하나", spec=["SPEC-058", "SPEC-059", "SPEC-057", "SPEC-079"], auth="owner",
-   desc="신고 사진·설명·주문 내용 버전·결제 금액, 기한 뒤인지, 먹고 아프다는 말인지, 같은 주문의 뒤 신고. "
+   desc="신고 사진·설명·주문 내용 버전·받은 금액과 남은 환불 한도, 기한 뒤인지, 먹고 아프다는 말인지, 같은 주문의 뒤 신고. "
+        "재제작 신고면 원래 주문을, 연결 신고면 같은 주문의 첫 신고와 현재 상태를 함께 보여 준다. "
         "보상을 정했으면 문제 종류·보상과 보상 없음의 사유나 그 밖의 보상의 한 일·금액(사장님 화면에만, SPEC-059). "
-        "신고한 사람이 주문자인지 사장님이 에스컬레이션 건에서 남긴 것인지와 그 건(SPEC-079). '기한 뒤'(late)는 사장님 화면에만 보이고 손님 안내에는 쓰지 않는다(REQ-250).",
+        "신고한 사람이 주문자인지 사장님이 에스컬레이션 건에서 남긴 것인지와 그 건(SPEC-079). '기한 뒤'(late)는 사장님 화면에만 보이고 손님 안내에는 쓰지 않는다(REQ-250). 주문이 보관 기록으로 전환되면 이 조회는 404를 반환한다.",
    params=[pid("issueReportId", "문제 신고", E.ISSUE["issueReportId"])],
-   ok=[(200, "IssueReport", {"reported": E.ISSUE, "remake_decided": E.ISSUE_REMAKE, "other_compensation": E.ISSUE_OTHER,
-                             "from_handoff": E.ISSUE_FROM_HANDOFF})],
+   ok=[(200, "IssueReport", {"reported": E.ISSUE, "remake_decided": E.ISSUE_REMAKE, "on_remake": E.ISSUE_ON_REMAKE,
+                             "linked": E.ISSUE_LINKED, "other_compensation": E.ISSUE_OTHER, "from_handoff": E.ISSUE_FROM_HANDOFF})],
    errors={404: ["not_found"]},
    omit={"403": O403, "409": O409_READ, "422": O422_PATHONLY},
    kinds={"접근": ["security", "401:unauthenticated"], "대상": ["404:not_found"], "노출": ["closed"], "화면": ["screen"]})
@@ -1423,7 +1425,7 @@ op(id="API-070", method="post", path="/kakao/skills/message", op="receiveCustome
         "첫 메시지에 답하기 전에 AI 상담 고지와 처리방침 주소를 먼저 포함하고(SPEC-018), 먼저 보내지 못한 안내(손님이 친구가 아니거나 그 가게의 먼저 보내기가 안 됨, REQ-181)가 있으면 답보다 먼저 포함한다(SPEC-066). "
         "문의 끊김이나 상담 끝남으로 닫힌 손님에게도 이 안내(결제 안내·사장님 답·전날 안내 등)는 막지 않는다(REQ-212). 이때 보인 결제 안내는 그때를 전해진 시각으로 남겨 결제 기한을 그때부터 세고(REQ-218), "
         "결제 기한 상한이 지나 기한 지남이 된 결제 안내는 계좌 대신 '결제 기한이 지나 사장님이 확인하고 있어요'만 보인다(SPEC-037). "
-        "새 금액 확인이 필요한 결제 안내는 계좌 대신 새 금액 확인 카드를 보이고(SPEC-076), 손님이 확인하기 전에 입금했다고 하면 입금 알리기 카드 대신 그 카드를 다시 보인다(card_shown, SPEC-033). "
+        "새 금액 확인이 필요한 결제 안내는 계좌 대신 새 금액 확인 카드를 보이고(SPEC-076), 손님이 확인하기 전에 입금했다고 하면 입금 알리기 카드 대신 그 카드를 다시 보인다(card_shown, SPEC-033). 입금을 이미 알린 뒤에는 다시 받지 않지만 그 확인 요청보다 나중의 결제 확인 취소가 있으면 상한 전에 새 입금 알리기 카드를 보인다(DEC-34). "
         "손님이 자기 주문을 물으면 그 사용자가 요청한 주문마다 상태·픽업 일시·주문 내용 요약·금액과 결제가 확인된 시각·정한 환불과 보낸 때를 서버가 저장된 값으로 보인다(SPEC-040, REQ-241). "
         "변경·취소·문제 신고는 그 주문을 요청한 같은 카카오 사용자에게서만 받는다(REQ-251). 다른 사용자가 주문번호로 묻거나 바꾸려 하면 없는 주문번호와 같은 답을 주어 주문이 있는지 알리지 않고(REQ-252), "
         "선물로 받았다는 것처럼 사정을 말하면 사유 other_user로 에스컬레이션한다(handed_over, REQ-253). 관련 주문이 있으면 그 말은 다른 열린 건에 덧붙지 않고 상담과 주문마다 따로 건이 되어(SPEC-022) 사장님이 그 건에서 문제 신고로 남길 수 있다(API-083). "
@@ -1469,7 +1471,7 @@ op(id="API-071", method="post", path="/kakao/skills/card", op="pressConfirmCard"
         "입금 알리기·변경 요청·취소·신고·동의 철회도 같은 방법. 카드를 받은 사용자가 아니면 card_not_yours, 버전이 바뀌었으면 card_stale과 새 카드, 기한이 지났으면 card_expired와 새 카드. "
         "같은 카드를 다시 누르면 card_used와 처음 결과(G2). 아무것도 남기지 못하면 retry_needed. 카드 값은 서버 기록에서만 오고 손님 말로 바꿀 수 없다(SPEC-069). "
         "주문자 정보 카드의 '주문자 정보' 블록과 입금 알리기 카드의 '입금자 이름' 블록도 이 스킬로 오고, action.params에 customer_name·customer_phone이나 depositor_name을 담는다(설계 재검토 H11). "
-        "이 값은 AI로 보내지 않는다(REQ-178). 형식(이름 1~30자, 연락처 숫자와 '-' 8~14자)이 맞으면 초안에 남기고 주문 요청 카드를 보내거나(orderer_saved, SPEC-072) 그 이름으로 결제 확인을 요청한다(payment_claimed, SPEC-033). "
+        "이 값은 AI로 보내지 않는다(REQ-178). 형식(이름 1~30자, 연락처 숫자와 '-' 8~14자)이 맞으면 초안에 남기고 주문 요청 카드를 보내거나(orderer_saved, SPEC-072) 그 이름으로 결제 확인을 요청한다(payment_claimed, SPEC-033). 확인 요청은 결제 안내마다 한 번, 다만 그 요청 이후 결제 확인 취소가 있으면 나감·기한 지남 안내(상한 전)에 새 카드로 한 번 더 요청한다. 이전 거절 업무 결과를 보존하고 새 할 일과 사장님 알림을 각각 한 건 남긴다(DEC-34). 기한 뒤에는 자리를 되살리지 않는다. "
         "형식이 틀리면 아무것도 남기지 않고 다시 묻는다(input_invalid). 입금 알리기 카드의 '결제 확인 요청'을 바로 누르면 입금자 이름은 주문자 이름이다(REQ-176). "
         "알레르기 정보 카드의 '동의하고 알려 주기'가 연 '알레르기 답' 블록은 받은 답을 action.params.allergy_answer에 담아 이 스킬로 온다. 답이 1~200자('없음'도 답)면 동의(동의 글 버전·시각)와 알레르기 답을 한 트랜잭션으로 초안에 남기고, "
         "주문자 이름·연락처가 없으면 주문자 정보 카드를, 있으면 주문 요청 카드를 보낸다(allergy_saved, SPEC-075, REQ-201, REQ-202). 답이 비거나 200자를 넘으면 아무것도 남기지 않고 '알레르기가 있는 재료를 200자까지 알려 주세요(없으면 없음)' 카드(알레르기 답 블록 버튼)를 다시 보낸다(input_invalid). 알레르기 정보 카드는 보낸 뒤 초안이 바뀌어도 card_stale로 거절하지 않고 받은 동의와 답을 남기며, 다음 카드를 바뀐 초안으로 만든다(SPEC-075). "
@@ -1548,8 +1550,8 @@ op(id="API-073", method="post", path="/kakao/skills/event", op="showNotice", tag
 # ═══ 스테이징 운영자 시연 ════════════════════════════════════════════════════
 op(id="API-085", method="get", path="/operator/demo", op="getOperatorDemo", tag="운영자",
    summary="운영자 시연 준비 상태 조회", spec=["SPEC-071"], auth="operator", staging=True,
-   desc="시연 기능을 켠 스테이징의 합성 가게 준비 상태와 주문·입금을 읽는다. 그 외 환경에서는 404다. "
-        "실제 AI 상담을 선택할 수 있는지 함께 읽는다. 생성·삭제·입금·예약 작업과 초기화 차단 응답은 연결된 내부 계약에 적는다.",
+   desc="시연 기능을 켠 스테이징의 선택 가능한 가게, 준비 상태와 주문·입금을 읽는다. 그 외 환경에서는 404다. "
+        "상담 QA의 실제 AI 사용 가능 여부를 함께 읽는다. 생성·삭제·입금·대조·예약 작업과 초기화 차단 응답은 연결된 내부 계약에 적는다.",
    ok=[(200, "OperatorDemoState", {"empty": {"seeded": False, "shopId": None, "orders": [], "deposits": [], "realAiAvailable": False}})],
    errors={404: ["not_found"]},
    omit={"403": O403_OPERATOR, "409": O409_READ, "422": O422_NOINPUT},
@@ -1559,7 +1561,7 @@ op(id="API-085", method="get", path="/operator/demo", op="getOperatorDemo", tag=
 op(id="API-086", method="post", path="/operator/demo/message", op="sendOperatorDemoMessage", tag="운영자",
    summary="합성 상담 메시지 수신", spec=["SPEC-071"], auth="operator", staging=True, idem=True,
    desc="시연 기능을 켠 스테이징의 고정 합성 가게 한 곳에서만 받는다. 같은 출처와 활성 2단계 인증 운영자 세션이 필요하다. "
-        "realAi가 true일 때만 실제 모델 처리를 요청하며 상담·가게 비용 한도를 확인한다. 카카오 콜백 주소를 받거나 발신하지 않는다. "
+        "스테이징에서 상담 QA의 유료 호출 설정을 별도로 켜고 realAi가 true일 때만 실제 모델 처리를 요청하며 상담·가게 비용 한도를 확인한다. 카카오 콜백 주소를 받거나 발신하지 않는다. "
         "같은 요청 키는 결과를 다시 읽고 모델 처리를 시작하지 않는다.",
    body="OperatorDemoMessageInput", body_examples={"simulation": {"guest": 0, "utterance": "1호 케이크를 예약하고 싶어요."}},
    ok=[(200, "OperatorDemoMessageState", {"answered": {
@@ -1574,7 +1576,7 @@ op(id="API-086", method="post", path="/operator/demo/message", op="sendOperatorD
 
 op(id="API-087", method="post", path="/operator/demo/card-action", op="pressOperatorDemoCard", tag="운영자",
    summary="합성 손님의 확인 카드와 전용 입력", spec=["SPEC-071", "SPEC-072", "SPEC-075", "SPEC-028"], auth="operator", staging=True, idem=True,
-   desc="스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 기존 실제 AI 상담을 사용한다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.",
+   desc="스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 상담 QA의 유료 호출 설정을 별도로 켠 경우에 기존 실제 AI 상담을 사용한다. 결제 확인 카드 표시는 현재 상담의 합성 주문 하나로 모델 없이 준비하며 버튼과 입금자 입력은 기존 카드 처리기로 넘긴다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.",
    body="OperatorDemoCardActionInput", body_examples={"decline": {"guest": 0, "latest": True, "action": "allergy_decline"}},
    ok=[(200, "OperatorDemoCardActionState", {"declined": {"seeded": True, "shopId": "de000000-0000-4000-8000-000000000001",
        "orders": [], "deposits": [], "realAiAvailable": True, "result": {"outcome": "allergy_declined"}, "outbound": []}})],

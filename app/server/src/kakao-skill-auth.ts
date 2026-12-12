@@ -138,7 +138,7 @@ export async function kakaoReceiptKey(
   secret: Secret,
   payload: Pick<KakaoSkillPayload, "botId" | "blockId" | "userId" | "utterance">,
   receivedAt: Date,
-  kind: "message" | "review",
+  kind: "message" | "review" | "card",
 ): Promise<string> {
   const interval = Math.floor(receivedAt.getTime() / 2_000);
   const input = JSON.stringify([

@@ -16,8 +16,10 @@ const order = {
   amount: 35000,
   hasPickupNotice: false,
 };
-const seeded = { seeded: true, orders: [order], deposits: [] };
-const empty = { seeded: false, orders: [], deposits: [] };
+const shopId = "de000000-0000-4000-8000-000000000001";
+const availableShop = { id: shopId, name: "[시연] 달빛 케이크" };
+const seeded = { seeded: true, availableShop, orders: [order], deposits: [] };
+const empty = { seeded: false, availableShop, orders: [], deposits: [] };
 const json = (data: unknown) => Response.json(data);
 
 afterEach(() => {
@@ -102,7 +104,18 @@ it("메시지 응답 카드와 대조 금액을 표시하고 삭제를 한 번 �
         },
       });
     if (url.endsWith("/deposit"))
-      return json({ ...seeded, deposits: [{ id: "deposit-demo", orderNo: "DEMO0001", amount: 34000 }] });
+      return json({
+        ...seeded,
+        deposits: [
+          { id: "deposit-demo", orderNo: "DEMO0001", paymentRequestId: order.paymentRequestId, amount: 34000 },
+        ],
+      });
+    if (url.endsWith("/reconcile"))
+      return json({
+        ...seeded,
+        orders: [{ ...order, paymentStatus: "mismatch" }],
+        result: { reconciliation: "mismatch" },
+      });
     if (url.endsWith("/clear")) return json(empty);
     return json(seeded);
   });
@@ -113,11 +126,17 @@ it("메시지 응답 카드와 대조 금액을 표시하고 삭제를 한 번 �
   fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
   expect(await screen.findByText("가게에 전달했어요.")).toBeTruthy();
   expect(fetch.mock.calls.find(([url]) => url.endsWith("/message"))?.[1].body).toBe(
-    JSON.stringify({ guest: 0, utterance: "레터링 케이크 문의" }),
+    JSON.stringify({ shopId, guest: 0, utterance: "레터링 케이크 문의" }),
   );
   fireEvent.change(screen.getByLabelText("입금액(원)"), { target: { value: "34000" } });
-  fireEvent.click(screen.getByRole("button", { name: "입금 기록 추가" }));
+  fireEvent.click(screen.getByRole("button", { name: "입금 넣기" }));
   expect(await screen.findByText("DEMO0001 · 34,000원")).toBeTruthy();
+  expect(fetch.mock.calls.some(([url]) => url.endsWith("/reconcile"))).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "대조 실행" }));
+  expect(await screen.findByText("입금액이 달라 금액 불일치로 기록했어요.")).toBeTruthy();
+  expect(fetch.mock.calls.find(([url]) => url.endsWith("/reconcile"))?.[1].body).toBe(
+    JSON.stringify({ shopId, depositId: "deposit-demo" }),
+  );
   fireEvent.click(screen.getByRole("button", { name: "시연 자료 지우기" }));
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/clear"))).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "지우기" }));
@@ -154,41 +173,48 @@ it.each(["환불 기록", "실제 AI 상담의 비용 기록을 보존해야 해
   },
 );
 
-it("실제 AI는 매 전송마다 선택하며 초안·인계·비용을 표시한다", async () => {
-  const data = { ...seeded, realAiAvailable: true };
-  const fetch = vi.fn(async (url: string, _init: RequestInit) => {
-    if (!url.endsWith("/message")) return json(data);
-    return json({
-      ...data,
-      result: {
-        ai: {
-          status: "handed_over",
-          reply: "사장님께 확인할게요.",
-          disclosure: null,
-          handoff: "ai_failure",
-          draft: { pickupDay: null, pickupTime: null, size: "1호", flavor: "생크림", design: null, lettering: null },
-          costKrw: "0.25",
-          calls: 1,
-          unpricedCalls: 0,
-        },
-      },
-    });
+it("QA API에 실제 AI가 열려 있어도 화면은 선택한 가게의 모의 수신만 보낸다", async () => {
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) => json({ ...seeded, realAiAvailable: true }));
+  vi.stubGlobal("fetch", fetch);
+  render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
+  const shop = await screen.findByLabelText<HTMLSelectElement>("가게");
+  expect([...shop.options].map(({ value }) => value)).toEqual(["", shopId]);
+  fireEvent.change(shop, { target: { value: "" } });
+  expect(screen.queryByLabelText("메시지")).toBeNull();
+  fireEvent.change(shop, { target: { value: shopId } });
+  expect(screen.queryByRole("checkbox", { name: "실제 AI로 보내기(유료)" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("메시지"), { target: { value: "합성 문의" } });
+  fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
+  await waitFor(() =>
+    expect(fetch.mock.calls.find(([url]) => url.endsWith("/message"))?.[1].body).toBe(
+      JSON.stringify({ shopId, guest: 0, utterance: "합성 문의" }),
+    ),
+  );
+});
+
+it("대조가 거부되면 실패를 알리고 방금 기록한 입금을 화면에 유지한다", async () => {
+  const deposit = {
+    id: "demo-deposit",
+    orderNo: order.orderNo,
+    paymentRequestId: order.paymentRequestId,
+    amount: 35000,
+  };
+  const fetch = vi.fn(async (url: string) => {
+    if (url.endsWith("/deposit")) return json({ ...seeded, deposits: [deposit] });
+    if (url.endsWith("/reconcile")) {
+      return Response.json(
+        { type: "/problems/invalid_state", title: "지금 상태에서는 할 수 없어요", status: 409, code: "invalid_state" },
+        { status: 409, headers: { "content-type": "application/problem+json" } },
+      );
+    }
+    return json(seeded);
   });
   vi.stubGlobal("fetch", fetch);
   render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
-  const choice = await screen.findByRole<HTMLInputElement>("checkbox", { name: "실제 AI로 보내기(유료)" });
-  expect(choice.checked).toBe(false);
-  fireEvent.change(screen.getByLabelText("메시지"), { target: { value: "합성 문의" } });
-  fireEvent.click(choice);
-  fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
-  expect(await screen.findByText("사장님께 확인할게요.")).toBeTruthy();
-  expect(screen.getByText("1호 · 생크림")).toBeTruthy();
-  expect(screen.getByText("있음")).toBeTruthy();
-  expect(screen.getByText("1회 · 0.25원")).toBeTruthy();
-  expect(choice.checked).toBe(false);
-  expect(fetch.mock.calls.filter(([url]) => url.endsWith("/message")).map(([, init]) => init.body)).toEqual([
-    JSON.stringify({ guest: 0, utterance: "합성 문의", realAi: true }),
-  ]);
+  fireEvent.click(await screen.findByRole("button", { name: "입금 넣기" }));
+  fireEvent.click(await screen.findByRole("button", { name: "대조 실행" }));
+  expect(await screen.findByRole("heading", { name: "지금 상태에서는 할 수 없어요" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "대조 실행" }).closest("li")?.textContent).toContain("DEMO0001 · 35,000원");
 });
 
 it("선택한 손님의 새 상담을 시작한다", async () => {
@@ -200,8 +226,72 @@ it("선택한 손님의 새 상담을 시작한다", async () => {
   await waitFor(() =>
     expect(
       fetch.mock.calls.some(
-        ([url, init]) => url.endsWith("/new-consultation") && init?.body === JSON.stringify({ guest: 1 }),
+        ([url, init]) => url.endsWith("/new-consultation") && init?.body === JSON.stringify({ shopId, guest: 1 }),
       ),
     ).toBe(true),
   );
+});
+
+it("준비된 주문 요청 카드는 모델 없이 제출하고 마스킹된 결제 안내를 표시한다", async () => {
+  const fetch = vi.fn(async (url: string, _init: RequestInit) => {
+    if (!url.endsWith("/card-action")) return json(seeded);
+    return json({
+      ...seeded,
+      result: { outcome: "order_requested" },
+      outbound: [
+        {
+          kind: "text",
+          title: null,
+          body: "주문을 요청했어요(주문번호 DEMO0001). 결제가 확인되면 확정돼요",
+          buttons: [],
+          cardKey: null,
+        },
+        {
+          kind: "text",
+          title: null,
+          body: "결제 안내 · 주문번호 DEMO0001\n결제할 금액 35,000원\n계좌번호 [MASKED]\n이 안내가 전달된 때부터 12시간 안",
+          buttons: [],
+          cardKey: null,
+        },
+      ],
+    });
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
+  fireEvent.change(await screen.findByLabelText("시연 손님"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "준비된 주문 요청 확인" }));
+  expect(await screen.findByText(/계좌번호 \[MASKED\]/)).toBeTruthy();
+  expect(screen.getByText(/12시간 안/)).toBeTruthy();
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith("/card-action")).map(([, init]) => init.body)).toEqual([
+    JSON.stringify({ shopId, guest: 1, action: "order_confirm", latest: true }),
+  ]);
+  expect(fetch.mock.calls.some(([url]) => url.endsWith("/message"))).toBe(false);
+});
+
+it.each([
+  ["새 금액 카드 보기", { action: "amount_confirm_show" }],
+  ["이 금액으로 할게요", { action: "amount_confirm_confirm" }],
+  ["안 할래요", { action: "amount_confirm_decline" }],
+  ["결제 확인 카드 보기", { action: "payment_claim_show" }],
+  ["결제 확인 요청", { action: "payment_claim_confirm" }],
+  ["합성 입금자 이름으로 요청", { action: "payment_claim_depositor", fields: { depositorName: "합성 입금자" } }],
+  ["결제 확인 요청 안 함", { action: "payment_claim_decline" }],
+] as const)("모델 없이 선택한 손님의 %s 카드를 실행한다", async (label, action) => {
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => json(seeded));
+  vi.stubGlobal("fetch", fetch);
+  render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
+  fireEvent.change(await screen.findByLabelText("시연 손님"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: label }));
+  await waitFor(() =>
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/card-action")).map(([, init]) => init?.body)).toEqual([
+      JSON.stringify({
+        shopId,
+        guest: 1,
+        action: action.action,
+        latest: true,
+        ...("fields" in action ? { fields: action.fields } : {}),
+      }),
+    ]),
+  );
+  expect(fetch.mock.calls.some(([url]) => url.endsWith("/message"))).toBe(false);
 });

@@ -38,6 +38,7 @@ interface SummaryRow {
 }
 export interface OrderCardSummary {
   readonly timeZone: string;
+  fingerprintFor(cardKey: string): Promise<string>;
   textFor(expiresAt: Date, state?: KakaoOrderCardState, afterAllergyDeclined?: boolean): string | null;
 }
 export function orderCardDeadline(text: string, timeZone: string, expiresAt: Date): string {
@@ -61,6 +62,8 @@ export async function readPreparedOrderSummary(
     await db.run<SummaryRow>(
       `SELECT d.pickup_day::text,d.pickup_time::text,d.courier_pickup,d.design_notes,d.lettering,d.colors,
       d.customer_name,d.customer_phone,d.allergy_consent,d.allergy_answer,d.excluded_ingredients,d.order_kind,
+      d.allergy_consent_version,d.allergy_consent_at,
+      ARRAY(SELECT e.option_id FROM order_draft_extras e WHERE e.shop_id=$1 AND e.draft_id=d.id ORDER BY e.option_id) AS extra_ids,
       sz.name AS size_name,fl.name AS flavor_name,coalesce(de.name,ds.name) AS design_name,s.time_zone,
       EXISTS(SELECT 1 FROM reference_photos ph WHERE ph.shop_id=$1 AND ph.draft_id=d.id) AS has_photos
       FROM order_drafts d JOIN shops s ON s.id=$1
@@ -128,6 +131,13 @@ export async function readPreparedOrderSummary(
   ];
   return {
     timeZone: row.time_zone,
+    async fingerprintFor(cardKey) {
+      // 원문을 카드 payload/로그에 복제하지 않고 해당 카드에 묶인 비교값만 저장한다.
+      const value = new TextEncoder().encode(JSON.stringify([cardKey, row, q]));
+      return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", value)), (b) =>
+        b.toString(16).padStart(2, "0"),
+      ).join("");
+    },
     textFor(expiresAt, state, afterAllergyDeclined) {
       const reserved = [
         ...ORDER_REQUEST_TITLE,

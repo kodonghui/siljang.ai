@@ -8,16 +8,15 @@ import {
   DEMO_CONTACT_EMAIL,
   DEMO_KAKAO_ACCOUNT_ID,
   DEMO_OWNER_ID,
+  DEMO_SHOP,
   DEMO_SHOP_ID,
   demoResetPrecheckDetail,
 } from "./demo-config";
-import { DUE_SOURCES } from "./due-sources";
-import { eventKeys } from "./event-keys";
 import { demoAiPending } from "./operator-demo-ai";
+import { cancelOverdueOrderInTransaction, expirePaymentInTransaction } from "./payment-overdue";
+import { reconcilePaymentInTransaction } from "./payment-reconciliation";
 import { ApiError } from "./problem";
 import type { ShopDb } from "./shop-scope";
-
-export type Job = "day_before_notice" | "payment_due";
 
 export async function active(db: ShopDb, operatorId: string) {
   // The routine checks the fixed fixture identity even before the shop has been seeded.
@@ -46,7 +45,7 @@ export async function readActive(db: ShopDb, operatorId: string): Promise<boolea
 }
 
 export async function snapshot(db: ShopDb, seeded: boolean) {
-  if (!seeded) return { seeded, shopId: null, orders: [], deposits: [] };
+  if (!seeded) return { seeded, availableShop: DEMO_SHOP, shopId: null, orders: [], deposits: [] };
   const orders = await db.run<{
     order_no: string;
     status: string;
@@ -62,14 +61,21 @@ export async function snapshot(db: ShopDb, seeded: boolean) {
      FROM orders o JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id AND p.kind='first'
      WHERE o.shop_id=$1 ORDER BY o.order_no LIMIT 50`,
   );
-  const deposits = await db.run<{ id: string; order_no: string; amount: number; received_at: Date }>(
-    `SELECT d.id, o.order_no, d.amount, d.received_at
+  const deposits = await db.run<{
+    id: string;
+    order_no: string;
+    payment_request_id: string;
+    amount: number;
+    received_at: Date;
+  }>(
+    `SELECT d.id, o.order_no, d.payment_request_id, d.amount, d.received_at
        FROM operator_demo_deposits d JOIN payment_requests p ON p.shop_id=$1 AND p.id=d.payment_request_id
        JOIN orders o ON o.shop_id=$1 AND o.id=p.order_id
        WHERE d.shop_id=$1 ORDER BY d.received_at DESC, d.id LIMIT 20`,
   );
   return {
     seeded,
+    availableShop: DEMO_SHOP,
     shopId: DEMO_SHOP_ID,
     orders: orders.rows.map((row) => ({
       orderNo: row.order_no,
@@ -83,63 +89,57 @@ export async function snapshot(db: ShopDb, seeded: boolean) {
     deposits: deposits.rows.map((row) => ({
       id: row.id,
       orderNo: row.order_no,
+      paymentRequestId: row.payment_request_id,
       amount: row.amount,
       receivedAt: row.received_at,
     })),
   };
 }
 
-export async function runJob(db: ShopDb, job: Job, now: Date) {
-  if (job === "day_before_notice") {
-    const row = (
-      await db.run<{ id: string; at: Date }>(
-        `SELECT id, ((pickup_day - 1) + time '18:00') AT TIME ZONE 'Asia/Seoul' AS at
+async function createDemoDayBeforeNotice(db: ShopDb): Promise<number> {
+  const row = (
+    await db.run<{ id: string; at: Date }>(
+      `SELECT id, ((pickup_day - 1) + time '18:00') AT TIME ZONE 'Asia/Seoul' AS at
        FROM orders WHERE shop_id=$1 AND order_no='DEMO0002'`,
-      )
-    ).rows[0];
-    return { job, changed: row !== undefined && (await createDayBeforeNotice(db, row.id, row.at)) ? 1 : 0 };
-  }
+    )
+  ).rows[0];
+  // 시연 주문의 픽업 일정에 맞춘 인자만 공유 처리기에 넘긴다.
+  return row !== undefined && (await createDayBeforeNotice(db, row.id, row.at)) ? 1 : 0;
+}
 
-  return { job, changed: await expireDemoPayments(db, now) };
+const demoJobs = {
+  day_before_notice: createDemoDayBeforeNotice,
+  payment_due: expireDemoPayments,
+};
+export type Job = keyof typeof demoJobs;
+
+export function isDemoJob(job: unknown): job is Job {
+  return typeof job === "string" && Object.hasOwn(demoJobs, job);
+}
+
+export async function runJob(db: ShopDb, job: Job, now: Date) {
+  if (db.scope.shopId !== DEMO_SHOP_ID) throw new ApiError("not_found");
+  return { job, changed: await demoJobs[job](db, now) };
 }
 
 async function expireDemoPayments(db: ShopDb, now: Date): Promise<number> {
-  if (db.scope.shopId !== DEMO_SHOP_ID) throw new ApiError("not_found");
-  const due = await db.run<{ id: string; order_id: string }>(
-    `SELECT p.id, p.order_id FROM payment_requests p
+  const due = await db.run<{ id: string }>(
+    `SELECT p.id FROM payment_requests p
        JOIN orders o ON o.shop_id=$1 AND o.id=p.order_id
-       WHERE p.shop_id=$1 AND p.status='open' AND p.kind<>'difference' AND p.due_at<=$2
-         AND o.status='awaiting_payment'
+       WHERE p.shop_id=$1 AND p.kind<>'difference' AND o.status IN ('awaiting_payment','payment_overdue')
+         AND o.personal_data_purged_at IS NULL
+         AND ((p.status='open' AND p.due_at<=$2) OR (p.status='claimed' AND p.due_cap_at<=$2))
        ORDER BY p.due_at,p.id LIMIT 20`,
     [now],
   );
   let changed = 0;
-  for (const item of due.rows) {
-    const order = await db.run(
-      "SELECT id FROM orders WHERE shop_id=$1 AND id=$2 AND status='awaiting_payment' FOR UPDATE SKIP LOCKED",
-      [item.order_id],
-    );
-    if (order.rowCount !== 1 || (await db.run(DUE_SOURCES.payment_due.claim, [item.id, now])).rowCount !== 1) continue;
-    await db.run(
-      `UPDATE payment_requests SET status='expired',expired_at=$3,version=version+1
-       WHERE shop_id=$1 AND id=$2`,
-      [item.id, now],
-    );
-    await db.run(`UPDATE orders SET status='payment_overdue',lock_version=lock_version+1 WHERE shop_id=$1 AND id=$2`, [
-      item.order_id,
-    ]);
-    await db.run(
-      `UPDATE slot_holds SET status='released',released_at=$4,release_reason='payment_overdue'
-       WHERE shop_id=$1 AND order_id=$2 AND payment_request_id=$3 AND status='held'`,
-      [item.order_id, item.id, now],
-    );
-    await db.run(
-      `INSERT INTO owner_tasks(shop_id,kind,event_key,order_id,payment_request_id,opened_at)
-       VALUES($1,'payment_overdue',$2,$3,$4,$5) ON CONFLICT(shop_id,event_key) DO NOTHING`,
-      [eventKeys.task("payment_overdue", item.id), item.order_id, item.id, now],
-    );
-    changed += 1;
-  }
+  for (const item of due.rows) if (await expirePaymentInTransaction(db, item.id, now)) changed += 1;
+  const pickups = await db.run<{ id: string }>(
+    `SELECT id FROM orders WHERE shop_id=$1 AND status='payment_overdue' AND personal_data_purged_at IS NULL
+     AND pickup_at<=$2 ORDER BY pickup_at,id LIMIT 20`,
+    [now],
+  );
+  for (const item of pickups.rows) if (await cancelOverdueOrderInTransaction(db, item.id, now)) changed += 1;
   return changed;
 }
 
@@ -177,7 +177,11 @@ export async function clearFixtures(db: ShopDb, operatorId: string, now: Date) {
     });
   }
   try {
-    return await changeFixtures(db, operatorId, null, now, true);
+    const result = await db.found<{ active: boolean }>(
+      "SELECT public.clear_demo_with_production_undos($2,$3) AS active FROM shops WHERE id=$1",
+      [operatorId, now],
+    );
+    return result.active;
   } catch (error) {
     // 이 호출의 외래 키 위반은 0059의 삭제 범위 밖에 참조 행이 남았다는 뜻이다.
     // 명령 트랜잭션이 롤백되므로 0059에서 먼저 지운 행도 복구된다.
@@ -201,4 +205,48 @@ export async function recordDeposit(db: ShopDb, paymentRequestId: string, amount
     [paymentRequestId, amount, now],
   );
   if (inserted.rowCount !== 1) throw new ApiError("not_found");
+}
+
+export async function reconcileDemoDeposit(db: ShopDb, depositId: string, now: Date) {
+  if (db.scope.shopId !== DEMO_SHOP_ID) throw new ApiError("not_found");
+  const deposit = await db.found<{
+    payment_request_id: string;
+    amount: number;
+    expected: number;
+    version: number;
+    status: string;
+    customer_id: string;
+    has_ledger: boolean;
+  }>(
+    `SELECT d.payment_request_id,d.amount,p.amount AS expected,p.version,p.status,o.customer_id,
+       EXISTS(SELECT 1 FROM ledger_links l WHERE l.shop_id=$1 AND l.status<>'unlinked') AS has_ledger
+     FROM operator_demo_deposits d
+     JOIN payment_requests p ON p.shop_id=$1 AND p.id=d.payment_request_id
+     JOIN orders o ON o.shop_id=$1 AND o.id=p.order_id
+     WHERE d.shop_id=$1 AND d.id=$2 AND p.kind IN ('first','reissue')
+       AND d.received_at>=p.issued_at AND NOT EXISTS (
+         SELECT 1 FROM payments old
+         WHERE old.shop_id=$1 AND old.payment_request_id=p.id AND old.voided_at>=d.received_at
+       )`,
+    [depositId],
+  );
+  if (deposit.has_ledger || !["open", "claimed"].includes(deposit.status)) throw new ApiError("invalid_state");
+  const baseRevision = String(deposit.version);
+  const input =
+    deposit.amount === deposit.expected
+      ? ({ baseRevision, result: "received" } as const)
+      : ({ baseRevision, result: "mismatch", mismatchAmount: deposit.amount } as const);
+  await reconcilePaymentInTransaction(db, deposit.payment_request_id, DEMO_OWNER_ID, input, now, false);
+  return { reconciliation: input.result, customerId: deposit.customer_id };
+}
+
+export async function demoDepositSubjects(db: ShopDb, depositId: string): Promise<string[]> {
+  const result = await db.run<{ customer_id: string }>(
+    `SELECT o.customer_id FROM operator_demo_deposits d
+     JOIN payment_requests p ON p.shop_id=$1 AND p.id=d.payment_request_id
+     JOIN orders o ON o.shop_id=$1 AND o.id=p.order_id
+     WHERE d.shop_id=$1 AND d.id=$2`,
+    [depositId],
+  );
+  return result.rows.map(({ customer_id }) => customer_id);
 }

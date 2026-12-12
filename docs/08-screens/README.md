@@ -170,7 +170,7 @@
 | [SCR-013](SCR-013.md) | 사진 게시 동의 철회 카드 | 손님 | normal · done · stale · expired · permission · error | loading · empty | 29 |
 | [SCR-014](SCR-014.md) | 사장님 로그인 | 사장님 | normal · loading · error · rate-limited | empty · permission · stale | 12 |
 | [SCR-015](SCR-015.md) | 가게 등록 | 사장님 | normal · error · permission · stale · submitting | loading · empty | 17 |
-| [SCR-016](SCR-016.md) | 할 일 목록 | 사장님 | normal · loading · submitting · empty · error · permission · stale · not-sent | - | 22 |
+| [SCR-016](SCR-016.md) | 할 일 목록 | 사장님 | normal · loading · submitting · empty · error · permission · stale · not-sent | - | 23 |
 | [SCR-017](SCR-017.md) | 에스컬레이션 건 | 사장님 | normal · loading · error · permission · stale · submitting · done | empty | 30 |
 | [SCR-018](SCR-018.md) | 상담 대화 | 사장님 | normal · loading · empty · error · permission · stale | - | 7 |
 | [SCR-019](SCR-019.md) | 사장님 알림 | 사장님 | normal · not-sent · error · stale | loading · empty · permission | 0 |
@@ -181,7 +181,7 @@
 | [SCR-024](SCR-024.md) | 변경 요청 | 사장님 | normal · loading · error · permission · stale · submitting · confirm-notify · confirm · awaiting-payment · done | empty | 21 |
 | [SCR-025](SCR-025.md) | 환불 결정 | 사장님 | normal · loading · error · permission · stale · confirm-notify · submitting · done | empty | 21 |
 | [SCR-026](SCR-026.md) | 환불 송금 | 사장님 | normal · loading · empty · error · permission · stale · submitting · done | - | 17 |
-| [SCR-027](SCR-027.md) | 문제 신고 | 사장님 | normal · loading · error · permission · stale · submitting · confirm-notify · confirm · done | empty | 20 |
+| [SCR-027](SCR-027.md) | 문제 신고 | 사장님 | normal · loading · error · permission · stale · submitting · confirm-notify · confirm · done | empty | 22 |
 | [SCR-028](SCR-028.md) | 입금 대조 목록 | 사장님 | normal · loading · empty · error · permission · stale | - | 6 |
 | [SCR-029](SCR-029.md) | 입금 대조 | 사장님 | normal · loading · error · permission · stale · confirm-notify · submitting · mismatch · expired · done | empty | 26 |
 | [SCR-030](SCR-030.md) | 제작 목록 | 사장님 | normal · loading · empty · error · permission · stale · submitting · done | - | 35 |
@@ -313,6 +313,10 @@
 - 기록: 이 절, `.corthex/stages.json`의 08단계, Notion 08단계 기록 행(https://app.notion.com/p/416bf16cc3ec81f390afc8e14560e86c).
 
 ## 12. 확정한 뒤 고친 것
+
+2026-12-12 TASK-088은 SCR-017의 기다림, 최근 질문과 생략 개수, 답 전송 확인 및 전송 직후와 재방문 문구를 반영했습니다.
+
+2026-12-11 TASK-131: 실장님 답 `msg_391a97b94634` 및 0078의 안내 전달 상태에 따라 SCR-021 확인 창에 되돌릴 수 없음·손님 취소 안내·환불 별도 결정을 명시하고, 이미 정했거나 따로 정할 환불이 없는 때만 전액 계산값 문구를 보입니다. 미발송 완료 안내는 '손님에게 안내를 전할게요'로 고치고 열린 해당 환불 결정 업무가 있을 때만 연결합니다. SCR-016·025의 새 대상·revision 계약도 06과 맞췄습니다. 원본과 생성 파일을 다시 만들었습니다.
 
 2026-11-24 TASK-059: API-014의 같은 보류 사유 재전송도 `unchanged`인 서버 계약에 맞춰 SCR-048 결과 문구를 확인됨과 보류로 나눴습니다. 화면·응답 문구 원본을 고친 뒤 생성기로 다시 만들었습니다.
 
@@ -538,3 +542,11 @@
 ### 2026-11-25 · SCR-047 목록 로딩의 조작 범위
 
 TASK-058의 현재 수락 대조와 검토7149553137에 따라 기존 목록 회귀가 보장하는 읽기 취소와 잠금 범위를 명시했습니다. 목록을 읽는 동안 새로 고침/더 보기는 막고,탭/변경 상태 선택과 다른 화면 이동은 허용해 이전 조회를 취소합니다. 읽기 중 로그아웃은 허용하며 로그아웃을 보내는 동안에는 탭/목록 조작도 막습니다. 운영자 인증 전에는 목록을 만들지 않는 기존 경계와 상태6개/응답15행은 그대로입니다. screens_operator.py 원본에서 고치고 생성기로 화면 정의/와이어프레임을 갱신합니다.
+
+### 2026-12-11 · SCR-006 확인 취소 뒤 결제 확인 요청
+
+DEC-34에 따라 사장님이 결제 확인을 취소한 뒤 다시 '결제했어요'라고 하면 새 확인 카드(SCR-006)로 한 번 더 알릴 수 있습니다. 이미 답한 옛 카드, 같은 카드의 반복, 상한이 지난 안내는 계속 막고, 새 금액 미확인 시 SCR-005의 새 금액 확인으로 보냅니다. 카드의 제목·버튼·배치는 그대로입니다.
+
+### 2026-12-11 · SCR-023 새 금액 확인 대기 연장 결과
+
+PR #389 코드 검토에서 새 금액 확인 전 결제 기한 연장 이후 잘못된 발신 완료 안내를 발견했습니다. API-047의 결과 결제 안내가 새 금액 확인 대기면 SCR-023#done에는 '결제 기한을 연장했어요. 손님이 새 금액을 확인하면 결제 안내가 가요'로 표시합니다. 기존 SCR-022와 같은 판정이고 그 외 연장 결과 문구·상태 수는 유지합니다.

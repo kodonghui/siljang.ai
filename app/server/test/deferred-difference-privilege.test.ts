@@ -207,6 +207,89 @@ describeDb("권한이 없는 차액 뒤의 다른 주문 안내(TASK-106)", () =
     ]);
     return { noticeId: notice.id, paymentId: id };
   }
+  it("맞춤 새 금액 카드 대기 세 건은 배치에 들어갈 때만 만들고 뒤의 정상 안내도 이어 전한다", async () => {
+    const blocked: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const { orderId } = await addOrder(false);
+      const { noticeId, paymentId } = await addPayment(orderId, "first", i);
+      await isolated.db.transaction(async (tx) => {
+        await tx.query(
+          "UPDATE quotes q SET order_kind='custom' FROM order_details d WHERE d.order_id=$1 AND d.version=1 AND q.id=d.quote_id",
+          [orderId],
+        );
+        await tx.query(
+          `INSERT INTO order_details SELECT (jsonb_populate_record(NULL::order_details,to_jsonb(d)||$2::jsonb)).*
+          FROM order_details d WHERE d.order_id=$1 AND d.version=1`,
+          [
+            orderId,
+            JSON.stringify({
+              id: newUuid(),
+              version: 2,
+              source: "owner_amount_change",
+              amount: 40000,
+              amount_change_reason: "합성 최종 금액",
+            }),
+          ],
+        );
+        await tx.query(
+          "UPDATE orders SET kind='custom',accepted_at=$2,accepted_version=2,version=2,amount=40000 WHERE id=$1",
+          [orderId, NOW],
+        );
+        await tx.query(
+          "UPDATE payment_requests SET amount=40000,requested_amount=35000,needs_amount_confirm=true,amount_card_id=NULL WHERE id=$1",
+          [paymentId],
+        );
+      });
+      blocked.push(noticeId);
+    }
+    const { orderId } = await addOrder(false, true);
+    const normal = newUuid();
+    await isolated.db.query(
+      `INSERT INTO notifications(id,shop_id,customer_id,consultation_id,order_id,kind,event_key,template_key,body,status,created_at)
+    VALUES($1,$2,$3,$4,$5,'cancelled',$6,'cancelled:v1','합성 정상 취소','deferred',$7)`,
+      [
+        normal,
+        shop.shopId,
+        shop.customerId,
+        shop.consultationId,
+        orderId,
+        `synthetic-cancel:${normal}`,
+        new Date(NOW.getTime() + 100),
+      ],
+    );
+    const runtime = pgConnector(new Secret(roleUrl));
+    try {
+      const scoped = shopRequestDb(scope(), runtime);
+      const batch = await scoped.transaction((tx) =>
+        deferredKakaoBatch(tx, shop.customerId, { now: AT, fields: () => fc }),
+      );
+      expect(batch.messages.map((m) => m.id)).toEqual(blocked.slice(0, 2));
+      expect(
+        JSON.stringify(kakaoConsultationMessage({ state: "normal", contents: deferredKakaoTexts(batch.messages) })),
+      ).toContain("이 금액으로 할게요");
+      await scoped.transaction((tx) => markDeferredKakaoMessages(tx, shop.customerId, batch.messages, AT));
+      const unseen = await isolated.db.query(
+        "SELECT p.amount_card_id FROM payment_requests p JOIN notifications n ON n.event_key='notice:'||p.id::text||':payment_request' WHERE n.id=$1",
+        [blocked[2]],
+      );
+      expect(unseen.rows).toEqual([{ amount_card_id: null }]);
+      const later = await scoped.transaction((tx) =>
+        deferredKakaoBatch(tx, shop.customerId, { now: AT, fields: () => fc }),
+      );
+      expect(later.messages.map((m) => m.id)).toEqual([blocked[2], normal]);
+      expect(JSON.stringify(deferredKakaoTexts(later.messages))).toContain("합성 정상 취소");
+      await scoped.transaction((tx) => markDeferredKakaoMessages(tx, shop.customerId, later.messages, AT));
+      const rows = (
+        await isolated.db.query("SELECT id,status,sent_at FROM notifications WHERE id=ANY($1::uuid[])", [
+          [...blocked, normal],
+        ])
+      ).rows;
+      for (const id of [...blocked, normal])
+        expect(rows).toContainEqual({ id, status: "delivered_on_reply", sent_at: AT });
+    } finally {
+      await runtime.close();
+    }
+  });
   it.each([
     ...([1, 3] as const).flatMap((blocked) =>
       (["cancelled", "first", "reissue"] as const).map((normal) => ["batch", blocked, normal] as const),

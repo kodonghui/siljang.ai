@@ -142,6 +142,11 @@ async function lockSettings(db: ShopDb, exclusive: boolean): Promise<void> {
   else await db.run("SELECT pg_advisory_xact_lock_shared(hashtextextended($1::text, 41027))");
 }
 
+/** 주문 마감과 자리 판정을 같은 설정으로 읽는 트랜잭션의 공유 잠금. */
+export function lockCalendarSettingsForRead(db: ShopDb): Promise<void> {
+  return lockSettings(db, false);
+}
+
 async function lockDay(db: ShopDb, day: string): Promise<void> {
   await lockSettings(db, false);
   await db.run("SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 41029))", [day]);
@@ -255,16 +260,43 @@ export interface CalendarBookingDay {
   readonly status: "open" | "closed" | "day_off";
 }
 
+export type ReissueConfirmation = "overbooking" | "closed_day" | "past_cutoff";
+
+function bookingClosureReasons(
+  calendar: CalendarRow,
+  value: ReturnType<typeof dayValues>,
+  now: Date,
+  zone: string,
+): ReissueConfirmation[] {
+  const result: ReissueConfirmation[] = [];
+  if (value.weekdayClosed || value.closed) result.push("closed_day");
+  if (value.full || value.manuallyClosed || value.overbooked) result.push("overbooking");
+  if (now >= shopLocalToUtc(shiftDate(value.day, -calendar.order_cutoff_days), calendar.order_cutoff_time, zone))
+    result.push("past_cutoff");
+  return result;
+}
+
+/** 기존 날짜 잠금 안에서 연장의 확인 사유를 각각 판정한다. 마감만 지남과 자리 부족은 다르다. */
+export async function reissueConfirmationsAfterLock(
+  db: ShopDb,
+  day: string,
+  now: Date,
+): Promise<ReissueConfirmation[]> {
+  const zone = await timeZone(db);
+  const calendar = (await calendarRow(db)) as CalendarRow;
+  const data = await readDays(db, day, day);
+  const value = dayValues(calendar, day, data.days[0], data.holds);
+  return bookingClosureReasons(calendar, value, now, zone);
+}
+
 function bookingStatus(
   calendar: CalendarRow,
   value: ReturnType<typeof dayValues>,
   now: Date,
   zone: string,
 ): CalendarBookingDay {
-  if (value.weekdayClosed || value.closed) return { day: value.day, status: "day_off" };
-  const cutoff = shopLocalToUtc(shiftDate(value.day, -calendar.order_cutoff_days), calendar.order_cutoff_time, zone);
-  const closed = value.full || value.manuallyClosed || value.overbooked || now.getTime() >= cutoff.getTime();
-  return { day: value.day, status: closed ? "closed" : "open" };
+  const reasons = bookingClosureReasons(calendar, value, now, zone);
+  return { day: value.day, status: reasons.includes("closed_day") ? "day_off" : reasons.length ? "closed" : "open" };
 }
 
 /** 예약 링크의60일 날짜 상태(API-038). 수량·내부 식별자는 반환하지 않는다(G6). 트랜잭션 안에서 부른다. */

@@ -32,9 +32,12 @@ import { createOperatorSession, deleteOperatorSession, getOperatorMe, resolveOpe
 import { openOperatorOriginal } from "./operator-originals";
 import { getOperatorConsultation, getOperatorRecordOrder, listOperatorRecords } from "./operator-records";
 import { resolveOperatorShop } from "./operator-shop";
+import { decideOwnerChangeRequest, getOwnerChangeRequest } from "./owner-change-request";
 import { listConsultationMessages } from "./owner-consultation-messages";
+import { decideOwnerCustomOrder } from "./owner-custom-decision";
 import { answerOwnerHandoff } from "./owner-handoff-answer";
 import { getOwnerHandoff } from "./owner-handoff-detail";
+import { decideOwnerIssueCompensation, getOwnerIssueReport, reportOwnerIssueFromHandoff } from "./owner-issue-report";
 import {
   createOwnerLogin,
   deleteOwnerLogin,
@@ -43,7 +46,18 @@ import {
   resolveOwnerShop,
   startOwnerLogin,
 } from "./owner-login";
+import { getOwnerOrder } from "./owner-order-detail";
+import { discardOrder, handOverOrder, markNoPickup } from "./owner-order-handover";
+import { listOwnerOrders } from "./owner-order-list";
+import { decideOwnerOverdueOrder } from "./owner-overdue-decision";
+import { reconcileOwnerPaymentRequest } from "./owner-payment-reconciliation";
+import { getOwnerPaymentRequest, listOwnerPaymentRequests } from "./owner-payment-requests";
+import { getOwnerPortfolio, publishOwnerPortfolio, removeOwnerPortfolio } from "./owner-portfolio";
+import { getProductionDay } from "./owner-production-day";
+import { markProduction, undoProductionMark } from "./owner-production-mark";
+import { listOwnerReviews } from "./owner-reviews";
 import type { OwnerScope } from "./owner-scope";
+import { cancelOrderByShop } from "./owner-shop-cancel";
 import { listOwnerTasks } from "./owner-tasks";
 import { getPaymentDestination, setPaymentDestination } from "./payment-destination";
 import type { ImageBinding } from "./photo-normalizer";
@@ -53,6 +67,7 @@ import { ApiError, problemResponse } from "./problem";
 import { getPublicBookingPage } from "./public-booking-page";
 import { assertPublicShopRateCoverage, resolvePublicShop } from "./public-shop";
 import type { RateLimitBinding } from "./rate-limit";
+import { decideRefund, getRefund, markRefundSent } from "./refund-decision";
 import { getRefundPreview } from "./refund-preview";
 import {
   accessRoute,
@@ -79,6 +94,7 @@ import { createUpload } from "./uploads";
 export type Bindings = {
   readonly APP_ENV?: string;
   readonly ENABLE_OPERATOR_DEMO?: string;
+  readonly ENABLE_OPERATOR_DEMO_PAID_AI?: string;
   readonly ALLERGY_CONSENT_REQUIRED?: string;
   readonly ASSETS?: { fetch(request: Request): Promise<Response> };
   readonly PUBLIC_APP_ORIGIN?: string;
@@ -179,8 +195,46 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("GET", "/owner/consultations/:consultationId/messages", "owner", "API-043", listConsultationMessages),
   accessRoute("GET", "/owner/handoffs/:handoffId", "owner", "API-041", getOwnerHandoff),
   accessRoute("POST", "/owner/handoffs/:handoffId/answer", "owner", "API-042", answerOwnerHandoff),
+  accessRoute("GET", "/owner/issue-reports/:issueReportId", "owner", "API-064", getOwnerIssueReport),
+  accessRoute("GET", "/owner/reviews", "owner", "API-066", listOwnerReviews),
+  accessRoute("GET", "/owner/portfolio", "owner", "API-067", getOwnerPortfolio),
+  accessRoute("POST", "/owner/portfolio/items", "owner", "API-068", publishOwnerPortfolio),
+  accessRoute("DELETE", "/owner/portfolio/items/:portfolioItemId", "owner", "API-069", removeOwnerPortfolio),
+  accessRoute(
+    "POST",
+    "/owner/issue-reports/:issueReportId/compensation",
+    "owner",
+    "API-065",
+    decideOwnerIssueCompensation,
+  ),
+  accessRoute("POST", "/owner/handoffs/:handoffId/issue-report", "owner", "API-083", reportOwnerIssueFromHandoff),
   accessRoute("GET", "/owner/tasks", "owner", "API-040", listOwnerTasks),
+  accessRoute("GET", "/owner/change-requests/:changeRequestId", "owner", "API-062", getOwnerChangeRequest),
+  accessRoute("POST", "/owner/change-requests/:changeRequestId/decision", "owner", "API-063", decideOwnerChangeRequest),
+  accessRoute("GET", "/owner/payment-requests", "owner", "API-057", listOwnerPaymentRequests),
+  accessRoute("GET", "/owner/payment-requests/:paymentRequestId", "owner", "API-058", getOwnerPaymentRequest),
+  accessRoute(
+    "POST",
+    "/owner/payment-requests/:paymentRequestId/reconciliation",
+    "owner",
+    "API-059",
+    reconcileOwnerPaymentRequest,
+  ),
+  accessRoute("GET", "/owner/orders", "owner", "API-044", listOwnerOrders),
+  accessRoute("GET", "/owner/orders/:orderId", "owner", "API-045", getOwnerOrder),
+  accessRoute("GET", "/owner/production-days/:day", "owner", "API-051", getProductionDay),
+  accessRoute("POST", "/owner/orders/:orderId/production-marks", "owner", "API-052", markProduction),
+  accessRoute("POST", "/owner/orders/:orderId/production-marks/undo", "owner", "API-053", undoProductionMark),
+  accessRoute("POST", "/owner/orders/:orderId/handover", "owner", "API-054", handOverOrder),
+  accessRoute("POST", "/owner/orders/:orderId/no-pickup", "owner", "API-055", markNoPickup),
+  accessRoute("POST", "/owner/orders/:orderId/discard", "owner", "API-056", discardOrder),
+  accessRoute("POST", "/owner/orders/:orderId/custom-decision", "owner", "API-046", decideOwnerCustomOrder),
+  accessRoute("POST", "/owner/orders/:orderId/overdue-decision", "owner", "API-047", decideOwnerOverdueOrder),
+  accessRoute("POST", "/owner/orders/:orderId/shop-cancel", "owner", "API-048", cancelOrderByShop),
   accessRoute("GET", "/owner/orders/:orderId/refund-preview", "owner", "API-049", getRefundPreview),
+  accessRoute("POST", "/owner/orders/:orderId/refunds", "owner", "API-050", decideRefund),
+  accessRoute("GET", "/owner/refunds/:refundId", "owner", "API-060", getRefund),
+  accessRoute("POST", "/owner/refunds/:refundId/sent", "owner", "API-061", markRefundSent),
   shopRoute("POST", "/owner/tasks/:taskId/ledger-confirmation", "owner", confirmOwnerLedgerOrder),
   shopRoute("GET", "/owner/booking-link", "owner", getBookingLink),
   shopRoute("GET", "/owner/ledger", "owner", getLedger),

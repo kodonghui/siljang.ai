@@ -95,6 +95,15 @@ export const DUE_SOURCES = {
     find: `SELECT t.shop_id, t.id, t.wait_due_at AS due_at FROM owner_tasks t WHERE t.wait_status = 'waiting' AND ${ownerWaitCanRunSql("$1")} AND t.wait_due_at <= $1 ORDER BY t.wait_due_at, t.id LIMIT $2`,
     claim: `SELECT t.id FROM owner_tasks t WHERE t.shop_id = $1 AND t.id = $2 AND t.wait_status = 'waiting' AND ${ownerWaitCanRunSql("$3")} AND t.wait_due_at <= $3 FOR UPDATE SKIP LOCKED`,
   },
+  /** 환불 결정 시각(할 일 열린 시각) 뒤 24시간. 보냄이나 삭제된 업무 제외. */
+  refund_send_wait: {
+    table: "owner_tasks",
+    dueColumn: "opened_at",
+    index: "owner_tasks_refund_send_due_idx",
+    find: "SELECT t.shop_id, t.id, t.opened_at AS due_at FROM owner_tasks t WHERE t.closed_at IS NULL AND t.kind = 'refund_send' AND t.realerted_at IS NULL AND EXISTS (SELECT 1 FROM refunds f JOIN orders o ON o.shop_id=t.shop_id AND o.id=f.order_id WHERE f.shop_id=t.shop_id AND f.id=t.refund_id AND f.order_id=t.order_id AND f.sent_at IS NULL AND f.amount>0 AND o.personal_data_purged_at IS NULL) AND t.opened_at <= $1 ORDER BY t.opened_at, t.id LIMIT $2",
+    claim:
+      "SELECT t.id FROM owner_tasks t WHERE t.shop_id = $1 AND t.id = $2 AND t.closed_at IS NULL AND t.kind = 'refund_send' AND t.realerted_at IS NULL AND EXISTS (SELECT 1 FROM refunds f JOIN orders o ON o.shop_id=t.shop_id AND o.id=f.order_id WHERE f.shop_id=t.shop_id AND f.id=t.refund_id AND f.order_id=t.order_id AND f.sent_at IS NULL AND f.amount>0 AND o.personal_data_purged_at IS NULL) AND t.opened_at <= $3 FOR UPDATE SKIP LOCKED",
+  },
   /** 열린 에스컬레이션 건(남긴 지 7일이면 답 없어 닫힘, REQ-216). 기준 시각은 지금 − 7일. */
   handoff_open: {
     table: "handoffs",
@@ -109,9 +118,9 @@ export const DUE_SOURCES = {
     table: "payment_requests",
     dueColumn: "due_at",
     index: "payment_requests_due_idx",
-    find: "SELECT t.shop_id, t.id, t.due_at AS due_at FROM payment_requests t WHERE t.status = 'open' AND t.kind <> 'difference' AND t.due_at <= $1 ORDER BY t.due_at, t.id LIMIT $2",
+    find: "SELECT t.shop_id, t.id, t.due_at AS due_at FROM payment_requests t WHERE t.status = 'open' AND t.kind <> 'difference' AND EXISTS (SELECT 1 FROM orders claim_order WHERE claim_order.shop_id=t.shop_id AND claim_order.id=t.order_id AND claim_order.status IN ('awaiting_payment', 'payment_overdue') AND claim_order.personal_data_purged_at IS NULL) AND t.due_at <= $1 ORDER BY t.due_at, t.id LIMIT $2",
     claim:
-      "SELECT t.id FROM payment_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'open' AND t.kind <> 'difference' AND t.due_at <= $3 FOR UPDATE SKIP LOCKED",
+      "SELECT t.id FROM payment_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'open' AND t.kind <> 'difference' AND EXISTS (SELECT 1 FROM orders claim_order WHERE claim_order.shop_id=t.shop_id AND claim_order.id=t.order_id AND claim_order.status IN ('awaiting_payment', 'payment_overdue') AND claim_order.personal_data_purged_at IS NULL FOR UPDATE OF claim_order SKIP LOCKED) AND t.due_at <= $3 FOR UPDATE SKIP LOCKED",
   },
   /** 결제 기한 상한이 지난 확인 요청(첫 결제·다시 낸 결제, REQ-223). */
   payment_claim_cap: {
@@ -120,7 +129,16 @@ export const DUE_SOURCES = {
     index: "payment_requests_claim_cap_idx",
     find: "SELECT t.shop_id, t.id, t.due_cap_at AS due_at FROM payment_requests t WHERE t.status = 'claimed' AND t.kind <> 'difference' AND EXISTS (SELECT 1 FROM orders claim_order WHERE claim_order.shop_id=t.shop_id AND claim_order.id=t.order_id AND claim_order.status IN ('awaiting_payment', 'payment_overdue') AND claim_order.personal_data_purged_at IS NULL) AND t.due_cap_at <= $1 ORDER BY t.due_cap_at, t.id LIMIT $2",
     claim:
-      "SELECT t.id FROM payment_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'claimed' AND t.kind <> 'difference' AND EXISTS (SELECT 1 FROM orders claim_order WHERE claim_order.shop_id=t.shop_id AND claim_order.id=t.order_id AND claim_order.status IN ('awaiting_payment', 'payment_overdue') AND claim_order.personal_data_purged_at IS NULL) AND t.due_cap_at <= $3 FOR UPDATE SKIP LOCKED",
+      "SELECT t.id FROM payment_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'claimed' AND t.kind <> 'difference' AND EXISTS (SELECT 1 FROM orders claim_order WHERE claim_order.shop_id=t.shop_id AND claim_order.id=t.order_id AND claim_order.status IN ('awaiting_payment', 'payment_overdue') AND claim_order.personal_data_purged_at IS NULL FOR UPDATE OF claim_order SKIP LOCKED) AND t.due_cap_at <= $3 FOR UPDATE SKIP LOCKED",
+  },
+  /** 픽업 일시까지 고르지 않은 기한 지남 주문(REQ-217). 사장님 목록의 기존 부분 인덱스를 쓴다. */
+  payment_overdue_pickup: {
+    table: "orders",
+    dueColumn: "pickup_at",
+    index: "orders_owner_queue_idx",
+    find: "SELECT t.shop_id, t.id, t.pickup_at AS due_at FROM orders t WHERE t.status IN ('requested', 'payment_overdue') AND t.status = 'payment_overdue' AND t.personal_data_purged_at IS NULL AND t.pickup_at <= $1 ORDER BY t.pickup_at, t.id LIMIT $2",
+    claim:
+      "SELECT t.id FROM orders t WHERE t.shop_id = $1 AND t.id = $2 AND t.status IN ('requested', 'payment_overdue') AND t.status = 'payment_overdue' AND t.personal_data_purged_at IS NULL AND t.pickup_at <= $3 FOR UPDATE SKIP LOCKED",
   },
   custom_order_wait_end: {
     table: "orders",
@@ -133,17 +151,17 @@ export const DUE_SOURCES = {
     table: "change_requests",
     dueColumn: "created_at",
     index: "change_requests_one_open_per_order",
-    find: `SELECT t.shop_id, t.id, t.created_at AS due_at FROM change_requests t WHERE t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN operating_rules r ON r.shop_id=o.shop_id AND r.id=o.operating_rules_id WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND (o.pickup_at-make_interval(hours=>r.change_deadline_hours)) <= $1) AND t.created_at <= $1 ORDER BY t.created_at, t.id LIMIT $2`,
-    claim: `SELECT t.id FROM change_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o JOIN operating_rules r ON r.shop_id=o.shop_id AND r.id=o.operating_rules_id WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND (o.pickup_at-make_interval(hours=>r.change_deadline_hours)) <= $3) AND t.created_at <= $3 FOR UPDATE SKIP LOCKED`,
+    find: `SELECT t.shop_id, t.id, t.created_at AS due_at FROM change_requests t WHERE t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND public.owner_change_wait_deadline(t.shop_id,t.id) <= $1) AND t.created_at <= $1 ORDER BY t.created_at, t.id LIMIT $2`,
+    claim: `SELECT t.id FROM change_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status IN ('requested', 'awaiting_difference') AND t.status = 'requested' AND t.decided_at IS NULL AND EXISTS (SELECT 1 FROM orders o WHERE o.shop_id=t.shop_id AND o.id=t.order_id AND o.status='confirmed' AND public.owner_change_wait_deadline(t.shop_id,t.id) <= $3) AND t.created_at <= $3`,
   },
-  /** 기한이 지난 차액 결제 안내(SPEC-044, REQ-233). */
+  /** 기한이 지난 차액 결제 안내(SPEC-044, REQ-233). 손님부터 잠그는 업무 함수가 다시 판정한다. */
   difference_due: {
     table: "payment_requests",
     dueColumn: "due_at",
     index: "payment_requests_due_idx",
     find: "SELECT t.shop_id, t.id, t.due_at AS due_at FROM payment_requests t WHERE t.status = 'open' AND t.kind = 'difference' AND t.due_at <= $1 ORDER BY t.due_at, t.id LIMIT $2",
     claim:
-      "SELECT t.id FROM payment_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'open' AND t.kind = 'difference' AND t.due_at <= $3 FOR UPDATE SKIP LOCKED",
+      "SELECT t.id FROM payment_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'open' AND t.kind = 'difference' AND t.due_at <= $3",
   },
   /** 결제 기한 상한(변경 마감)이 지난 차액 결제의 확인 요청(SPEC-044, REQ-223). */
   difference_claim_cap: {
@@ -152,7 +170,7 @@ export const DUE_SOURCES = {
     index: "payment_requests_claim_cap_idx",
     find: "SELECT t.shop_id, t.id, t.due_cap_at AS due_at FROM payment_requests t WHERE t.status = 'claimed' AND t.kind = 'difference' AND t.due_cap_at <= $1 ORDER BY t.due_cap_at, t.id LIMIT $2",
     claim:
-      "SELECT t.id FROM payment_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'claimed' AND t.kind = 'difference' AND t.due_cap_at <= $3 FOR UPDATE SKIP LOCKED",
+      "SELECT t.id FROM payment_requests t WHERE t.shop_id = $1 AND t.id = $2 AND t.status = 'claimed' AND t.kind = 'difference' AND t.due_cap_at <= $3",
   },
   /** 보낼 사장님 알림(처음과 다시 보내기, G4). 새 행은 next_attempt_at을 넣어야 찾힌다. */
   owner_alert_send: {

@@ -48,9 +48,9 @@ export async function purgeOrder(db: ShopDb, orderId: string, now: Date): Promis
     [orderId],
   );
   await db.run(
-    `UPDATE refunds SET refund_bank_name = NULL, refund_account_enc = NULL, refund_account_last4 = NULL, refund_holder_name = NULL
+    `UPDATE refunds SET refund_bank_name = NULL, refund_account_enc = NULL, refund_account_last4 = NULL, refund_holder_name = NULL, refund_account_received_at = NULL
      WHERE shop_id = $1 AND order_id = $2
-       AND num_nonnulls(refund_bank_name, refund_account_enc, refund_account_last4, refund_holder_name) > 0`,
+       AND num_nonnulls(refund_bank_name, refund_account_enc, refund_account_last4, refund_holder_name, refund_account_received_at) > 0`,
     [orderId],
   );
   await db.run(

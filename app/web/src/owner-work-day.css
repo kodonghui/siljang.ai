@@ -1,0 +1,133 @@
+.owner-work-day {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-md);
+  padding: var(--space-lg);
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.owner-work-day > button {
+  justify-self: start;
+}
+
+.work-controls,
+.work-list-header,
+.work-row-heading,
+.work-actions,
+.work-photos {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.work-controls,
+.work-list-header {
+  justify-content: space-between;
+}
+
+.work-controls,
+.work-row {
+  padding: var(--space-md);
+  background: var(--color-surface);
+  border: var(--border-width-hairline) solid var(--color-line);
+  border-radius: var(--radius-md);
+}
+
+.work-list-header h2 {
+  margin: 0 auto 0 0;
+}
+
+.work-date input {
+  max-width: 100%;
+  min-height: var(--size-target);
+  box-sizing: border-box;
+  font: inherit;
+  padding-inline: var(--space-sm);
+  border: var(--border-width-hairline) solid var(--color-line-control);
+  border-radius: var(--radius-md);
+  color: var(--color-ink);
+  background: var(--color-surface);
+}
+
+.work-list {
+  display: grid;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.work-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-md);
+  align-items: start;
+}
+
+.work-row-heading a,
+.work-more summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--size-target);
+  min-width: var(--size-target);
+}
+
+.work-more summary {
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.work-tag {
+  display: inline-block;
+  margin: var(--space-xxs);
+  padding: var(--space-xxs) var(--space-xs);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.work-row-info p,
+.work-photo p {
+  margin: 0 0 var(--space-xs);
+  white-space: pre-wrap;
+}
+
+.work-mark,
+.work-photo {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-xs);
+}
+
+.work-photo {
+  margin-block: var(--space-sm);
+  padding: var(--space-sm);
+  border: var(--border-width-hairline) solid var(--color-line);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+}
+
+.work-photo input {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--size-target);
+}
+
+.work-photo img,
+.work-photos img {
+  width: var(--size-thumb);
+  height: var(--size-thumb);
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+}
+
+.owner-work-day .ui-banner {
+  flex-wrap: wrap;
+}
+
+.owner-work-day .ui-banner__body {
+  flex-basis: min(100%, var(--size-aside));
+}

@@ -215,8 +215,39 @@ export async function createShop(db: RequestDb, name: string): Promise<ShopFixtu
     await tx.query(
       `INSERT INTO quotes (id, shop_id, draft_id, draft_revision, price_list_id, operating_rules_id, order_kind, display_kind,
                            amount, basis, valid_until)
-       VALUES ($1, $2, $3, 1, $4, $5, 'standard', 'fixed', 35000, '{"lines":["1호","생크림"]}', now() + interval '72 hours')`,
-      [f.quoteId, f.shopId, f.draftId, f.priceListId, f.operatingRulesId],
+       VALUES ($1, $2, $3, 1, $4, $5, 'standard', 'fixed', 35000, $6::jsonb, now() + interval '72 hours')`,
+      [
+        f.quoteId,
+        f.shopId,
+        f.draftId,
+        f.priceListId,
+        f.operatingRulesId,
+        JSON.stringify({
+          priceListVersion: 1,
+          operatingRulesVersion: 1,
+          options: [
+            {
+              id: sizeOptionId,
+              option_group: "size",
+              name: "1호",
+              amount: 35000,
+              price_kind: "fixed",
+              amount_max: null,
+              in_standard: true,
+            },
+            {
+              id: flavorOptionId,
+              option_group: "flavor",
+              name: "생크림",
+              amount: 0,
+              price_kind: "fixed",
+              amount_max: null,
+              in_standard: true,
+            },
+          ],
+          rules: [],
+        }),
+      ],
     );
     await tx.query(
       `INSERT INTO orders (id, shop_id, order_no, customer_id, consultation_id, draft_id, kind, status, version, price_list_id,

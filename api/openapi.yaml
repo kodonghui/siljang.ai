@@ -8479,7 +8479,7 @@ paths:
       operationId: listOwnerTasks
       summary: 할 일 목록
       description: |-
-        사장님이 정할 일(에스컬레이션 건·맞춤 주문·결제 확인 요청·맞추는 중·결제 기한 지남·변경 요청·문제 신고·환불 결정·취소 뒤 들어온 입금·장부 다시 연결·영업 신고 보류·영업 캘린더 기준을 넘는 날·환불 보내기(REQ-173)·들어온 입금 대조(REQ-167)). 환불 보내기는 '보냄'을 표시하면 닫히고, 정한 뒤 24시간이 지나면 한 번 다시 알린다. 기다림 상태(waitStatus)는 에스컬레이션 건·맞춤 주문·변경 요청·문제 신고·결제 확인 요청·맞추는 중·환불 결정에만(SPEC-024, REQ-215): 기다림·지연·답함·답 없어 닫힘. 답 없어 닫힘은 에스컬레이션 건(7일)·맞춤 주문(그 픽업 날짜의 주문 마감)·변경 요청(변경 마감)·결제 확인 요청(결제 기한 상한)만이고, 맞추는 중·환불 결정·문제 신고는 지연 뒤에도 할 일 목록에 남는다(1-7). subject가 열 화면. 알림은 우리 서비스 채널로 가고, 사장님이 채널 친구가 아니면 alertChannelFriend false(SPEC-067). 순서: 열린 할 일은 지연(waitStatus late)이 앞, 그다음 기다림 기한(waitDueAt)이 이른 것, 기다림 기한이 없는 할 일은 그 뒤에 연 시각(openedAt) 순. 닫힌 할 일은 닫힌 시각(closedAt)이 늦은 것이 앞. 같으면 할 일 ID 순(DEC-14, 설계 재검토 RD-13).
+        사장님이 정할 일(에스컬레이션 건·맞춤 주문·결제 확인 요청·맞추는 중·결제 기한 지남·변경 요청·문제 신고·환불 결정·취소 뒤 들어온 입금·장부 다시 연결·영업 신고 보류·영업 캘린더 기준을 넘는 날·환불 보내기(REQ-173)·들어온 입금 대조(REQ-167)). 환불 보내기는 '보냄'을 표시하면 닫히고, 정한 뒤 24시간이 지나면 한 번 다시 알린다. 기다림 상태(waitStatus)는 에스컬레이션 건·맞춤 주문·변경 요청·문제 신고·결제 확인 요청·맞추는 중·환불 결정에만(SPEC-024, REQ-215): 기다림·지연·답함·답 없어 닫힘. 답 없어 닫힘은 에스컬레이션 건(7일)·맞춤 주문(그 픽업 날짜의 주문 마감)·변경 요청(변경 마감)·결제 확인 요청(결제 기한 상한)만이고, 맞추는 중·환불 결정·문제 신고는 지연 뒤에도 할 일 목록에 남는다(1-7). subject가 열 화면. refundTarget은 환불 결정 업무의 원인과 같은 가게·주문의 대상 ID만 제공하고 확인할 수 없으면 null. 알림은 우리 서비스 채널로 가고, 사장님이 채널 친구가 아니면 alertChannelFriend false(SPEC-067). 순서: 열린 할 일은 지연(waitStatus late)이 앞, 그다음 기다림 기한(waitDueAt)이 이른 것, 기다림 기한이 없는 할 일은 그 뒤에 연 시각(openedAt) 순. 닫힌 할 일은 닫힌 시각(closedAt)이 늦은 것이 앞. 같으면 할 일 ID 순(DEC-14, 설계 재검토 RD-13).
 
         SPEC: SPEC-067, SPEC-022, SPEC-024, SPEC-037
       tags:
@@ -8508,7 +8508,7 @@ paths:
       - ownerSession: []
       responses:
         "200":
-          description: '성공. 예시: open_tasks, not_friend, empty'
+          description: '성공. 예시: open_tasks, refund_tasks, not_friend, empty'
           content:
             application/json:
               schema:
@@ -8530,6 +8530,7 @@ paths:
                       summary: 맞춤 주문 11/20 16:00, 그날 남은 자리 0
                       openedAt: '2026-11-12T14:10:00+09:00'
                       closedAt: null
+                      refundTarget: null
                     - taskId: 549a3602-384d-585a-a030-5a53b3b6f421
                       kind: handoff
                       waitStatus: waiting
@@ -8541,6 +8542,7 @@ paths:
                       summary: 먹어도 되는지 묻는 질문
                       openedAt: '2026-11-12T12:40:00+09:00'
                       closedAt: null
+                      refundTarget: null
                     - taskId: 072547ab-400d-5fbf-b9d9-ff0fd681db16
                       kind: payment_claim
                       waitStatus: waiting
@@ -8554,6 +8556,7 @@ paths:
                       summary: 결제 확인 요청 36,000원
                       openedAt: '2026-11-12T13:40:00+09:00'
                       closedAt: null
+                      refundTarget: null
                     - taskId: 347d9bb5-9466-5e90-b531-530314e2bde1
                       kind: arrival_check
                       waitStatus: null
@@ -8567,6 +8570,7 @@ paths:
                       summary: 입금했다고 알린 뒤 취소한 주문의 들어온 입금 대조 75,000원
                       openedAt: '2026-11-13T09:12:00+09:00'
                       closedAt: null
+                      refundTarget: null
                     - taskId: a21cdbdb-b6eb-5654-bc35-7fb11387bfc7
                       kind: refund_send
                       waitStatus: null
@@ -8580,6 +8584,46 @@ paths:
                       summary: 환불 보내기 31,000원(정한 지 24시간 지남)
                       openedAt: '2026-11-14T10:00:00+09:00'
                       closedAt: null
+                      refundTarget: null
+                    nextCursor: null
+                    alertChannelFriend: true
+                refund_tasks:
+                  value:
+                    items:
+                    - taskId: 4d28d497-121a-59a3-93d9-ab4408a9ba25
+                      kind: refund_decision
+                      waitStatus: waiting
+                      waitDueAt: '2026-11-14T12:00:00+09:00'
+                      order:
+                        orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                        orderNo: K7Q3M9
+                      subject:
+                        type: order
+                        id: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                      summary: 환불 결정
+                      openedAt: '2026-11-14T10:00:00+09:00'
+                      closedAt: null
+                      refundTarget:
+                        cause: shop_cancel
+                        paymentRequestId: null
+                        changeRequestId: null
+                    - taskId: de089251-fca3-59f6-912e-5a0899767a9a
+                      kind: refund_decision
+                      waitStatus: waiting
+                      waitDueAt: '2026-11-14T13:00:00+09:00'
+                      order:
+                        orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                        orderNo: K7Q3M9
+                      subject:
+                        type: order
+                        id: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                      summary: 환불 결정
+                      openedAt: '2026-11-14T11:00:00+09:00'
+                      closedAt: null
+                      refundTarget:
+                        cause: over_received
+                        paymentRequestId: 319cfb99-4f34-5128-b1ed-e1197c6449b3
+                        changeRequestId: null
                     nextCursor: null
                     alertChannelFriend: true
                 not_friend:
@@ -8598,6 +8642,7 @@ paths:
                       summary: 맞춤 주문 11/20 16:00, 그날 남은 자리 0
                       openedAt: '2026-11-12T14:10:00+09:00'
                       closedAt: null
+                      refundTarget: null
                     nextCursor: null
                     alertChannelFriend: false
                 empty:
@@ -8716,7 +8761,7 @@ paths:
       operationId: getHandoff
       summary: 에스컬레이션 건 하나
       description: |-
-        에스컬레이션한 사유와 손님 말(전화번호·계좌번호는 원래 값으로 되돌린 글, 카드번호는 플레이스홀더와 끝 4자리, 긴 숫자는 플레이스홀더만, SPEC-021), 그 뒤 이 건에 덧붙은 질문(질문마다 사유와 관련 주문). 마감된 날 질문이면 requestedDay(마감된 날 질문은 열린 건에 덧붙지 않고 상담과 날짜마다 따로 건, SPEC-022). 다른 카카오 사용자의 사정도 관련 주문이 있으면 열린 건에 덧붙지 않고 상담과 주문마다 따로 건(SPEC-022). 추가 수락을 쓴 주문 요청이 있으면 dayUsedOrder. 결제 기다림 주문 한도 건(사유 order_limit)도 열린 건에 덧붙지 않고 상담마다 따로 건이고(SPEC-022), 그 손님의 결제 기다림 주문을 awaitingPaymentOrders로, 사장님이 고른 것을 limitDecision으로, 한도를 넘겨 받은 것을 쓴 주문 요청을 limitUsedOrder로 본다(SPEC-023). 남긴 지 7일 동안 사장님 답이 없으면 서버가 status closed_no_answer와 closedAt으로 닫고 손님에게 다시 물어 달라고 한 번 알린다(REQ-216). 사유가 다른 카카오 사용자(other_user)이고 관련 주문이 받은 주문인 열린 건이면 화면이 '이 주문의 문제 신고로 남기기'(API-083)를 보이고, 남긴 신고는 issueReport로 본다(SPEC-079). 그 손님에게는 주문 내용·금액·주문자를 보이지 않았고, 관련 주문은 사장님 화면에만 보인다(REQ-252).
+        에스컬레이션한 사유와 손님 말(전화번호·계좌번호는 원래 값으로 되돌린 글, 카드번호는 플레이스홀더와 끝 4자리, 긴 숫자는 플레이스홀더만, SPEC-021), 그 뒤 이 건에 덧붙은 질문(질문마다 사유와 관련 주문). 마감된 날 질문이면 requestedDay(마감된 날 질문은 열린 건에 덧붙지 않고 상담과 날짜마다 따로 건, SPEC-022). 다른 카카오 사용자의 사정도 관련 주문이 있으면 열린 건에 덧붙지 않고 상담과 주문마다 따로 건(SPEC-022). 추가 수락을 쓴 주문 요청이 있으면 dayUsedOrder. 결제 기다림 주문 한도 건(사유 order_limit)도 열린 건에 덧붙지 않고 상담마다 따로 건이고(SPEC-022), 그 손님의 결제 기다림 주문을 awaitingPaymentOrders로, 사장님이 고른 것을 limitDecision으로, 한도를 넘겨 받은 것을 쓴 주문 요청을 limitUsedOrder로 본다(SPEC-023). 첫 말과 가장 최근 덧붙은 질문 최대 49개를 시간순으로 제공하고, 생략한 질문 수는 omittedQuestionCount로 본다. 지연 안내 시각과 기다림 상태는 연결된 할 일의 waitDueAt·waitStatus로 본다. 남긴 지 7일 동안 사장님 답이 없으면 서버가 status closed_no_answer와 closedAt으로 닫고 손님에게 다시 물어 달라고 한 번 알린다(REQ-216). 사유가 다른 카카오 사용자(other_user)이고 관련 주문이 받은 주문인 열린 건이면 화면이 '이 주문의 문제 신고로 남기기'(API-083)를 보이고, 남긴 신고는 issueReport로 본다(SPEC-079). 그 손님에게는 주문 내용·금액·주문자를 보이지 않았고, 관련 주문은 사장님 화면에만 보인다(REQ-252).
 
         SPEC: SPEC-022, SPEC-023, SPEC-021, SPEC-079
       tags:
@@ -9835,7 +9880,7 @@ paths:
       operationId: getOrder
       summary: 주문 하나
       description: |-
-        주문 내용 버전(새 버전이 앞), 참고 사진, 견적과 계산 근거(사장님께 전부, SPEC-013), 픽업 날의 자리, 결제 안내·결제·환불·변경 요청·제작(완성 사진과 사진마다의 게시 동의)·문제 신고. 주문 내용 버전마다 알레르기 정보 동의(동의함·동의 안 함·동의 필요 없음)와 알레르기 답(동의 안 함이면 없음, REQ-203). 다른 가게 주문과 끝나고 30일이 지나 보관 기록이 된 주문(SPEC-065, REQ-187)이면 404(SPEC-068).
+        주문 내용 버전(새 버전이 앞), 참고 사진, 견적과 계산 근거(사장님께 전부, SPEC-013), 픽업 날의 자리, 결제 안내·결제·환불·변경 요청·제작(완성 사진과 사진마다의 게시 동의)·문제 신고. 환불 요약에는 해당 결제 안내·변경 요청·실제 취소 주문 ID가 포함된다(해당 없음 null). 주문 내용 버전마다 알레르기 정보 동의(동의함·동의 안 함·동의 필요 없음)와 알레르기 답(동의 안 함이면 없음, REQ-203). 다른 가게 주문과 끝나고 30일이 지나 보관 기록이 된 주문(SPEC-065, REQ-187)이면 404(SPEC-068).
 
         SPEC: SPEC-031, SPEC-013, SPEC-045, SPEC-068
       tags:
@@ -11650,7 +11695,7 @@ paths:
       operationId: cancelOrderByShop
       summary: 가게 사정 취소
       description: |-
-        주문을 '가게 사정으로 취소됨'으로 두고 자리를 풀고 손님에게 알리고 장부 쓰기를 남긴다. 운영규정에 가게 사정 취소의 보상 조문이 있으면 손님 안내에 그 효과 글을 붙이고 계산에는 넣지 않는다. 받은 금액(결제 안내의 들어온 금액 합, REQ-165)이 있으면 받은 금액에서 이미 정한 환불과 따로 정할 환불을 뺀 바탕 전액을 계산값으로 한 refundPreview를 반환하고 화면은 환불 결정(API-050)으로 간다. 재제작 주문이면 원래 주문의 돈으로 셈하고(refundPreview.order는 원래 주문, basis.remakeOrder는 이 주문) 환불은 원래 주문에 남긴다(SPEC-060). 결제 확인 요청 중이었으면 들어온 입금 대조 할 일을 남긴다(SPEC-071). 받은 주문은 409 invalid_state, 이미 가게 사정으로 취소했으면 unchanged, 다른 사유로 취소된 주문은 409 already_decided.
+        주문을 '가게 사정으로 취소됨'으로 두고 자리를 풀고 손님에게 알리고 장부 쓰기를 남긴다. 운영규정에 가게 사정 취소의 보상 조문이 있으면 손님 안내에 그 효과 글을 붙이고 계산에는 넣지 않는다. 받은 금액(결제 안내의 들어온 금액 합, REQ-165)이 있으면 받은 금액에서 이미 정한 환불과 따로 정할 환불을 뺀 바탕 전액을 계산값으로 한 refundPreview를 반환한다. API-040에 열린 해당 환불 결정 일이 있을 때만 화면은 환불 결정(API-050)으로 간다. 재제작 주문이면 원래 주문의 돈으로 셈하고(refundPreview.order는 원래 주문, basis.remakeOrder는 이 주문) 환불은 원래 주문에 남긴다(SPEC-060). 결제 확인 요청 중이었으면 들어온 입금 대조 할 일을 남긴다(SPEC-071). 받은 주문은 409 invalid_state, 이미 가게 사정으로 취소했으면 unchanged, 다른 사유로 취소된 주문은 409 already_decided.
 
         SPEC: SPEC-048, SPEC-016, SPEC-015, SPEC-071
       tags:
@@ -11817,6 +11862,7 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      revision: 3d5e3ac001c0
                       cause: shop_cancel
                       receivedAmount: 36000
                       confirmedAmount: 36000
@@ -12264,7 +12310,7 @@ paths:
       operationId: getRefundPreview
       summary: 환불 계산 미리보기(가게 규칙)
       description: |-
-        그 주문이 받은 운영규정 버전, 취소 시각(아직이면 지금), 맞춤 재료 주문·제작 시작 시각, 받은 금액으로 계산값과 근거를 낸다. 받은 금액은 결제 안내의 들어온 금액 합(확인된 결제와 결제로 확인하지 않은 들어온 금액, REQ-165). 주문의 받은 금액 합이 1억 원을 넘으면 자동 계산하지 않고 직접 처리 안내와 422 validation_failed(out_of_range)를 반환한다. 정할 수 있는 가장 작은 금액은 계산값(REQ-170), 가장 큰 금액은 받은 금액 - 이미 정한 환불. 받은 금액이 0원이면 0원(SPEC-016). 같은 입력이면 같은 값. 손님 취소는 SPEC-016의 차례로 셈한다: 바탕 = 받은 금액 - basis.excludedAmount(이미 정한 환불 + 따로 정할 환불의 계산값) → 맞춤 재료 주문·제작 시작 전이면 제작 전 비율, 뒤면 기준 픽업 일시(basis.pickupBasisAt)까지 남은 시간(1시간 미만 버림, 지났으면 0)이 든 단계의 비율(단계가 없는 버전은 제작 전 비율) → 고정 취소 수수료를 먼저 뺌(바탕보다 크면 0원) → 비율을 곱해 원 미만 버림 → 0원 이상 바탕 이하(예시 after_start: (36,000 - 5,000) × 50% = 15,500원). 가게 사정 취소는 바탕 전액, 금액이 내려간 변경은 내려간 금액. orderId가 재제작 주문이면 원래 주문의 받은 금액·이미 정한 환불·운영규정 버전과 재제작 주문의 시각·픽업 일시로 셈하고, order는 원래 주문, basis.remakeOrder는 재제작 주문(예시 remake_cancel, SPEC-060). 취소 뒤 들어온 입금·더 들어온 금액(SPEC-071)은 paymentRequestId로 그 결제 안내에서 결제로 확인하지 않은 몫(그 결제 안내의 들어온 금액 - 결제 확인을 취소하지 않은 확인된 결제)을 계산값으로 낸다: 닫힘·기한 지남 결제 안내는 들어온 금액 전액, 더 들어온 채 확인된 결제 안내는 넘은 몫만(차액 20,000원에 21,000원이면 1,000원, SPEC-016). 그 결제 안내의 들어온 금액을 셈한 환불을 이미 정했으면 앞 환불이 셈한 몫(basis.excludedAmount)을 빼 새로 들어온 몫만 낸다(예시 over_received_again: 1,000원을 정한 뒤 20,000원이 또 들어오면 20,000원, 설계 재검토 남은 빈 곳).
+        그 주문이 받은 운영규정 버전, 취소 시각(아직이면 지금), 맞춤 재료 주문·제작 시작 시각, 받은 금액으로 계산값과 근거를 낸다. 같은 잠금의 경로 주문 revision을 함께 제공한다. 받은 금액은 결제 안내의 들어온 금액 합(확인된 결제와 결제로 확인하지 않은 들어온 금액, REQ-165). 주문의 받은 금액 합이 1억 원을 넘으면 자동 계산하지 않고 직접 처리 안내와 422 validation_failed(out_of_range)를 반환한다. 정할 수 있는 가장 작은 금액은 계산값(REQ-170), 가장 큰 금액은 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액(현재의 감소 변경 쪽 환불을 정할 때만 그 차액은 빼지 않음). 받은 금액이 0원이면 0원(SPEC-016). 같은 입력이면 같은 값. 손님 취소는 SPEC-016의 차례로 셈한다: 바탕 = 받은 금액 - basis.excludedAmount(이미 정한 환불 + 따로 정할 환불의 계산값) → 맞춤 재료 주문·제작 시작 전이면 제작 전 비율, 뒤면 기준 픽업 일시(basis.pickupBasisAt)까지 남은 시간(1시간 미만 버림, 지났으면 0)이 든 단계의 비율(단계가 없는 버전은 제작 전 비율) → 고정 취소 수수료를 먼저 뺌(바탕보다 크면 0원) → 비율을 곱해 원 미만 버림 → 0원 이상 바탕 이하(예시 after_start: (36,000 - 5,000) × 50% = 15,500원). 가게 사정 취소는 바탕 전액, 금액이 내려간 변경은 내려간 금액. orderId가 재제작 주문이면 원래 주문의 받은 금액·이미 정한 환불·운영규정 버전과 재제작 주문의 시각·픽업 일시로 셈하고, order는 원래 주문, basis.remakeOrder는 재제작 주문(예시 remake_cancel, SPEC-060). 취소 뒤 들어온 입금·더 들어온 금액(SPEC-071)은 paymentRequestId로 그 결제 안내에서 결제로 확인하지 않은 몫(그 결제 안내의 들어온 금액 - 결제 확인을 취소하지 않은 확인된 결제)을 계산값으로 낸다: 닫힘·기한 지남 결제 안내는 들어온 금액 전액, 더 들어온 채 확인된 결제 안내는 넘은 몫만(차액 20,000원에 21,000원이면 1,000원, SPEC-016). 그 결제 안내의 들어온 금액을 셈한 환불을 이미 정했으면 앞 환불이 셈한 몫(basis.excludedAmount)을 빼 새로 들어온 몫만 낸다(예시 over_received_again: 1,000원을 정한 뒤 20,000원이 또 들어오면 20,000원, 설계 재검토 남은 빈 곳).
 
         SPEC: SPEC-016, SPEC-047, SPEC-071
       tags:
@@ -12323,6 +12369,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 124a78ef40fc
                     cause: customer_cancel
                     receivedAmount: 36000
                     confirmedAmount: 36000
@@ -12350,6 +12397,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 3d5e3ac001c0
                     cause: shop_cancel
                     receivedAmount: 36000
                     confirmedAmount: 36000
@@ -12377,6 +12425,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 124a78ef40fc
                     cause: over_received
                     receivedAmount: 57000
                     confirmedAmount: 56000
@@ -12403,6 +12452,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 124a78ef40fc
                     cause: over_received
                     receivedAmount: 77000
                     confirmedAmount: 56000
@@ -12429,6 +12479,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 124a78ef40fc
                     cause: customer_cancel
                     receivedAmount: 36000
                     confirmedAmount: 36000
@@ -12456,6 +12507,7 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    revision: 124a78ef40fc
                     cause: customer_cancel
                     receivedAmount: 36000
                     confirmedAmount: 36000
@@ -12587,7 +12639,7 @@ paths:
       operationId: decideRefund
       summary: 환불 결정
       description: |-
-        전액 환불·일부 환불·환불 없이 취소 가운데 하나를 고른다. 보상이 아닌 환불은 계산값보다 낮을 수 없고(422 below_calculated, REQ-170) 받은 금액 - 이미 정한 환불을 넘을 수 없다(422 exceeds_received). 계산값과 다르면(보상이 아니라 높을 때만 됨) 사유 1~200자가 꼭 있다(422 required, REQ-084). 환불 없이 취소는 계산값이 0원일 때만. 금액이 내려간 변경(change_reduced)은 차액 돌려주기라 partial만 받고(계산값이 0원이면 none) full이면 422 not_allowed(SPEC-047). orderId가 재제작 주문이면 원래 주문의 돈으로 셈해 환불을 원래 주문에 남긴다(refund.order는 원래 주문, SPEC-060). 손님에게 환불 금액과 받는 방법을 한 번 알리고 장부 쓰기를 남긴다. 돌려줄 금액이 있으면 할 일 '환불 보내기'를 열고(정한 뒤 24시간이 지나면 한 번 다시 알림, REQ-173), 계좌로 돌려줄 환불에 손님 계좌가 없으면 상담에서 묻는다(REQ-171). 취소 뒤 들어온 입금·더 들어온 금액은 paymentRequestId가 꼭 있다(SPEC-071). 본문의 changeRequestId·paymentRequestId가 없거나 그 주문 것이 아니면 422 reference_not_found(DEC-02). 우리는 돈을 옮기지 않는다: 사장님이 가게 계좌에서 반환한 뒤 API-061로 '보냄'을 표시한다(REQ-079). 보상 환불은 API-065. 같은 사유의 환불을 이미 정했으면 409 already_decided. 취소 뒤 들어온 입금·더 들어온 금액의 환불은 그 결제 안내의 지금 들어온 금액까지 셈한 것으로 남아, 새로 들어온 몫 없이 같은 결제 안내의 환불을 또 정하면 409 already_decided이고, 환불을 정한 뒤 같은 결제 안내에 또 들어온 입금(API-059 arrived)은 새 환불로 정한다(예시 over_received_again, SPEC-047, SPEC-071).
+        전액 환불·일부 환불·환불 없이 취소 가운데 하나를 고른다. 보상이 아닌 환불은 계산값보다 낮을 수 없고(422 below_calculated, REQ-170) 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액을 넘을 수 없다(422 exceeds_received, 현재 감소 변경의 차액은 빼지 않음). 계산값과 다르면(보상이 아니라 높을 때만 됨) 사유 1~200자가 꼭 있다(422 required, REQ-084). 환불 없이 취소는 계산값이 0원일 때만. 금액이 내려간 변경(change_reduced)은 차액 돌려주기라 partial만 받고(계산값이 0원이면 none) full이면 422 not_allowed(SPEC-047). orderId가 재제작 주문이면 원래 주문의 돈으로 셈해 환불을 원래 주문에 남긴다(refund.order는 원래 주문, SPEC-060). 손님에게 환불 금액과 받는 방법을 한 번 알리고 장부 쓰기를 남긴다. 돌려줄 금액이 있으면 할 일 '환불 보내기'를 열고(정한 뒤 24시간이 지나면 한 번 다시 알림, REQ-173), 계좌로 돌려줄 환불에 손님 계좌가 없으면 상담에서 묻는다(REQ-171). 취소 뒤 들어온 입금·더 들어온 금액은 paymentRequestId가 꼭 있다(SPEC-071). 본문의 changeRequestId·paymentRequestId가 없거나 그 주문 것이 아니면 422 reference_not_found(DEC-02). 우리는 돈을 옮기지 않는다: 사장님이 가게 계좌에서 반환한 뒤 API-061로 '보냄'을 표시한다(REQ-079). 보상 환불은 API-065. 같은 사유의 환불을 이미 정했으면 409 already_decided. 정확히 하나의 같은 가게·주문 중복 환불을 찾았으면 refundId를 함께 반환한다(요청 키 재응답에는 생략할 수 있음). 취소 뒤 들어온 입금·더 들어온 금액의 환불은 그 결제 안내의 지금 들어온 금액까지 셈한 것으로 남아, 새로 들어온 몫 없이 같은 결제 안내의 환불을 또 정하면 409 already_decided이고, 환불을 정한 뒤 같은 결제 안내에 또 들어온 입금(API-059 arrived)은 새 환불로 정한다(예시 over_received_again, SPEC-047, SPEC-071).
 
         SPEC: SPEC-047, SPEC-016, SPEC-066, SPEC-064, SPEC-067, SPEC-049, SPEC-071
       tags:
@@ -12791,6 +12843,7 @@ paths:
                     instance: /owner/orders/f8471919-f9c2-5b67-9a89-b047fb281ba4/refunds
                     code: already_decided
                     traceId: 6674a0619dcfec779ceed2ba6c8e27bf
+                    refundId: ab9a070a-a48f-5384-b325-937dc5cf94d4
                 invalid_state:
                   value:
                     type: /problems/invalid_state
@@ -15384,7 +15437,7 @@ paths:
       operationId: reconcilePaymentRequest
       summary: 입금 대조(입금됨·미입금·금액 불일치·대조 완료·들어옴·결제 확인 취소·변경 닫기)
       description: |-
-        '입금됨'이면 결제 확인됨(결제 안내 하나에 하나)을 남기고 첫 결제·다시 낸 결제는 주문을 확정하고(SPEC-036), 차액 결제는 변경을 반영한다(SPEC-045). 금액 불일치이면 '맞추는 중'으로 두고 결제 기한을 멈추고 자리를 지킨다(SPEC-035). 대조 완료이면 확정(차액 결제면 변경 반영). 미입금이면 확인 요청을 지운다. 새 금액 확인이 필요한데 손님이 아직 확인하지 않은 결제 안내를 '입금됨'·'대조 완료'로 결제 확인하면 그 시각을 손님의 확인으로 함께 남긴다(SPEC-076). 변경 닫기(close_change)는 맞추는 중인 차액 결제에만: 변경 요청을 '차액 없어 닫힘'으로 두고 주문 내용·버전은 그대로, 차액을 기다리며 잡아 둔 새 날 자리를 풀고, 들어온 금액은 '더 들어온 금액'으로 돌려줄 환불을 정할 일로 남긴다(SPEC-035, REQ-235). 맞추는 중인 차액 결제가 아니면 409 invalid_state. 그 사이 주문이 취소됐으면 확정하지 않고 outcome paid_after_cancel과 환불 정할 일(SPEC-036). 기한이 지나 자리가 풀린 결제 안내의 '입금됨'은 409 slot_released(먼저 결제 기한 연장, R14). 같은 결과를 다시 누르면 unchanged, 다른 결과가 이미 남았으면 409 already_decided. 확인과 기한 처리가 동시에 일어나면 확인이 이긴다. 들어옴(arrived)은 닫힘·기한 지남 결제 안내와 확인된 결제 안내(결제를 확인한 뒤 더 들어온 입금)에 결제로 확인하지 않은 들어온 금액을 남겨 받은 금액에 넣고 환불 정할 일을 남긴다(SPEC-071, REQ-166). 들어온 입금 대조 할 일이 이 화면을 연다(REQ-167). 같은 결제 안내에 또 들어온 입금은 그 결제 안내의 지금 revision으로 들어옴을 다시 남겨 들어온 금액에 더한다(같은 결과여도 unchanged가 아님, 같은 요청 키는 처음 응답, 옛 revision은 409 version_conflict). 그 결제 안내의 들어온 금액을 셈한 환불을 이미 정했으면 새로 들어온 몫을 돌려줄 '더 들어온 금액' 환불 정할 일을 새로 남기고, 아직 정하지 않았으면 그 정할 일의 계산값이 커진다(예시 arrived_again, 설계 재검토 남은 빈 곳). 확인된 결제 안내의 들어옴은 결제 뒤 더 들어온 입금이라 already_decided가 아니다. 결제 확인 취소(void)는 제작을 시작하지 않은 확인된 결제에만: 사유와 시각을 남기고 결제 안내는 나감, 주문은 결제 기다림, 자리는 가예약으로 되돌리고 손님에게 정정 안내를 한 번 보낸다(SPEC-070, REQ-169). 제작을 시작했거나, 차액 결제이거나, 반영됐거나 열린 변경 요청이나 정한 환불이 있거나, 들어온 금액이 안내 금액보다 많으면(더 들어온 금액의 환불이 먼저) 409 invalid_state(SPEC-070).
+        '입금됨'이면 결제 확인됨(결제 안내 하나에 하나)을 남기고 첫 결제·다시 낸 결제는 주문을 확정하고(SPEC-036), 차액 결제는 변경을 반영한다(SPEC-045). 금액 불일치이면 '맞추는 중'으로 두고 결제 기한을 멈추고 자리를 지킨다(SPEC-035). 대조 완료이면 확정(차액 결제면 변경 반영). 미입금이면 확인 요청을 지운다. 새 금액 확인이 필요한데 손님이 아직 확인하지 않은 결제 안내를 '입금됨'·'대조 완료'로 결제 확인하면 그 시각을 손님의 확인으로 함께 남긴다(SPEC-076). 변경 닫기(close_change)는 맞추는 중인 차액 결제에만: 변경 요청을 '차액 없어 닫힘'으로 두고 주문 내용·버전은 그대로, 차액을 기다리며 잡아 둔 새 날 자리를 풀고, 들어온 금액은 '더 들어온 금액'으로 돌려줄 환불을 정할 일로 남긴다(SPEC-035, REQ-235). 맞추는 중인 차액 결제가 아니면 409 invalid_state. 그 사이 주문이 취소됐으면 확정하지 않고 outcome paid_after_cancel과 환불 정할 일(SPEC-036). 기한이 지나 자리가 풀린 결제 안내의 '입금됨'은 409 slot_released(먼저 결제 기한 연장, R14). 같은 결과를 다시 누르면 unchanged, 다른 결과가 이미 남았으면 409 already_decided. 확인과 기한 처리가 동시에 일어나면 확인이 이긴다. 들어옴(arrived)은 닫힘·기한 지남 결제 안내와 확인된 결제 안내(결제를 확인한 뒤 더 들어온 입금)에 결제로 확인하지 않은 들어온 금액을 남겨 받은 금액에 넣고 환불 정할 일을 남긴다(SPEC-071, REQ-166). 들어온 입금 대조 할 일이 이 화면을 연다(REQ-167). 같은 결제 안내에 또 들어온 입금은 그 결제 안내의 지금 revision으로 들어옴을 다시 남겨 들어온 금액에 더한다(같은 결과여도 unchanged가 아님, 같은 요청 키는 처음 응답, 옛 revision은 409 version_conflict). 그 결제 안내의 들어온 금액을 셈한 환불을 이미 정했으면 새로 들어온 몫을 돌려줄 '더 들어온 금액' 환불 정할 일을 새로 남기고, 아직 정하지 않았으면 그 정할 일의 계산값이 커진다(예시 arrived_again, 설계 재검토 남은 빈 곳). 확인된 결제 안내의 들어옴은 결제 뒤 더 들어온 입금이라 already_decided가 아니다. 결제 확인 취소(void)는 제작을 시작하지 않은 확인된 결제에만: 사유와 시각을 남기고 결제 안내는 나감, 주문은 결제 기다림, 자리는 가예약으로 되돌리고 손님에게 정정 안내를 한 번 보낸다(SPEC-070, REQ-169). 마지막 손님의 확인 요청보다 나중에 취소한 경우 같은 안내의 새 카드로 한 번 더 확인 요청을 받는다(SPEC-033, DEC-34). 제작을 시작했거나, 차액 결제이거나, 반영됐거나 열린 변경 요청이나 정한 환불이 있거나, 들어온 금액이 안내 금액보다 많으면(더 들어온 금액의 환불이 먼저) 409 invalid_state(SPEC-070).
 
         SPEC: SPEC-034, SPEC-035, SPEC-036, SPEC-045, SPEC-015, SPEC-064, SPEC-070, SPEC-071, SPEC-044, SPEC-076
       tags:
@@ -16018,6 +16071,17 @@ paths:
                       baseVersion: 1
                       orderVersion: 2
                       orderAmount: 36000
+                      baseDetails:
+                        size: 1호
+                        flavor: 생크림
+                        design: 레터링
+                        extras: []
+                        designNotes: null
+                        lettering: 생일 축하해
+                        colors: null
+                        pickupAt: '2026-11-20T14:00:00+09:00'
+                        courierPickup: false
+                      isRemake: false
                       changes:
                         extras:
                         - 초 추가
@@ -16857,6 +16921,17 @@ paths:
                       baseVersion: 1
                       orderVersion: 1
                       orderAmount: 36000
+                      baseDetails:
+                        size: 1호
+                        flavor: 생크림
+                        design: 레터링
+                        extras: []
+                        designNotes: null
+                        lettering: 생일 축하해
+                        colors: null
+                        pickupAt: '2026-11-20T14:00:00+09:00'
+                        courierPickup: false
+                      isRemake: false
                       changes:
                         extras:
                         - 초 추가
@@ -17811,7 +17886,7 @@ paths:
       operationId: getChangeRequest
       summary: 변경 요청 하나
       description: |-
-        바꾸려는 내용, 묶인 주문 버전과 현재 버전, 변경 마감 시각, 새 날을 사장님이 정해야 하는지, 차액 결제(손님의 새 금액 확인 포함, SPEC-076). 차액 결제 기한이 지나거나 손님이 새 금액을 받지 않으면 서버가 '차액 없어 닫힘'으로 두고 차액을 기다리며 잡아 둔 새 날 자리를 푼다(SPEC-044, REQ-233, REQ-234). 맞추는 중인 차액 결제는 기한으로 닫지 않고 사장님의 '대조 완료'나 '변경 닫기'(API-059)로만 끝난다(REQ-235). 변경 마감까지 사장님 답이 없으면 서버가 '답 없어 닫힘'(closed_no_answer)으로 닫고 주문은 원래대로 둔다(REQ-214).
+        바꾸려는 내용, 묶인 주문 버전의 비교용 값(baseDetails), 재제작 여부(isRemake), 묶인 주문 버전과 현재 버전, 변경 마감 시각, 새 날을 사장님이 정해야 하는지, 차액 결제(손님의 새 금액 확인 포함, SPEC-076). 차액 결제 기한이 지나거나 손님이 새 금액을 받지 않으면 서버가 '차액 없어 닫힘'으로 두고 차액을 기다리며 잡아 둔 새 날 자리를 푼다(SPEC-044, REQ-233, REQ-234). 맞추는 중인 차액 결제는 기한으로 닫지 않고 사장님의 '대조 완료'나 '변경 닫기'(API-059)로만 끝난다(REQ-235). 변경 마감까지 사장님 답이 없으면 서버가 '답 없어 닫힘'(closed_no_answer)으로 닫고 주문은 원래대로 둔다(REQ-214).
 
         SPEC: SPEC-042, SPEC-041, SPEC-043, SPEC-044
       tags:
@@ -17845,6 +17920,17 @@ paths:
                     baseVersion: 1
                     orderVersion: 1
                     orderAmount: 36000
+                    baseDetails:
+                      size: 1호
+                      flavor: 생크림
+                      design: 레터링
+                      extras: []
+                      designNotes: null
+                      lettering: 생일 축하해
+                      colors: null
+                      pickupAt: '2026-11-20T14:00:00+09:00'
+                      courierPickup: false
+                    isRemake: false
                     changes:
                       lettering: 생일 축하해 지우야!
                     newPickupAt: null
@@ -17869,6 +17955,17 @@ paths:
                     baseVersion: 1
                     orderVersion: 1
                     orderAmount: 36000
+                    baseDetails:
+                      size: 1호
+                      flavor: 생크림
+                      design: 레터링
+                      extras: []
+                      designNotes: null
+                      lettering: 생일 축하해
+                      colors: null
+                      pickupAt: '2026-11-20T14:00:00+09:00'
+                      courierPickup: false
+                    isRemake: false
                     changes:
                       extras:
                       - 초 추가
@@ -17921,6 +18018,17 @@ paths:
                     baseVersion: 1
                     orderVersion: 1
                     orderAmount: 36000
+                    baseDetails:
+                      size: 1호
+                      flavor: 생크림
+                      design: 레터링
+                      extras: []
+                      designNotes: null
+                      lettering: 생일 축하해
+                      colors: null
+                      pickupAt: '2026-11-20T14:00:00+09:00'
+                      courierPickup: false
+                    isRemake: false
                     changes:
                       extras:
                       - 초 추가
@@ -17973,6 +18081,17 @@ paths:
                     baseVersion: 1
                     orderVersion: 1
                     orderAmount: 36000
+                    baseDetails:
+                      size: 1호
+                      flavor: 생크림
+                      design: 레터링
+                      extras: []
+                      designNotes: null
+                      lettering: 생일 축하해
+                      colors: null
+                      pickupAt: '2026-11-20T14:00:00+09:00'
+                      courierPickup: false
+                    isRemake: false
                     changes:
                       lettering: 생일 축하해 지우야!
                     newPickupAt: null
@@ -18134,6 +18253,17 @@ paths:
                       baseVersion: 1
                       orderVersion: 2
                       orderAmount: 36000
+                      baseDetails:
+                        size: 1호
+                        flavor: 생크림
+                        design: 레터링
+                        extras: []
+                        designNotes: null
+                        lettering: 생일 축하해
+                        colors: null
+                        pickupAt: '2026-11-20T14:00:00+09:00'
+                        courierPickup: false
+                      isRemake: false
                       changes:
                         lettering: 생일 축하해 지우야!
                       newPickupAt: null
@@ -18328,6 +18458,17 @@ paths:
                       baseVersion: 1
                       orderVersion: 1
                       orderAmount: 36000
+                      baseDetails:
+                        size: 1호
+                        flavor: 생크림
+                        design: 레터링
+                        extras: []
+                        designNotes: null
+                        lettering: 생일 축하해
+                        colors: null
+                        pickupAt: '2026-11-20T14:00:00+09:00'
+                        courierPickup: false
+                      isRemake: false
                       changes:
                         extras:
                         - 초 추가
@@ -18572,6 +18713,17 @@ paths:
                       baseVersion: 1
                       orderVersion: 1
                       orderAmount: 36000
+                      baseDetails:
+                        size: 1호
+                        flavor: 생크림
+                        design: 레터링
+                        extras: []
+                        designNotes: null
+                        lettering: 생일 축하해
+                        colors: null
+                        pickupAt: '2026-11-20T14:00:00+09:00'
+                        courierPickup: false
+                      isRemake: false
                       changes:
                         extras:
                         - 초 추가
@@ -18957,7 +19109,7 @@ paths:
       operationId: getIssueReport
       summary: 문제 신고 하나
       description: |-
-        신고 사진·설명·주문 내용 버전·결제 금액, 기한 뒤인지, 먹고 아프다는 말인지, 같은 주문의 뒤 신고. 보상을 정했으면 문제 종류·보상과 보상 없음의 사유나 그 밖의 보상의 한 일·금액(사장님 화면에만, SPEC-059). 신고한 사람이 주문자인지 사장님이 에스컬레이션 건에서 남긴 것인지와 그 건(SPEC-079). '기한 뒤'(late)는 사장님 화면에만 보이고 손님 안내에는 쓰지 않는다(REQ-250).
+        신고 사진·설명·주문 내용 버전·받은 금액과 남은 환불 한도, 기한 뒤인지, 먹고 아프다는 말인지, 같은 주문의 뒤 신고. 재제작 신고면 원래 주문을, 연결 신고면 같은 주문의 첫 신고와 현재 상태를 함께 보여 준다. 보상을 정했으면 문제 종류·보상과 보상 없음의 사유나 그 밖의 보상의 한 일·금액(사장님 화면에만, SPEC-059). 신고한 사람이 주문자인지 사장님이 에스컬레이션 건에서 남긴 것인지와 그 건(SPEC-079). '기한 뒤'(late)는 사장님 화면에만 보이고 손님 안내에는 쓰지 않는다(REQ-250). 주문이 보관 기록으로 전환되면 이 조회는 404를 반환한다.
 
         SPEC: SPEC-058, SPEC-059, SPEC-057, SPEC-079
       tags:
@@ -18976,7 +19128,7 @@ paths:
       - ownerSession: []
       responses:
         "200":
-          description: '성공. 예시: reported, remake_decided, other_compensation, from_handoff'
+          description: '성공. 예시: reported, remake_decided, on_remake, linked, other_compensation, from_handoff'
           content:
             application/json:
               schema:
@@ -18988,8 +19140,10 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    originalOrder: null
                     orderVersion: 1
                     paidAmount: 36000
+                    refundableAmount: 36000
                     late: false
                     status: reported
                     description: 케이크 옆면이 무너져 있었어요
@@ -18997,6 +19151,7 @@ paths:
                     photos:
                     - url: https://files.siljang.example/v1/9fd00f0a9e09396fadaae7c1?exp=1763619300&sig=9e344b1122ca1926fb8afa701cabdcc3
                     - url: https://files.siljang.example/v1/27d73ef4c0ccdfd0d17df69e?exp=1763619300&sig=9c01b593f5d94da42c9501fa21744e6b
+                    firstReport: null
                     followUps: []
                     problemKind: null
                     compensation: null
@@ -19017,8 +19172,10 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    originalOrder: null
                     orderVersion: 1
                     paidAmount: 36000
+                    refundableAmount: 36000
                     late: false
                     status: closed
                     description: 케이크 옆면이 무너져 있었어요
@@ -19026,6 +19183,7 @@ paths:
                     photos:
                     - url: https://files.siljang.example/v1/9fd00f0a9e09396fadaae7c1?exp=1763619300&sig=9e344b1122ca1926fb8afa701cabdcc3
                     - url: https://files.siljang.example/v1/27d73ef4c0ccdfd0d17df69e?exp=1763619300&sig=9c01b593f5d94da42c9501fa21744e6b
+                    firstReport: null
                     followUps: []
                     problemKind: other
                     compensation: remake
@@ -19042,20 +19200,87 @@ paths:
                     handoff: null
                     reportedAt: '2026-11-20T18:30:00+09:00'
                     revision: d90c0b9d2828
+                on_remake:
+                  value:
+                    issueReportId: 654b0b9e-c880-580f-a9ed-c25860a17535
+                    order:
+                      orderId: 405e1752-5bb9-53fd-a40f-1968bf9da8dc
+                      orderNo: R2D5T7
+                    originalOrder:
+                      orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                      orderNo: K7Q3M9
+                    orderVersion: 1
+                    paidAmount: 36000
+                    refundableAmount: 36000
+                    late: false
+                    status: reported
+                    description: 케이크 옆면이 무너져 있었어요
+                    healthConcern: false
+                    photos: []
+                    firstReport: null
+                    followUps: []
+                    problemKind: null
+                    compensation: null
+                    noCompensationReason: null
+                    otherCompensationNote: null
+                    otherCompensationAmount: null
+                    decidedAt: null
+                    remakeOrder: null
+                    refund: null
+                    closedAt: null
+                    reportedBy: orderer
+                    handoff: null
+                    reportedAt: '2026-11-25T18:30:00+09:00'
+                    revision: 51ece70c0872
+                linked:
+                  value:
+                    issueReportId: c89bf659-f2ab-57ed-806a-ffdee71b415a
+                    order:
+                      orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
+                      orderNo: K7Q3M9
+                    originalOrder: null
+                    orderVersion: 1
+                    paidAmount: 36000
+                    refundableAmount: 36000
+                    late: false
+                    status: reported
+                    description: 케이크 옆면이 무너져 있었어요
+                    healthConcern: false
+                    photos: []
+                    firstReport:
+                      issueReportId: 75d85057-a59d-5318-b843-45c79a6523ea
+                      status: reported
+                    followUps: []
+                    problemKind: null
+                    compensation: null
+                    noCompensationReason: null
+                    otherCompensationNote: null
+                    otherCompensationAmount: null
+                    decidedAt: null
+                    remakeOrder: null
+                    refund: null
+                    closedAt: null
+                    reportedBy: orderer
+                    handoff: null
+                    reportedAt: '2026-11-21T10:00:00+09:00'
+                    revision: 61009ee64b92
                 other_compensation:
                   value:
                     issueReportId: fadf5976-bd62-5e90-b246-f55b3471e43e
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    originalOrder: null
                     orderVersion: 1
                     paidAmount: 36000
+                    refundableAmount: 36000
                     late: false
                     status: closed
                     description: 케이크 안에 머리카락이 있었어요
                     healthConcern: false
                     photos:
                     - url: https://files.siljang.example/v1/497e0247e640f49f2e21db0a?exp=1763619300&sig=06b26937c422bd54ce9f70ac43fa7e70
+                    firstReport: null
                     followUps: []
                     problemKind: foreign_matter
                     compensation: other_compensation
@@ -19076,13 +19301,16 @@ paths:
                     order:
                       orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                       orderNo: K7Q3M9
+                    originalOrder: null
                     orderVersion: 1
                     paidAmount: 36000
+                    refundableAmount: 36000
                     late: false
                     status: reported
                     description: 선물로 받은 케이크에 머리카락이 있었어요
                     healthConcern: false
                     photos: []
+                    firstReport: null
                     followUps: []
                     problemKind: null
                     compensation: null
@@ -19255,8 +19483,10 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 36000
                       late: false
                       status: closed
                       description: 케이크 옆면이 무너져 있었어요
@@ -19264,6 +19494,7 @@ paths:
                       photos:
                       - url: https://files.siljang.example/v1/9fd00f0a9e09396fadaae7c1?exp=1763619300&sig=9e344b1122ca1926fb8afa701cabdcc3
                       - url: https://files.siljang.example/v1/27d73ef4c0ccdfd0d17df69e?exp=1763619300&sig=9c01b593f5d94da42c9501fa21744e6b
+                      firstReport: null
                       followUps: []
                       problemKind: other
                       compensation: remake
@@ -19368,8 +19599,10 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 16000
                       late: false
                       status: closed
                       description: 케이크 옆면이 무너져 있었어요
@@ -19377,6 +19610,7 @@ paths:
                       photos:
                       - url: https://files.siljang.example/v1/9fd00f0a9e09396fadaae7c1?exp=1763619300&sig=9e344b1122ca1926fb8afa701cabdcc3
                       - url: https://files.siljang.example/v1/27d73ef4c0ccdfd0d17df69e?exp=1763619300&sig=9c01b593f5d94da42c9501fa21744e6b
+                      firstReport: null
                       followUps: []
                       problemKind: other
                       compensation: partial_refund
@@ -19434,14 +19668,17 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 36000
                       late: false
                       status: closed
                       description: 크림에서 상한 냄새가 나요
                       healthConcern: false
                       photos:
                       - url: https://files.siljang.example/v1/35b1d02122a1df6f3e2aa861?exp=1763619300&sig=02b994aecbd98de1b6381cebe33593c5
+                      firstReport: null
                       followUps: []
                       problemKind: spoiled
                       compensation: none
@@ -19466,14 +19703,17 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 36000
                       late: false
                       status: closed
                       description: 케이크 안에 머리카락이 있었어요
                       healthConcern: false
                       photos:
                       - url: https://files.siljang.example/v1/497e0247e640f49f2e21db0a?exp=1763619300&sig=06b26937c422bd54ce9f70ac43fa7e70
+                      firstReport: null
                       followUps: []
                       problemKind: foreign_matter
                       compensation: other_compensation
@@ -20372,7 +20612,7 @@ paths:
       operationId: receiveCustomerMessage
       summary: 손님 메시지 수신(카카오 오픈빌더 스킬)
       description: |-
-        카카오가 손님 메시지를 보내는 스킬. bot.id로 가게를 찾고(SPEC-017) 그 가게 상담(사용자 키마다 하나)을 열거나 이어간다. 헤더 Siljang-Skill-Key가 그 연결의 지금 버전 키나, 바꾼 뒤 24시간 안의 앞 버전 키가 아니면 401(DEC-08, REQ-237). 처리한 모든 경우에 200과 스킬 응답을 반환하고 결과는 Siljang-Outcome 헤더와 같은 이름의 예시로 구분한다(DEC-07). 답이 4초 안에 준비되면 바로 답하고(answered), 아니면 useCallback으로 응답한 뒤(callback_pending) AI-1 답을 콜백으로 보낸다(콜백 본문의 결과도 같은 이름으로 로그에 남김). 전체 기한(받은 때부터 55초, AI-1)까지 답이 없으면 에스컬레이션하고(ai_timeout) 그 안내를 콜백으로 보낸다. 콜백이 켜지지 않은 요청(callbackUrl 없음)은 4초 안에 답이 없으면 그 자리에서 에스컬레이션 안내로 답한다(ai_timeout). AI 모델 실패·키 없음·사용 한도·가게 비용 한도·차례마다 호출 상한(8번)은 모두 에스컬레이션함(R7, AI-1). 첫 메시지에 답하기 전에 AI 상담 고지와 처리방침 주소를 먼저 포함하고(SPEC-018), 먼저 보내지 못한 안내(손님이 친구가 아니거나 그 가게의 먼저 보내기가 안 됨, REQ-181)가 있으면 답보다 먼저 포함한다(SPEC-066). 문의 끊김이나 상담 끝남으로 닫힌 손님에게도 이 안내(결제 안내·사장님 답·전날 안내 등)는 막지 않는다(REQ-212). 이때 보인 결제 안내는 그때를 전해진 시각으로 남겨 결제 기한을 그때부터 세고(REQ-218), 결제 기한 상한이 지나 기한 지남이 된 결제 안내는 계좌 대신 '결제 기한이 지나 사장님이 확인하고 있어요'만 보인다(SPEC-037). 새 금액 확인이 필요한 결제 안내는 계좌 대신 새 금액 확인 카드를 보이고(SPEC-076), 손님이 확인하기 전에 입금했다고 하면 입금 알리기 카드 대신 그 카드를 다시 보인다(card_shown, SPEC-033). 손님이 자기 주문을 물으면 그 사용자가 요청한 주문마다 상태·픽업 일시·주문 내용 요약·금액과 결제가 확인된 시각·정한 환불과 보낸 때를 서버가 저장된 값으로 보인다(SPEC-040, REQ-241). 변경·취소·문제 신고는 그 주문을 요청한 같은 카카오 사용자에게서만 받는다(REQ-251). 다른 사용자가 주문번호로 묻거나 바꾸려 하면 없는 주문번호와 같은 답을 주어 주문이 있는지 알리지 않고(REQ-252), 선물로 받았다는 것처럼 사정을 말하면 사유 other_user로 에스컬레이션한다(handed_over, REQ-253). 관련 주문이 있으면 그 말은 다른 열린 건에 덧붙지 않고 상담과 주문마다 따로 건이 되어(SPEC-022) 사장님이 그 건에서 문제 신고로 남길 수 있다(API-083). 신고 기한 뒤의 신고도 막지 않고 손님에게 기한이 지났다거나 권리가 없다고 말하지 않는다(REQ-250). 요청마다 userRequest.user.properties.isFriend로 손님의 채널 친구 여부를 고치고, true가 아니면 친구 아님으로 둔다(REQ-219). 연결 확인 중인 채널에 그 연결의 연결 문구(API-032가 사장님 화면에만 보인 '연결 ' 뒤 숫자 6자리)가 오면 그 사용자를 시험 사용자로 남기고 첫 시험 버튼을 답한다(channel_test_card, SPEC-008, REQ-238). 다른 말이면 not_accepting과 같은 말로 답하고 시험을 시작하지 않는다. 시험 버튼은 그 가게가 넣은 블록 ID를 부른다(설계 재검토 H8). 주문서 초안의 빈 항목과 금액 확인이 끝났는데 알레르기 정보 동의의 답이 없으면 주문 요청 카드 대신 알레르기 정보 카드(쓰는 목적·받는 항목·보는 사람·지우는 때, 동의하지 않을 수 있고 그러면 빼야 할 재료만으로 주문한다는 것, 버튼 '동의하고 알려 주기'·'동의 안 함')를 보낸다(card_shown, SPEC-075, 설계 재검토 H5, 잠정, 5-2 질문 4의 답으로 다시 봄). '동의하고 알려 주기'는 AI를 거치지 않는 '알레르기 답' 블록을 열고, 동의의 답과 알레르기 답은 API-071로 온다. AI는 알레르기를 묻지 않고 손님이 대화에 적은 알레르기 말을 초안에 넣지 않는다(REQ-200, REQ-204). 동의 단계를 끈 배포에서는 동의를 묻지 않고 알레르기 답 블록 버튼만 보낸다(REQ-205). 그다음 주문자 이름·연락처가 없으면 주문 요청 카드 대신 주문자 정보 카드를 보낸다(card_shown). 그 버튼 '이름·연락처 넣기'는 AI를 거치지 않는 '주문자 정보' 블록을 열고 값은 API-071로 온다(SPEC-072, 설계 재검토 H11). 주문 요청 확인 카드는 출력 셋 안에서 그 버전의 취소·환불 규정 글(글 하나나 둘, 조문마다 한 줄, 끝에 청약철회 제한 문장과 미성년자 취소 고지, REQ-240)을 먼저, 요약 카드(요약에 알레르기 답이나 '알레르기 정보 동의 안 함', 버튼 둘)를 끝에 둔다. 사진 게시 동의는 주문 요청 때 묻지 않는다(완성 사진은 API-073, 후기 사진은 API-072, 설계 재검토 H10). 규정 글이 1,000자를 넘으면 조문 사이에서 나눠 둘로 보내고 자르지 않는다(SPEC-028, DEC-22, 설계 재검토 H9). 카드 버튼은 그 가게가 넣은 '확인 카드' 블록 ID를 부른다. 수신한 메시지에 개별 ID가 없어 정규 봇 ID·사용자 키·블록 ID·발화·수신 2초 구간의 HMAC-SHA256을 저장한다(DEC-28, K-02). 콜백 주소는 공식 기준 5분 안에 한 번 사용한다. 개발 채널에서 321.1초 발신이 성공했으나 제품의 전체 기한은 수신 후 55초다(DEC-29, K-05). 일반 사진의 주소는 userRequest.utterance에 왔으며 다운로드하기 전에 허용한 카카오 HTTPS 호스트와 응답 이미지 형식을 확인한다(DEC-28, K-06). 중복과 첫 한도 안내 이후 분당 초과 요청에는 HTTP 200으로 template.outputs 빈 배열을 반환한다(DEC-29, K-04). Open: 봇 ID와 스킬 키를 아는 사람이 꾸민 요청과 카카오의 요청을 가를 수단(요청 출처)이 문서에 없어 11단계 전에 카카오에 문의(OPEN-10).
+        카카오가 손님 메시지를 보내는 스킬. bot.id로 가게를 찾고(SPEC-017) 그 가게 상담(사용자 키마다 하나)을 열거나 이어간다. 헤더 Siljang-Skill-Key가 그 연결의 지금 버전 키나, 바꾼 뒤 24시간 안의 앞 버전 키가 아니면 401(DEC-08, REQ-237). 처리한 모든 경우에 200과 스킬 응답을 반환하고 결과는 Siljang-Outcome 헤더와 같은 이름의 예시로 구분한다(DEC-07). 답이 4초 안에 준비되면 바로 답하고(answered), 아니면 useCallback으로 응답한 뒤(callback_pending) AI-1 답을 콜백으로 보낸다(콜백 본문의 결과도 같은 이름으로 로그에 남김). 전체 기한(받은 때부터 55초, AI-1)까지 답이 없으면 에스컬레이션하고(ai_timeout) 그 안내를 콜백으로 보낸다. 콜백이 켜지지 않은 요청(callbackUrl 없음)은 4초 안에 답이 없으면 그 자리에서 에스컬레이션 안내로 답한다(ai_timeout). AI 모델 실패·키 없음·사용 한도·가게 비용 한도·차례마다 호출 상한(8번)은 모두 에스컬레이션함(R7, AI-1). 첫 메시지에 답하기 전에 AI 상담 고지와 처리방침 주소를 먼저 포함하고(SPEC-018), 먼저 보내지 못한 안내(손님이 친구가 아니거나 그 가게의 먼저 보내기가 안 됨, REQ-181)가 있으면 답보다 먼저 포함한다(SPEC-066). 문의 끊김이나 상담 끝남으로 닫힌 손님에게도 이 안내(결제 안내·사장님 답·전날 안내 등)는 막지 않는다(REQ-212). 이때 보인 결제 안내는 그때를 전해진 시각으로 남겨 결제 기한을 그때부터 세고(REQ-218), 결제 기한 상한이 지나 기한 지남이 된 결제 안내는 계좌 대신 '결제 기한이 지나 사장님이 확인하고 있어요'만 보인다(SPEC-037). 새 금액 확인이 필요한 결제 안내는 계좌 대신 새 금액 확인 카드를 보이고(SPEC-076), 손님이 확인하기 전에 입금했다고 하면 입금 알리기 카드 대신 그 카드를 다시 보인다(card_shown, SPEC-033). 입금을 이미 알린 뒤에는 다시 받지 않지만 그 확인 요청보다 나중의 결제 확인 취소가 있으면 상한 전에 새 입금 알리기 카드를 보인다(DEC-34). 손님이 자기 주문을 물으면 그 사용자가 요청한 주문마다 상태·픽업 일시·주문 내용 요약·금액과 결제가 확인된 시각·정한 환불과 보낸 때를 서버가 저장된 값으로 보인다(SPEC-040, REQ-241). 변경·취소·문제 신고는 그 주문을 요청한 같은 카카오 사용자에게서만 받는다(REQ-251). 다른 사용자가 주문번호로 묻거나 바꾸려 하면 없는 주문번호와 같은 답을 주어 주문이 있는지 알리지 않고(REQ-252), 선물로 받았다는 것처럼 사정을 말하면 사유 other_user로 에스컬레이션한다(handed_over, REQ-253). 관련 주문이 있으면 그 말은 다른 열린 건에 덧붙지 않고 상담과 주문마다 따로 건이 되어(SPEC-022) 사장님이 그 건에서 문제 신고로 남길 수 있다(API-083). 신고 기한 뒤의 신고도 막지 않고 손님에게 기한이 지났다거나 권리가 없다고 말하지 않는다(REQ-250). 요청마다 userRequest.user.properties.isFriend로 손님의 채널 친구 여부를 고치고, true가 아니면 친구 아님으로 둔다(REQ-219). 연결 확인 중인 채널에 그 연결의 연결 문구(API-032가 사장님 화면에만 보인 '연결 ' 뒤 숫자 6자리)가 오면 그 사용자를 시험 사용자로 남기고 첫 시험 버튼을 답한다(channel_test_card, SPEC-008, REQ-238). 다른 말이면 not_accepting과 같은 말로 답하고 시험을 시작하지 않는다. 시험 버튼은 그 가게가 넣은 블록 ID를 부른다(설계 재검토 H8). 주문서 초안의 빈 항목과 금액 확인이 끝났는데 알레르기 정보 동의의 답이 없으면 주문 요청 카드 대신 알레르기 정보 카드(쓰는 목적·받는 항목·보는 사람·지우는 때, 동의하지 않을 수 있고 그러면 빼야 할 재료만으로 주문한다는 것, 버튼 '동의하고 알려 주기'·'동의 안 함')를 보낸다(card_shown, SPEC-075, 설계 재검토 H5, 잠정, 5-2 질문 4의 답으로 다시 봄). '동의하고 알려 주기'는 AI를 거치지 않는 '알레르기 답' 블록을 열고, 동의의 답과 알레르기 답은 API-071로 온다. AI는 알레르기를 묻지 않고 손님이 대화에 적은 알레르기 말을 초안에 넣지 않는다(REQ-200, REQ-204). 동의 단계를 끈 배포에서는 동의를 묻지 않고 알레르기 답 블록 버튼만 보낸다(REQ-205). 그다음 주문자 이름·연락처가 없으면 주문 요청 카드 대신 주문자 정보 카드를 보낸다(card_shown). 그 버튼 '이름·연락처 넣기'는 AI를 거치지 않는 '주문자 정보' 블록을 열고 값은 API-071로 온다(SPEC-072, 설계 재검토 H11). 주문 요청 확인 카드는 출력 셋 안에서 그 버전의 취소·환불 규정 글(글 하나나 둘, 조문마다 한 줄, 끝에 청약철회 제한 문장과 미성년자 취소 고지, REQ-240)을 먼저, 요약 카드(요약에 알레르기 답이나 '알레르기 정보 동의 안 함', 버튼 둘)를 끝에 둔다. 사진 게시 동의는 주문 요청 때 묻지 않는다(완성 사진은 API-073, 후기 사진은 API-072, 설계 재검토 H10). 규정 글이 1,000자를 넘으면 조문 사이에서 나눠 둘로 보내고 자르지 않는다(SPEC-028, DEC-22, 설계 재검토 H9). 카드 버튼은 그 가게가 넣은 '확인 카드' 블록 ID를 부른다. 수신한 메시지에 개별 ID가 없어 정규 봇 ID·사용자 키·블록 ID·발화·수신 2초 구간의 HMAC-SHA256을 저장한다(DEC-28, K-02). 콜백 주소는 공식 기준 5분 안에 한 번 사용한다. 개발 채널에서 321.1초 발신이 성공했으나 제품의 전체 기한은 수신 후 55초다(DEC-29, K-05). 일반 사진의 주소는 userRequest.utterance에 왔으며 다운로드하기 전에 허용한 카카오 HTTPS 호스트와 응답 이미지 형식을 확인한다(DEC-28, K-06). 중복과 첫 한도 안내 이후 분당 초과 요청에는 HTTP 200으로 template.outputs 빈 배열을 반환한다(DEC-29, K-04). Open: 봇 ID와 스킬 키를 아는 사람이 꾸민 요청과 카카오의 요청을 가를 수단(요청 출처)이 문서에 없어 11단계 전에 카카오에 문의(OPEN-10).
 
         SPEC: SPEC-017, SPEC-018, SPEC-019, SPEC-020, SPEC-021, SPEC-022, SPEC-025, SPEC-026, SPEC-027, SPEC-028, SPEC-033, SPEC-040, SPEC-041, SPEC-046, SPEC-049, SPEC-056, SPEC-057, SPEC-066, SPEC-068, SPEC-069, SPEC-013, SPEC-014, SPEC-016, SPEC-008, SPEC-072, SPEC-075, SPEC-076
       tags:
@@ -20929,7 +21169,7 @@ paths:
       operationId: pressConfirmCard
       summary: 손님 확인 카드 버튼(카카오 오픈빌더 스킬)
       description: |-
-        확인 카드의 블록 버튼이 clientExtra(cardKey, choice)로 보내는 스킬. 서버는 카드 키로 저장된 카드를 찾고 그 사용자·그 주문의 현재 버전·30분 기한을 다시 본다(G9). 주문 요청이면 한 트랜잭션으로 내용 확인·규정 동의·주문 요청을 남기고 초안의 알레르기 정보 동의(답·동의 글 버전·시각)와 알레르기 답을 주문 내용 버전에 옮기며, 기본 디자인이면 같은 트랜잭션에서 자리를 잡고 결제 안내까지(SPEC-029, SPEC-030). 기본 디자인 주문 요청은 같은 트랜잭션에서 그 손님 행을 잠그고 이 가게의 그 손님 결제 기다림 주문을 세어, 가게의 한도(Shop.awaitingPaymentLimit, 0이면 한도 없음)에 닿았으면 주문 요청과 자리를 남기지 않고 사유 order_limit의 에스컬레이션 건을 열고(상담마다 열린 한도 건 하나) '사장님이 확인한 뒤 알려 드릴게요'로 답한다(order_limit_reached, REQ-263). 사장님이 그 상담에서 한도를 넘겨 받은 지 24시간 안이고 아직 쓰지 않았으면 그 주문 요청이 그것을 쓰고 남는다(API-042, REQ-264). 맞춤 주문 요청은 한도로 막지 않는다(사장님이 수락할 때 봄). 초안에 알레르기 정보 동의의 답이 없거나 동의했는데 알레르기 답이 없으면 주문 요청을 남기지 않고 알레르기 정보 카드를 보낸다(card_stale, REQ-201). 입금 알리기·변경 요청·취소·신고·동의 철회도 같은 방법. 카드를 받은 사용자가 아니면 card_not_yours, 버전이 바뀌었으면 card_stale과 새 카드, 기한이 지났으면 card_expired와 새 카드. 같은 카드를 다시 누르면 card_used와 처음 결과(G2). 아무것도 남기지 못하면 retry_needed. 카드 값은 서버 기록에서만 오고 손님 말로 바꿀 수 없다(SPEC-069). 주문자 정보 카드의 '주문자 정보' 블록과 입금 알리기 카드의 '입금자 이름' 블록도 이 스킬로 오고, action.params에 customer_name·customer_phone이나 depositor_name을 담는다(설계 재검토 H11). 이 값은 AI로 보내지 않는다(REQ-178). 형식(이름 1~30자, 연락처 숫자와 '-' 8~14자)이 맞으면 초안에 남기고 주문 요청 카드를 보내거나(orderer_saved, SPEC-072) 그 이름으로 결제 확인을 요청한다(payment_claimed, SPEC-033). 형식이 틀리면 아무것도 남기지 않고 다시 묻는다(input_invalid). 입금 알리기 카드의 '결제 확인 요청'을 바로 누르면 입금자 이름은 주문자 이름이다(REQ-176). 알레르기 정보 카드의 '동의하고 알려 주기'가 연 '알레르기 답' 블록은 받은 답을 action.params.allergy_answer에 담아 이 스킬로 온다. 답이 1~200자('없음'도 답)면 동의(동의 글 버전·시각)와 알레르기 답을 한 트랜잭션으로 초안에 남기고, 주문자 이름·연락처가 없으면 주문자 정보 카드를, 있으면 주문 요청 카드를 보낸다(allergy_saved, SPEC-075, REQ-201, REQ-202). 답이 비거나 200자를 넘으면 아무것도 남기지 않고 '알레르기가 있는 재료를 200자까지 알려 주세요(없으면 없음)' 카드(알레르기 답 블록 버튼)를 다시 보낸다(input_invalid). 알레르기 정보 카드는 보낸 뒤 초안이 바뀌어도 card_stale로 거절하지 않고 받은 동의와 답을 남기며, 다음 카드를 바뀐 초안으로 만든다(SPEC-075). '동의 안 함'은 거부와 동의 글 버전·시각을 초안에 남기고 알레르기를 묻지 않은 채 다음 카드를 보낸다(allergy_declined, REQ-203). 알레르기 답은 AI 모델·로그·사장님 알림에 보내지 않는다(REQ-204, REQ-236, 설계 재검토 H5, 잠정, 5-2 질문 4의 답으로 다시 봄). 완성 사진 안내(API-073)의 사진 게시 동의 카드에서 누른 '올려도 돼요'·'안 돼요'는 그 안내의 사진마다 동의를 남긴다(photo_consent_saved, SPEC-053, REQ-207, 설계 재검토 H10, 잠정, 5-2 질문 6의 답으로 다시 봄). 동의를 철회하는 카드(consent_withdrawn)는 완성 사진·후기 사진의 동의 모두를 다루고, 그 사진의 올라 있는 포트폴리오 항목을 먼저 내린 뒤 철회를 남긴다(SPEC-063, REQ-209). 새 금액 확인 카드(새 금액 확인이 필요한 결제 안내를 전할 때 계좌 대신 보임, SPEC-076)의 '이 금액으로 할게요'(맞춤 주문)·'바꿀게요'(변경)는 그 시각을 손님의 확인이자 결제 안내가 전해진 시각으로 남기고 계좌와 결제 기한을 보인다(amount_confirmed, REQ-232). '안 할래요'·'그대로 둘래요'는 결제 안내를 닫고, 맞춤 주문은 손님 취소(자리를 바로 풂, 받은 금액이 없어 환불 없음), 변경은 변경 요청을 '차액 없어 닫힘'으로 두고(차액을 기다리며 잡아 둔 새 날 자리는 풂) 사장님께 알린다(amount_declined, REQ-233, SPEC-044). 그 사이 주문이 취소됐거나 변경 요청이 닫혔거나 결제 기한 상한이 지났으면 not_allowed_now와 지금 상태를 보인다. 주문자 정보를 받아 보내는 주문 요청 확인 카드와 card_stale·card_expired의 새 카드는 API-070의 card_shown처럼 규정 글을 먼저, 요약 카드를 끝에 둔다(DEC-22). 연결 확인 중에 시험 사용자가 누른 시험 버튼(clientExtra.check: card·orderer_info·allergy_answer·depositor_name)은 주문·카드를 남기지 않고 그 블록이 닿았다는 것만 남긴 뒤 다음 시험 버튼을 답하고(block_verified), 다섯이 모두 닿으면 채널을 '연결됨'으로 묶고 시험 안내를 보낸다(channel_linked, SPEC-008, REQ-206, 설계 재검토 H8·H5). clientExtra에 cardKey도 check도 없으면 422.
+        확인 카드의 블록 버튼이 clientExtra(cardKey, choice)로 보내는 스킬. 서버는 카드 키로 저장된 카드를 찾고 그 사용자·그 주문의 현재 버전·30분 기한을 다시 본다(G9). 주문 요청이면 한 트랜잭션으로 내용 확인·규정 동의·주문 요청을 남기고 초안의 알레르기 정보 동의(답·동의 글 버전·시각)와 알레르기 답을 주문 내용 버전에 옮기며, 기본 디자인이면 같은 트랜잭션에서 자리를 잡고 결제 안내까지(SPEC-029, SPEC-030). 기본 디자인 주문 요청은 같은 트랜잭션에서 그 손님 행을 잠그고 이 가게의 그 손님 결제 기다림 주문을 세어, 가게의 한도(Shop.awaitingPaymentLimit, 0이면 한도 없음)에 닿았으면 주문 요청과 자리를 남기지 않고 사유 order_limit의 에스컬레이션 건을 열고(상담마다 열린 한도 건 하나) '사장님이 확인한 뒤 알려 드릴게요'로 답한다(order_limit_reached, REQ-263). 사장님이 그 상담에서 한도를 넘겨 받은 지 24시간 안이고 아직 쓰지 않았으면 그 주문 요청이 그것을 쓰고 남는다(API-042, REQ-264). 맞춤 주문 요청은 한도로 막지 않는다(사장님이 수락할 때 봄). 초안에 알레르기 정보 동의의 답이 없거나 동의했는데 알레르기 답이 없으면 주문 요청을 남기지 않고 알레르기 정보 카드를 보낸다(card_stale, REQ-201). 입금 알리기·변경 요청·취소·신고·동의 철회도 같은 방법. 카드를 받은 사용자가 아니면 card_not_yours, 버전이 바뀌었으면 card_stale과 새 카드, 기한이 지났으면 card_expired와 새 카드. 같은 카드를 다시 누르면 card_used와 처음 결과(G2). 아무것도 남기지 못하면 retry_needed. 카드 값은 서버 기록에서만 오고 손님 말로 바꿀 수 없다(SPEC-069). 주문자 정보 카드의 '주문자 정보' 블록과 입금 알리기 카드의 '입금자 이름' 블록도 이 스킬로 오고, action.params에 customer_name·customer_phone이나 depositor_name을 담는다(설계 재검토 H11). 이 값은 AI로 보내지 않는다(REQ-178). 형식(이름 1~30자, 연락처 숫자와 '-' 8~14자)이 맞으면 초안에 남기고 주문 요청 카드를 보내거나(orderer_saved, SPEC-072) 그 이름으로 결제 확인을 요청한다(payment_claimed, SPEC-033). 확인 요청은 결제 안내마다 한 번, 다만 그 요청 이후 결제 확인 취소가 있으면 나감·기한 지남 안내(상한 전)에 새 카드로 한 번 더 요청한다. 이전 거절 업무 결과를 보존하고 새 할 일과 사장님 알림을 각각 한 건 남긴다(DEC-34). 기한 뒤에는 자리를 되살리지 않는다. 형식이 틀리면 아무것도 남기지 않고 다시 묻는다(input_invalid). 입금 알리기 카드의 '결제 확인 요청'을 바로 누르면 입금자 이름은 주문자 이름이다(REQ-176). 알레르기 정보 카드의 '동의하고 알려 주기'가 연 '알레르기 답' 블록은 받은 답을 action.params.allergy_answer에 담아 이 스킬로 온다. 답이 1~200자('없음'도 답)면 동의(동의 글 버전·시각)와 알레르기 답을 한 트랜잭션으로 초안에 남기고, 주문자 이름·연락처가 없으면 주문자 정보 카드를, 있으면 주문 요청 카드를 보낸다(allergy_saved, SPEC-075, REQ-201, REQ-202). 답이 비거나 200자를 넘으면 아무것도 남기지 않고 '알레르기가 있는 재료를 200자까지 알려 주세요(없으면 없음)' 카드(알레르기 답 블록 버튼)를 다시 보낸다(input_invalid). 알레르기 정보 카드는 보낸 뒤 초안이 바뀌어도 card_stale로 거절하지 않고 받은 동의와 답을 남기며, 다음 카드를 바뀐 초안으로 만든다(SPEC-075). '동의 안 함'은 거부와 동의 글 버전·시각을 초안에 남기고 알레르기를 묻지 않은 채 다음 카드를 보낸다(allergy_declined, REQ-203). 알레르기 답은 AI 모델·로그·사장님 알림에 보내지 않는다(REQ-204, REQ-236, 설계 재검토 H5, 잠정, 5-2 질문 4의 답으로 다시 봄). 완성 사진 안내(API-073)의 사진 게시 동의 카드에서 누른 '올려도 돼요'·'안 돼요'는 그 안내의 사진마다 동의를 남긴다(photo_consent_saved, SPEC-053, REQ-207, 설계 재검토 H10, 잠정, 5-2 질문 6의 답으로 다시 봄). 동의를 철회하는 카드(consent_withdrawn)는 완성 사진·후기 사진의 동의 모두를 다루고, 그 사진의 올라 있는 포트폴리오 항목을 먼저 내린 뒤 철회를 남긴다(SPEC-063, REQ-209). 새 금액 확인 카드(새 금액 확인이 필요한 결제 안내를 전할 때 계좌 대신 보임, SPEC-076)의 '이 금액으로 할게요'(맞춤 주문)·'바꿀게요'(변경)는 그 시각을 손님의 확인이자 결제 안내가 전해진 시각으로 남기고 계좌와 결제 기한을 보인다(amount_confirmed, REQ-232). '안 할래요'·'그대로 둘래요'는 결제 안내를 닫고, 맞춤 주문은 손님 취소(자리를 바로 풂, 받은 금액이 없어 환불 없음), 변경은 변경 요청을 '차액 없어 닫힘'으로 두고(차액을 기다리며 잡아 둔 새 날 자리는 풂) 사장님께 알린다(amount_declined, REQ-233, SPEC-044). 그 사이 주문이 취소됐거나 변경 요청이 닫혔거나 결제 기한 상한이 지났으면 not_allowed_now와 지금 상태를 보인다. 주문자 정보를 받아 보내는 주문 요청 확인 카드와 card_stale·card_expired의 새 카드는 API-070의 card_shown처럼 규정 글을 먼저, 요약 카드를 끝에 둔다(DEC-22). 연결 확인 중에 시험 사용자가 누른 시험 버튼(clientExtra.check: card·orderer_info·allergy_answer·depositor_name)은 주문·카드를 남기지 않고 그 블록이 닿았다는 것만 남긴 뒤 다음 시험 버튼을 답하고(block_verified), 다섯이 모두 닿으면 채널을 '연결됨'으로 묶고 시험 안내를 보낸다(channel_linked, SPEC-008, REQ-206, 설계 재검토 H8·H5). clientExtra에 cardKey도 check도 없으면 422.
 
         SPEC: SPEC-069, SPEC-029, SPEC-030, SPEC-033, SPEC-041, SPEC-046, SPEC-058, SPEC-063, SPEC-015, SPEC-032, SPEC-040, SPEC-072, SPEC-075, SPEC-053, SPEC-076, SPEC-044
       tags:
@@ -24331,7 +24571,7 @@ paths:
       description: |-
         주문자가 아닌 카카오 사용자가 받은 주문의 문제를 말해 넘어온 에스컬레이션 건(사유 other_user, REQ-253)에서 사장님이 '이 주문의 문제 신고로 남기기'를 누른다. 서버는 그 건의 상담에 신고 내용(설명, 사진 없음)을 신고됨으로 두고, 그 건의 관련 주문에 문제 신고(reportedBy owner_from_handoff, 그 건)를 남긴다. 신고 기한은 그 건이 생긴 시각으로 보고 기한 뒤면 사장님 화면에만 '기한 뒤'(late). 같은 주문에 열린 신고가 있으면 받되 첫 신고에 잇는다(SPEC-058과 같음). 할 일 '문제 신고'를 올리되 사장님 알림과 문제 신고의 지연 안내(SPEC-024)는 보내지 않고, 그 건의 기다림과 7일 '답 없어 닫힘'은 그대로 돈다. 건은 이때 닫지 않는다(답할 때 닫힘, API-042). 보상은 보상 결정(API-065)으로 정하고 보상 안내는 보내지 않는다. 환불은 결제한 주문자에게 돌아가 지금 환불 안내 규칙대로 알리고, 신고한 사람에게는 사장님이 그 건에 답해 결과를 전한다(DEC-24). 사유가 other_user가 아니거나, 관련 주문이 없거나, 받은 주문(픽업 완료됨·퀵으로 보냄)이 아니거나, 건이 닫혔으면 남기지 않고 409 invalid_state. 다른 카카오 사용자의 사정은 관련 주문이 있으면 다른 열린 건에 덧붙지 않고 상담과 주문마다 따로 건이 되므로(SPEC-022) 그 건의 사유와 관련 주문으로 본다. 이 건에서 남긴 신고가 이미 있으면 baseRevision과 상관없이 새로 남기지 않고 그 신고와 함께 200 unchanged(한 건에 신고 하나, G2). 화면을 연 뒤 손님 말이 덧붙었으면 409 version_conflict. AI·손님은 이 명령을 낼 수 없다(AI 도구에 없음).
 
-        SPEC: SPEC-079, SPEC-058, SPEC-059
+        SPEC: SPEC-079, SPEC-058, SPEC-059, SPEC-074
       tags:
       - 에스컬레이션 건·상담
       parameters:
@@ -24378,13 +24618,16 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 36000
                       late: false
                       status: reported
                       description: 선물로 받은 케이크에 머리카락이 있었어요
                       healthConcern: false
                       photos: []
+                      firstReport: null
                       followUps: []
                       problemKind: null
                       compensation: null
@@ -24455,13 +24698,16 @@ paths:
                       order:
                         orderId: f8471919-f9c2-5b67-9a89-b047fb281ba4
                         orderNo: K7Q3M9
+                      originalOrder: null
                       orderVersion: 1
                       paidAmount: 36000
+                      refundableAmount: 36000
                       late: false
                       status: reported
                       description: 선물로 받은 케이크에 머리카락이 있었어요
                       healthConcern: false
                       photos: []
+                      firstReport: null
                       followUps: []
                       problemKind: null
                       compensation: null
@@ -24657,6 +24903,7 @@ paths:
         - SPEC-079
         - SPEC-058
         - SPEC-059
+        - SPEC-074
         omit:
           "403": 역할마다 세션 쿠키와 경로가 나뉘고(DEC-10, DEC-11), 다른 가게 기록은 404로 숨김(DEC-02)
         kinds:
@@ -24988,6 +25235,10 @@ components:
           minItems: 1
           maxItems: 400
           description: 영업 캘린더의 confirmation_required일 때 바뀔 날짜와 그 가게의 관련 주문. 저장 전 확인용(REQ-261)
+        refundId:
+          type: string
+          format: uuid
+          description: API-050 already_decided에서 같은 가게·주문에 중복 환불이 정확히 하나일 때 그 ID. 그 밖에는 생략
         retryAfterSeconds:
           type: integer
           minimum: 1
@@ -28816,6 +29067,35 @@ components:
               - "null"
               format: uuid
           additionalProperties: false
+        refundTarget:
+          type:
+          - object
+          - "null"
+          description: 환불 결정의 원인과 같은 가게·주문에 속한 대상 ID. 해당 없음·확인 불가면 null
+          required:
+          - cause
+          - paymentRequestId
+          - changeRequestId
+          properties:
+            cause:
+              type: string
+              enum:
+              - customer_cancel
+              - shop_cancel
+              - change_reduced
+              - paid_after_cancel
+              - over_received
+            paymentRequestId:
+              type:
+              - string
+              - "null"
+              format: uuid
+            changeRequestId:
+              type:
+              - string
+              - "null"
+              format: uuid
+          additionalProperties: false
         summary:
           type: string
           minLength: 0
@@ -28982,7 +29262,29 @@ components:
             $ref: '#/components/schemas/CustomerLine'
           minItems: 1
           maxItems: 50
-          description: 에스컬레이션한 손님 말과 그 뒤 이 건에 덧붙은 질문(질문마다 사유와 관련 주문, SPEC-022)
+          description: 첫 말과 가장 최근 덧붙은 질문 최대 49개를 시간순으로 표시(질문마다 사유와 관련 주문, SPEC-022)
+        omittedQuestionCount:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: 첫 말과 가장 최근 49개 질문 사이에서 생략한 덧붙은 질문 수
+        waitStatus:
+          type:
+          - string
+          - "null"
+          enum:
+          - waiting
+          - late
+          - answered
+          - closed_no_answer
+          - null
+          description: 이 건에 연결된 할 일의 기다림 상태. 할 일이 없으면 null
+        waitDueAt:
+          type:
+          - string
+          - "null"
+          format: date-time
+          description: 이 건에 연결된 할 일의 지연 안내 시각. 기한이 없으면 null
         customerChannelFriend:
           type: boolean
         answerText:
@@ -29935,6 +30237,22 @@ components:
           - string
           - "null"
           format: date-time
+        paymentRequestId:
+          type:
+          - string
+          - "null"
+          format: uuid
+        changeRequestId:
+          type:
+          - string
+          - "null"
+          format: uuid
+        cancelledOrderId:
+          type:
+          - string
+          - "null"
+          format: uuid
+          description: 취소 환불의 실제 취소 주문 ID(재제작이면 재제작 주문), 해당 없음 null
       additionalProperties: false
     ChangeSet:
       type: object
@@ -30614,6 +30932,12 @@ components:
       properties:
         order:
           $ref: '#/components/schemas/OrderRef'
+        revision:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[A-Za-z0-9._-]+$
+          description: 계산과 같은 잠금 안에서 읽은 경로 주문의 revision. 재제작이면 재제작 주문의 값
         cause:
           type: string
           enum:
@@ -30657,13 +30981,13 @@ components:
           type: integer
           minimum: 0
           maximum: 100000000
-          description: 정할 수 있는 가장 큰 금액(받은 금액 - 이미 정한 환불, REQ-165)
+          description: 정할 수 있는 가장 큰 금액(0원 이상, 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액, REQ-165). 현재 감소 변경의 환불을 정할 때는 그 차액을 빼지 않음
         basis:
           $ref: '#/components/schemas/RefundBasis'
       additionalProperties: false
     ShopCancelResult:
       type: object
-      description: 받은 금액이 있으면 refundPreview를 보이고 환불 결정(API-050)으로 감
+      description: 받은 금액이 있으면 refundPreview를 보임. 열린 환불 결정 일이 있으면 API-050으로 감
       required:
       - outcome
       - order
@@ -31086,7 +31410,7 @@ components:
           type: integer
           minimum: 0
           maximum: 100000000
-          description: none이면 0. 계산값보다 낮으면 필드 오류 below_calculated(REQ-170), 받은 금액 - 이미 정한 환불을 넘으면 exceeds_received
+          description: none이면 0. 계산값보다 낮으면 필드 오류 below_calculated(REQ-170), 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액을 넘으면 exceeds_received
           x-corthex-column: refunds.amount
         overrideReason:
           type: string
@@ -31270,6 +31594,70 @@ components:
               x-corthex-column: refunds.refund_holder_name
           additionalProperties: false
       additionalProperties: false
+    ChangeBaseDetails:
+      type: object
+      description: 변경 요청이 본 주문 버전(baseVersion)의 비교용 값. 주문자 이름·전화번호·알레르기·제외할 재료는 포함하지 않음
+      required:
+      - size
+      - flavor
+      - design
+      - extras
+      - designNotes
+      - lettering
+      - colors
+      - pickupAt
+      - courierPickup
+      properties:
+        size:
+          type:
+          - string
+          - "null"
+          minLength: 1
+          maxLength: 30
+        flavor:
+          type:
+          - string
+          - "null"
+          minLength: 1
+          maxLength: 30
+        design:
+          type:
+          - string
+          - "null"
+          minLength: 1
+          maxLength: 30
+        extras:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 30
+          minItems: 0
+          maxItems: 20
+        designNotes:
+          type:
+          - string
+          - "null"
+          minLength: 0
+          maxLength: 500
+        lettering:
+          type:
+          - string
+          - "null"
+          minLength: 0
+          maxLength: 50
+        colors:
+          type:
+          - string
+          - "null"
+          minLength: 0
+          maxLength: 100
+        pickupAt:
+          type: string
+          format: date-time
+        courierPickup:
+          type: boolean
+      additionalProperties: false
     ChangeRequest:
       type: object
       required:
@@ -31278,6 +31666,8 @@ components:
       - baseVersion
       - orderVersion
       - orderAmount
+      - baseDetails
+      - isRemake
       - changes
       - newPickupAt
       - needsOwnerDay
@@ -31314,6 +31704,11 @@ components:
           maximum: 10000000
           description: 지금 주문 버전의 금액(원, 재제작 주문은 0). 변경 요청 화면이 수락 전 결과 한 줄의 새 금액(지금 금액에 고른 방향과 차이 금액을 더하거나 뺌)과 내려감의 한도(지금 금액 이하)를 보임(SPEC-042)
           x-corthex-column: order_details.amount
+        baseDetails:
+          $ref: '#/components/schemas/ChangeBaseDetails'
+        isRemake:
+          type: boolean
+          description: 재제작 주문인지
         changes:
           $ref: '#/components/schemas/ChangeSet'
         newPickupAt:
@@ -31462,13 +31857,16 @@ components:
       required:
       - issueReportId
       - order
+      - originalOrder
       - orderVersion
       - paidAmount
+      - refundableAmount
       - late
       - status
       - description
       - healthConcern
       - photos
+      - firstReport
       - followUps
       - problemKind
       - compensation
@@ -31489,6 +31887,11 @@ components:
           format: uuid
         order:
           $ref: '#/components/schemas/OrderRef'
+        originalOrder:
+          anyOf:
+          - $ref: '#/components/schemas/OrderRef'
+          - type: "null"
+          description: 재제작 주문에 들어온 신고의 원래 주문. 그 밖에는 null
         orderVersion:
           type: integer
           minimum: 1
@@ -31498,6 +31901,10 @@ components:
           minimum: 0
           maximum: 100000000
           description: 결제 금액(받은 금액, REQ-165). 재제작 주문에 들어온 신고(다시 신고)면 원래 주문의 받은 금액(SPEC-059)
+        refundableAmount:
+          type: integer
+          minimum: 0
+          description: 원래 주문의 받은 금액에서 이미 기록된 환불 합계를 뺀 금액(원). 음수면 0
         late:
           type: boolean
           description: 신고 기한 뒤에 옴(REQ-072). 사장님 화면에만 보이고 손님 안내·카드에는 쓰지 않음(REQ-250). 사장님이 에스컬레이션 건에서 남긴 신고는 그 건이 생긴 시각으로 봄(DEC-24)
@@ -31531,6 +31938,25 @@ components:
             additionalProperties: false
           minItems: 0
           maxItems: 5
+        firstReport:
+          type:
+          - object
+          - "null"
+          description: 같은 주문의 첫 신고에 연결된 경우 첫 신고와 현재 상태. 연결되지 않았으면 null
+          required:
+          - issueReportId
+          - status
+          properties:
+            issueReportId:
+              type: string
+              format: uuid
+            status:
+              type: string
+              enum:
+              - reported
+              - decided
+              - closed
+          additionalProperties: false
         followUps:
           type: array
           items:
@@ -31881,7 +32307,10 @@ components:
                 maxLength: 2048
                 description: 15분 사는 서명 주소. 저장 위치는 포함하지 않음(DEC-09)
               order:
-                $ref: '#/components/schemas/OrderRef'
+                anyOf:
+                - $ref: '#/components/schemas/OrderRef'
+                - type: "null"
+                description: 30일 정리 뒤에는 주문 참조를 돌려주지 않음
               consent:
                 type: string
                 enum:
@@ -33839,6 +34268,19 @@ components:
           - string
           - "null"
           format: uuid
+        availableShop:
+          type: object
+          required:
+          - id
+          - name
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+              minLength: 1
+          additionalProperties: false
         realAiAvailable:
           type: boolean
         orders:
@@ -33909,6 +34351,9 @@ components:
                 maxLength: 8
                 pattern: ^[0-9A-Z]{6,8}$
                 description: 주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)
+              paymentRequestId:
+                type: string
+                format: uuid
               amount:
                 type: integer
                 minimum: 1
@@ -33926,6 +34371,9 @@ components:
       - guest
       - utterance
       properties:
+        shopId:
+          type: string
+          format: uuid
         guest:
           type: integer
           minimum: 0
@@ -34176,6 +34624,19 @@ components:
           - string
           - "null"
           format: uuid
+        availableShop:
+          type: object
+          required:
+          - id
+          - name
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+              minLength: 1
+          additionalProperties: false
         realAiAvailable:
           type: boolean
         orders:
@@ -34246,6 +34707,9 @@ components:
                 maxLength: 8
                 pattern: ^[0-9A-Z]{6,8}$
                 description: 주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)
+              paymentRequestId:
+                type: string
+                format: uuid
               amount:
                 type: integer
                 minimum: 1
@@ -34294,6 +34758,9 @@ components:
       - guest
       - action
       properties:
+        shopId:
+          type: string
+          format: uuid
         guest:
           type: integer
           minimum: 0
@@ -34315,10 +34782,22 @@ components:
           - orderer_submit
           - order_confirm
           - order_cancel
+          - payment_claim_show
+          - payment_claim_confirm
+          - payment_claim_depositor
+          - payment_claim_decline
+          - amount_confirm_show
+          - amount_confirm_confirm
+          - amount_confirm_decline
         fields:
           type: object
           properties:
             allergyAnswer:
+              type: string
+              minLength: 0
+              maxLength: 210
+              pattern: ^[^\u0000]*$
+            depositorName:
               type: string
               minLength: 0
               maxLength: 210
@@ -34348,7 +34827,11 @@ components:
       - if:
           properties:
             action:
-              const: quote_accept
+              type: string
+              enum:
+              - quote_accept
+              - payment_claim_show
+              - amount_confirm_show
         then:
           required:
           - latest
@@ -34399,11 +34882,27 @@ components:
                     pattern: ^(?:1234|010-0000-000[0-9]|0100000000[0-9])$
                 additionalProperties: false
           else:
-            properties:
-              fields:
-                type: object
-                properties: {}
-                additionalProperties: false
+            if:
+              properties:
+                action:
+                  const: payment_claim_depositor
+            then:
+              properties:
+                fields:
+                  type: object
+                  properties:
+                    depositorName:
+                      type: string
+                      minLength: 0
+                      maxLength: 210
+                      pattern: ^[^\u0000]*$
+                  additionalProperties: false
+            else:
+              properties:
+                fields:
+                  type: object
+                  properties: {}
+                  additionalProperties: false
     OperatorDemoCardActionState:
       type: object
       required:
@@ -34419,6 +34918,19 @@ components:
           - string
           - "null"
           format: uuid
+        availableShop:
+          type: object
+          required:
+          - id
+          - name
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+              minLength: 1
+          additionalProperties: false
         realAiAvailable:
           type: boolean
         orders:
@@ -34489,6 +35001,9 @@ components:
                 maxLength: 8
                 pattern: ^[0-9A-Z]{6,8}$
                 description: 주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)
+              paymentRequestId:
+                type: string
+                format: uuid
               amount:
                 type: integer
                 minimum: 1
@@ -34598,7 +35113,7 @@ components:
             $ref: '#/components/schemas/CustomerLine'
           minItems: 1
           maxItems: 50
-          description: 에스컬레이션한 손님 말과 그 뒤 이 건에 덧붙은 질문(질문마다 사유와 관련 주문, SPEC-022)
+          description: 첫 말과 가장 최근 덧붙은 질문 최대 49개를 시간순으로 표시(질문마다 사유와 관련 주문, SPEC-022)
         customerChannelFriend:
           type: boolean
         answerText:
@@ -34740,6 +35255,9 @@ components:
     OperatorDemoOwnerAnswerInput:
       type: object
       properties:
+        shopId:
+          type: string
+          format: uuid
         handoffId:
           type: string
           format: uuid
@@ -34779,6 +35297,19 @@ components:
           - string
           - "null"
           format: uuid
+        availableShop:
+          type: object
+          required:
+          - id
+          - name
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+              minLength: 1
+          additionalProperties: false
         realAiAvailable:
           type: boolean
         orders:
@@ -34849,6 +35380,9 @@ components:
                 maxLength: 8
                 pattern: ^[0-9A-Z]{6,8}$
                 description: 주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)
+              paymentRequestId:
+                type: string
+                format: uuid
               amount:
                 type: integer
                 minimum: 1
@@ -34955,7 +35489,7 @@ components:
           operationId: getOperatorDemo
           summary: 운영자 시연 준비 상태 조회
           description: |-
-            시연 기능을 켠 스테이징의 합성 가게 준비 상태와 주문·입금을 읽는다. 그 외 환경에서는 404다. 실제 AI 상담을 선택할 수 있는지 함께 읽는다. 생성·삭제·입금·예약 작업과 초기화 차단 응답은 연결된 내부 계약에 적는다.
+            시연 기능을 켠 스테이징의 선택 가능한 가게, 준비 상태와 주문·입금을 읽는다. 그 외 환경에서는 404다. 상담 QA의 실제 AI 사용 가능 여부를 함께 읽는다. 생성·삭제·입금·대조·예약 작업과 초기화 차단 응답은 연결된 내부 계약에 적는다.
 
             SPEC: SPEC-071
           tags:
@@ -35063,7 +35597,7 @@ components:
           operationId: sendOperatorDemoMessage
           summary: 합성 상담 메시지 수신
           description: |-
-            시연 기능을 켠 스테이징의 고정 합성 가게 한 곳에서만 받는다. 같은 출처와 활성 2단계 인증 운영자 세션이 필요하다. realAi가 true일 때만 실제 모델 처리를 요청하며 상담·가게 비용 한도를 확인한다. 카카오 콜백 주소를 받거나 발신하지 않는다. 같은 요청 키는 결과를 다시 읽고 모델 처리를 시작하지 않는다.
+            시연 기능을 켠 스테이징의 고정 합성 가게 한 곳에서만 받는다. 같은 출처와 활성 2단계 인증 운영자 세션이 필요하다. 스테이징에서 상담 QA의 유료 호출 설정을 별도로 켜고 realAi가 true일 때만 실제 모델 처리를 요청하며 상담·가게 비용 한도를 확인한다. 카카오 콜백 주소를 받거나 발신하지 않는다. 같은 요청 키는 결과를 다시 읽고 모델 처리를 시작하지 않는다.
 
             SPEC: SPEC-071
           tags:
@@ -35273,7 +35807,7 @@ components:
           operationId: pressOperatorDemoCard
           summary: 합성 손님의 확인 카드와 전용 입력
           description: |-
-            스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 기존 실제 AI 상담을 사용한다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.
+            스테이징 시연 합성 손님만 기존 카카오 카드 처리기로 넘긴다. 견적 수락은 상담 QA의 유료 호출 설정을 별도로 켠 경우에 기존 실제 AI 상담을 사용한다. 결제 확인 카드 표시는 현재 상담의 합성 주문 하나로 모델 없이 준비하며 버튼과 입금자 입력은 기존 카드 처리기로 넘긴다. 전용 입력 결과와 마스킹된 표시를 반환하고 실제 발신하지 않는다.
 
             SPEC: SPEC-071, SPEC-072, SPEC-075, SPEC-028
           tags:
@@ -37270,6 +37804,12 @@ components:
       why: K-08에서 사진이 선택인 PC 블록으로 글·동의를 거친 최종 요청의 번호가 카드에 넣은 번호와 일치했다.
       alt: 항상 최신 안내로 연결하면 사용자가 예전 후기 카드에 답했을 때 다른 주문에 연결될 수 있다.
       decided: 확정(2026-11-19 개발 채널 TASK-009, 앞의 OPEN-12를 닫음)
+    - id: DEC-34
+      title: 결제 확인 취소 뒤 새 확인 요청 한 번
+      choice: API-059 확인 취소가 마지막 확인 요청보다 나중이면 API-070에서 같은 결제 안내의 새 카드를 보이고 API-071에서 상한 전 한 번 더 받음. 새 요청 시각과 새 업무·알림을 남기며 닫힌 업무는 보존. 기존 요청·응답 형식은 그대로
+      why: '동희님 2026-12-11 Orca 실장님 채팅 항목 539: ''한 번 더 누를 수 있게 해''(SPEC-033, SPEC-070)'
+      alt: '결제 안내마다 무조건 한 번: 정정 안내를 받은 뒤 실제 입금을 다시 알릴 수 없음. 무제한: 기한 보호를 반복할 수 있음'
+      decided: 2026-12-11 동희님 확정
     open:
     - id: OPEN-10
       where: API-031, API-032, API-070
@@ -37312,8 +37852,8 @@ components:
       job: '채널 연결 확인: 10분이 지나도 연결 문구와 시험 버튼 다섯이 다 닿지 않으면 ''연결 안 됨''과 사유 후보. 연결되면 시험 사용자에게 시험 안내를 Event API로 보내고 발송 결과로 먼저 보내기 됨·안 됨(사유)을 남김(DEC-20)'
       seen_in: API-030(verifiedBlocks, eventStatus), API-032(다시 시험), API-073(시험 안내)
     - spec: SPEC-074
-      job: '접속기록 남기기: 손님 개인정보(이름·연락처·대화·원래 값·계좌·알레르기 답·사진)를 돌려주거나 바꾸는 사장님 API(할 일·에스컬레이션 건·상담·주문·제작·결제 안내·환불·변경 요청·문제 신고·후기, API-040~066)와 운영자의 가게 기록 API(API-074~077)는 응답과 같은 트랜잭션에서 접속기록 한 행(누가·언제·접속지·가게·손님 ID·API 번호·경로, 연 경우의 대상·사유)을 남기고, 남기지 못하면 500 internal로 개인정보를 돌려주지 않음. 가게 설정 API·카카오 스킬·서버 안의 일은 남기지 않음. 접속기록은 넣기만 하고 2년 동안 고치거나 지우지 못함(05단계 A24)'
-      seen_in: API-040~066, API-074~077(운영자, 원래 값 열기는 사유와 함께)
+      job: '접속기록 남기기: 손님 개인정보(이름·연락처·대화·원래 값·계좌·알레르기 답·사진)를 돌려주거나 바꾸는 사장님 API(할 일·에스컬레이션 건·상담·주문·제작·결제 안내·환불·변경 요청·문제 신고·후기·포트폴리오, API-040~069·083)와 운영자의 가게 기록 API(API-074~077)는 응답과 같은 트랜잭션에서 접속기록 한 행(누가·언제·접속지·가게·손님 ID·API 번호·경로, 연 경우의 대상·사유)을 남기고, 남기지 못하면 500 internal로 개인정보를 돌려주지 않음. 가게 설정 API·카카오 스킬·서버 안의 일은 남기지 않음. 접속기록은 넣기만 하고 2년 동안 고치거나 지우지 못함(05단계 A24)'
+      seen_in: API-040~069, API-074~077(운영자, 원래 값 열기는 사유와 함께), API-083
     - spec: SPEC-047
       job: '환불 보내기 다시 알림: 정한 뒤 24시간이 지나도 ''보냄''이 없으면 사장님께 한 번 다시 알림(REQ-173)'
       seen_in: API-040(할 일 refund_send), API-061(보냄이면 닫힘)
@@ -37879,3 +38419,23 @@ components:
       why: 이미 저장된 긴 입력도 기존4000자 응답 상한을 지킴(PR301 코드P3)
       decided: 2026-11-26 PR301 리뷰7187746867 처리
       client: textLength가4000이면4000자 이상으로 보이고 열린 글은 앞4000자임을 보임. 스키마 상한은 그대로이고 표시 규칙이라 A13은 찾지 않아 여기 적음
+    - what: '꼭 넣을 필드 더함: ChangeRequest.baseDetails'
+      why: 변경 요청 화면에서 주문 상세를 별도로 읽지 않고 손님이 본 주문 버전의 비교 항목만 보임(SCR-024, TASK-128)
+      decided: 2026-12-12 01시대 KST 실장님 TASK-128 구현 결정(Orca msg_930afd7b0276)
+      client: 응답에만 더한 필드. API-062·063·059의 변경 요청 객체에 항상 들어감. 이름·전화번호·알레르기·제외할 재료는 포함하지 않음
+    - what: '꼭 넣을 필드 더함: ChangeRequest.isRemake'
+      why: 금액이 그대로일 때만 재제작 변경을 수락할 수 있음을 화면에서 확인(SPEC-042, SPEC-060)
+      decided: 2026-12-12 01시대 KST 실장님 TASK-128 구현 결정(Orca msg_930afd7b0276)
+      client: 응답에만 더한 필드. API-062·063·059의 변경 요청 객체에 항상 들어감
+    - what: '꼭 넣을 필드 더함: IssueReport.refundableAmount'
+      why: 보상 화면에 원래 주문의 남은 환불 한도를 표시함(TASK-150, SPEC-059)
+      decided: 2026-12-12 실장님 TASK-150 서버 추가 지시
+      client: API-064·065·083 응답에 넣는 0원 이상의 정수. 보상 결정과 같은 받은 금액 및 환불 합계를 사용함
+    - what: '꼭 넣을 필드 더함: IssueReport.originalOrder'
+      why: 재제작 신고에서 받은 금액과 환불의 기준이 되는 원래 주문을 표시함(TASK-150, SPEC-060)
+      decided: 2026-12-12 실장님 TASK-150 서버 추가 지시
+      client: API-064·065·083 응답에 넣는 원래 주문 참조. 재제작 주문의 신고에서만 값이 있음
+    - what: '꼭 넣을 필드 더함: IssueReport.firstReport'
+      why: 연결 신고에서 같은 주문의 첫 신고와 현재 처리 상태를 표시함(TASK-150, SPEC-058)
+      decided: 2026-12-12 실장님 TASK-150 서버 추가 지시
+      client: API-064·065·083 응답에 넣는 첫 신고 ID와 상태. 연결 신고에서만 값이 있음

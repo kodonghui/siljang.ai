@@ -322,3 +322,144 @@ GRANT EXECUTE ON FUNCTION public.close_owner_wait_tasks(uuid,text,uuid,timestamp
 GRANT SELECT (finished_at) ON orders TO :"runtime_role";
 GRANT SELECT (created_at, decided_at) ON change_requests TO :"runtime_role";
 GRANT SELECT (status, issue_details_id, reported_by) ON issue_reports TO :"runtime_role";
+
+-- TASK-083/084: 새 주문/첫 내용/결제 대기, 제출·카드 연결·한도 예외 소비만 연다.
+GRANT INSERT (shop_id,order_no,customer_id,consultation_id,draft_id,kind,status,price_list_id,
+  operating_rules_id,details_confirmed_at,terms_consented_at,pickup_at,pickup_day,amount,requested_at,updated_at) ON orders TO :"runtime_role";
+GRANT SELECT (id), INSERT (shop_id,order_id,version,source,quote_id,price_list_id,pickup_at,courier_pickup,
+  size_option_id,flavor_option_id,design_option_id,design_id,design_notes,lettering,colors,allergy_consent,
+  allergy_consent_version,allergy_consent_at,allergy_answer,excluded_ingredients,customer_name,customer_phone,amount,created_at)
+  ON order_details TO :"runtime_role";
+GRANT INSERT (shop_id,order_detail_id,price_list_id,option_id) ON order_detail_extras TO :"runtime_role";
+GRANT INSERT (shop_id,order_id,kind,event_key,amount,payment_account_id,card_payment_url,issued_at,due_at,due_cap_at)
+  ON payment_requests TO :"runtime_role";
+GRANT SELECT (allergy_consent_version), UPDATE (status) ON order_drafts TO :"runtime_role";
+GRANT UPDATE (order_id,order_version) ON confirm_cards TO :"runtime_role";
+GRANT UPDATE (limit_used_order_id) ON handoffs TO :"runtime_role";
+GRANT INSERT (shop_id,kind,count,created_at) ON ops_events TO :"runtime_role";
+
+-- TASK-091: 사장님 주문 목록·상세에 필요한 읽기 열만 연다.
+GRANT SELECT (rejected_at,reject_reason,cancel_kind,cancel_reason) ON orders TO :"runtime_role";
+GRANT SELECT (source,created_at,courier_pickup,size_option_id,flavor_option_id,design_option_id,design_id,
+  design_notes,lettering,colors,allergy_consent,excluded_ingredients,amount) ON order_details TO :"runtime_role";
+GRANT SELECT (amount_declined_at,depositor_name,mismatch_amount,paid_at,expired_at) ON payment_requests TO :"runtime_role";
+GRANT SELECT (resolution,confirmed_at,void_reason) ON payments TO :"runtime_role";
+GRANT SELECT (cause,decision,decided_at) ON refunds TO :"runtime_role";
+GRANT SELECT (id,needs_custom_material,completed_at,changed_after_start,handover_kind,discarded_at,xmin) ON productions TO :"runtime_role";
+GRANT SELECT (production_id,position) ON completion_photos TO :"runtime_role";
+GRANT SELECT (completion_photo_id) ON photo_consents TO :"runtime_role";
+
+-- TASK-092: 맞춤 주문 수락·거절, 주문 내용 새 버전과 첫 결제 안내의 추가 열만 쓴다.
+GRANT UPDATE (accepted_at,accepted_version,rejected_at,reject_reason,amount,version,updated_at) ON orders TO :"runtime_role";
+GRANT SELECT (price_list_id,allergy_consent_version,allergy_consent_at), INSERT (amount_change_reason) ON order_details TO :"runtime_role";
+GRANT INSERT (requested_amount,needs_amount_confirm) ON payment_requests TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.close_answered_custom_order_tasks(uuid,uuid,timestamptz) TO :"runtime_role";
+
+-- TASK-094: 결제 확인 요청의 시각·카드·입금자 이름만 추가로 기록한다.
+GRANT UPDATE (claimed_at,claim_card_id,depositor_name) ON payment_requests TO :"runtime_role";
+
+-- TASK-098: 기한 지남 주문의 취소·할 일 종료·장부 대기만 제한 함수에 위임한다.
+GRANT EXECUTE ON FUNCTION public.cancel_unpaid_overdue_order(uuid,uuid,timestamptz) TO :"runtime_role";
+
+-- TASK-103: 새 금액 확인·거절 및 제한 취소 함수.
+GRANT UPDATE (amount_card_id,amount_confirmed_at,amount_declined_at,close_reason,closed_at) ON payment_requests TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.finish_declined_amount(uuid,uuid,uuid,timestamptz) TO :"runtime_role";
+
+-- TASK-099: 다시 낸 결제 안내의 이전 기한 지남 할 일 종료만 허용한다.
+GRANT EXECUTE ON FUNCTION public.close_reissued_payment_overdue_task(uuid,uuid,uuid,uuid,timestamptz) TO :"runtime_role";
+
+-- TASK-095·097: 일반 결제 확인·미입금의 좁은 업무 함수만 실행한다.
+GRANT EXECUTE ON FUNCTION public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.reject_payment_claim(uuid,uuid,uuid,integer,timestamptz) TO :"runtime_role";
+
+-- TASK-096: 금액 불일치와 대조 완료만 추가로 연다. 내부 공통 잠금 함수는 열지 않는다.
+GRANT EXECUTE ON FUNCTION public.mark_payment_mismatch(uuid,uuid,uuid,integer,timestamptz,integer) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz,text) TO :"runtime_role";
+
+-- TASK-158/A22 (0073): 보존 시각 복구는 정기 삭제 전용 연결에서만 수행한다.
+REVOKE ALL ON FUNCTION public.settled_order_at(uuid,uuid),
+  public.find_settled_orders(timestamptz,integer,uuid[]),
+  public.finish_settled_order(uuid,uuid,timestamptz) FROM :"runtime_role";
+
+-- TASK-102: 결제로 확인하지 않은 들어온 입금 및 대조 종료.
+GRANT EXECUTE ON FUNCTION public.record_unmatched_payment(uuid,uuid,uuid,integer,timestamptz,integer,timestamptz) TO :"runtime_role";
+
+-- TASK-101: 제작 전 결제 확인 취소 함수만 실행.
+GRANT EXECUTE ON FUNCTION public.void_first_payment(uuid,uuid,uuid,integer,timestamptz,text) TO :"runtime_role";
+
+-- TASK-123: 환불 결정/보냄의 제한 함수. 계좌 암호문은 API-060의 전용 조회만 사용한다.
+GRANT SELECT (cancelled_order_id) ON refunds TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.decide_order_refund(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,integer,jsonb,text,integer,integer,timestamptz),
+  public.mark_order_refund_sent(uuid,uuid,text,text,text,text,text,text,timestamptz),
+  public.read_order_refund(uuid,uuid), public.read_order_refund_account(uuid,uuid) TO :"runtime_role";
+
+-- 항목 539: 확인 취소 뒤의 입금 확인 요청 제한 함수.
+GRANT EXECUTE ON FUNCTION public.reclaim_payment_claim(uuid,uuid,uuid,integer,uuid,uuid,timestamptz,text,boolean) TO :"runtime_role";
+GRANT SELECT (claim_card_id) ON payment_requests TO :"runtime_role";
+
+-- TASK-124: 가게 사정 취소의 제한 함수만 실행.
+GRANT EXECUTE ON FUNCTION public.cancel_order_by_shop(uuid,uuid,integer,timestamptz,text,timestamptz) TO :"runtime_role";
+
+-- TASK-122: 손님 취소 계산 잠금 및 확인 카드의 제한 함수. 공통부는 실행 권한 없음.
+GRANT EXECUTE ON FUNCTION public.lock_customer_cancel_source(uuid,uuid,uuid,uuid),
+  public.cancel_order_by_customer(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz) TO :"runtime_role";
+
+-- TASK-125: 손님 환불 계좌 쓰기만 제한 함수에 위임. 계좌/수신 시각 컬럼 직접 조회·수정 없음.
+GRANT EXECUTE ON FUNCTION public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text) TO :"runtime_role";
+
+-- TASK-116: 변경 요청의 읽기 및 제한된 쓰기. 직접 INSERT 권한은 주지 않는다.
+GRANT SELECT (new_pickup_at,needs_owner_day,reject_reason,applied_version,applied_at,closed_at) ON change_requests TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.lock_customer_change_source(uuid,uuid,uuid,uuid,timestamptz),
+  public.request_customer_change(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz) TO :"runtime_role";
+
+-- TASK-117/120: 변경 요청의 제한 명령과 감소 환불 가용 금액 계산.
+GRANT EXECUTE ON FUNCTION public.owner_change_wait_deadline(uuid,uuid),
+  public.close_owner_change_no_answer(uuid,uuid,timestamptz),
+  public.decide_owner_change(uuid,uuid,uuid,text,timestamptz,text,integer,text,text[],timestamptz),
+  public.pending_change_refund_amount(uuid,uuid,uuid) TO :"runtime_role";
+
+-- TASK-118/119/120: 차액 결제의 제한 명령. 내부 잠금·반영·닫힘은 열지 않는다.
+GRANT EXECUTE ON FUNCTION public.expire_difference_payment(uuid,uuid,timestamptz),
+  public.decline_difference_payment(uuid,uuid,uuid,uuid,timestamptz),
+  public.reconcile_difference_payment(uuid,uuid,uuid,integer,timestamptz,text,integer,text) TO :"runtime_role";
+
+-- TASK-133: 제작 revision 계산 및 제한 명령. 제작과 되돌림 이력에 직접 쓰기 권한은 주지 않는다.
+GRANT EXECUTE ON FUNCTION public.production_revision(xid,integer),
+  public.change_production_mark(uuid,uuid,uuid,text,text,boolean),
+  public.clear_demo_with_production_undos(uuid,timestamptz) TO :"runtime_role";
+
+-- TASK-136·137: 인도·미수령·폐기의 제한 명령.
+GRANT EXECUTE ON FUNCTION public.record_order_disposition(uuid,uuid,uuid,text,text,text,boolean) TO :"runtime_role";
+
+-- TASK-135: 완성 사진과 안내 스냅샷, 그 사진의 동의.
+GRANT INSERT (shop_id,production_id,position,storage_key,content_type,byte_size,upload_digest),
+  SELECT (upload_digest) ON completion_photos TO :"runtime_role";
+GRANT INSERT (completion_photo_ids), SELECT (completion_photo_ids) ON notifications TO :"runtime_role";
+GRANT INSERT (shop_id,order_id,scope,completion_photo_id,consented,decided_at,publishable)
+  ON photo_consents TO :"runtime_role";
+
+-- TASK-139·140 신고 수집과 접수
+GRANT EXECUTE ON FUNCTION public.collect_customer_issue(uuid,uuid,uuid,uuid,uuid,text,boolean,timestamptz) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.read_collecting_issue(uuid,uuid,uuid) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.submit_customer_issue(uuid,uuid,uuid,uuid,uuid,uuid,timestamptz) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid,uuid,integer,text,text,integer) TO :"runtime_role";
+
+-- TASK-140 사장님 신고 상세와 에스컬레이션 건 전환
+GRANT EXECUTE ON FUNCTION public.read_owner_issue_report(uuid,uuid,uuid) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.read_owner_reviews(uuid,uuid,timestamptz,uuid,integer) TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.report_issue_from_handoff(uuid,uuid,uuid,text,timestamptz) TO :"runtime_role";
+
+-- TASK-141: 보상 결정과 접속기록 대상 조회만 허용한다.
+GRANT EXECUTE ON FUNCTION public.issue_compensation_subjects(uuid,uuid,uuid),
+  public.decide_owner_issue_compensation(uuid,uuid,uuid,text,text,text,integer,text,text,integer,boolean,timestamptz) TO :"runtime_role";
+
+-- TASK-142: 신고 보상의 재제작 생성만 제한 함수로 실행한다.
+GRANT EXECUTE ON FUNCTION public.decide_owner_issue_remake(uuid,uuid,uuid,text,text,timestamptz,text[],text,timestamptz)
+  TO :"runtime_role";
+
+-- TASK-146: 가게 범위 포트폴리오와 같은 손님의 카드 명령. 테이블 쓰기는 함수 안에서만 한다.
+GRANT EXECUTE ON FUNCTION public.read_owner_portfolio(uuid,uuid,timestamptz,uuid),
+  public.read_public_portfolio(uuid,timestamptz),
+  public.publish_owner_portfolio_photo(uuid,uuid,text,uuid,timestamptz),
+  public.unpublish_owner_portfolio_item(uuid,uuid,uuid,timestamptz),
+  public.withdraw_customer_portfolio_consent(uuid,uuid,uuid,uuid,uuid,timestamptz) TO :"runtime_role";

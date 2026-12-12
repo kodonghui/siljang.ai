@@ -1,0 +1,2930 @@
+{
+  "ChangeBaseDetails": {
+    "additionalProperties": false,
+    "description": "변경 요청이 본 주문 버전(baseVersion)의 비교용 값. 주문자 이름·전화번호·알레르기·제외할 재료는 포함하지 않음",
+    "properties": {
+      "colors": {
+        "maxLength": 100,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "courierPickup": {
+        "type": "boolean"
+      },
+      "design": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "designNotes": {
+        "maxLength": 500,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "extras": {
+        "items": {
+          "maxLength": 30,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 20,
+        "minItems": 0,
+        "type": "array"
+      },
+      "flavor": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "lettering": {
+        "maxLength": 50,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "pickupAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "size": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": ["string", "null"]
+      }
+    },
+    "required": [
+      "size",
+      "flavor",
+      "design",
+      "extras",
+      "designNotes",
+      "lettering",
+      "colors",
+      "pickupAt",
+      "courierPickup"
+    ],
+    "type": "object"
+  },
+  "ChangeDecisionInput": {
+    "additionalProperties": false,
+    "properties": {
+      "amountDifference": {
+        "description": "올라감·내려감의 차이 금액(양수, 원). up·down이면 꼭(없으면 422 required), same이나 거절이면 받지 않음(422 not_allowed). 내려감은 지금 금액 이하, 올라감은 새 금액이 1,000만 원 이하(아니면 422 out_of_range). 서버가 올라감은 +, 내려감은 -로 amountDelta에 남김(DEC-23)",
+        "maximum": 10000000,
+        "minimum": 1,
+        "type": "integer",
+        "x-corthex-column": "change_requests.amount_delta"
+      },
+      "amountDirection": {
+        "description": "수락할 때 금액 방향: 그대로·올라감·내려감. 수락이면 꼭(없으면 422 required). 부호를 넣지 않음(DEC-23). 재제작 주문의 변경 요청은 same만(아니면 422 not_allowed, 차액 결제·차액 돌려주기 없음, SPEC-042, SPEC-060)",
+        "enum": ["same", "up", "down"],
+        "type": "string"
+      },
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "confirm": {
+        "description": "409 confirmation_required로 받은 확인할 것 가운데 사장님이 확인한 것(DEC-06)",
+        "items": {
+          "enum": ["overbooking", "closed_day"],
+          "type": "string"
+        },
+        "maxItems": 2,
+        "minItems": 0,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "decision": {
+        "enum": ["accept", "reject"],
+        "type": "string"
+      },
+      "rejectReason": {
+        "maxLength": 200,
+        "minLength": 0,
+        "type": "string",
+        "x-corthex-column": "change_requests.reject_reason"
+      }
+    },
+    "required": ["baseRevision", "decision"],
+    "type": "object"
+  },
+  "ChangeDecisionResult": {
+    "additionalProperties": false,
+    "description": "금액이 오르면 새 금액 확인이 필요한 차액 결제 안내(SPEC-043, SPEC-076), 그대로·내려가면 바로 반영(SPEC-045)",
+    "properties": {
+      "changeRequest": {
+        "$ref": "#/components/schemas/ChangeRequest"
+      },
+      "order": {
+        "$ref": "#/components/schemas/Order"
+      },
+      "outcome": {
+        "description": "done: 바꿈, unchanged: 이미 그 상태라 아무것도 바꾸지 않음(DEC-03)",
+        "enum": ["done", "unchanged"],
+        "type": "string"
+      },
+      "paymentRequest": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/PaymentRequest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": ["outcome", "changeRequest", "order", "paymentRequest"],
+    "type": "object"
+  },
+  "ChangeRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "amountDelta": {
+        "description": "수락한 금액 차이: 사장님이 고른 방향과 양수 차이 금액으로 서버가 셈(올라감 +, 내려감 -, 그대로 0, DEC-23). 답하기 전은 null",
+        "maximum": 10000000,
+        "minimum": -10000000,
+        "type": ["integer", "null"]
+      },
+      "appliedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "appliedVersion": {
+        "maximum": 2147483647,
+        "minimum": 2,
+        "type": ["integer", "null"]
+      },
+      "baseDetails": {
+        "$ref": "#/components/schemas/ChangeBaseDetails"
+      },
+      "baseVersion": {
+        "description": "손님 카드에 묶였던 주문 버전",
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "changeDeadlineAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "changeRequestId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "changes": {
+        "$ref": "#/components/schemas/ChangeSet"
+      },
+      "closedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "createdAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "decidedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "differencePayment": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/PaymentRequest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "isRemake": {
+        "description": "재제작 주문인지",
+        "type": "boolean"
+      },
+      "needsOwnerDay": {
+        "description": "새 날이 휴무·마감이라 받을지 사장님이 정함",
+        "type": "boolean"
+      },
+      "newPickupAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "order": {
+        "$ref": "#/components/schemas/OrderRef"
+      },
+      "orderAmount": {
+        "description": "지금 주문 버전의 금액(원, 재제작 주문은 0). 변경 요청 화면이 수락 전 결과 한 줄의 새 금액(지금 금액에 고른 방향과 차이 금액을 더하거나 뺌)과 내려감의 한도(지금 금액 이하)를 보임(SPEC-042)",
+        "maximum": 10000000,
+        "minimum": 0,
+        "type": "integer",
+        "x-corthex-column": "order_details.amount"
+      },
+      "orderVersion": {
+        "description": "지금 주문 버전. 다르면 반영하지 않음(REQ-133)",
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "rejectReason": {
+        "maxLength": 200,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "revision": {
+        "description": "변경 요청의 잠금 번호(change_requests.lock_version)로 만든 revision. 쓸 때마다 바뀜(DEC-05, 설계 재검토 H12)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "status": {
+        "description": "요청됨·차액 결제 기다림(손님의 새 금액 확인과 차액 맞추는 중을 포함하고 differencePayment의 상태로 가름)·반영됨·거절됨·차액 없어 닫힘(차액 결제 기한 지남·손님이 새 금액을 받지 않음·변경 닫기)·주문 취소로 닫힘·답 없어 닫힘(1-5)",
+        "enum": [
+          "requested",
+          "awaiting_difference",
+          "applied",
+          "rejected",
+          "closed_no_difference",
+          "closed_by_cancel",
+          "closed_no_answer"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "changeRequestId",
+      "order",
+      "baseVersion",
+      "orderVersion",
+      "orderAmount",
+      "baseDetails",
+      "isRemake",
+      "changes",
+      "newPickupAt",
+      "needsOwnerDay",
+      "status",
+      "amountDelta",
+      "rejectReason",
+      "changeDeadlineAt",
+      "decidedAt",
+      "appliedVersion",
+      "appliedAt",
+      "closedAt",
+      "createdAt",
+      "differencePayment",
+      "revision"
+    ],
+    "type": "object"
+  },
+  "ChangeRequestSummary": {
+    "additionalProperties": false,
+    "properties": {
+      "baseVersion": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "changeRequestId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "createdAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "requested",
+          "awaiting_difference",
+          "applied",
+          "rejected",
+          "closed_no_difference",
+          "closed_by_cancel",
+          "closed_no_answer"
+        ],
+        "type": "string"
+      }
+    },
+    "required": ["changeRequestId", "status", "baseVersion", "createdAt"],
+    "type": "object"
+  },
+  "ChangeSet": {
+    "additionalProperties": false,
+    "description": "바꾸려는 내용(옵션은 이름). 서버가 그 주문의 가격표 버전에서 찾음",
+    "minProperties": 1,
+    "properties": {
+      "colors": {
+        "maxLength": 100,
+        "minLength": 0,
+        "type": "string"
+      },
+      "courierPickup": {
+        "type": "boolean"
+      },
+      "design": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": "string"
+      },
+      "designNotes": {
+        "maxLength": 500,
+        "minLength": 0,
+        "type": "string"
+      },
+      "extras": {
+        "items": {
+          "maxLength": 30,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 20,
+        "minItems": 0,
+        "type": "array"
+      },
+      "flavor": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": "string"
+      },
+      "lettering": {
+        "maxLength": 50,
+        "minLength": 0,
+        "type": "string"
+      },
+      "pickupAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "size": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "CompensationInput": {
+    "additionalProperties": false,
+    "properties": {
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "compensation": {
+        "description": "재제작·일부 환불·전액 환불·그 밖의 보상(사장님이 직접 처리, 환불·장부 쓰기 없음, REQ-249)·보상 없음",
+        "enum": ["remake", "partial_refund", "full_refund", "other_compensation", "none"],
+        "type": "string",
+        "x-corthex-column": "issue_reports.compensation"
+      },
+      "confirm": {
+        "description": "409 confirmation_required로 받은 확인할 것 가운데 사장님이 확인한 것(DEC-06)",
+        "items": {
+          "enum": ["closed_day", "overbooking", "no_compensation_standard"],
+          "type": "string"
+        },
+        "maxItems": 3,
+        "minItems": 0,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "noCompensationReason": {
+        "description": "보상 없음의 사유. 상함·변질이나 이물에 보상 없음일 때만 받고, 그때는 confirm의 no_compensation_standard와 함께 꼭 넣음(REQ-248). 사장님 화면에만",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string",
+        "x-corthex-column": "issue_reports.no_compensation_reason"
+      },
+      "otherCompensationAmount": {
+        "description": "그 밖의 보상의 금액(선택, 0원~1억 원). other_compensation만. 환불·장부 쓰기를 만들지 않음",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer",
+        "x-corthex-column": "issue_reports.other_compensation_amount"
+      },
+      "otherCompensationNote": {
+        "description": "그 밖의 보상으로 사장님이 한 일(예: 진료비를 직접 보내 드림). other_compensation만이고 그때는 꼭 넣음(REQ-249). 사장님 화면에만",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string",
+        "x-corthex-column": "issue_reports.other_compensation_note"
+      },
+      "problemKind": {
+        "description": "문제 종류: 상함·변질·이물·그 밖. 사장님이 보상을 정할 때 꼭 고름(손님·AI는 고르지 않음, REQ-247)",
+        "enum": ["spoiled", "foreign_matter", "other"],
+        "type": "string",
+        "x-corthex-column": "issue_reports.problem_kind"
+      },
+      "refundAmount": {
+        "description": "일부 환불 금액. partial_refund만(SPEC-047과 같은 한도: 받은 금액 - 이미 정한 환불, 재제작 주문에 들어온 신고면 원래 주문의 것). 보상은 고른 금액이 계산값이라 다르게 정한 사유를 받지 않음(SPEC-059)",
+        "maximum": 100000000,
+        "minimum": 1,
+        "type": "integer",
+        "x-corthex-column": "refunds.amount"
+      },
+      "remakePickupAt": {
+        "description": "재제작의 새 픽업 일시(지금 뒤 60일 안). remake만",
+        "format": "date-time",
+        "type": "string"
+      }
+    },
+    "required": ["baseRevision", "problemKind", "compensation"],
+    "type": "object"
+  },
+  "CustomerLine": {
+    "additionalProperties": false,
+    "properties": {
+      "at": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "order": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OrderRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "이 말과 관련된 주문. 첫 줄은 에스컬레이션 건의 주문, 덧붙은 질문은 질문마다 남은 주문. 없으면 null"
+      },
+      "photos": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "description": "15분 사는 서명 주소. 저장 위치는 포함하지 않음(DEC-09)",
+              "format": "uri",
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          "required": ["url"],
+          "type": "object"
+        },
+        "maxItems": 10,
+        "minItems": 0,
+        "type": "array"
+      },
+      "reason": {
+        "description": "이 말의 사유. 첫 줄은 에스컬레이션 건의 사유이고, 덧붙은 질문은 질문마다 남은 사유(05단계 handoff_questions). 마감된 날 질문은 날짜마다, 결제 기다림 주문 한도는 상담마다 덧붙지 않고 따로 건이 됨(SPEC-022)",
+        "enum": [
+          "edibility",
+          "cannot_answer",
+          "closed_day",
+          "legal_medical",
+          "customer_request",
+          "other_user",
+          "pre_receipt_issue",
+          "ai_failure",
+          "ai_cost_limit",
+          "callback_timeout",
+          "masking_failed",
+          "empty_answer",
+          "clause_missing",
+          "order_limit"
+        ],
+        "type": "string"
+      },
+      "text": {
+        "description": "전화번호·계좌번호는 원래 값으로 되돌린 글(그 가게 사장님 화면에만, SPEC-021). 카드번호는 플레이스홀더와 끝 4자리, 긴 숫자는 플레이스홀더만(REQ-192). 손님 글은 받은 길이 그대로(스킬 요청의 발화와 같은 100,000자까지, SPEC-017은 1,000자를 넘는 글도 상담 기록에 남김, 설계 재검토 RD-17)",
+        "maxLength": 100000,
+        "minLength": 0,
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["at", "text", "photos", "reason", "order"],
+    "type": "object"
+  },
+  "Handoff": {
+    "additionalProperties": false,
+    "properties": {
+      "answerText": {
+        "maxLength": 1000,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "answeredAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "awaitingPaymentOrders": {
+        "description": "사유가 order_limit이면 그 손님의 이 가게 결제 기다림 주문(지금 값, 결제 기한이 이른 순, 20건까지). 사장님이 보고 한도를 넘겨 받을지 고름(SPEC-023). 다른 사유는 빈 목록",
+        "items": {
+          "$ref": "#/components/schemas/OrderRef"
+        },
+        "maxItems": 20,
+        "minItems": 0,
+        "type": "array"
+      },
+      "closedAt": {
+        "description": "답 없어 닫힌 시각(남긴 지 7일, REQ-216). 닫힌 건에 답하면 409 invalid_state",
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "consultationId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "createdAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "customerChannelFriend": {
+        "type": "boolean"
+      },
+      "customerLines": {
+        "description": "첫 말과 가장 최근 덧붙은 질문 최대 49개를 시간순으로 표시(질문마다 사유와 관련 주문, SPEC-022)",
+        "items": {
+          "$ref": "#/components/schemas/CustomerLine"
+        },
+        "maxItems": 50,
+        "minItems": 1,
+        "type": "array"
+      },
+      "dayAcceptExpiresAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "dayDecision": {
+        "enum": ["accepted", "declined", null],
+        "type": ["string", "null"]
+      },
+      "dayUsedOrder": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OrderRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "추가 수락을 쓴 주문 요청: dayAcceptExpiresAt 전에 그 날짜로 와서 마감 후 추가 수락으로 자리를 잡은 주문 하나. 쓰면 다시 쓰지 않음(SPEC-023). 아니면 null"
+      },
+      "handoffId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "issueReport": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/IssueReportSummary"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "사장님이 이 건에서 남긴 문제 신고(API-083, SPEC-079). 한 건에 하나이고 없으면 null. 사유가 other_user이고 관련 주문이 받은 주문인 열린 건에서만 남길 수 있음"
+      },
+      "limitAcceptExpiresAt": {
+        "description": "한도를 넘겨 받은 24시간이 끝나는 시각(REQ-264). 아니면 null",
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "limitDecision": {
+        "description": "결제 기다림 주문 한도 건(사유 order_limit)에서 사장님이 고른 것: 한도를 넘겨 받기·받지 않음(SPEC-023, REQ-264). 아니면 null",
+        "enum": ["accepted", "declined", null],
+        "type": ["string", "null"]
+      },
+      "limitUsedOrder": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OrderRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "한도를 넘겨 받은 것을 쓴 주문 요청: limitAcceptExpiresAt 전에 그 상담에서 와서 한도를 넘겨 남은 기본 디자인 주문 요청 하나. 쓰면 다시 쓰지 않음(SPEC-023, REQ-264). 아니면 null"
+      },
+      "omittedQuestionCount": {
+        "description": "첫 말과 가장 최근 49개 질문 사이에서 생략한 덧붙은 질문 수",
+        "maximum": 2147483647,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "order": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OrderRef"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "reason": {
+        "enum": [
+          "edibility",
+          "cannot_answer",
+          "closed_day",
+          "legal_medical",
+          "customer_request",
+          "other_user",
+          "pre_receipt_issue",
+          "ai_failure",
+          "ai_cost_limit",
+          "callback_timeout",
+          "masking_failed",
+          "empty_answer",
+          "clause_missing",
+          "order_limit"
+        ],
+        "type": "string"
+      },
+      "requestedDay": {
+        "format": "date",
+        "type": ["string", "null"]
+      },
+      "revision": {
+        "description": "서버가 만든 버전 표시. 명령의 baseRevision에 그대로 보냄(DEC-05)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "status": {
+        "description": "열림·답함·답 없어 닫힘(남긴 지 7일 동안 사장님 답이 없음, REQ-216)",
+        "enum": ["open", "answered", "closed_no_answer"],
+        "type": "string"
+      },
+      "waitDueAt": {
+        "description": "이 건에 연결된 할 일의 지연 안내 시각. 기한이 없으면 null",
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "waitStatus": {
+        "description": "이 건에 연결된 할 일의 기다림 상태. 할 일이 없으면 null",
+        "enum": ["waiting", "late", "answered", "closed_no_answer", null],
+        "type": ["string", "null"]
+      }
+    },
+    "required": [
+      "handoffId",
+      "consultationId",
+      "reason",
+      "status",
+      "requestedDay",
+      "order",
+      "customerLines",
+      "customerChannelFriend",
+      "answerText",
+      "dayDecision",
+      "dayAcceptExpiresAt",
+      "dayUsedOrder",
+      "limitDecision",
+      "limitAcceptExpiresAt",
+      "limitUsedOrder",
+      "awaitingPaymentOrders",
+      "issueReport",
+      "answeredAt",
+      "closedAt",
+      "createdAt",
+      "revision"
+    ],
+    "type": "object"
+  },
+  "HandoffAnswerInput": {
+    "additionalProperties": false,
+    "anyOf": [
+      {
+        "required": ["text"]
+      },
+      {
+        "required": ["dayDecision"]
+      },
+      {
+        "required": ["limitDecision"]
+      }
+    ],
+    "properties": {
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "dayDecision": {
+        "description": "마감된 날에 추가로 받을지(사유가 closed_day일 때만)",
+        "enum": ["accepted", "declined"],
+        "type": "string",
+        "x-corthex-column": "handoffs.day_decision"
+      },
+      "limitDecision": {
+        "description": "결제 기다림 주문 한도를 넘겨 받을지(사유가 order_limit일 때만, REQ-264)",
+        "enum": ["accepted", "declined"],
+        "type": "string",
+        "x-corthex-column": "handoffs.limit_decision"
+      },
+      "text": {
+        "description": "손님에게 그대로 전할 답(AI가 고치지 않음)",
+        "maxLength": 1000,
+        "minLength": 1,
+        "type": "string",
+        "x-corthex-column": "handoffs.answer_text"
+      }
+    },
+    "required": ["baseRevision"],
+    "type": "object"
+  },
+  "HandoverInput": {
+    "additionalProperties": false,
+    "properties": {
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "confirm": {
+        "description": "409 confirmation_required로 받은 확인할 것 가운데 사장님이 확인한 것(DEC-06)",
+        "items": {
+          "enum": ["not_pickup_day"],
+          "type": "string"
+        },
+        "maxItems": 1,
+        "minItems": 0,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "kind": {
+        "description": "픽업 완료됨·퀵으로 보냄",
+        "enum": ["pickup", "courier"],
+        "type": "string",
+        "x-corthex-column": "productions.handover_kind"
+      }
+    },
+    "required": ["baseRevision", "kind"],
+    "type": "object"
+  },
+  "IssueFromHandoffInput": {
+    "additionalProperties": false,
+    "properties": {
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "description": {
+        "description": "신고 설명. 화면이 그 건의 손님 말로 미리 채우고 사장님이 고침(SPEC-079). 사진은 없음",
+        "maxLength": 1000,
+        "minLength": 1,
+        "type": "string",
+        "x-corthex-column": "issue_details.description"
+      }
+    },
+    "required": ["baseRevision", "description"],
+    "type": "object"
+  },
+  "IssueReport": {
+    "additionalProperties": false,
+    "properties": {
+      "closedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "compensation": {
+        "enum": ["remake", "partial_refund", "full_refund", "other_compensation", "none", null],
+        "type": ["string", "null"]
+      },
+      "decidedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "description": {
+        "maxLength": 1000,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "firstReport": {
+        "additionalProperties": false,
+        "description": "같은 주문의 첫 신고에 연결된 경우 첫 신고와 현재 상태. 연결되지 않았으면 null",
+        "properties": {
+          "issueReportId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "enum": ["reported", "decided", "closed"],
+            "type": "string"
+          }
+        },
+        "required": ["issueReportId", "status"],
+        "type": ["object", "null"]
+      },
+      "followUps": {
+        "description": "같은 주문의 뒤 신고(연결)",
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "issueReportId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "reportedAt": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": ["issueReportId", "reportedAt"],
+          "type": "object"
+        },
+        "maxItems": 20,
+        "minItems": 0,
+        "type": "array"
+      },
+      "handoff": {
+        "additionalProperties": false,
+        "description": "사장님이 에스컬레이션 건에서 남긴 신고의 그 건. 신고한 사람에게는 그 건의 답(API-042)으로 결과를 전함(DEC-24). 주문자의 신고면 null",
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "handoffId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["handoffId", "createdAt"],
+        "type": ["object", "null"]
+      },
+      "healthConcern": {
+        "description": "먹고 아프다는 말(SPEC-057)",
+        "type": "boolean"
+      },
+      "issueReportId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "late": {
+        "description": "신고 기한 뒤에 옴(REQ-072). 사장님 화면에만 보이고 손님 안내·카드에는 쓰지 않음(REQ-250). 사장님이 에스컬레이션 건에서 남긴 신고는 그 건이 생긴 시각으로 봄(DEC-24)",
+        "type": "boolean"
+      },
+      "noCompensationReason": {
+        "description": "상함·변질이나 이물에 보상 없음으로 닫은 사유(REQ-248). 사장님 화면에만. 주문이 끝난 날부터 3년이 지나면 신고 설명과 함께 비워 null(SPEC-065)",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "order": {
+        "$ref": "#/components/schemas/OrderRef"
+      },
+      "orderVersion": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "originalOrder": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OrderRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "재제작 주문에 들어온 신고의 원래 주문. 그 밖에는 null"
+      },
+      "otherCompensationAmount": {
+        "description": "그 밖의 보상의 금액(사장님이 넣었을 때만). 환불·장부 쓰기가 아닌 기록(REQ-249)",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "otherCompensationNote": {
+        "description": "그 밖의 보상으로 사장님이 한 일(REQ-249). 사장님 화면에만. 3년이 지나면 비워 null(SPEC-065)",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "paidAmount": {
+        "description": "결제 금액(받은 금액, REQ-165). 재제작 주문에 들어온 신고(다시 신고)면 원래 주문의 받은 금액(SPEC-059)",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "photos": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "description": "15분 사는 서명 주소. 저장 위치는 포함하지 않음(DEC-09)",
+              "format": "uri",
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          "required": ["url"],
+          "type": "object"
+        },
+        "maxItems": 5,
+        "minItems": 0,
+        "type": "array"
+      },
+      "problemKind": {
+        "description": "사장님이 보상을 정할 때 고른 문제 종류: 상함·변질·이물·그 밖(REQ-247). 정하기 전에는 null",
+        "enum": ["spoiled", "foreign_matter", "other", null],
+        "type": ["string", "null"]
+      },
+      "refund": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/RefundSummary"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "refundableAmount": {
+        "description": "원래 주문의 받은 금액에서 이미 기록된 환불 합계를 뺀 금액(원). 음수면 0",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "remakeOrder": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OrderRef"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "reportedAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "reportedBy": {
+        "description": "신고한 사람: 주문자(신고 카드)·사장님이 에스컬레이션 건에서 남김(다른 카카오 사용자의 말, SPEC-079)",
+        "enum": ["orderer", "owner_from_handoff"],
+        "type": "string",
+        "x-corthex-column": "issue_reports.reported_by"
+      },
+      "revision": {
+        "description": "서버가 만든 버전 표시. 명령의 baseRevision에 그대로 보냄(DEC-05)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "status": {
+        "enum": ["reported", "decided", "closed"],
+        "type": "string"
+      }
+    },
+    "required": [
+      "issueReportId",
+      "order",
+      "originalOrder",
+      "orderVersion",
+      "paidAmount",
+      "refundableAmount",
+      "late",
+      "status",
+      "description",
+      "healthConcern",
+      "photos",
+      "firstReport",
+      "followUps",
+      "problemKind",
+      "compensation",
+      "noCompensationReason",
+      "otherCompensationNote",
+      "otherCompensationAmount",
+      "decidedAt",
+      "remakeOrder",
+      "refund",
+      "closedAt",
+      "reportedBy",
+      "handoff",
+      "reportedAt",
+      "revision"
+    ],
+    "type": "object"
+  },
+  "IssueReportSummary": {
+    "additionalProperties": false,
+    "properties": {
+      "issueReportId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "late": {
+        "type": "boolean"
+      },
+      "reportedAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "status": {
+        "enum": ["reported", "decided", "closed"],
+        "type": "string"
+      }
+    },
+    "required": ["issueReportId", "status", "late", "reportedAt"],
+    "type": "object"
+  },
+  "Order": {
+    "additionalProperties": false,
+    "description": "사장님이 보는 주문 하나(그 가게 것만)",
+    "properties": {
+      "acceptedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "amount": {
+        "description": "원",
+        "maximum": 10000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cancelKind": {
+        "description": "손님이 취소함·가게 사정으로 취소됨·결제 없어 취소됨(사장님이 고르거나 픽업 일시까지 고르지 않음, REQ-217)·답 없어 닫힘(맞춤 주문 요청에 그 픽업 날짜의 주문 마감까지 사장님 답이 없음, REQ-213)",
+        "enum": ["customer", "shop", "no_payment", "no_answer", null],
+        "type": ["string", "null"]
+      },
+      "cancelReason": {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "cancelledAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "changeRequests": {
+        "items": {
+          "$ref": "#/components/schemas/ChangeRequestSummary"
+        },
+        "maxItems": 50,
+        "minItems": 0,
+        "type": "array"
+      },
+      "confirmedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "consultationId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "day": {
+        "additionalProperties": false,
+        "description": "픽업 날의 자리(맞춤 주문 수락 화면, SPEC-031)",
+        "properties": {
+          "capacity": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "held": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "remaining": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["capacity", "held", "remaining", "full"],
+        "type": "object"
+      },
+      "details": {
+        "description": "주문 내용 버전, 새 버전이 앞",
+        "items": {
+          "$ref": "#/components/schemas/OrderDetailsVersion"
+        },
+        "maxItems": 100,
+        "minItems": 1,
+        "type": "array"
+      },
+      "issueReports": {
+        "items": {
+          "$ref": "#/components/schemas/IssueReportSummary"
+        },
+        "maxItems": 20,
+        "minItems": 0,
+        "type": "array"
+      },
+      "kind": {
+        "enum": ["standard", "custom"],
+        "type": "string"
+      },
+      "orderId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "orderNo": {
+        "description": "주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)",
+        "maxLength": 8,
+        "minLength": 6,
+        "pattern": "^[0-9A-Z]{6,8}$",
+        "type": "string"
+      },
+      "paymentRequests": {
+        "items": {
+          "$ref": "#/components/schemas/PaymentRequest"
+        },
+        "maxItems": 50,
+        "minItems": 0,
+        "type": "array"
+      },
+      "payments": {
+        "items": {
+          "$ref": "#/components/schemas/Payment"
+        },
+        "maxItems": 50,
+        "minItems": 0,
+        "type": "array"
+      },
+      "pickupAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "pickupDay": {
+        "format": "date",
+        "type": "string"
+      },
+      "production": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Production"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "quote": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/QuoteView"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "referencePhotos": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "description": "15분 사는 서명 주소. 저장 위치는 포함하지 않음(DEC-09)",
+              "format": "uri",
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          "required": ["url"],
+          "type": "object"
+        },
+        "maxItems": 10,
+        "minItems": 0,
+        "type": "array"
+      },
+      "refunds": {
+        "items": {
+          "$ref": "#/components/schemas/RefundSummary"
+        },
+        "maxItems": 50,
+        "minItems": 0,
+        "type": "array"
+      },
+      "rejectReason": {
+        "maxLength": 200,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "rejectedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "remakeOf": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OrderRef"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "requestedAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "revision": {
+        "description": "주문의 잠금 번호(orders.lock_version)로 만든 revision. 상태·시각·금액을 쓸 때마다 바뀜. 명령의 baseRevision에 그대로 보냄(DEC-05, 설계 재검토 H12)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "status": {
+        "enum": [
+          "requested",
+          "awaiting_payment",
+          "payment_overdue",
+          "confirmed",
+          "received",
+          "no_pickup",
+          "rejected",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "version": {
+        "description": "주문 내용의 지금 버전. 상태만 바뀌면 오르지 않음(동시 변경은 revision으로 견줌)",
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "orderId",
+      "orderNo",
+      "kind",
+      "status",
+      "version",
+      "pickupAt",
+      "pickupDay",
+      "amount",
+      "requestedAt",
+      "acceptedAt",
+      "confirmedAt",
+      "rejectedAt",
+      "rejectReason",
+      "cancelledAt",
+      "cancelKind",
+      "cancelReason",
+      "remakeOf",
+      "consultationId",
+      "details",
+      "referencePhotos",
+      "quote",
+      "day",
+      "paymentRequests",
+      "payments",
+      "refunds",
+      "changeRequests",
+      "production",
+      "issueReports",
+      "revision"
+    ],
+    "type": "object"
+  },
+  "OrderCommandResult": {
+    "additionalProperties": false,
+    "description": "주문 명령의 결과. 결제 안내가 새로 나갔으면 paymentRequest",
+    "properties": {
+      "order": {
+        "$ref": "#/components/schemas/Order"
+      },
+      "outcome": {
+        "description": "done: 바꿈, unchanged: 이미 그 상태라 아무것도 바꾸지 않음(DEC-03)",
+        "enum": ["done", "unchanged"],
+        "type": "string"
+      },
+      "paymentRequest": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/PaymentRequest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": ["outcome", "order", "paymentRequest"],
+    "type": "object"
+  },
+  "OrderDetailsVersion": {
+    "additionalProperties": false,
+    "properties": {
+      "allergyAnswer": {
+        "description": "이 주문 밖에서 쓰지 않음(REQ-236). 알레르기 정보에 동의하지 않은 주문은 null(REQ-203)",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "allergyConsent": {
+        "description": "알레르기 정보 동의: 동의함·동의 안 함(알레르기는 묻지 않고 빼야 할 재료만 받음, REQ-203)·동의 필요 없음(동의 단계를 끈 배포, REQ-205). 주문 요청 때 초안에서 옮김(REQ-201, SPEC-029). 설계 재검토 H5, 잠정, 5-2 질문 4의 답으로 다시 봄",
+        "enum": ["agreed", "declined", "not_required"],
+        "type": "string"
+      },
+      "amount": {
+        "description": "원",
+        "maximum": 10000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "amountChangeReason": {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "colors": {
+        "maxLength": 100,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "courierPickup": {
+        "description": "손님이 부른 퀵으로 받음(E7)",
+        "type": "boolean"
+      },
+      "createdAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "customerName": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "customerPhone": {
+        "maxLength": 14,
+        "minLength": 8,
+        "pattern": "^[0-9-]{8,14}$",
+        "type": ["string", "null"]
+      },
+      "design": {
+        "additionalProperties": false,
+        "properties": {
+          "designId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": ["designId", "name"],
+        "type": ["object", "null"]
+      },
+      "designNotes": {
+        "maxLength": 500,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "designOption": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": "string"
+          },
+          "optionId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["optionId", "name"],
+        "type": ["object", "null"]
+      },
+      "excludedIngredients": {
+        "maxLength": 200,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "extras": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "maxLength": 30,
+              "minLength": 1,
+              "type": "string"
+            },
+            "optionId": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          "required": ["optionId", "name"],
+          "type": "object"
+        },
+        "maxItems": 50,
+        "minItems": 0,
+        "type": "array"
+      },
+      "flavor": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": "string"
+          },
+          "optionId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["optionId", "name"],
+        "type": ["object", "null"]
+      },
+      "lettering": {
+        "maxLength": 50,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "pickupAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "size": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": "string"
+          },
+          "optionId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": ["optionId", "name"],
+        "type": ["object", "null"]
+      },
+      "source": {
+        "enum": ["request", "owner_amount_change", "change_request", "remake"],
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "version",
+      "source",
+      "createdAt",
+      "pickupAt",
+      "courierPickup",
+      "size",
+      "flavor",
+      "designOption",
+      "design",
+      "extras",
+      "designNotes",
+      "lettering",
+      "colors",
+      "allergyAnswer",
+      "allergyConsent",
+      "excludedIngredients",
+      "customerName",
+      "customerPhone",
+      "amount",
+      "amountChangeReason"
+    ],
+    "type": "object"
+  },
+  "OrderRef": {
+    "additionalProperties": false,
+    "properties": {
+      "orderId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "orderNo": {
+        "description": "주문번호. 손님에게 보이는 유일한 번호로 영문 대문자·숫자 6~8자의 무작위 값(G6, SPEC-029)",
+        "maxLength": 8,
+        "minLength": 6,
+        "pattern": "^[0-9A-Z]{6,8}$",
+        "type": "string"
+      }
+    },
+    "required": ["orderId", "orderNo"],
+    "type": "object"
+  },
+  "Payment": {
+    "additionalProperties": false,
+    "description": "확인된 결제. voidedAt이 있으면 사장님이 결제 확인을 취소한 것이라 받은 금액에 들지 않음(SPEC-070)",
+    "properties": {
+      "amount": {
+        "maximum": 10000000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "confirmedAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "paymentId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "paymentRequestId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "resolution": {
+        "enum": ["exact", "shortfall_paid", "excess_returned"],
+        "type": "string"
+      },
+      "voidReason": {
+        "description": "결제 확인을 취소한 사유(REQ-169). 사장님 화면에만",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "voidedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["paymentId", "paymentRequestId", "amount", "resolution", "confirmedAt", "voidedAt", "voidReason"],
+    "type": "object"
+  },
+  "PaymentRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "amount": {
+        "maximum": 10000000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "amountConfirmedAt": {
+        "description": "손님이 새 금액을 확인한 시각. 이때가 전해진 시각(deliveredAt)이고 결제 기한을 이때부터 셈. 확인 전에 들어온 돈을 사장님이 결제로 확인('입금됨'·'대조 완료')했으면 그 시각(SPEC-076)",
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "amountDeclinedAt": {
+        "description": "손님이 새 금액을 받지 않은 시각. 결제 안내는 닫힘(맞춤 주문은 손님 취소, 변경은 변경 요청이 차액 없어 닫힘, REQ-233)",
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "arrivedAmount": {
+        "description": "들어온 금액(받은 금액의 몫, REQ-165). 확인됨은 안내 금액 이상, 맞추는 중은 다르게 들어온 금액, 닫힘·기한 지남은 사장님이 들어왔다고 남긴 금액(SPEC-071). 나감·확인 요청됨은 null",
+        "maximum": 100000000,
+        "minimum": 1,
+        "type": ["integer", "null"]
+      },
+      "arrivedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "claimRejectedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "claimedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "closeReason": {
+        "description": "새 결제 안내·주문 취소(맞춤 주문의 새 금액을 받지 않음 포함)·변경 요청이 닫힘(차액의 새 금액을 받지 않음·변경 닫기 포함)",
+        "enum": ["superseded", "order_cancelled", "change_closed", null],
+        "type": ["string", "null"]
+      },
+      "closedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "deliveredAt": {
+        "description": "결제 안내가 손님에게 전해진 시각: 대화 중 답으로 보임·먼저 보낸 안내가 닿음·다음 대화 때 전함. null이면 아직 못 전함(SPEC-032, SPEC-037). 새 금액 확인이 필요하면 손님이 확인한 시각(amountConfirmedAt, SPEC-076)",
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "depositorName": {
+        "description": "입금자 이름(입금 대조). AI로 보내지 않음",
+        "maxLength": 30,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "dueAt": {
+        "description": "결제 기한: 전해진 시각에 운영규정의 결제 기한(기본 12시간)을 더한 때와 결제 기한 상한 가운데 이른 쪽. 전해지기 전에는 상한(REQ-218). 새 금액 확인이 필요한 결제 안내는 손님이 확인하기 전에는 상한(REQ-232)",
+        "format": "date-time",
+        "type": "string"
+      },
+      "dueCapAt": {
+        "description": "결제 기한 상한: 첫 결제·다시 낸 결제는 그 픽업 날짜의 주문 마감(이미 지났으면 픽업 일시), 차액 결제는 변경 마감. 낼 때 정함. 확인 요청됨도 이때 기한 지남(REQ-218, REQ-223)",
+        "format": "date-time",
+        "type": "string"
+      },
+      "expiredAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "issuedAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "kind": {
+        "description": "첫 결제·다시 낸 결제·차액 결제(R13)",
+        "enum": ["first", "reissue", "difference"],
+        "type": "string"
+      },
+      "mismatchAmount": {
+        "maximum": 100000000,
+        "minimum": 1,
+        "type": ["integer", "null"]
+      },
+      "needsAmountConfirm": {
+        "description": "새 금액 확인이 필요한 결제 안내: 손님이 본 금액(견적이 금액 하나면 그 금액, '부터'면 아래 끝, '범위'면 위 끝)보다 높게 정한 맞춤 주문의 첫 결제와 확인받기 전에 다시 낸 결제, 금액이 오르는 변경의 차액 결제. 손님이 확인하기 전에는 계좌를 보이지 않음(SPEC-076, REQ-232)",
+        "type": "boolean"
+      },
+      "order": {
+        "$ref": "#/components/schemas/OrderRef"
+      },
+      "paidAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "paymentRequestId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "requestedQuote": {
+        "additionalProperties": false,
+        "description": "금액을 정하거나 바꿔 수락한 맞춤 주문에서 손님이 요청한 견적(표시 그대로: '50,000원', '50,000원부터', '50,000~70,000원'). 다시 낸 결제도 같은 값, 그 밖은 null(REQ-231)",
+        "properties": {
+          "amount": {
+            "description": "원",
+            "maximum": 10000000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "amountMax": {
+            "description": "원",
+            "maximum": 10000000,
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "displayKind": {
+            "description": "손님이 받은 견적의 표시 방식",
+            "enum": ["fixed", "from", "range"],
+            "type": "string"
+          }
+        },
+        "required": ["displayKind", "amount", "amountMax"],
+        "type": ["object", "null"]
+      },
+      "revision": {
+        "description": "서버가 만든 버전 표시. 명령의 baseRevision에 그대로 보냄(DEC-05)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "status": {
+        "description": "나감·확인 요청됨·맞추는 중·확인됨·기한 지남·닫힘(1-3)",
+        "enum": ["open", "claimed", "mismatch", "paid", "expired", "closed"],
+        "type": "string"
+      }
+    },
+    "required": [
+      "paymentRequestId",
+      "order",
+      "kind",
+      "status",
+      "amount",
+      "requestedQuote",
+      "needsAmountConfirm",
+      "amountConfirmedAt",
+      "amountDeclinedAt",
+      "issuedAt",
+      "deliveredAt",
+      "dueAt",
+      "dueCapAt",
+      "claimedAt",
+      "claimRejectedAt",
+      "depositorName",
+      "mismatchAmount",
+      "arrivedAmount",
+      "arrivedAt",
+      "paidAt",
+      "expiredAt",
+      "closedAt",
+      "closeReason",
+      "revision"
+    ],
+    "type": "object"
+  },
+  "PaymentRequestList": {
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/PaymentRequest"
+        },
+        "maxItems": 100,
+        "minItems": 0,
+        "type": "array"
+      },
+      "nextCursor": {
+        "maxLength": 200,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9_-]+$",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["items", "nextCursor"],
+    "type": "object"
+  },
+  "Portfolio": {
+    "additionalProperties": false,
+    "properties": {
+      "candidates": {
+        "description": "올릴 수 있는지 보이는 완성 사진·후기 사진. consented(동의하고 철회하지 않음)만 올릴 수 있음(REQ-209)",
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "consent": {
+              "enum": ["consented", "not_consented", "withdrawn"],
+              "type": "string"
+            },
+            "order": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OrderRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "30일 정리 뒤에는 주문 참조를 돌려주지 않음"
+            },
+            "photoId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "source": {
+              "enum": ["review_photo", "completion_photo"],
+              "type": "string"
+            },
+            "url": {
+              "description": "15분 사는 서명 주소. 저장 위치는 포함하지 않음(DEC-09)",
+              "format": "uri",
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          "required": ["source", "photoId", "url", "order", "consent"],
+          "type": "object"
+        },
+        "maxItems": 200,
+        "minItems": 0,
+        "type": "array"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/PortfolioItem"
+        },
+        "maxItems": 200,
+        "minItems": 0,
+        "type": "array"
+      }
+    },
+    "required": ["items", "candidates"],
+    "type": "object"
+  },
+  "PortfolioInput": {
+    "additionalProperties": false,
+    "properties": {
+      "photoId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "source": {
+        "enum": ["review_photo", "completion_photo"],
+        "type": "string"
+      }
+    },
+    "required": ["source", "photoId"],
+    "type": "object"
+  },
+  "PortfolioItem": {
+    "additionalProperties": false,
+    "properties": {
+      "photoId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "portfolioItemId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "publishedAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "source": {
+        "enum": ["review_photo", "completion_photo"],
+        "type": "string"
+      },
+      "url": {
+        "description": "15분 사는 서명 주소. 저장 위치는 포함하지 않음(DEC-09)",
+        "format": "uri",
+        "maxLength": 2048,
+        "type": "string"
+      }
+    },
+    "required": ["portfolioItemId", "source", "photoId", "url", "publishedAt"],
+    "type": "object"
+  },
+  "PortfolioResult": {
+    "additionalProperties": false,
+    "properties": {
+      "item": {
+        "$ref": "#/components/schemas/PortfolioItem"
+      },
+      "outcome": {
+        "description": "done: 바꿈, unchanged: 이미 그 상태라 아무것도 바꾸지 않음(DEC-03)",
+        "enum": ["done", "unchanged"],
+        "type": "string"
+      }
+    },
+    "required": ["outcome", "item"],
+    "type": "object"
+  },
+  "Production": {
+    "additionalProperties": false,
+    "properties": {
+      "changedAfterStart": {
+        "description": "재료 주문·제작 시작 뒤 변경이 반영됨(SPEC-045)",
+        "type": "boolean"
+      },
+      "completedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "completionPhotos": {
+        "description": "완성 사진과 사진마다의 게시 동의(SPEC-053). 포트폴리오에 올리는 것은 API-067·068",
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "consent": {
+              "description": "그 사진의 게시 동의. 완성 사진 안내에서 사진마다 받고 답이 없으면 not_consented(REQ-207). 설계 재검토 H10, 잠정, 5-2 질문 6의 답으로 다시 봄",
+              "enum": ["consented", "not_consented", "withdrawn"],
+              "type": "string"
+            },
+            "url": {
+              "description": "15분 사는 서명 주소. 저장 위치는 포함하지 않음(DEC-09)",
+              "format": "uri",
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          "required": ["url", "consent"],
+          "type": "object"
+        },
+        "maxItems": 5,
+        "minItems": 0,
+        "type": "array"
+      },
+      "customMaterialOrderedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "discardedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "handedOverAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "handoverKind": {
+        "enum": ["pickup", "courier", null],
+        "type": ["string", "null"]
+      },
+      "needsCustomMaterial": {
+        "type": "boolean"
+      },
+      "noPickupAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "productionId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "productionStartedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "revision": {
+        "description": "서버가 만든 버전 표시. 명령의 baseRevision에 그대로 보냄(DEC-05)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "undoableUntil": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      }
+    },
+    "required": [
+      "productionId",
+      "needsCustomMaterial",
+      "customMaterialOrderedAt",
+      "productionStartedAt",
+      "completedAt",
+      "completionPhotos",
+      "changedAfterStart",
+      "handedOverAt",
+      "handoverKind",
+      "noPickupAt",
+      "discardedAt",
+      "undoableUntil",
+      "revision"
+    ],
+    "type": "object"
+  },
+  "ProductionDay": {
+    "additionalProperties": false,
+    "properties": {
+      "day": {
+        "format": "date",
+        "type": "string"
+      },
+      "items": {
+        "description": "확정된 주문과 재제작 주문만, 픽업 일시 순(SPEC-050). 알레르기 답·빼야 할 재료·더하는 옵션까지(REQ-177). 비면 화면이 '이날 만들 주문이 없어요'",
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "courierPickup": {
+              "type": "boolean"
+            },
+            "isRemake": {
+              "type": "boolean"
+            },
+            "order": {
+              "$ref": "#/components/schemas/OrderRef"
+            },
+            "pickupAt": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "production": {
+              "$ref": "#/components/schemas/Production"
+            },
+            "status": {
+              "enum": ["confirmed", "received", "no_pickup"],
+              "type": "string"
+            },
+            "summary": {
+              "additionalProperties": false,
+              "description": "주문 내용 현재 버전(SPEC-050, 설계 재검토 H6)",
+              "properties": {
+                "allergyAnswer": {
+                  "description": "알레르기 답('없음'도 답). 알레르기 정보에 동의하지 않은 주문은 null. 그 주문의 행에만 보이고 할 일 요약·사장님 알림·장부에는 넣지 않음(REQ-236, REQ-177)",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": ["string", "null"],
+                  "x-corthex-column": "order_details.allergy_answer"
+                },
+                "allergyConsent": {
+                  "description": "알레르기 정보 동의. declined면 allergyAnswer가 null이고 화면은 '알레르기: 동의 안 함(빼야 할 재료만 받음)'(REQ-203, SPEC-050)",
+                  "enum": ["agreed", "declined", "not_required"],
+                  "type": "string"
+                },
+                "colors": {
+                  "maxLength": 100,
+                  "minLength": 0,
+                  "type": ["string", "null"]
+                },
+                "design": {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": ["string", "null"]
+                },
+                "designNotes": {
+                  "maxLength": 500,
+                  "minLength": 0,
+                  "type": ["string", "null"]
+                },
+                "designOption": {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": ["string", "null"]
+                },
+                "excludedIngredients": {
+                  "description": "빼야 할 재료. 없으면 null이고 화면은 '없음'(REQ-177)",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": ["string", "null"],
+                  "x-corthex-column": "order_details.excluded_ingredients"
+                },
+                "extras": {
+                  "description": "더하는 옵션 이름(REQ-177)",
+                  "items": {
+                    "maxLength": 30,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 20,
+                  "minItems": 0,
+                  "type": "array"
+                },
+                "flavor": {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": ["string", "null"]
+                },
+                "lettering": {
+                  "maxLength": 50,
+                  "minLength": 0,
+                  "type": ["string", "null"]
+                },
+                "referencePhotoCount": {
+                  "description": "참고 사진 수. 사진은 주문 화면(SCR-028)에서 봄",
+                  "maximum": 10,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "size": {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": ["string", "null"]
+                }
+              },
+              "required": [
+                "size",
+                "flavor",
+                "designOption",
+                "design",
+                "lettering",
+                "colors",
+                "designNotes",
+                "extras",
+                "allergyAnswer",
+                "allergyConsent",
+                "excludedIngredients",
+                "referencePhotoCount"
+              ],
+              "type": "object"
+            }
+          },
+          "required": ["order", "status", "pickupAt", "courierPickup", "isRemake", "summary", "production"],
+          "type": "object"
+        },
+        "maxItems": 100,
+        "minItems": 0,
+        "type": "array"
+      }
+    },
+    "required": ["day", "items"],
+    "type": "object"
+  },
+  "ProductionMarkInput": {
+    "additionalProperties": false,
+    "properties": {
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "mark": {
+        "enum": ["custom_material_ordered", "production_started", "completed"],
+        "type": "string"
+      },
+      "photoUploadIds": {
+        "description": "완성 사진(용도 completion_photo). completed만, 5장까지(SPEC-053)",
+        "items": {
+          "description": "POST /owner/uploads가 준 ID. 1시간 안에 써야 함(DEC-09)",
+          "maxLength": 204,
+          "minLength": 24,
+          "pattern": "^upl_[A-Za-z0-9_-]{20,200}$",
+          "type": "string"
+        },
+        "maxItems": 5,
+        "minItems": 0,
+        "type": "array",
+        "uniqueItems": true
+      }
+    },
+    "required": ["baseRevision", "mark"],
+    "type": "object"
+  },
+  "ProductionResult": {
+    "additionalProperties": false,
+    "properties": {
+      "completionPhotoNotice": {
+        "description": "완성 사진 안내: 보냄·다음 대화 때·안 보냄(기능 꺼짐·사진 없음·픽업 지남)",
+        "enum": ["sent", "deferred", "not_sent", null],
+        "type": ["string", "null"]
+      },
+      "outcome": {
+        "description": "done: 바꿈, unchanged: 이미 그 상태라 아무것도 바꾸지 않음(DEC-03)",
+        "enum": ["done", "unchanged"],
+        "type": "string"
+      },
+      "production": {
+        "$ref": "#/components/schemas/Production"
+      }
+    },
+    "required": ["outcome", "production", "completionPhotoNotice"],
+    "type": "object"
+  },
+  "QuoteView": {
+    "additionalProperties": false,
+    "properties": {
+      "amount": {
+        "description": "원",
+        "maximum": 10000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "amountMax": {
+        "description": "원",
+        "maximum": 10000000,
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "basis": {
+        "additionalProperties": false,
+        "description": "계산 근거(사장님 화면에는 전부, SPEC-013)",
+        "properties": {
+          "lines": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "amount": {
+                  "description": "원",
+                  "maximum": 10000000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "group": {
+                  "enum": ["size", "flavor", "design", "extra"],
+                  "type": "string"
+                },
+                "name": {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": ["group", "name", "amount"],
+              "type": "object"
+            },
+            "maxItems": 60,
+            "minItems": 0,
+            "type": "array"
+          },
+          "surcharges": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "amount": {
+                  "maximum": 10000000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "optionA": {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "optionB": {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": ["optionA", "optionB", "amount"],
+              "type": "object"
+            },
+            "maxItems": 60,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": ["lines", "surcharges"],
+        "type": "object"
+      },
+      "displayKind": {
+        "description": "표시 방식('확정'·'부터'·'범위'). '부터'면 amount가 아래 끝, '범위'면 amount~amountMax(SPEC-013)",
+        "enum": ["fixed", "from", "range"],
+        "type": "string"
+      },
+      "operatingRulesVersion": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "orderKind": {
+        "description": "기본 디자인·맞춤. 가게 규칙이 그 가격표 버전의 기본 디자인 범위로 가름: 범위 밖 옵션·도안, 참고 사진, 빼야 할 재료 가운데 하나라도 있거나 표시 방식이 '확정'이 아니면 맞춤(REQ-229, SPEC-013). AI가 정하지 않음",
+        "enum": ["standard", "custom"],
+        "type": "string"
+      },
+      "priceListVersion": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "quotedAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "validUntil": {
+        "format": "date-time",
+        "type": "string"
+      }
+    },
+    "required": [
+      "priceListVersion",
+      "operatingRulesVersion",
+      "orderKind",
+      "displayKind",
+      "amount",
+      "amountMax",
+      "basis",
+      "validUntil",
+      "quotedAt"
+    ],
+    "type": "object"
+  },
+  "ReconciliationInput": {
+    "additionalProperties": false,
+    "properties": {
+      "arrivedAmount": {
+        "description": "이번에 들어온 금액. arrived만. 그 결제 안내에 이미 남긴 들어온 금액에 더하고, 더한 합은 안내 금액의 10배까지(넘으면 422 out_of_range, SPEC-071)",
+        "maximum": 100000000,
+        "minimum": 1,
+        "type": "integer",
+        "x-corthex-column": "payment_requests.arrived_amount"
+      },
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "mismatchAmount": {
+        "description": "들어온 금액. mismatch만, 안내 금액의 10배까지",
+        "maximum": 100000000,
+        "minimum": 1,
+        "type": "integer",
+        "x-corthex-column": "payment_requests.mismatch_amount"
+      },
+      "resolution": {
+        "description": "대조 완료의 사유. resolved만",
+        "enum": ["shortfall_paid", "excess_returned"],
+        "type": "string",
+        "x-corthex-column": "payments.resolution"
+      },
+      "result": {
+        "description": "입금됨(SPEC-034)·미입금·금액 불일치(SPEC-035)·대조 완료·들어옴(닫힘·기한 지남 결제 안내에 들어온 입금, SPEC-071)·결제 확인 취소(SPEC-070)·변경 닫기(맞추는 중인 차액 결제만: 변경 요청을 차액 없어 닫힘으로 두고 들어온 금액은 '더 들어온 금액' 환불로, SPEC-035, REQ-235)",
+        "enum": ["received", "not_received", "mismatch", "resolved", "arrived", "void", "close_change"],
+        "type": "string"
+      },
+      "voidReason": {
+        "description": "결제 확인을 취소한 사유. void만, 제작 시작 전(REQ-169)",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string",
+        "x-corthex-column": "payments.void_reason"
+      }
+    },
+    "required": ["baseRevision", "result"],
+    "type": "object"
+  },
+  "ReconciliationResult": {
+    "additionalProperties": false,
+    "properties": {
+      "changeRequest": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ChangeRequest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "order": {
+        "$ref": "#/components/schemas/Order"
+      },
+      "outcome": {
+        "description": "paid_after_cancel: 그 사이 주문이 취소돼 확정하지 않고 환불 정할 일을 남김(SPEC-036)",
+        "enum": ["done", "unchanged", "paid_after_cancel"],
+        "type": "string"
+      },
+      "payment": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Payment"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "paymentRequest": {
+        "$ref": "#/components/schemas/PaymentRequest"
+      }
+    },
+    "required": ["outcome", "paymentRequest", "payment", "order", "changeRequest"],
+    "type": "object"
+  },
+  "Refund": {
+    "additionalProperties": false,
+    "description": "정한 환불. order는 환불을 남긴 주문(재제작 주문의 취소·보상 환불은 원래 주문, 그 재제작 주문은 basis.remakeOrder, SPEC-060)",
+    "properties": {
+      "amount": {
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "basis": {
+        "$ref": "#/components/schemas/RefundBasis"
+      },
+      "calculatedAmount": {
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cause": {
+        "enum": [
+          "customer_cancel",
+          "shop_cancel",
+          "change_reduced",
+          "compensation",
+          "paid_after_cancel",
+          "over_received"
+        ],
+        "type": "string"
+      },
+      "decidedAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "decision": {
+        "enum": ["full", "partial", "none"],
+        "type": "string"
+      },
+      "method": {
+        "enum": ["bank_transfer", "card_cancel", null],
+        "type": ["string", "null"]
+      },
+      "order": {
+        "$ref": "#/components/schemas/OrderRef"
+      },
+      "overrideReason": {
+        "description": "계산값과 다르게 정한 사유. 같거나 보상이면 null",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "refundAccount": {
+        "additionalProperties": false,
+        "description": "환불받을 손님 계좌. 사장님 화면에서는 이 화면에만(R19). 운영자는 끝 4자리만 보고 사유를 적어 엶(API-077)",
+        "properties": {
+          "accountNumber": {
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[0-9-]+$",
+            "type": "string"
+          },
+          "bankName": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": ["string", "null"]
+          },
+          "holderName": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["bankName", "accountNumber", "holderName"],
+        "type": ["object", "null"]
+      },
+      "refundId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "revision": {
+        "description": "서버가 만든 버전 표시. 명령의 baseRevision에 그대로 보냄(DEC-05)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "sentAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      }
+    },
+    "required": [
+      "refundId",
+      "order",
+      "cause",
+      "decision",
+      "amount",
+      "calculatedAmount",
+      "basis",
+      "overrideReason",
+      "method",
+      "refundAccount",
+      "decidedAt",
+      "sentAt",
+      "revision"
+    ],
+    "type": "object"
+  },
+  "RefundBasis": {
+    "additionalProperties": false,
+    "description": "환불 계산 근거(SPEC-016, REQ-084). 사장님께 전부. 손님 취소의 차례: 바탕 = receivedAmount - excludedAmount → 고정 취소 수수료를 먼저 뺌(바탕보다 크면 0원) → 비율(tierRefundPct나 preProductionRefundPct)을 곱해 원 미만 버림 → 0원 이상 바탕 이하. 가게 사정 취소는 바탕 전액, 금액이 내려간 변경은 내려간 금액, 보상은 고른 금액",
+    "properties": {
+      "cancellationFeeKrw": {
+        "description": "먼저 뺀 고정 취소 수수료(손님 취소만, 그 밖은 0)",
+        "maximum": 10000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cancelledAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "clauseTitles": {
+        "items": {
+          "maxLength": 60,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 10,
+        "minItems": 0,
+        "type": "array"
+      },
+      "customMaterialOrderedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "excludedAmount": {
+        "description": "받은 금액에서 빼 바탕을 만든 금액: 이미 정한 환불 합계 + 따로 정할 환불의 계산값(아직 정하지 않은 금액이 내려간 변경·취소 뒤 들어온 입금·더 들어온 금액). 취소 뒤 들어온 입금·더 들어온 금액의 환불이면 그 결제 안내의 결제로 확인하지 않은 몫 가운데 앞 환불이 이미 셈한 몫(환불을 정한 뒤 같은 결제 안내에 또 들어온 입금, SPEC-016·071)",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "operatingRulesVersion": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "pickupBasisAt": {
+        "description": "단계별 환불의 남은 시간을 센 기준 픽업 일시(날짜를 바꾼 주문은 운영규정의 기준일에 따라 첫 버전이나 지금 픽업 일시). 단계 비율을 쓰지 않으면 null",
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "preProductionRefundPct": {
+        "description": "쓴 제작 전 취소 비율(맞춤 재료 주문·제작 시작 전 손님 취소, 단계별 환불이 없는 버전은 뒤에도). 아니면 null",
+        "maximum": 100,
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "productionStartedAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      },
+      "receivedAmount": {
+        "description": "받은 금액(REQ-165). 재제작 주문의 일이면 원래 주문의 받은 금액",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "remakeOrder": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/OrderRef"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "재제작 주문의 취소·다시 신고의 보상이면 그 재제작 주문(시각과 픽업 일시는 이 주문 것). 돈과 환불은 원래 주문(SPEC-060). 아니면 null"
+      },
+      "tierRefundPct": {
+        "description": "쓴 단계별 환불 비율(맞춤 재료 주문·제작 시작 뒤 손님 취소). 아니면 null",
+        "maximum": 100,
+        "minimum": 0,
+        "type": ["integer", "null"]
+      }
+    },
+    "required": [
+      "operatingRulesVersion",
+      "clauseTitles",
+      "cancelledAt",
+      "customMaterialOrderedAt",
+      "productionStartedAt",
+      "tierRefundPct",
+      "preProductionRefundPct",
+      "pickupBasisAt",
+      "cancellationFeeKrw",
+      "receivedAmount",
+      "excludedAmount",
+      "remakeOrder"
+    ],
+    "type": "object"
+  },
+  "RefundInput": {
+    "additionalProperties": false,
+    "description": "주문의 baseRevision으로 정함. 같은 사유의 환불은 한 번(G2). 우리는 돈을 옮기지 않음(REQ-079). 경로의 주문이 재제작 주문이면 원래 주문의 돈으로 셈해 환불을 원래 주문에 남김(SPEC-060)",
+    "properties": {
+      "amount": {
+        "description": "none이면 0. 계산값보다 낮으면 필드 오류 below_calculated(REQ-170), 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액을 넘으면 exceeds_received",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer",
+        "x-corthex-column": "refunds.amount"
+      },
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "cause": {
+        "description": "손님 취소·가게 사정 취소·금액이 내려간 변경·취소 뒤 들어온 입금·더 들어온 금액(SPEC-071). 보상 환불은 API-065",
+        "enum": ["customer_cancel", "shop_cancel", "change_reduced", "paid_after_cancel", "over_received"],
+        "type": "string",
+        "x-corthex-column": "refunds.cause"
+      },
+      "changeRequestId": {
+        "description": "금액이 내려간 변경(cause가 change_reduced일 때 꼭)",
+        "format": "uuid",
+        "type": "string"
+      },
+      "decision": {
+        "description": "전액 환불·일부 환불·환불 없이 취소(계산값이 0원일 때만, REQ-170). 금액이 내려간 변경(change_reduced)은 차액 돌려주기라 partial(계산값 0원이면 none)만, full이면 필드 오류 not_allowed(SPEC-047)",
+        "enum": ["full", "partial", "none"],
+        "type": "string",
+        "x-corthex-column": "refunds.decision"
+      },
+      "overrideReason": {
+        "description": "계산값과 다른 금액(보상이 아니라 높은 금액만 됨)이면 꼭 1~200자(없으면 필드 오류 required, REQ-084). 같으면 보내지 않음",
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string",
+        "x-corthex-column": "refunds.override_reason"
+      },
+      "paymentRequestId": {
+        "description": "돌려줄 들어온 입금의 결제 안내(cause가 paid_after_cancel·over_received일 때 꼭, SPEC-071)",
+        "format": "uuid",
+        "type": "string"
+      }
+    },
+    "required": ["baseRevision", "cause", "decision", "amount"],
+    "type": "object"
+  },
+  "RefundPreview": {
+    "additionalProperties": false,
+    "description": "환불 계산 미리보기. order는 돈을 받고 환불을 남길 주문(재제작 주문이면 원래 주문, 그 재제작 주문은 basis.remakeOrder)",
+    "properties": {
+      "basis": {
+        "$ref": "#/components/schemas/RefundBasis"
+      },
+      "calculatedAmount": {
+        "description": "가게 규칙의 계산값(maxAmount를 넘지 않음). 손님이 취소 카드에서 본 금액. 손님 취소는 바탕에서 수수료를 먼저 빼고(바탕보다 크면 0원) 비율을 곱해 원 미만 버림(basis, SPEC-016). 취소 뒤 들어온 입금·더 들어온 금액은 그 결제 안내에서 결제로 확인하지 않은 몫(들어온 금액 - 확인된 결제)에서 앞 환불이 셈한 몫(basis.excludedAmount)을 뺀 값. 환불을 정한 뒤 같은 결제 안내에 또 들어온 입금이면 새로 들어온 몫(SPEC-016·071)",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cause": {
+        "enum": [
+          "customer_cancel",
+          "shop_cancel",
+          "change_reduced",
+          "compensation",
+          "paid_after_cancel",
+          "over_received"
+        ],
+        "type": "string"
+      },
+      "confirmedAmount": {
+        "description": "확인된 결제의 합(결제 확인을 취소한 것은 빼고)",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maxAmount": {
+        "description": "정할 수 있는 가장 큰 금액(0원 이상, 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액, REQ-165). 현재 감소 변경의 환불을 정할 때는 그 차액을 빼지 않음",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "minAmount": {
+        "description": "정할 수 있는 가장 작은 금액 = 계산값(REQ-170). 낮으면 422 below_calculated",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "order": {
+        "$ref": "#/components/schemas/OrderRef"
+      },
+      "receivedAmount": {
+        "description": "받은 금액: 그 주문 결제 안내의 들어온 금액 합(REQ-165) = confirmedAmount + unconfirmedAmount",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "refundedAmount": {
+        "description": "이미 정한 환불의 합",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "revision": {
+        "description": "계산과 같은 잠금 안에서 읽은 경로 주문의 revision. 재제작이면 재제작 주문의 값",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "unconfirmedAmount": {
+        "description": "결제로 확인하지 않은 들어온 금액: 맞추는 중의 들어온 금액, 안내 금액을 넘어 들어온 금액, 사장님이 들어왔다고 남긴 금액(SPEC-071)",
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "order",
+      "cause",
+      "receivedAmount",
+      "confirmedAmount",
+      "unconfirmedAmount",
+      "refundedAmount",
+      "calculatedAmount",
+      "minAmount",
+      "maxAmount",
+      "basis"
+    ],
+    "type": "object"
+  },
+  "RefundResult": {
+    "additionalProperties": false,
+    "properties": {
+      "customerNotice": {
+        "description": "손님 안내: 보냄·다음 대화 때·없음(환불 없이 취소, 이미 표시한 보냄)",
+        "enum": ["sent", "deferred", "none"],
+        "type": "string"
+      },
+      "outcome": {
+        "description": "done: 바꿈, unchanged: 이미 그 상태라 아무것도 바꾸지 않음(DEC-03)",
+        "enum": ["done", "unchanged"],
+        "type": "string"
+      },
+      "refund": {
+        "$ref": "#/components/schemas/Refund"
+      }
+    },
+    "required": ["outcome", "refund", "customerNotice"],
+    "type": "object"
+  },
+  "RefundSentInput": {
+    "additionalProperties": false,
+    "description": "사장님이 반환한 뒤 '보냄'을 표시. 우리는 돈을 옮기지 않음(REQ-079)",
+    "properties": {
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "method": {
+        "enum": ["bank_transfer", "card_cancel"],
+        "type": "string",
+        "x-corthex-column": "refunds.method"
+      },
+      "refundAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "accountNumber": {
+            "description": "숫자와 '-', 숫자만 10~16자리. 데이터베이스에는 앱이 암호화한 값과 끝 4자리만 둠(REQ-191, refunds.refund_account_enc·refund_account_last4)",
+            "maxLength": 40,
+            "minLength": 10,
+            "pattern": "^-*([0-9]-*){10,16}$",
+            "type": "string"
+          },
+          "bankName": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": "string",
+            "x-corthex-column": "refunds.refund_bank_name"
+          },
+          "holderName": {
+            "maxLength": 30,
+            "minLength": 1,
+            "type": "string",
+            "x-corthex-column": "refunds.refund_holder_name"
+          }
+        },
+        "required": ["bankName", "accountNumber", "holderName"],
+        "type": ["object", "null"]
+      }
+    },
+    "required": ["baseRevision", "method"],
+    "type": "object"
+  },
+  "RefundSummary": {
+    "additionalProperties": false,
+    "properties": {
+      "amount": {
+        "maximum": 100000000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cancelledOrderId": {
+        "description": "취소 환불의 실제 취소 주문 ID(재제작이면 재제작 주문), 해당 없음 null",
+        "format": "uuid",
+        "type": ["string", "null"]
+      },
+      "cause": {
+        "enum": [
+          "customer_cancel",
+          "shop_cancel",
+          "change_reduced",
+          "compensation",
+          "paid_after_cancel",
+          "over_received"
+        ],
+        "type": "string"
+      },
+      "changeRequestId": {
+        "format": "uuid",
+        "type": ["string", "null"]
+      },
+      "decidedAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "decision": {
+        "enum": ["full", "partial", "none"],
+        "type": "string"
+      },
+      "paymentRequestId": {
+        "format": "uuid",
+        "type": ["string", "null"]
+      },
+      "refundId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "sentAt": {
+        "format": "date-time",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["refundId", "cause", "decision", "amount", "decidedAt", "sentAt"],
+    "type": "object"
+  },
+  "Review": {
+    "additionalProperties": false,
+    "properties": {
+      "body": {
+        "maxLength": 1000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "createdAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "order": {
+        "$ref": "#/components/schemas/OrderRef"
+      },
+      "photos": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "consent": {
+              "enum": ["consented", "not_consented", "withdrawn"],
+              "type": "string"
+            },
+            "inPortfolio": {
+              "type": "boolean"
+            },
+            "photoId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "url": {
+              "description": "15분 사는 서명 주소. 저장 위치는 포함하지 않음(DEC-09)",
+              "format": "uri",
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          "required": ["photoId", "url", "consent", "inPortfolio"],
+          "type": "object"
+        },
+        "maxItems": 5,
+        "minItems": 0,
+        "type": "array"
+      },
+      "reviewId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "version": {
+        "maximum": 2147483647,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": ["reviewId", "order", "version", "body", "createdAt", "photos"],
+    "type": "object"
+  },
+  "ReviewList": {
+    "additionalProperties": false,
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/Review"
+        },
+        "maxItems": 100,
+        "minItems": 0,
+        "type": "array"
+      },
+      "nextCursor": {
+        "maxLength": 200,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9_-]+$",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["items", "nextCursor"],
+    "type": "object"
+  },
+  "ShopCancelInput": {
+    "additionalProperties": false,
+    "properties": {
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string",
+        "x-corthex-column": "orders.cancel_reason"
+      }
+    },
+    "required": ["baseRevision", "reason"],
+    "type": "object"
+  },
+  "ShopCancelResult": {
+    "additionalProperties": false,
+    "description": "받은 금액이 있으면 refundPreview를 보임. 열린 환불 결정 일이 있으면 API-050으로 감",
+    "properties": {
+      "order": {
+        "$ref": "#/components/schemas/Order"
+      },
+      "outcome": {
+        "description": "done: 바꿈, unchanged: 이미 그 상태라 아무것도 바꾸지 않음(DEC-03)",
+        "enum": ["done", "unchanged"],
+        "type": "string"
+      },
+      "refundPreview": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/RefundPreview"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": ["outcome", "order", "refundPreview"],
+    "type": "object"
+  }
+}

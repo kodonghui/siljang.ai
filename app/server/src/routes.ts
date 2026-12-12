@@ -13,7 +13,7 @@
  *   보이지 않는다(04 SPEC-001 수락 기준 5, 06 DEC-11). 운영자가 여는 가게 기록은 가게 범위 경로(출처 operator, TASK-034·159).
  * - openRoute: 가게 범위도 사장님·운영자 범위도 아닌 경로(기반 시설, 로그인, 서명 주소). 왜 그런지 적는다.
  *   가게 테이블을 읽고 쓰지 않는다(정적 시험이 날 연결을 쥔 파일의 SQL을 봄).
- * - accessRoute: 접속기록을 남기는 가게 범위 경로(TASK-024, 06의 사장님 API-040~066과 운영자 API-074~077, SPEC-074).
+ * - accessRoute: 접속기록을 남기는 가게 범위 경로(TASK-024, 06의 사장님 API-040~066·083과 운영자 API-074~077, SPEC-074).
  *   선언에 06 API 번호를 두고, 처리기는 AccessRequest만 받는다. 데이터베이스는 접속기록 한 행과 같은 트랜잭션의 읽기(read)와
  *   쓰기 명령(command)으로만 쓰고, 성공 응답인데 커밋된 접속기록이 없으면 500으로 닫는다(access-log.ts). 시험이 06의 접속기록
  *   API는 모두 이 선언으로, API 번호는 06의 (방법, 경로)와 같게 선언됐는지 본다.
@@ -116,6 +116,8 @@ export interface AccessCommandSpec {
    * 다시 온 요청은 아무것도 바꾸지 않으므로 change는 받지 않는다(다시 읽으면 read, 다시 열면 open_*, 06 README 625행).
    */
   render(db: ShopDb, stored: StoredResult): Promise<{ readonly body: unknown; readonly access: AccessEntry }>;
+  /** 실패나 불확실한 COMMIT 뒤 외부 복사본만 정리한다. */
+  cleanup?(db: ShopRequestDb, reconnect: () => Promise<void>): Promise<void>;
 }
 
 /** 접속기록을 남기는 경로의 처리기가 받는 것. 데이터베이스는 read·command로만 쓴다(그 안에서 접속기록 한 행). */
@@ -230,7 +232,7 @@ export function shopRoute(
 
 /**
  * 접속기록을 남기는 가게 범위 경로(TASK-024). api는 06 API 번호로 ACCESS_LOG_APIS 안이어야 하고, via는 그 API를 부르는 쪽
- * (사장님 API-040~066은 owner, 운영자 API-074~077은 operator)과 같아야 한다. 아니면 선언 때 멈춘다.
+ * (사장님 API-040~066·083은 owner, 운영자 API-074~077은 operator)과 같아야 한다. 아니면 선언 때 멈춘다.
  */
 export function accessRoute(
   method: Method,
@@ -382,28 +384,33 @@ function accessRequest(c: Context<HonoEnv>, scope: ShopScope, api: string, recor
       return c.json(body as object, 200, headers);
     },
     command: async (spec) => {
-      const res = await runCommand(c, {
-        command: api,
-        actor: actorOf(scope),
-        pathIds: spec.pathIds,
-        body: spec.body,
-        execute: async (tx) => {
-          const scoped = shopDb(scope, tx);
-          const out = await spec.execute(scoped);
-          await recorder.record(scoped, out.access);
-          return out.result;
-        },
-        // 다시 온 요청의 render는 runCommand가 트랜잭션 안에서 부른다(request-key.ts).
-        render: async (q, stored) => {
-          const scoped = shopDb(scope, q);
-          const out = await spec.render(scoped, stored);
-          await recorder.record(scoped, out.access, { replay: true });
-          return out.body;
-        },
-      });
-      // runCommand가 응답을 돌려줬으면 접속기록을 넣은 트랜잭션은 커밋됐다(실패면 던짐).
-      recorder.markCommitted();
-      return res;
+      try {
+        const res = await runCommand(c, {
+          command: api,
+          actor: actorOf(scope),
+          pathIds: spec.pathIds,
+          body: spec.body,
+          execute: async (tx) => {
+            const scoped = shopDb(scope, tx);
+            const out = await spec.execute(scoped);
+            await recorder.record(scoped, out.access);
+            return out.result;
+          },
+          // 다시 온 요청의 render는 runCommand가 트랜잭션 안에서 부른다(request-key.ts).
+          render: async (q, stored) => {
+            const scoped = shopDb(scope, q);
+            const out = await spec.render(scoped, stored);
+            await recorder.record(scoped, out.access, { replay: true });
+            return out.body;
+          },
+        });
+        // runCommand가 응답을 돌려줬으면 접속기록을 넣은 트랜잭션은 커밋됐다(실패면 던짐).
+        recorder.markCommitted();
+        return res;
+      } catch (error) {
+        await spec.cleanup?.(db, () => c.get("db").close());
+        throw error;
+      }
     },
   };
 }

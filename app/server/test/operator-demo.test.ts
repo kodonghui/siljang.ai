@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { createAiModel } from "../src/ai-model";
 import { type Bindings, createApp } from "../src/app";
+import { toShopLocal } from "../src/time";
 import { testEnv } from "./support/db";
 
 it("API-087 입력 계약이 카드 참조·동작별 필드·한도 설정의 서버 검사와 일치한다", () => {
@@ -10,6 +11,17 @@ it("API-087 입력 계약이 카드 참조·동작별 필드·한도 설정의 �
   const base = { guest: 0, latest: true };
   const cases: [object, boolean][] = [
     [{ ...base, action: "quote_accept" }, true],
+    [{ ...base, action: "amount_confirm_show" }, true],
+    [{ guest: 0, cardKey: ref, action: "amount_confirm_show" }, false],
+    [{ ...base, action: "amount_confirm_confirm" }, true],
+    [{ guest: 0, cardKey: ref, action: "amount_confirm_decline" }, true],
+    [{ ...base, action: "amount_confirm_confirm", fields: { depositorName: "합성" } }, false],
+    [{ ...base, action: "payment_claim_show" }, true],
+    [{ guest: 0, cardKey: ref, action: "payment_claim_show" }, false],
+    [{ ...base, action: "payment_claim_confirm" }, true],
+    [{ ...base, action: "payment_claim_depositor", fields: { depositorName: "합성 입금자" } }, true],
+    [{ ...base, action: "payment_claim_confirm", fields: { depositorName: "합성 입금자" } }, false],
+
     [{ guest: 0, cardKey: ref, action: "quote_accept" }, false],
     [{ guest: 0, cardKey: ref, action: "order_cancel" }, true],
     [{ guest: 0, cardKey: "invalid raw key", action: "order_cancel" }, false],
@@ -36,7 +48,7 @@ it("API-087 입력 계약이 카드 참조·동작별 필드·한도 설정의 �
 });
 
 const disabledEnvs = [
-  { APP_ENV: "production", ENABLE_OPERATOR_DEMO: "true" },
+  { APP_ENV: "production", ENABLE_OPERATOR_DEMO: "true", ENABLE_OPERATOR_DEMO_PAID_AI: "true" },
   { APP_ENV: "development", ENABLE_OPERATOR_DEMO: "true" },
   { ENABLE_OPERATOR_DEMO: "true" },
   { APP_ENV: "staging" },
@@ -59,6 +71,7 @@ describe("운영자 시연 기능 접근", () => {
       ["POST", "/api/operator/demo/clear"],
       ["POST", "/api/operator/demo/message"],
       ["POST", "/api/operator/demo/deposit"],
+      ["POST", "/api/operator/demo/reconcile"],
       ["POST", "/api/operator/demo/job"],
       ["POST", "/api/operator/demo/new-consultation"],
       ["POST", "/api/operator/demo/card-action"],
@@ -80,6 +93,8 @@ describe("운영자 시연 기능 접근", () => {
     const env = { ...testEnv(), APP_ENV: "staging", ENABLE_OPERATOR_DEMO: "true" };
     expect((await app.request("/api/operator/demo", {}, env)).status).toBe(401);
     expect((await app.request("/api/operator/demo/seed", { method: "POST" }, env)).status).toBe(401);
+    for (const action of ["message", "deposit", "reconcile", "job"])
+      expect((await app.request(`/api/operator/demo/${action}`, { method: "POST" }, env)).status).toBe(401);
     expect((await app.request("/api/operator/demo/card-action", { method: "POST" }, env)).status).toBe(401);
     expect((await app.request("/api/operator/demo/handoffs?guest=0", {}, env)).status).toBe(401);
     expect((await app.request("/api/operator/demo/owner-answer", { method: "POST" }, env)).status).toBe(401);
@@ -88,6 +103,7 @@ describe("운영자 시연 기능 접근", () => {
 
 import { readdirSync, readFileSync } from "node:fs";
 import { afterAll, beforeAll } from "vitest";
+import { showConfirmCard } from "../src/confirm-card-store";
 import type { RequestDb } from "../src/db";
 import {
   DEMO_AI_PENDING_DETAIL,
@@ -109,15 +125,17 @@ import { KAKAO_HANDOFF_TEXT } from "../src/kakao-reply";
 import { readDemoAiResult } from "../src/operator-demo-ai";
 import { demoCardInput, demoMaskedText, demoPresentation } from "../src/operator-demo-consultation";
 import { type OrderCardQuote, readPreparedOrderSummary } from "../src/order-card-presentation";
+import { deleteQueuedFile } from "../src/purge-files";
 import { Secret } from "../src/settings";
 import { createShopScope, shopRequestDb } from "../src/shop-scope";
 import { anthropicStream, recordingFetch, sseResponse } from "./support/ai-mock";
 import { contractSchema, expectSchema } from "./support/contract";
-import { describeDb, newRequestKey, testDb } from "./support/db";
+import { collectLogs, describeDb, newRequestKey, newUuid, testDb } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
 import { isolatedTestDb } from "./support/isolated-db";
 import { seedOperatorSession } from "./support/operator";
 import { createShop, snapshotShop } from "./support/shops";
+import { MemoryStore } from "./support/storage";
 
 it("장부 이행 0057·0058 뒤의 다음 번호를 시연 이행에 사용한다", () => {
   const files = readdirSync(new URL("../../../db/migrations/", import.meta.url));
@@ -179,6 +197,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       `'${requested}'`,
     );
   const now = new Date("2026-11-29T06:00:00Z");
+  let requestTime = now;
   const { fc: fieldCrypto } = singleKeyCrypto();
   let demoQaAllowed = true;
   const env: Bindings = {
@@ -210,7 +229,12 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       },
     };
   }
-  const app = createApp({ connect: () => connect(), services: { now: () => now, fieldCrypto } });
+  const logs = collectLogs();
+  const app = createApp({
+    connect: () => connect(),
+    services: { now: () => requestTime, fieldCrypto },
+    logSink: logs.sink,
+  });
   const origin = "https://demo.example";
   function post(action: string, body: object = {}, key = newRequestKey(), requestOrigin = origin) {
     return app.request(
@@ -235,7 +259,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     return body as {
       seeded: boolean;
       orders: { status: string; paymentStatus: string; paymentRequestId: string }[];
-      deposits: { amount: number }[];
+      deposits: { id: string; amount: number }[];
       result: { card: unknown };
     };
   }
@@ -425,6 +449,52 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     }
   });
 
+  it("TASK-135: 시연 초기화는 사진·동의·포트폴리오를 지우고 기존 파일 삭제로 넘긴다", async () => {
+    await ok(await post("seed"));
+    const storage = new MemoryStore();
+    const key = `shops/${DEMO_SHOP_ID}/completion_photo/${newUuid()}`;
+    await storage.put(key, Uint8Array.of(1), "image/jpeg");
+    const photo = (
+      await isolated.db.query<{ id: string; order_id: string }>(
+        `WITH chosen AS (
+        SELECT id,order_id FROM productions WHERE shop_id=$1 AND completed_at IS NOT NULL ORDER BY id LIMIT 1
+      ), saved AS (
+        INSERT INTO completion_photos(shop_id,production_id,position,storage_key,content_type,byte_size)
+        SELECT $1,id,1,$2,'image/jpeg',1 FROM chosen RETURNING id
+      ) SELECT saved.id,chosen.order_id FROM saved CROSS JOIN chosen`,
+        [DEMO_SHOP_ID, key],
+      )
+    ).rows[0];
+    if (photo === undefined) throw new Error("missing synthetic completed order");
+    await isolated.db.query(
+      `WITH saved AS (
+        INSERT INTO photo_consents(shop_id,order_id,scope,completion_photo_id,consented,publishable)
+          VALUES($1,$2,'completion_photo',$3,true,true) RETURNING id
+      ) INSERT INTO portfolio_items(shop_id,photo_consent_id,completion_photo_id) SELECT $1,id,$3 FROM saved`,
+      [DEMO_SHOP_ID, photo.order_id, photo.id],
+    );
+    expect((await ok(await post("clear"))).seeded).toBe(false);
+    for (const [table, column] of [
+      ["completion_photos", "id"],
+      ["photo_consents", "completion_photo_id"],
+      ["portfolio_items", "completion_photo_id"],
+    ])
+      expect(
+        (await isolated.db.query(`SELECT id FROM ${table} WHERE shop_id=$1 AND ${column}=$2`, [DEMO_SHOP_ID, photo.id]))
+          .rowCount,
+      ).toBe(0);
+    const deletion = (
+      await isolated.db.query<{ id: string }>(
+        "SELECT id FROM file_deletions WHERE shop_id=$1 AND source='completion_photo' AND storage_key=$2",
+        [DEMO_SHOP_ID, key],
+      )
+    ).rows[0];
+    if (!deletion) throw new Error("missing synthetic file deletion");
+    const purge = shopRequestDb(createShopScope(DEMO_SHOP_ID, { kind: "job", job: "purge" }), isolated.db);
+    expect(await deleteQueuedFile(purge, storage, deletion.id, now)).toBe("deleted");
+    expect(storage.keys()).toHaveLength(0);
+  });
+
   it("초기화 중 예상 밖 데이터베이스 오류는 내부 정보 없는 500을 반환한다", async () => {
     await ok(await post("seed"));
     // 별도 연결에서 일정 시간만 잠가 0059에서 FK 위반과 다른 오류가 나도록 한다.
@@ -480,6 +550,19 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       )
     ).rows[0];
     if (!otherCard || !otherHandoff) throw new Error("다른 합성 가게의 기록 없음");
+    await isolated.db.query(
+      `INSERT INTO production_undos(shop_id,order_id,production_id,mark,marked_at,undone_at)
+       VALUES($1,$2,$3,'production_started',$4,$4)`,
+      [realShop.shopId, realShop.orderId, newUuid(), now],
+    );
+    const otherDepositId = newUuid();
+    await expect(
+      isolated.db.query(
+        `INSERT INTO operator_demo_deposits(id,shop_id,payment_request_id,amount,received_at)
+       VALUES($1,$2,$3,35000,$4)`,
+        [otherDepositId, realShop.shopId, realShop.paymentRequestId, now],
+      ),
+    ).rejects.toMatchObject({ code: "23514", constraint: "operator_demo_deposits_shop_id_check" });
     const before = await snapshotShop(isolated.db, realShop);
     const countDemoLogs = async () =>
       (
@@ -583,7 +666,12 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(await ok(replay)).toMatchObject({ replayed: true, deposits: [{ amount: 34000 }] });
       expect((await post("deposit", { ...deposit, amount: 35000 }, key)).status).toBe(422);
       expect((await post("deposit", { ...deposit, paymentRequestId: realShop.paymentRequestId })).status).toBe(404);
+      expect((await post("reconcile", { depositId: otherDepositId })).status).toBe(404);
+      expect((await post("message", { shopId: realShop.shopId, guest: 0, utterance: "합성 문의" })).status).toBe(404);
       expect((await post("job", { job: "unregistered" })).status).toBe(422);
+      expect((await post("job", { job: "payment_due", scheduledTime: now.getTime() })).status).toBe(422);
+      expect((await post("job", { job: "ledger_write" })).status).toBe(422);
+      expect((await post("job", { shopId: realShop.shopId, job: "payment_due" })).status).toBe(404);
       const overdue = await ok(await post("job", { job: "payment_due" }));
       expect(overdue.result).toEqual({ job: "payment_due", changed: 1 });
       expect(overdue.orders[0]).toMatchObject({ status: "payment_overdue", paymentStatus: "expired" });
@@ -604,12 +692,52 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         ).rowCount,
       ).toBe(1);
       expect((await ok(await post("job", { job: "payment_due" }))).result).toEqual({ job: "payment_due", changed: 0 });
+      expect(
+        (
+          await isolated.db.query(
+            `SELECT a.id FROM owner_alerts a JOIN owner_tasks t ON t.shop_id=a.shop_id AND t.id=a.owner_task_id
+             WHERE t.shop_id=$1 AND t.payment_request_id=$2 AND t.kind='payment_overdue' AND a.kind='new_task'`,
+            [DEMO_SHOP_ID, deposit.paymentRequestId],
+          )
+        ).rowCount,
+      ).toBe(1);
       expect((await ok(await post("job", { job: "day_before_notice" }))).result).toMatchObject({ changed: 1 });
       expect((await ok(await post("job", { job: "day_before_notice" }))).result).toMatchObject({ changed: 0 });
+      const disposition = await isolated.db.query(
+        `SELECT public.record_order_disposition(o.shop_id,o.id,s.owner_id,o.lock_version::text,
+          'handover','pickup',true) AS outcome FROM orders o JOIN shops s ON s.id=o.shop_id
+         WHERE o.shop_id=$1 AND o.status='confirmed'`,
+        [DEMO_SHOP_ID],
+      );
+      expect(disposition.rows).toEqual([{ outcome: "done" }]);
+      expect(
+        (
+          await isolated.db.query("SELECT id FROM notifications WHERE shop_id=$1 AND kind='review_request'", [
+            DEMO_SHOP_ID,
+          ])
+        ).rowCount,
+      ).toBe(1);
       for (const table of ["ledger_rows", "ledger_writes", "refunds", "kept_records"]) {
         expect((await isolated.db.query(`SELECT id FROM ${table} WHERE shop_id=$1`, [DEMO_SHOP_ID])).rowCount).toBe(0);
       }
+      await isolated.db.query(
+        `INSERT INTO production_undos(shop_id,order_id,production_id,mark,marked_at,undone_at)
+         SELECT shop_id,order_id,id,'production_started',$2,$2 FROM productions WHERE shop_id=$1`,
+        [DEMO_SHOP_ID, now],
+      );
+      expect(
+        (await isolated.db.query("SELECT id FROM production_undos WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount,
+      ).toBeGreaterThan(0);
       expect((await ok(await post("clear"))).seeded).toBe(false);
+      for (const table of ["orders", "productions", "notifications"]) {
+        expect((await isolated.db.query(`SELECT id FROM ${table} WHERE shop_id=$1`, [DEMO_SHOP_ID])).rowCount).toBe(0);
+      }
+      expect(
+        (await isolated.db.query("SELECT id FROM production_undos WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount,
+      ).toBe(0);
+      expect(
+        (await isolated.db.query("SELECT id FROM production_undos WHERE shop_id=$1", [realShop.shopId])).rowCount,
+      ).toBe(1);
       expect((await ok(await post("clear"))).deposits).toEqual([]);
       const queue = await app.request(`${origin}/api/operator/shops?status=pending`, { headers: { cookie } }, env);
       expect(queue.status).toBe(200);
@@ -621,6 +749,325 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();
+    }
+  });
+
+  it("결제 확인 요청은 기한 상한에 이르면 만료하고 가예약을 해제한다", async () => {
+    const seeded = await ok(await post("seed"));
+    try {
+      const paymentRequestId = seeded.orders[0]?.paymentRequestId;
+      expect(paymentRequestId).toBeDefined();
+      const dueAt = new Date(+now + 30 * 60_000);
+      const dueCapAt = new Date(+now + 60 * 60_000);
+      await isolated.db.query("UPDATE payment_requests SET due_at=$3,due_cap_at=$4 WHERE shop_id=$1 AND id=$2", [
+        DEMO_SHOP_ID,
+        paymentRequestId,
+        dueAt,
+        dueCapAt,
+      ]);
+      await ok(await post("card-action", { guest: 1, latest: true, action: "payment_claim_show" }));
+      const claimed = await ok(await post("card-action", { guest: 1, latest: true, action: "payment_claim_confirm" }));
+      expect(claimed.orders[0]).toMatchObject({ status: "awaiting_payment", paymentStatus: "claimed" });
+
+      requestTime = new Date(+dueCapAt - 1);
+      const beforeCap = await ok(await post("job", { job: "payment_due" }));
+      expect(beforeCap.result).toEqual({ job: "payment_due", changed: 0 });
+      expect(beforeCap.orders[0]).toMatchObject({ status: "awaiting_payment", paymentStatus: "claimed" });
+
+      requestTime = dueCapAt;
+      const expired = await ok(await post("job", { job: "payment_due" }));
+      expect(expired.result).toEqual({ job: "payment_due", changed: 1 });
+      expect(expired.orders[0]).toMatchObject({ status: "payment_overdue", paymentStatus: "expired" });
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT status,release_reason FROM slot_holds WHERE shop_id=$1 AND payment_request_id=$2",
+            [DEMO_SHOP_ID, paymentRequestId],
+          )
+        ).rows,
+      ).toEqual([{ status: "released", release_reason: "payment_overdue" }]);
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT kind,wait_status FROM owner_tasks WHERE shop_id=$1 AND payment_request_id=$2 ORDER BY kind",
+            [DEMO_SHOP_ID, paymentRequestId],
+          )
+        ).rows,
+      ).toMatchObject([{ kind: "payment_claim", wait_status: "closed_no_answer" }, { kind: "payment_overdue" }]);
+      expect((await ok(await post("job", { job: "payment_due" }))).result).toEqual({ job: "payment_due", changed: 0 });
+    } finally {
+      requestTime = now;
+      await ok(await post("clear"));
+    }
+  });
+
+  it.each([
+    [35_000, "paid", "confirmed", "order_confirmed"],
+    [34_000, "mismatch", "awaiting_payment", "payment_mismatch"],
+  ] as const)(
+    "기록한 %i원은 대조 명령에서만 반영하고 같은 요청 키의 효과는 한 번만 남긴다",
+    async (amount, paymentStatus, orderStatus, notice) => {
+      const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("시연의 외부 호출 금지"));
+      try {
+        const state = await ok(await post("seed", { shopId: DEMO_SHOP_ID }));
+        const paymentRequestId = state.orders[0]?.paymentRequestId;
+        expect(state).toMatchObject({ availableShop: { id: DEMO_SHOP_ID, name: "[시연] 달빛 케이크" } });
+        const start = logs.lines.length;
+        const markers = ["합성손님로그표식", "010-0000-0009", "demo-log-marker@example.com"];
+        await ok(await post("message", { shopId: DEMO_SHOP_ID, guest: 0, utterance: markers.join(" ") }));
+        const deposit = await ok(await post("deposit", { shopId: DEMO_SHOP_ID, paymentRequestId, amount }));
+        expect(deposit.orders[0]).toMatchObject({ status: "awaiting_payment", paymentStatus: "open" });
+        expect(deposit.deposits).toEqual([expect.objectContaining({ amount })]);
+        const depositId = deposit.deposits[0]?.id;
+        expect(typeof depositId).toBe("string");
+        expect((await post("reconcile", { depositId: newUuid() })).status).toBe(404);
+        expect((await post("reconcile", { depositId, amount: 1 })).status).toBe(422);
+        await isolated.db.query(
+          `INSERT INTO ledger_links(shop_id,spreadsheet_id,sheet_name,our_columns,credential_ref)
+           VALUES($1,$2,'합성 장부','{}',$3)`,
+          [DEMO_SHOP_ID, newUuid(), newUuid()],
+        );
+        expect((await post("reconcile", { depositId })).status).toBe(409);
+        await isolated.db.query("DELETE FROM ledger_links WHERE shop_id=$1", [DEMO_SHOP_ID]);
+        const key = newRequestKey();
+        const reconciled = await post("reconcile", { shopId: DEMO_SHOP_ID, depositId }, key);
+        expect(reconciled.status, logs.lines.slice(start).join("\n")).toBe(200);
+        const response = await ok(reconciled);
+        expect(response.orders[0]).toMatchObject({ status: orderStatus, paymentStatus });
+        const replay = await post("reconcile", { shopId: DEMO_SHOP_ID, depositId }, key);
+        expect(replay.headers.get("Idempotency-Replayed")).toBe("true");
+        expect((await ok(replay)).deposits).toHaveLength(1);
+        expect(
+          (
+            await isolated.db.query("SELECT kind,status FROM notifications WHERE shop_id=$1 AND kind=$2", [
+              DEMO_SHOP_ID,
+              notice,
+            ])
+          ).rows,
+        ).toEqual([{ kind: notice, status: "deferred" }]);
+        expect(
+          (await isolated.db.query("SELECT id FROM ledger_writes WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount,
+        ).toBe(0);
+        const audit = await isolated.db.query<{ action: string; subject_ids: string[] }>(
+          `SELECT action,subject_ids FROM access_logs WHERE shop_id=$1 AND operator_id=$2
+           AND request_path='/api/operator/demo/reconcile' AND api_id='API-085'
+           AND subject_ids @> (SELECT jsonb_build_array(customer_id) FROM orders WHERE shop_id=$1 AND order_no='DEMO0001')
+           ORDER BY action`,
+          [DEMO_SHOP_ID, operatorId],
+        );
+        expect(audit.rows).toEqual([
+          { action: "change", subject_ids: [expect.any(String)] },
+          { action: "read", subject_ids: [expect.any(String)] },
+        ]);
+        const auditRecords = await isolated.db.query(
+          "SELECT * FROM access_logs WHERE shop_id=$1 AND operator_id=$2 AND request_path LIKE '/api/operator/demo/%'",
+          [DEMO_SHOP_ID, operatorId],
+        );
+        const operational = logs.lines.slice(start);
+        expect(operational.length).toBeGreaterThan(0);
+        for (const marker of markers) {
+          expect(operational.join("\n")).not.toContain(marker);
+          expect(JSON.stringify(auditRecords.rows)).not.toContain(marker);
+        }
+        expect(outside).not.toHaveBeenCalled();
+      } finally {
+        outside.mockRestore();
+        await ok(await post("clear"));
+      }
+    },
+  );
+
+  it("시연 초기화는 폐기한 미수령 주문과 제작 기록을 지운다", async () => {
+    await ok(await post("seed"));
+    await isolated.db.transaction(async (tx) => {
+      // 시연 기준일과 무관하게 실제 서버 시각으로 픽업 일시가 지난 주문을 만든다.
+      await tx.query(
+        `WITH moved AS (
+           UPDATE orders SET pickup_at=now()-interval '1 hour',
+             pickup_day=((now()-interval '1 hour') AT TIME ZONE 'Asia/Seoul')::date
+           WHERE shop_id=$1 AND status='confirmed' RETURNING id,pickup_at
+         )
+         UPDATE order_details d SET pickup_at=m.pickup_at FROM moved m WHERE d.order_id=m.id`,
+        [DEMO_SHOP_ID],
+      );
+    });
+    const missed = await isolated.db.query(
+      `SELECT public.record_order_disposition(o.shop_id,o.id,s.owner_id,o.lock_version::text,
+        'no_pickup',NULL,false) AS outcome FROM orders o JOIN shops s ON s.id=o.shop_id
+       WHERE o.shop_id=$1 AND o.status='confirmed'`,
+      [DEMO_SHOP_ID],
+    );
+    expect(missed.rows).toEqual([{ outcome: "done" }]);
+    const discarded = await isolated.db.query(
+      `SELECT public.record_order_disposition(o.shop_id,o.id,s.owner_id,o.lock_version::text,
+        'discard',NULL,false) AS outcome FROM orders o JOIN shops s ON s.id=o.shop_id
+       WHERE o.shop_id=$1 AND o.status='no_pickup'`,
+      [DEMO_SHOP_ID],
+    );
+    expect(discarded.rows).toEqual([{ outcome: "done" }]);
+    expect((await ok(await post("clear"))).seeded).toBe(false);
+    expect((await isolated.db.query("SELECT id FROM productions WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(0);
+  });
+
+  it("API-087: 모델 없이 결제 확인 카드를 표시하고 같은 처리기로 입금 알림을 한 번 저장한다", async () => {
+    await ok(await post("seed"));
+    try {
+      const shown = await ok(await post("card-action", { guest: 1, latest: true, action: "payment_claim_show" }));
+      expect(shown).toMatchObject({
+        result: { outcome: "card_shown" },
+        outbound: [
+          expect.objectContaining({
+            kind: "payment_claim",
+            cardKey: expect.stringMatching(/^demo_/),
+            buttons: ["결제 확인 요청", "입금자 이름이 달라요", "안 할래요"],
+          }),
+        ],
+      });
+      const cardKey = (shown as unknown as { outbound: { cardKey: string }[] }).outbound[0]?.cardKey;
+      const body = { guest: 1, cardKey, action: "payment_claim_depositor", fields: { depositorName: "합성 입금자" } };
+      const result = await ok(await post("card-action", body));
+      expect(result).toMatchObject({
+        result: { outcome: "payment_claimed" },
+        orders: expect.arrayContaining([
+          expect.objectContaining({ orderNo: "DEMO0001", status: "payment_overdue", paymentStatus: "claimed" }),
+        ]),
+      });
+      expect(await ok(await post("card-action", body))).toMatchObject({ result: { outcome: "card_used" } });
+      const saved = await isolated.db.query(
+        `SELECT p.status,p.depositor_name,p.paid_at,
+        (SELECT count(*)::int FROM owner_tasks t WHERE t.shop_id=p.shop_id AND t.payment_request_id=p.id AND t.kind='payment_claim') AS tasks
+        FROM payment_requests p JOIN orders o ON o.shop_id=p.shop_id AND o.id=p.order_id WHERE p.shop_id=$1 AND o.order_no='DEMO0001'`,
+        [DEMO_SHOP_ID],
+      );
+      expect(saved.rows).toEqual([{ status: "claimed", depositor_name: "합성 입금자", paid_at: null, tasks: 1 }]);
+    } finally {
+      await ok(await post("clear"));
+    }
+  });
+  it("API-087: 합성 맞춤 주문 새 금액 확인과 마스킹된 결제 기한을 실제 처리기로 보인다", async () => {
+    await ok(await post("seed"));
+    try {
+      await isolated.db.transaction(async (tx) => {
+        const order = (
+          await tx.query<{ id: string }>("SELECT id FROM orders WHERE shop_id=$1 AND order_no='DEMO0001'", [
+            DEMO_SHOP_ID,
+          ])
+        ).rows[0];
+        if (!order) throw new Error("합성 주문 없음");
+        await tx.query(
+          "UPDATE quotes q SET amount=25000,order_kind='custom' FROM order_details d WHERE d.order_id=$1 AND d.version=1 AND d.quote_id=q.id",
+          [order.id],
+        );
+        await tx.query("UPDATE order_details SET amount=25000 WHERE order_id=$1 AND version=1", [order.id]);
+        await tx.query(
+          `INSERT INTO order_details SELECT(jsonb_populate_record(NULL::order_details,to_jsonb(d)||$2::jsonb)).*
+          FROM order_details d WHERE d.order_id=$1 AND d.version=1`,
+          [
+            order.id,
+            JSON.stringify({
+              id: crypto.randomUUID(),
+              version: 2,
+              source: "owner_amount_change",
+              amount: 35000,
+              amount_change_reason: "합성 추가 장식",
+            }),
+          ],
+        );
+        await tx.query("UPDATE orders SET kind='custom',version=2,accepted_version=2,accepted_at=$2 WHERE id=$1", [
+          order.id,
+          now,
+        ]);
+        await tx.query(
+          "UPDATE payment_requests SET requested_amount=25000,needs_amount_confirm=true,delivered_at=NULL,due_at=due_cap_at,card_payment_url='https://pay.example/synthetic-amount' WHERE order_id=$1",
+          [order.id],
+        );
+        await tx.query(
+          `INSERT INTO notifications(shop_id,customer_id,consultation_id,order_id,kind,event_key,template_key,body,status)
+          SELECT o.shop_id,o.customer_id,o.consultation_id,o.id,'payment_request','notice:'||p.id::text||':payment_request','payment_request:v1','결제 안내를 확인해 주세요','deferred'
+          FROM orders o JOIN payment_requests p ON p.order_id=o.id WHERE o.id=$1`,
+          [order.id],
+        );
+      });
+      const shown = await ok(await post("card-action", { guest: 1, latest: true, action: "amount_confirm_show" }));
+      expectSchema("OperatorDemoCardActionState", shown);
+      expect(shown).toMatchObject({
+        result: { outcome: "card_shown" },
+        outbound: [
+          expect.objectContaining({
+            title: "새 금액 확인",
+            buttons: ["이 금액으로 할게요", "안 할래요"],
+            cardKey: expect.stringMatching(/^demo_/),
+          }),
+        ],
+      });
+      expect(JSON.stringify(shown)).not.toContain("계좌번호");
+      expect(JSON.stringify(shown)).not.toContain("https://pay.example/synthetic-amount");
+      const cardKey = (shown as unknown as { outbound: { cardKey: string }[] }).outbound[0]?.cardKey;
+      const result = await ok(await post("card-action", { guest: 1, cardKey, action: "amount_confirm_confirm" }));
+      expectSchema("OperatorDemoCardActionState", result);
+      expect(result).toMatchObject({ result: { outcome: "amount_confirmed" } });
+      expect(JSON.stringify(result)).toContain("계좌번호 [MASKED]");
+      const due = toShopLocal(new Date(now.getTime() + 12 * 3600000), "Asia/Seoul");
+      expect(JSON.stringify(result)).toContain(`${due.date} ${due.time}까지 보내 주세요`);
+      expect(JSON.stringify(result)).not.toContain("https://pay.example/synthetic-amount");
+    } finally {
+      await ok(await post("clear"));
+    }
+  });
+  it("AI 호출 없이 생성한 실제 시연 주문은 사전합성 자료와 함께 안전하게 정리한다", async () => {
+    await ok(await post("seed"));
+    try {
+      await ok(await post("new-consultation", { guest: 0, isFriend: false }));
+      const recipient = (
+        await isolated.db.query<{ id: string; customer_id: string }>(
+          `SELECT c.id,c.customer_id FROM consultations c JOIN customers u ON u.id=c.customer_id
+          WHERE c.shop_id=$1 AND u.kakao_user_key='siljang-demo-guest-0' AND c.status='open'`,
+          [DEMO_SHOP_ID],
+        )
+      ).rows[0];
+      if (!recipient) throw new Error("합성 상담 없음");
+      const original = (
+        await isolated.db.query<{ id: string; quote_id: string }>(
+          "SELECT d.id,q.id AS quote_id FROM order_drafts d JOIN quotes q ON q.draft_id=d.id WHERE d.shop_id=$1 AND d.status='submitted' LIMIT 1",
+          [DEMO_SHOP_ID],
+        )
+      ).rows[0];
+      if (!original) throw new Error("합성 초안 없음");
+      const draftId = crypto.randomUUID(),
+        quoteId = crypto.randomUUID();
+      await isolated.db.query(
+        "INSERT INTO order_drafts SELECT (jsonb_populate_record(NULL::order_drafts,to_jsonb(d)||$2::jsonb)).* FROM order_drafts d WHERE d.id=$1",
+        [
+          original.id,
+          JSON.stringify({
+            id: draftId,
+            consultation_id: recipient.id,
+            status: "active",
+            pickup_day: "2026-12-03",
+            lettering: "합성",
+            colors: "분홍",
+          }),
+        ],
+      );
+      await isolated.db.query(
+        "INSERT INTO quotes SELECT (jsonb_populate_record(NULL::quotes,to_jsonb(q)||$2::jsonb)).* FROM quotes q WHERE q.id=$1",
+        [original.quote_id, JSON.stringify({ id: quoteId, draft_id: draftId })],
+      );
+      await showConfirmCard(
+        shopRequestDb(createShopScope(DEMO_SHOP_ID, { kind: "customer", channelId: DEMO_CHANNEL_ID }), isolated.db),
+        { kind: "order_request", draftId, customerId: recipient.customer_id, consultationId: recipient.id, now },
+      );
+      expect(await ok(await post("card-action", { guest: 0, latest: true, action: "order_confirm" }))).toMatchObject({
+        result: { outcome: "order_requested" },
+      });
+      expect(
+        (await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1 AND draft_id=$2", [DEMO_SHOP_ID, draftId]))
+          .rowCount,
+      ).toBe(1);
+      expect((await ok(await post("clear"))).seeded).toBe(false);
+      expect((await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1", [DEMO_SHOP_ID])).rowCount).toBe(0);
+    } finally {
+      await post("clear");
     }
   });
 
@@ -641,7 +1088,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       );
       const orderNotice = await isolated.db.query<{ id: string }>(
         `INSERT INTO notifications(shop_id,customer_id,consultation_id,order_id,kind,event_key,template_key,body,status,created_at)
-         SELECT $1,$2,$3,o.id,'order_confirmed','demo-review-order-notice','order_confirmed','합성 주문 안내','deferred',$4
+         SELECT $1,$2,$3,o.id,'order_confirmed','notice:'||o.id::text||':order_confirmed','order_confirmed','합성 주문 안내','deferred',$4
          FROM orders o WHERE o.shop_id=$1 AND o.customer_id=$2 AND o.status='confirmed' RETURNING id`,
         [DEMO_SHOP_ID, previous?.customer_id, previous?.id, now],
       );
@@ -680,6 +1127,44 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       expect(messages.rowCount).toBe(2);
       expect(new Set(messages.rows.map((row) => row.consultation_id)).size).toBe(2);
     } finally {
+      await post("clear");
+    }
+  });
+
+  it("시연 메시지는 내 주문 원본을 서버에서만 표시하고 다른 손님 번호를 숨긴다", async () => {
+    await ok(await post("seed"));
+    const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("외부 호출 금지"));
+    try {
+      await isolated.db.query(
+        "UPDATE order_details SET allergy_consent='agreed',allergy_answer='시연비공개알레르기' WHERE shop_id=$1 AND order_id=(SELECT id FROM orders WHERE shop_id=$1 AND order_no='DEMO0002')",
+        [DEMO_SHOP_ID],
+      );
+      for (const realAi of [false, true]) {
+        const own = await ok(await post("message", { guest: 2, utterance: "내 주문", realAi }));
+        expect(own.result).toMatchObject({ outcome: "card_shown" });
+        expect(JSON.stringify(own.result.card)).toContain("DEMO0002");
+        expect(JSON.stringify(own.result.card)).toContain("주문 확정");
+        expect(JSON.stringify(own.result.card)).not.toContain("시연손님");
+        expect(JSON.stringify(own.result.card)).not.toContain("010-0000");
+        expect(JSON.stringify(own.result.card)).not.toContain("시연비공개알레르기");
+        const foreign = await ok(await post("message", { guest: 0, utterance: "DEMO0002 내 주문", realAi }));
+        const missing = await ok(await post("message", { guest: 0, utterance: "ZZZZZZZZ 내 주문", realAi }));
+        expect(foreign.result).toEqual(missing.result);
+        expect(foreign.result).toMatchObject({ outcome: "answered" });
+        expect(JSON.stringify(foreign.result.card)).toContain("찾을 수 없는 주문");
+        expect(JSON.stringify(foreign.result.card)).not.toContain("DEMO0002");
+        expect(JSON.stringify(foreign.result.card)).not.toContain("35,000");
+        // 새 요청의 카카오 수신 지문은 시연 요청 키로 분리된다.
+      }
+      expect(outside).not.toHaveBeenCalled();
+      expect(await isolated.db.query("SELECT id FROM ai_calls WHERE shop_id=$1", [DEMO_SHOP_ID])).toMatchObject({
+        rowCount: 0,
+      });
+      expect(await isolated.db.query("SELECT id FROM handoffs WHERE shop_id=$1", [DEMO_SHOP_ID])).toMatchObject({
+        rowCount: 0,
+      });
+    } finally {
+      outside.mockRestore();
       await post("clear");
     }
   });
@@ -877,7 +1362,14 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     });
     const body = { guest: 0, utterance: "문구는 생일 축하로 해 주세요. 010-1234-5678", realAi: true };
     const key = newRequestKey();
-    const send = (requestKey: string, input: object = body, bindings = env, requestOrigin = origin, session = cookie) =>
+    const paidEnv = { ...env, ENABLE_OPERATOR_DEMO_PAID_AI: "true" };
+    const send = (
+      requestKey: string,
+      input: object = body,
+      bindings: Bindings = paidEnv,
+      requestOrigin = origin,
+      session = cookie,
+    ) =>
       paid.request(
         `${origin}/api/operator/demo/message`,
         {
@@ -909,6 +1401,13 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
 
       await ok(await post("seed"));
       await isolated.db.query("UPDATE privacy_policies SET published_at=$2 WHERE shop_id=$1", [DEMO_SHOP_ID, now]);
+      for (const flag of [undefined, "TRUE", "false", " true "]) {
+        const disabled = flag === undefined ? env : { ...env, ENABLE_OPERATOR_DEMO_PAID_AI: flag };
+        expect((await send(newRequestKey(), body, disabled)).status).toBe(404);
+        const state = await paid.request(`${origin}/api/operator/demo`, { headers: { cookie } }, disabled);
+        expect(await ok(state)).toMatchObject({ realAiAvailable: false });
+      }
+      expect(vendor.seen).toHaveLength(0);
       const initial = Promise.resolve(send(key));
       try {
         await Promise.race([
@@ -1115,7 +1614,8 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       forcedOutput = { reply: "질문을 확인했어요." };
       await isolated.db.query("UPDATE shops SET daily_ai_cost_limit_krw=10000 WHERE id=$1", [DEMO_SHOP_ID]);
       await ok(await post("new-consultation", { guest: 2 }));
-      const orderCount = await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1", [DEMO_SHOP_ID]);
+      const demoOrderIds = "SELECT id FROM orders WHERE shop_id=$1 ORDER BY id";
+      const beforeOrderIds = (await isolated.db.query(demoOrderIds, [DEMO_SHOP_ID])).rows;
       const draft = {
         pickupDay: "2026-12-03",
         pickupTime: "15:00",
@@ -1148,9 +1648,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       ).toMatchObject({
         result: { ai: { status: "answered", handoff: null, reply: "알레르기 정보", draft, calls: 1 } },
       });
-      expect((await isolated.db.query("SELECT id FROM orders WHERE shop_id=$1", [DEMO_SHOP_ID])).rows).toEqual(
-        orderCount.rows,
-      );
+      expect((await isolated.db.query(demoOrderIds, [DEMO_SHOP_ID])).rows).toEqual(beforeOrderIds);
       expect(vendor.seen).toHaveLength(8);
       expect(outside).not.toHaveBeenCalled();
     } finally {
@@ -1203,7 +1701,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
       },
       logSink: () => {},
     });
-    const send = (action: string, body: object, key = newRequestKey(), target = qa) => {
+    const send = (action: string, body: object, key = newRequestKey(), target = qa, paidAi = "true") => {
       qaNow = new Date(qaNow.getTime() + 1000);
       return target.request(
         `${origin}/api/operator/demo/${action}`,
@@ -1218,7 +1716,7 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
           },
           body: JSON.stringify(body),
         },
-        env,
+        { ...env, ENABLE_OPERATOR_DEMO_PAID_AI: paidAi },
       );
     };
     const card = async (guest: number, action: string, fields?: object, extra: object = {}) => {
@@ -1335,6 +1833,11 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
     };
     const outside = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("실제 네트워크 금지"));
     try {
+      expect(
+        (await send("card-action", { guest: 1, latest: true, action: "quote_accept" }, newRequestKey(), qa, "false"))
+          .status,
+      ).toBe(404);
+      expect(vendor.seen).toHaveLength(0);
       const consent = await start(1, false);
       expect(consent.outbound).toEqual([
         expect.objectContaining({
@@ -1549,6 +2052,107 @@ describeDb("로컬 PostgreSQL 제한 역할과 실제 운영자 세션의 시연
         [DEMO_SHOP_ID],
       );
       for (const { card_key } of actualKeys.rows) expect(json).not.toContain(card_key);
+      // 실제 API-087 명령: 비친구 한도 수락의 새 카드가 주문/가예약/결제 안내 대기를 만든다.
+      const orderKey = (delivered as unknown as { outbound?: { kind: string; cardKey: string }[] }).outbound?.find(
+        (item) => item.kind === "order_request",
+      )?.cardKey;
+      expect(orderKey).toBeTruthy();
+      const submitted = await card(1, "order_confirm", undefined, { limitFixture: true });
+      expect(submitted).toMatchObject({
+        result: { outcome: "order_requested" },
+        outbound: [
+          expect.objectContaining({ body: expect.stringContaining("결제가 확인되면 확정돼요"), channelAdd: true }),
+          expect.objectContaining({ body: expect.stringContaining("결제 안내 · 주문번호") }),
+        ],
+      });
+      expect(JSON.stringify(submitted)).not.toMatch(/합성숨김|010-0000-0000|000000000000/);
+      expect(JSON.stringify(submitted)).toContain("계좌번호 [MASKED]");
+      expect(JSON.stringify(submitted)).toContain("12시간");
+      expect(JSON.stringify(submitted)).toMatch(/상한 20\d\d-\d\d-\d\d \d\d:\d\d/);
+      const stored = await isolated.db.query(
+        `SELECT o.order_no,h.status AS hold_status,h.overbooked,n.status AS notice_status,
+       d.allergy_answer, p.delivered_at, p.due_at, p.due_cap_at, n.sent_at, h2.limit_used_order_id=o.id AS exception_used
+       FROM orders o JOIN order_details d ON d.order_id=o.id JOIN slot_holds h ON h.order_id=o.id
+       JOIN notifications n ON n.order_id=o.id AND n.kind='payment_request'
+       JOIN payment_requests p ON p.order_id=o.id
+       JOIN handoffs h2 ON h2.limit_used_order_id=o.id
+       WHERE o.shop_id=$1 AND o.order_no NOT LIKE 'DEMO%'`,
+        [DEMO_SHOP_ID],
+      );
+      expect(stored.rows).toEqual([
+        expect.objectContaining({
+          hold_status: "held",
+          overbooked: false,
+          notice_status: "delivered_on_reply",
+          delivered_at: expect.any(Date),
+          sent_at: expect.any(Date),
+          allergy_answer: multiline,
+          exception_used: true,
+        }),
+      ]);
+      expect(stored.rows[0]?.delivered_at).toEqual(stored.rows[0]?.sent_at);
+      const cap = stored.rows[0]?.due_cap_at;
+      if (!(cap instanceof Date)) throw new Error("synthetic payment deadline missing");
+      const localCap = toShopLocal(cap, "Asia/Seoul");
+      expect(JSON.stringify(submitted)).toContain(`상한 ${localCap.date} ${localCap.time}`);
+      expect(
+        await ok(await send("card-action", { guest: 1, cardKey: orderKey, action: "order_confirm" })),
+      ).toMatchObject({ result: { outcome: "card_used" } });
+      expect(await ok(await send("new-consultation", { guest: 1 }))).toMatchObject({
+        orders: expect.arrayContaining([
+          expect.objectContaining({ orderNo: stored.rows[0]?.order_no, status: "awaiting_payment" }),
+        ]),
+      });
+      // 마감일 수락은 실제 상담에서 해당 날짜 견적을 허용하지만 자리 소비는 주문에서 한 번만 한다.
+      await ok(await send("new-consultation", { guest: 3, isFriend: true }));
+      await isolated.db.query(
+        "INSERT INTO calendar_days(shop_id,day,manually_closed_at) VALUES($1,'2026-12-03',$2) ON CONFLICT(shop_id,day) DO UPDATE SET manually_closed_at=EXCLUDED.manually_closed_at",
+        [DEMO_SHOP_ID, qaNow],
+      );
+      output = { reply: "날짜 확인", draft_patch: { pickup_day: "2026-12-03" } };
+      expect(
+        await ok(await send("message", { guest: 3, utterance: "12월 3일 픽업 가능할까요?", realAi: true })),
+      ).toMatchObject({
+        result: { ai: { status: "answered", reply: expect.stringContaining("그날은 마감됐어요") } },
+      });
+      output = { reply: "확인 요청", handoff: { reason: "closed_day", requested_day: "2026-12-03" } };
+      qaNow = new Date(qaNow.getTime() + 3000);
+      expect(
+        await ok(await send("message", { guest: 3, utterance: "그래도 12월 3일로 부탁해요.", realAi: true })),
+      ).toMatchObject({
+        result: { ai: { status: "handed_over", handoff: "closed_day" } },
+      });
+      expect(await ok(await send("owner-answer", { latestForGuest: 3, accept: true }))).toMatchObject({
+        result: { handoff: { dayDecision: "accepted", dayUsedOrder: null } },
+      });
+      qaNow = new Date(qaNow.getTime() + 3000);
+      // 모델이 마감일 인계를 반복 제안해도 명시 주문과 같은 날짜의 유효한 수락만 허용한다.
+      expect(
+        await ok(
+          await send("message", {
+            guest: 3,
+            realAi: true,
+            utterance:
+              "2026년 12월 3일 오후 3시 픽업, 1호 생크림 달빛 레터링 케이크 주문할게요. 문구는 축하해, 색은 분홍, 뺄 재료는 없어요.",
+          }),
+        ),
+      ).toMatchObject({
+        result: { ai: { status: "answered", reply: expect.stringContaining("35,000원") } },
+      });
+      output = { reply: "확인", card: { kind: "order_request" } };
+      expect((await card(3, "quote_accept")).outbound?.some((x) => x.kind === "allergy_info")).toBe(true);
+      await card(3, "allergy_decline");
+      await card(3, "orderer_submit", fields);
+      const dayOrder = await card(3, "order_confirm");
+      expect(dayOrder.result.outcome).toBe("order_requested");
+      expect(
+        (
+          await isolated.db.query(
+            "SELECT h.day_used_order_id=s.order_id AS consumed,s.overbooked FROM handoffs h JOIN slot_holds s ON s.order_id=h.day_used_order_id WHERE h.shop_id=$1 AND h.requested_day='2026-12-03'",
+            [DEMO_SHOP_ID],
+          )
+        ).rows,
+      ).toEqual([{ consumed: true, overbooked: true }]);
       expect(outside).not.toHaveBeenCalled();
     } finally {
       outside.mockRestore();

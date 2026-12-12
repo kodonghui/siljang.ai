@@ -31,6 +31,9 @@ const HAND_CSS = [
   "src/operator-shop-review.css",
   "src/price-list-history.css",
   "src/version-history.css",
+  "src/owner-overdue-decision.css",
+  "src/owner-work-day.css",
+  "src/owner-issue-report.css",
 ];
 
 const tokens = read("src/styles/tokens.css");

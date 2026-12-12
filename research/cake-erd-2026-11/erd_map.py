@@ -803,6 +803,7 @@ MAP: dict[str, list[tuple[str, str]]] = {
         ("환불받을 계좌번호(암호화)", "refunds.refund_account_enc"),
         ("환불받을 계좌 끝 4자리", "refunds.refund_account_last4"),
         ("예금주", "refunds.refund_holder_name"),
+        ("계좌 수신 시각", "refunds.refund_account_received_at"),
         ("계좌 환불", "refunds.method"),
         ("환불 보내기 할 일에 보임", "owner_tasks.refund_id"),
         ("상담 속 계좌는 마스킹함", "masked_values.kind"),
@@ -900,6 +901,7 @@ MAP: dict[str, list[tuple[str, str]]] = {
     ],
     "SPEC-059": [
         ("보상", "issue_reports.compensation"),
+        ("첫 신고와 함께 처리", "issue_reports.resolved_with_report_id"),
         ("정한 시각", "issue_reports.decided_at"),
         ("닫힘", "issue_reports.closed_at"),
         ("신고 사진", "issue_photos.storage_key"),

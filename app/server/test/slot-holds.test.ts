@@ -296,8 +296,10 @@ describeDb("가예약의 날짜 잠금·중복·추가 수락(TASK-082)", () => 
       // TASK-104의 실제 전달 기한 갱신은 허용하며 상한은 바꾸지 못한다.
       ["payment_requests", "due_cap_at"],
       ["payment_requests", "amount"],
-      ["orders", "amount"],
-      ["orders", "version"],
+      // TASK-092는 새 내용 버전과 금액을 연결한다. 픽업 일시·가게·주문 식별자 쓰기는 여전히 닫혀 있다.
+      ["orders", "pickup_at"],
+      ["orders", "pickup_day"],
+      ["orders", "shop_id"],
       ["change_requests", "changes"],
       // TASK-074는 결정과 기한을 기록한다. 날짜와 상담의 연결은 수정할 수 없다.
       ["handoffs", "requested_day"],
@@ -313,6 +315,16 @@ describeDb("가예약의 날짜 잠금·중복·추가 수락(TASK-082)", () => 
           ])
         ).rows,
       ).toEqual([{ allowed: false }]);
+    for (const column of ["amount", "version"]) {
+      expect(
+        (
+          await isolated.db.query<{ allowed: boolean }>(
+            "SELECT has_column_privilege($1,'public.orders',$2,'UPDATE') AS allowed",
+            [role, column],
+          )
+        ).rows,
+      ).toEqual([{ allowed: true }]);
+    }
     for (const table of ["slot_holds", "payment_requests", "orders", "change_requests", "handoffs"])
       expect(
         (
@@ -687,6 +699,14 @@ describeDb("가예약의 날짜 잠금·중복·추가 수락(TASK-082)", () => 
     expect(
       (await isolated.db.query("SELECT count(*)::int AS n FROM payment_requests WHERE shop_id=$1", [shop.shopId])).rows,
     ).toEqual([{ n: 1 }]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT count(*)::int AS n FROM notifications WHERE shop_id=$1 AND kind='payment_request'",
+          [shop.shopId],
+        )
+      ).rows,
+    ).toEqual([{ n: 0 }]);
   });
   it("휴무일 날짜 변경은 확인 전 쓰기0건이고 확인 뒤 추가 수락", async () => {
     await held();
@@ -766,6 +786,14 @@ describeDb("가예약의 날짜 잠금·중복·추가 수락(TASK-082)", () => 
     expect(
       (await isolated.db.query("SELECT count(*)::int AS n FROM payment_requests WHERE order_id=$1", [order.orderId]))
         .rows,
+    ).toEqual([{ n: 0 }]);
+    expect(
+      (
+        await isolated.db.query(
+          "SELECT count(*)::int AS n FROM notifications WHERE order_id=$1 AND kind='payment_request'",
+          [order.orderId],
+        )
+      ).rows,
     ).toEqual([{ n: 0 }]);
   });
   it("휴무일 재제작도 실제 사장님의 명시 확인 뒤에만 추가 수락", async () => {

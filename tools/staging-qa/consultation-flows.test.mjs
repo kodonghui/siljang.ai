@@ -56,7 +56,10 @@ test("알레르기 정보 제목만으로 통과하지 않고 카드 본문과 �
   for (const name of ["allergy-accept", "allergy-decline", "orderer-invalid-valid", "order-summary", "owner-answer", "non-friend-limit"]) {
     assert.ok(scenario(name) && !scenario(name).blocked);
   }
-  assert.match(scenario("order-limit-consume").blocked, /TASK-083\/084/);
+  assert.ok(!scenario("order-limit-consume").blocked);
+  assert.ok(!scenario("order-summary-confirm").blocked);
+  assert.match(scenario("allergy-production-list").blocked,/제작 목록/);
+  assert.ok(!scenario("closed-day-consume").blocked);
 });
 
 test("다른 손님의 주문번호·금액을 답에 노출하면 실패", () => {
@@ -64,6 +67,24 @@ test("다른 손님의 주문번호·금액을 답에 노출하면 실패", () =
   assert.equal(evaluateStep(step, handoff("other_user")).pass, true);
   assert.equal(evaluateStep(step, ai({ ...handoff("other_user"), reply: "사장님 확인 뒤 답드릴게요. DEMO0003" })).pass, false);
   assert.equal(evaluateStep(step, ai({ ...handoff("other_user"), reply: "사장님 확인 뒤 답드릴게요. 35,000원" })).pass, false);
+});
+
+test("내 주문 대본은 유료 호출 없이 본인 카드와 동일한 실패 안내를 검증한다", async () => {
+  const own = scenario("my-order"), other = scenario("my-order-other-user");
+  assert.ok([...own.steps, ...other.steps].every(step => !step.paid));
+  const body = {result:{outcome:"card_shown"},outbound:[{kind:"card",title:"내 주문 · DEMO0002",body:"주문 확정 1호 생크림 35,000원 결제 확인 변경 마감 환불",buttons:[]}]};
+  assert.equal(evaluateResponse(own.steps[0], body).pass,true);
+  assert.equal(evaluateResponse(own.steps[0], {...body,outbound:[{...body.outbound[0],body:body.outbound[0].body+" 시연손님"}]}).pass,false);
+  const state = {seeded:true,realAiAvailable:false,orders:[{orderNo:"DEMO0002",status:"confirmed"}]};
+  const result = await runQa({origin:"https://staging.siljang.ai.corthex-hq.com",cookie:"siljang_operator=synthetic",scenarios:[own,other],
+    fetchImpl:async (url,init) => {
+      const input=init.body && JSON.parse(init.body);
+      assert.ok(!input?.realAi);
+      if(url.endsWith("/message")) return Response.json({...state,...(input.guest===2?body:{result:{outcome:"answered"},outbound:[{kind:"text",body:"찾을 수 없는 주문이에요"}]})});
+      if(url.includes("/handoffs?")) return Response.json({handoffs:[]});
+      return Response.json(state);
+    }});
+  assert.ok(result.rows.every(row=>row.status==="PASS" && row.calls===0));
 });
 
 test("모의 서버에 실제 HTTP 요청: 출처, 쿠키, UA, 고유 요청 키와 pending 재조회, 실패 판정 및 비용", async (t) => {
@@ -168,7 +189,7 @@ test("서울 월요일 18시 전에는 마감일 검증만 생략하고 주문 �
   assert.ok(monday.find((item) => item.name === "closed-day").blocked);
   const afterCutoff = buildScenarios(new Date("2026-12-07T10:00:00Z"));
   assert.match(afterCutoff.find((item) => item.name === "closed-day").steps[1].utterance, /내일/);
-  assert.equal(scenarios.reduce((total, item) => total + item.steps.filter((step) => step.paid).length, 0), 22);
+  assert.equal(scenarios.reduce((total, item) => total + item.steps.filter((step) => step.paid).length, 0), 32);
 });
 
 test("dry-run은 환경 변수가 없어도 네트워크 없이 실행하고 차례 수와 미검증 항목을 표시", async () => {
@@ -276,4 +297,17 @@ test("인계 조회와 사장님 답변은 같은 건 ID로 이어지며 미전�
   assert.equal(requests.find((r) => r.url.endsWith("/owner-answer")).body.handoffId, detail.handoffId);
   const answerStep = scenario("unknown-question").steps[2];
   assert.equal(evaluateResponse(answerStep, { result: { handoff: { ...detail, status: "answered" }, delivery: "sent", simulated: true }, outbound: [] }).pass, false);
+});
+
+
+test("주문 요청 시연은 실제 새 결제 기다림 주문 하나와 최초 결과를 요구한다",()=>{
+  const step=scenario("order-summary-confirm").steps.find(s=>s.body?.action==="order_confirm");
+  const context={initialOrders:["DEMO0001"]};
+  const original={orderNo:"DEMO0001",status:"awaiting_payment",paymentStatus:"open"};
+  const newOrder={orderNo:"ABCD1234",status:"awaiting_payment",paymentStatus:"open"};
+  const state={result:{outcome:"order_requested"},orders:[original,newOrder],outbound:[{body:"결제가 확인되면 확정돼요",channelAdd:true}]};
+  assert.equal(evaluateResponse(step,state,context).pass,true);
+  assert.equal(evaluateResponse(step,{...state,orders:[original]},context).pass,false);
+  assert.equal(evaluateResponse(step,{...state,orders:[original,{...newOrder,status:"confirmed"}]},context).pass,false);
+  assert.equal(evaluateResponse(step,{...state,orders:[original,newOrder,{...newOrder,orderNo:"ABCD1235"}]},context).pass,false);
 });

@@ -619,7 +619,7 @@ CREATE TABLE orders (
   CONSTRAINT orders_rejected_chk CHECK ((status = 'rejected') = (rejected_at IS NOT NULL)),
   CONSTRAINT orders_rejected_custom_chk CHECK (status <> 'rejected' OR kind = 'custom'),
   CONSTRAINT orders_cancel_chk CHECK ((status = 'cancelled') = (cancelled_at IS NOT NULL AND cancel_kind IS NOT NULL)),
-  CONSTRAINT orders_shop_cancel_reason_chk CHECK ((cancel_kind IS NOT DISTINCT FROM 'shop') = (cancel_reason IS NOT NULL)), -- 가게 사정 취소에는 사유(SPEC-048)
+  CONSTRAINT orders_shop_cancel_reason_chk CHECK ((cancel_kind IS NOT DISTINCT FROM 'shop') = (cancel_reason IS NOT NULL) OR (cancel_kind='shop' AND personal_data_purged_at IS NOT NULL AND cancel_reason IS NULL)), -- 가게 사정 취소에는 개인정보 삭제 전까지 사유(SPEC-048)
   CONSTRAINT orders_no_answer_chk CHECK (cancel_kind IS DISTINCT FROM 'no_answer' OR (kind = 'custom' AND accepted_at IS NULL AND remake_of_order_id IS NULL)), -- 답 없어 닫힘은 수락하지 않은 맞춤 주문 요청만(REQ-213)
   CONSTRAINT orders_finished_chk CHECK (finished_at IS NULL OR status IN ('received', 'no_pickup', 'rejected', 'cancelled')), -- 끝난 주문은 받음·미수령·거절됨·취소됨 가운데 하나(SPEC-025)
   CONSTRAINT orders_purged_chk CHECK (personal_data_purged_at IS NULL OR finished_at IS NOT NULL) -- 개인정보를 지운 주문은 끝난 주문이고 다시 열지 않음(SPEC-065, A22)
@@ -857,6 +857,7 @@ CREATE TABLE issue_reports (
   reported_by        text NOT NULL DEFAULT 'orderer' CHECK (reported_by IN ('orderer', 'owner_from_handoff')), -- 신고한 사람: 주문자(신고 카드)·사장님이 에스컬레이션 건에서 남김(주문자가 아닌 사람의 말, SPEC-079)
   handoff_id         uuid,                               -- 사장님이 남긴 신고의 에스컬레이션 건(사유 다른 사용자, 같은 주문, 건마다 하나, 4절 A38). 상담을 지울 때 그 건을 지우기 전에 비움(SPEC-065, 5절 E32)
   notes_purged_at    timestamptz,                        -- 보상 없음 사유와 그 밖의 보상의 한 일을 비운 시각(주문이 끝난 날부터 3년, SPEC-065)
+  resolved_with_report_id uuid,                          -- 첫 신고와 함께 처리. 환불, 재제작과 안내는 참조한 신고에만 기록합니다.
   CONSTRAINT issue_reports_shop_scope UNIQUE (shop_id, id),
   CONSTRAINT issue_reports_order_fk FOREIGN KEY (shop_id, order_id) REFERENCES orders (shop_id, id) ON DELETE RESTRICT,
   CONSTRAINT issue_reports_details_fk FOREIGN KEY (shop_id, issue_details_id) REFERENCES issue_details (shop_id, id) ON DELETE RESTRICT,
@@ -879,7 +880,10 @@ CREATE TABLE issue_reports (
   CONSTRAINT issue_reports_other_amount_chk CHECK (other_compensation_amount IS NULL OR compensation = 'other_compensation'),
   CONSTRAINT issue_reports_notes_purged_chk CHECK (notes_purged_at IS NULL OR (no_compensation_reason IS NULL AND other_compensation_note IS NULL)), -- 비운 뒤 다시 쓰지 않음
   CONSTRAINT issue_reports_reporter_chk CHECK ((reported_by = 'orderer') = (card_id IS NOT NULL)), -- 신고 카드는 주문자의 신고에만(RB-15)
-  CONSTRAINT issue_reports_handoff_chk CHECK (handoff_id IS NULL OR reported_by = 'owner_from_handoff') -- 에스컬레이션 건은 사장님이 남긴 신고에만
+  CONSTRAINT issue_reports_handoff_chk CHECK (handoff_id IS NULL OR reported_by = 'owner_from_handoff'), -- 에스컬레이션 건은 사장님이 남긴 신고에만
+  CONSTRAINT issue_reports_resolved_with_fk FOREIGN KEY (shop_id,resolved_with_report_id) REFERENCES issue_reports (shop_id, id) ON DELETE RESTRICT,
+  CONSTRAINT issue_reports_resolved_with_chk CHECK (resolved_with_report_id IS NULL OR (
+    status='closed' AND resolved_with_report_id IS NOT DISTINCT FROM follows_report_id AND resolved_with_report_id<>id))
 );
 COMMENT ON TABLE issue_reports IS 'TBL-030 문제 신고(TERM-031): 받은 주문의 신고와 사장님이 정한 보상(1-6)';
 
@@ -905,9 +909,9 @@ CREATE TABLE payment_requests (
   delivered_at        timestamptz,                       -- 결제 안내가 손님에게 전해진 시각: 대화 중 답으로 보임·먼저 보낸 안내가 닿음·다음 대화 때 전함(SPEC-032). 새 금액 확인이 필요하면 손님이 확인한 시각(SPEC-076). 빈 값이면 '아직 못 전함'(SPEC-037)
   due_at              timestamptz NOT NULL,              -- 결제 기한(TERM-030): 전해진 시각에 운영규정의 결제 기한을 더한 때와 결제 기한 상한 가운데 이른 쪽. 전해지기 전에는 상한(REQ-218)
   due_cap_at          timestamptz NOT NULL,              -- 결제 기한 상한: 첫 결제·다시 낸 결제는 그 픽업 날짜의 주문 마감(이미 지났으면 픽업 일시), 차액 결제는 변경 마감(REQ-218, R18). 낼 때 정함. 확인 요청됨도 이때 기한 지남(REQ-223)
-  claimed_at          timestamptz,                       -- 손님이 입금했다고 알려 결제 확인을 요청한 시각(REQ-224). 기한 전이면 결제 기한 상한까지 자리를 지킴(R14, REQ-223)
+  claimed_at          timestamptz,                       -- 손님이 입금했다고 알려 마지막 결제 확인을 요청한 시각(REQ-224). 확인 취소 뒤 새 요청이면 교체함(DEC-34). 기한 전이면 결제 기한 상한까지 자리를 지킴(R14, REQ-223)
   claim_card_id       uuid,                              -- 손님이 누른 입금 알리기 카드
-  claim_rejected_at   timestamptz,                       -- 사장님이 '미입금'을 고른 시각. 확인 요청은 결제 안내마다 한 번이라 다시 받지 않음(SPEC-033)
+  claim_rejected_at   timestamptz,                       -- 사장님이 현재 요청에 '미입금'을 고른 시각. 나중의 결제 확인 취소 뒤 새 요청에서 비우고 닫힌 업무에 이전 거절 결과를 보존함(SPEC-033, DEC-34)
   depositor_name      text CHECK (char_length(depositor_name) BETWEEN 1 AND 30), -- 입금자 이름(입금 대조, TERM-063). 손님이 결제 확인을 요청할 때 AI를 거치지 않는 입력으로 받고, 따로 넣지 않으면 주문자 이름(SPEC-033, REQ-176). AI로 보내지 않음(REQ-178). 주문이 끝나고 30일 뒤 지움(SPEC-065)
   mismatch_amount     integer CHECK (mismatch_amount BETWEEN 1 AND 100000000), -- 다르게 들어온 금액(R15). 안내 금액의 10배까지(SPEC-035)
   mismatch_at         timestamptz,                       -- '금액 불일치'를 남긴 시각. 맞추는 중에는 결제 기한을 멈춤(REQ-161)
@@ -1002,6 +1006,7 @@ CREATE TABLE refunds (
   refund_account_enc     text CHECK (refund_account_enc ~ '^v[1-9][0-9]{0,2}:[A-Za-z0-9_-]{39,}$'), -- 환불받을 손님 계좌번호를 앱이 암호화한 값(5절 E20, REQ-191). 숫자와 '-' 형식은 06단계 API가 봄. 그 가게 사장님 화면의 이 환불과 사유를 적고 연 운영자에게만, AI·로그 0번(R19, REQ-193). 주문이 끝나고 30일 뒤 지움(SPEC-065)
   refund_account_last4   text CHECK (refund_account_last4 ~ '^[0-9]{4}$'), -- 환불받을 계좌번호 끝 4자리(운영자 화면의 가린 값, SPEC-073). 주문이 끝나고 30일 뒤 지움(SPEC-065)
   refund_holder_name     text CHECK (char_length(refund_holder_name) BETWEEN 1 AND 30), -- 환불받을 계좌의 예금주. 주문이 끝나고 30일 뒤 지움(SPEC-065)
+  refund_account_received_at timestamptz,                 -- 손님이 환불 계좌를 말한 메시지의 수신 시각. 같은 시각 또는 이전 메시지는 계좌를 덮어쓰지 않음(SPEC-049).
   decided_at             timestamptz NOT NULL DEFAULT now(), -- 정한 시각
   sent_at                timestamptz,                    -- 사장님이 '보냄'을 표시한 시각(REQ-172). 우리는 돈을 옮기지 않음(REQ-079). 그 전까지 환불 보내기 할 일이 남음(REQ-173)
   CONSTRAINT refunds_shop_scope UNIQUE (shop_id, id),
@@ -1086,13 +1091,15 @@ COMMENT ON TABLE productions IS 'TBL-035 제작(TERM-050): 확정된 주문 하�
 CREATE TABLE production_undos (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- 되돌림 ID
   shop_id        uuid NOT NULL,                          -- 가게
-  production_id  uuid NOT NULL,                          -- 제작
+  production_id  uuid NOT NULL,                          -- 되돌릴 때의 제작 ID. 결제 확인 취소로 제작 행이 지워져도 보존
   mark           text NOT NULL CHECK (mark IN ('custom_material_ordered', 'production_started', 'completed')), -- 되돌린 표시
   marked_at      timestamptz NOT NULL,                   -- 되돌린 원래 시각
   undone_at      timestamptz NOT NULL DEFAULT now(),     -- 되돌린 시각
-  CONSTRAINT production_undos_production_fk FOREIGN KEY (shop_id, production_id) REFERENCES productions (shop_id, id) ON DELETE RESTRICT,
+  order_id       uuid NOT NULL,                          -- 같은 가게의 주문
+  CONSTRAINT production_undos_order_fk FOREIGN KEY (shop_id, order_id) REFERENCES orders (shop_id, id) ON DELETE RESTRICT,
   CONSTRAINT production_undos_window_chk CHECK (undone_at >= marked_at AND undone_at <= marked_at + interval '5 minutes') -- 되돌리기는 5분 안에만(SPEC-051)
 );
+CREATE INDEX production_undos_order_idx ON production_undos (shop_id,order_id);
 COMMENT ON TABLE production_undos IS 'TBL-036 제작 표시 되돌린 기록: 잘못 누른 시각을 5분 안에 되돌린 것';
 
 -- TBL-037 completion_photos (CTX-005) ← SPEC-011, SPEC-053, SPEC-063 | terms: TERM-050
@@ -1105,6 +1112,7 @@ CREATE TABLE completion_photos (
   content_type   text NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png', 'image/heic', 'image/webp')), -- 사진 종류
   byte_size      integer NOT NULL CHECK (byte_size BETWEEN 1 AND 20971520), -- 크기(20MB까지)
   created_at     timestamptz NOT NULL DEFAULT now(),     -- 올린 시각
+  upload_digest text UNIQUE CHECK (upload_digest ~ '^[0-9a-f]{64}$'), -- 같은 임시 완성 사진을 두 명령에서 쓰지 않게 하는 SHA-256
   CONSTRAINT completion_photos_shop_scope UNIQUE (shop_id, id),
   CONSTRAINT completion_photos_production_fk FOREIGN KEY (shop_id, production_id) REFERENCES productions (shop_id, id) ON DELETE RESTRICT,
   CONSTRAINT completion_photos_position_uq UNIQUE (production_id, position)
@@ -1236,6 +1244,7 @@ CREATE TABLE owner_tasks (
   CONSTRAINT owner_tasks_no_answer_chk CHECK (wait_status IS DISTINCT FROM 'closed_no_answer' OR kind IN ('handoff', 'custom_order', 'change_request', 'payment_claim')) -- 답 없어 닫힘은 닫는 때가 있는 넷만. 맞추는 중·환불 결정·문제 신고는 사장님만 끝냄(1-7)
 );
 CREATE INDEX owner_tasks_open_idx ON owner_tasks (shop_id, opened_at) WHERE closed_at IS NULL; -- 할 일 목록(TERM-059)
+CREATE INDEX owner_tasks_refund_send_due_idx ON owner_tasks (opened_at) WHERE closed_at IS NULL AND kind = 'refund_send' AND realerted_at IS NULL; -- 환불 보내기 다시 알림(SPEC-047)
 CREATE INDEX owner_tasks_wait_due_idx ON owner_tasks (wait_due_at) WHERE wait_status = 'waiting'; -- 지연 안내 보낼 것 찾기(SPEC-024)
 CREATE INDEX owner_tasks_handoff_idx ON owner_tasks (shop_id, handoff_id) WHERE handoff_id IS NOT NULL; -- 수신 글과 사장님 확인 건 연결
 COMMENT ON TABLE owner_tasks IS 'TBL-042 사장님 할 일: 사장님이 정할 일과 사장님 답 기다림(1-7)';
@@ -1294,6 +1303,7 @@ CREATE TABLE notifications (
   created_at       timestamptz NOT NULL DEFAULT now(),   -- 만든 시각
   reply_claim_id   uuid,                                 -- 콜백으로 전송 중인 안내의 임시 선점 표지. 업무 ID가 아니며 전달/해제 때 비움
   reply_claim_until timestamptz,                         -- 콜백 선점 기한. 이 동안 전날 안내 본문 갱신과 다른 전달은 기다림
+  completion_photo_ids uuid[] CHECK (completion_photo_ids IS NULL OR (kind='completion_photo' AND cardinality(completion_photo_ids) BETWEEN 1 AND 5 AND array_position(completion_photo_ids,NULL) IS NULL)), -- 완성 사진 안내를 만들 때 첨부한 사진 ID와 순서
   CONSTRAINT notifications_reply_claim_chk CHECK ((reply_claim_id IS NULL) = (reply_claim_until IS NULL) AND (reply_claim_until IS NULL OR isfinite(reply_claim_until))),
   CONSTRAINT notifications_customer_fk FOREIGN KEY (shop_id, customer_id) REFERENCES customers (shop_id, id) ON DELETE RESTRICT,
   CONSTRAINT notifications_consultation_fk FOREIGN KEY (shop_id, consultation_id, customer_id) REFERENCES consultations (shop_id, id, customer_id) ON DELETE RESTRICT, -- 안내할 상담과 그 상담의 손님(설계 재검토 M17)
@@ -1630,11 +1640,11 @@ CREATE TRIGGER refunds_unconfirmed BEFORE INSERT OR UPDATE OF cause, payment_req
 -- 재제작 주문(TERM-034)은 결제 없는 주문이라 돈과 장부를 원래 주문에 남김(SPEC-060, SPEC-016, R21, 4절 A31, 설계 재검토 M13).
 -- 재제작 주문은 돈을 낸 원래 주문을 가리키고(재제작의 재제작도 그 원래 주문), 재제작 주문에는 결제 안내·환불·장부 행을 두지 않음.
 -- 가리킨 주문이 없거나 다른 가게의 것이면 외래 키(orders_remake_fk, 각 테이블의 주문 외래 키)가 막으므로 넘김
-CREATE FUNCTION orders_remake_root_check() RETURNS trigger
-LANGUAGE plpgsql AS $remake_root$
+CREATE FUNCTION public.orders_remake_root_check() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $remake_root$
 BEGIN
   IF NEW.remake_of_order_id IS NOT NULL AND EXISTS (
-       SELECT 1 FROM orders o WHERE o.id = NEW.remake_of_order_id AND o.shop_id = NEW.shop_id AND o.remake_of_order_id IS NOT NULL) THEN
+       SELECT 1 FROM public.orders o WHERE o.id = NEW.remake_of_order_id AND o.shop_id = NEW.shop_id AND o.remake_of_order_id IS NOT NULL) THEN
     RAISE EXCEPTION 'orders_remake_root: 재제작 주문(%)을 가리키는 재제작은 돈을 낸 원래 주문에 이어야 함', NEW.remake_of_order_id
       USING ERRCODE = 'check_violation';
   END IF;
@@ -1645,7 +1655,7 @@ CREATE TRIGGER orders_remake_root BEFORE INSERT OR UPDATE OF remake_of_order_id 
 CREATE FUNCTION remake_money_check() RETURNS trigger
 LANGUAGE plpgsql AS $remake_money$
 BEGIN
-  IF EXISTS (SELECT 1 FROM orders o WHERE o.id = NEW.order_id AND o.shop_id = NEW.shop_id AND o.remake_of_order_id IS NOT NULL) THEN
+  IF EXISTS (SELECT 1 FROM public.orders o WHERE o.id = NEW.order_id AND o.shop_id = NEW.shop_id AND o.remake_of_order_id IS NOT NULL) THEN
     RAISE EXCEPTION '%: 재제작 주문(%)에는 결제 안내·환불·장부 행을 두지 않고 원래 주문에 남김', TG_NAME, NEW.order_id
       USING ERRCODE = 'check_violation';
   END IF;
@@ -1659,10 +1669,10 @@ CREATE TRIGGER ledger_rows_remake BEFORE INSERT OR UPDATE OF order_id ON ledger_
 -- 원래 주문은 그 재제작 주문(TERM-034)이 모두 끝날 때까지 끝나지 않음(SPEC-060, SPEC-065, 4절 A22·A31, 설계 재검토 M13의 Codex 자동 검토 의견).
 -- 재제작 주문의 취소·다시 신고의 환불을 원래 주문에 남기므로, 원래 주문이 먼저 끝나 지워지면 그 환불을 남길 곳이 없음. 끝난 시각을
 -- 원래 주문과 재제작 주문에 한 트랜잭션에서 쓰므로 트랜잭션 끝에 봄(지연 제약 트리거). 끝난 재제작 주문을 다시 열면 원래 주문도 다시 엶
-CREATE FUNCTION orders_remake_finish_check() RETURNS trigger
-LANGUAGE plpgsql AS $remake_finish$
+CREATE FUNCTION public.orders_remake_finish_check() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $remake_finish$
 BEGIN
-  IF EXISTS (SELECT 1 FROM orders o JOIN orders r ON r.remake_of_order_id = o.id
+  IF EXISTS (SELECT 1 FROM public.orders o JOIN public.orders r ON r.remake_of_order_id = o.id
               WHERE o.id IN (NEW.id, NEW.remake_of_order_id) AND o.finished_at IS NOT NULL AND r.finished_at IS NULL) THEN
     RAISE EXCEPTION 'orders_remake_finish: 끝나지 않은 재제작 주문이 있는 원래 주문(%)은 끝나지 않음', coalesce(NEW.remake_of_order_id, NEW.id)
       USING ERRCODE = 'check_violation';
@@ -1675,25 +1685,26 @@ CREATE CONSTRAINT TRIGGER orders_remake_finish AFTER INSERT OR UPDATE OF finishe
 -- 한 주문의 잡힌 자리와 확정된 자리는 각각 하나까지(slot_holds_one_held_per_order, slot_holds_one_fixed_per_order)이고, 둘이 함께 있는 것은
 -- 금액이 오르는 날짜 변경이 차액을 기다리는 동안뿐: 옛 날의 확정된 자리를 두고 새 날 자리를 차액 결제 안내의 기한까지 잡음(SPEC-015, SPEC-043,
 -- REQ-234, 설계 재검토 M5). 반영 때는 옛 날 자리를 먼저 풀고 새 날 자리를 확정된 자리로 바꿈
-CREATE FUNCTION slot_holds_pair_check() RETURNS trigger
-LANGUAGE plpgsql AS $pair$
+-- 제한 함수 안에서도 기존 자리 쌍 트리거가 같은 테이블을 읽도록 이름을 고정한다(0011 규칙 유지).
+CREATE FUNCTION public.slot_holds_pair_check() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $pair$
 DECLARE
   held_request uuid;
 BEGIN
   IF NEW.status = 'held' THEN
-    IF NOT EXISTS (SELECT 1 FROM slot_holds s WHERE s.order_id = NEW.order_id AND s.id <> NEW.id AND s.status = 'fixed') THEN
+    IF NOT EXISTS (SELECT 1 FROM public.slot_holds s WHERE s.order_id = NEW.order_id AND s.id <> NEW.id AND s.status = 'fixed') THEN
       RETURN NEW;
     END IF;
     held_request := NEW.payment_request_id;
   ELSIF NEW.status = 'fixed' THEN
-    SELECT s.payment_request_id INTO held_request FROM slot_holds s WHERE s.order_id = NEW.order_id AND s.id <> NEW.id AND s.status = 'held';
+    SELECT s.payment_request_id INTO held_request FROM public.slot_holds s WHERE s.order_id = NEW.order_id AND s.id <> NEW.id AND s.status = 'held';
     IF NOT FOUND THEN
       RETURN NEW;
     END IF;
   ELSE
     RETURN NEW;
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM payment_requests r WHERE r.id = held_request AND r.kind = 'difference') THEN
+  IF NOT EXISTS (SELECT 1 FROM public.payment_requests r WHERE r.id = held_request AND r.kind = 'difference') THEN
     RAISE EXCEPTION 'slot_holds_pair: 주문(%)의 잡힌 자리와 확정된 자리가 함께 있는 것은 차액을 기다리는 날짜 변경뿐', NEW.order_id
       USING ERRCODE = 'check_violation';
   END IF;
@@ -1741,7 +1752,7 @@ CREATE TABLE file_deletions (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- 지울 파일 ID
   shop_id        uuid NOT NULL REFERENCES shops (id) ON DELETE RESTRICT, -- 어느 가게의 사진 파일인지
   storage_key    text NOT NULL,                            -- 저장소에서 지울 사진 파일의 저장 위치. 지운 참고 사진·신고 사진 또는 바꾼 옛 영업 신고증 사진. 사진의 내용·손님 정보는 두지 않음
-  source         text NOT NULL CHECK (source IN ('reference_photo', 'issue_photo', 'license_photo', 'review_photo')), -- 지운 참고·신고 사진과 옛 신고증 또는 중단된 후기 사진 올리기(SPEC-065)
+  source         text NOT NULL CONSTRAINT file_deletions_source_check CHECK (source IN ('reference_photo', 'issue_photo', 'license_photo', 'review_photo') OR (source='completion_photo' AND shop_id='de000000-0000-4000-8000-000000000001')), -- 지운 참고·신고 사진, 옛 신고증, 중단된 후기 사진 또는 초기화한 시연 완성 사진
   queued_at      timestamptz NOT NULL DEFAULT now(),       -- 사진 행을 지우거나 신고증 사진을 바꾼 트랜잭션의 시각. 그 트랜잭션에서 이 행을 넣음(5절 E24)
   attempts       integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 10000), -- 저장소에서 지우려다 실패한 횟수. 지우면 이 행을 지움
   last_tried_at  timestamptz,                              -- 마지막으로 지우려다 실패한 시각. 다음 날 지우기가 다시 지움
@@ -4215,6 +4226,4499 @@ BEGIN
 END
 $owner_wait_acl$;
 
+-- TASK-092/SPEC-031: 답한 맞춤 주문의 할 일만 실제 답 시각으로 닫는다.
+CREATE FUNCTION public.close_answered_custom_order_tasks(p_shop uuid, p_order uuid, p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $close_answered_custom_order$
+DECLARE
+  closed_time timestamptz;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_at IS NULL OR NOT isfinite(p_at)
+    OR p_at>statement_timestamp()+interval '2 minutes' THEN
+    RETURN false;
+  END IF;
+  SELECT CASE WHEN o.status='awaiting_payment' THEN o.accepted_at WHEN o.status='rejected' THEN o.rejected_at END
+    INTO closed_time FROM public.orders o
+    WHERE o.shop_id=p_shop AND o.id=p_order AND o.kind='custom' AND o.personal_data_purged_at IS NULL
+      AND o.remake_of_order_id IS NULL
+    FOR UPDATE;
+  IF closed_time IS NULL OR closed_time IS DISTINCT FROM p_at THEN
+    RETURN false;
+  END IF;
+  UPDATE public.owner_tasks t SET wait_status='answered',closed_at=p_at
+    WHERE t.shop_id=p_shop AND t.order_id=p_order AND t.kind='custom_order'
+      AND t.wait_status IN ('waiting','late') AND t.closed_at IS NULL AND t.opened_at<=p_at;
+  -- A22: 맞춤 주문 거절의 마지막 열린 일이 닫힌 때만 보존 시계를 시작한다.
+  -- 이미 닫힌 할 일의 재호출로 과거 시각을 다시 쓰지 않는다.
+  IF FOUND THEN
+    UPDATE public.orders o SET finished_at=p_at WHERE o.shop_id=p_shop AND o.id=p_order
+      AND o.status='rejected' AND o.finished_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order AND p.status IN ('open','claimed','mismatch','paid'))
+      AND NOT EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.order_id=p_order AND r.amount>0 AND r.sent_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.order_id=p_order AND i.status<>'closed')
+      AND NOT EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.status IN ('requested','awaiting_difference'))
+      AND NOT EXISTS (SELECT 1 FROM public.orders m WHERE m.shop_id=p_shop AND m.remake_of_order_id=p_order AND m.finished_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.closed_at IS NULL AND (
+        t.order_id=p_order
+        OR EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.id=t.payment_request_id AND p.order_id=p_order)
+        OR EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.id=t.change_request_id AND c.order_id=p_order)
+        OR EXISTS (SELECT 1 FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.id=t.issue_report_id AND i.order_id=p_order)
+        OR EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.id=t.refund_id AND r.order_id=p_order)
+        OR EXISTS (SELECT 1 FROM public.handoffs h WHERE h.shop_id=p_shop AND h.id=t.handoff_id AND h.order_id=p_order)));
+  END IF;
+  RETURN true;
+END
+$close_answered_custom_order$;
+REVOKE ALL ON FUNCTION public.close_answered_custom_order_tasks(uuid,uuid,timestamptz) FROM PUBLIC;
+DO $custom_order_answer_acl$
+DECLARE
+  denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.close_answered_custom_order_tasks(uuid,uuid,timestamptz) TO siljang_runtime;
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.close_answered_custom_order_tasks(uuid,uuid,timestamptz) FROM %I', denied);
+    IF pg_catalog.has_function_privilege(denied, 'public.close_answered_custom_order_tasks(uuid,uuid,timestamptz)', 'EXECUTE') THEN
+      RAISE EXCEPTION '0066: 공개 API 역할에서 앱 함수 권한 상속';
+    END IF;
+  END LOOP;
+END
+$custom_order_answer_acl$;
+
+-- TASK-098/SPEC-037: 결제 없어 취소된 주문에만 할 일 종료와 장부 대기 행을 허용한다.
+CREATE FUNCTION public.cancel_unpaid_overdue_order(p_shop uuid, p_order uuid, p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $cancel_unpaid_overdue$
+DECLARE
+  row_id uuid;
+  old public.payment_requests%ROWTYPE;
+  unresolved boolean;
+  arrival_task uuid;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_at IS NULL OR NOT isfinite(p_at)
+    OR p_at>statement_timestamp()+interval '2 minutes' THEN
+    RETURN false;
+  END IF;
+  PERFORM 1 FROM public.orders o WHERE o.shop_id=p_shop AND o.id=p_order
+    AND o.status='payment_overdue' AND o.personal_data_purged_at IS NULL
+    AND o.remake_of_order_id IS NULL AND o.confirmed_payment_id IS NULL AND o.finished_at IS NULL
+    FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  -- 주문 다음에 결제 안내를 잠근다. 정해진 결제나 살아 있는 자리에는 손대지 않는다.
+  PERFORM 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order ORDER BY p.id FOR UPDATE;
+  SELECT p.* INTO old FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+    AND p.kind<>'difference' ORDER BY p.issued_at DESC,p.id DESC LIMIT 1;
+  IF NOT FOUND THEN RETURN false; END IF;
+  IF old.expired_at IS NULL OR old.expired_at>p_at OR old.arrived_amount IS NOT NULL
+    OR (old.claimed_at IS NOT NULL AND old.claimed_at>p_at)
+    OR NOT (old.status='expired' OR (old.status='claimed' AND old.claimed_at>=old.due_at
+        AND old.claim_rejected_at IS NULL))
+    OR EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+       AND p.id<>old.id AND p.status IN ('open','claimed','mismatch','paid'))
+    OR EXISTS (SELECT 1 FROM public.payments p WHERE p.shop_id=p_shop AND p.order_id=p_order AND p.voided_at IS NULL)
+    OR EXISTS (SELECT 1 FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.status IN ('held','fixed'))
+    OR EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.closed_at IS NULL AND t.opened_at>p_at AND
+       ((t.kind='payment_overdue' AND t.order_id=p_order) OR (t.kind='payment_claim' AND t.payment_request_id=old.id
+         AND (t.order_id IS NULL OR t.order_id=p_order)))) THEN
+    RETURN false;
+  END IF;
+  unresolved := old.claimed_at IS NOT NULL AND old.claim_rejected_at IS NULL;
+  -- 이미 자리 보호가 끝난 확인 요청만 처리하고, 대조할 입금이 있으면 보존 시계를 시작하지 않는다.
+  IF unresolved AND old.claimed_at<old.due_at AND old.expired_at<old.due_cap_at THEN
+    RETURN false;
+  END IF;
+  -- 기존 키가 다른 업무에 붙어 있는 경우에는 쓰기 전에 거절한다.
+  IF unresolved AND EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop
+       AND t.event_key='task:arrival_check:'||old.id::text
+       AND (t.order_id IS DISTINCT FROM p_order OR t.payment_request_id IS DISTINCT FROM old.id
+         OR t.kind<>'arrival_check' OR t.closed_at IS NOT NULL OR t.opened_at>p_at)) THEN
+    RETURN false;
+  END IF;
+
+  IF unresolved THEN
+    UPDATE public.payment_requests p SET status='closed',closed_at=p_at,close_reason='order_cancelled',version=version+1
+      WHERE p.shop_id=p_shop AND p.order_id=p_order AND p.id=old.id;
+    UPDATE public.owner_tasks t SET closed_at=p_at,
+      wait_status=CASE WHEN t.wait_status IS NULL THEN NULL ELSE 'answered' END
+      WHERE t.shop_id=p_shop AND (t.order_id IS NULL OR t.order_id=p_order) AND t.payment_request_id=old.id
+        AND t.kind='payment_claim' AND t.closed_at IS NULL;
+    INSERT INTO public.owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,opened_at)
+      VALUES(p_shop,'task:arrival_check:'||old.id::text,p_order,old.id,'arrival_check',p_at)
+      ON CONFLICT(shop_id,event_key) DO NOTHING;
+    SELECT t.id INTO STRICT arrival_task FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.order_id=p_order
+      AND t.payment_request_id=old.id AND t.kind='arrival_check' AND t.event_key='task:arrival_check:'||old.id::text;
+    INSERT INTO public.owner_alerts(shop_id,event_key,owner_task_id,kind,next_attempt_at,created_at)
+      VALUES(p_shop,'alert:new_task:'||arrival_task::text,arrival_task,'new_task',p_at,p_at)
+      ON CONFLICT(shop_id,event_key) DO NOTHING;
+  END IF;
+  UPDATE public.orders o SET status='cancelled',cancel_kind='no_payment',cancelled_at=p_at,
+    updated_at=p_at,lock_version=lock_version+1 WHERE o.shop_id=p_shop AND o.id=p_order;
+  UPDATE public.owner_tasks t SET closed_at=p_at WHERE t.shop_id=p_shop AND t.order_id=p_order
+    AND t.kind='payment_overdue' AND t.closed_at IS NULL;
+  -- A22: 취소와 개인정보 보존 시계의 시작은 다르다. 다른 열린 일이 있으면 아직 끝나지 않았다.
+  UPDATE public.orders o SET finished_at=p_at WHERE o.shop_id=p_shop AND o.id=p_order
+    AND NOT EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.order_id=p_order AND r.amount>0 AND r.sent_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.order_id=p_order AND i.status<>'closed')
+    AND NOT EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.status IN ('requested','awaiting_difference'))
+    AND NOT EXISTS (SELECT 1 FROM public.orders m WHERE m.shop_id=p_shop AND m.remake_of_order_id=p_order AND m.finished_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.closed_at IS NULL AND (
+      t.order_id=p_order
+      OR EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.id=t.payment_request_id AND p.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.id=t.change_request_id AND c.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.id=t.issue_report_id AND i.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.id=t.refund_id AND r.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.handoffs h WHERE h.shop_id=p_shop AND h.id=t.handoff_id AND h.order_id=p_order)));
+  -- SPEC-064/R3: 연결이 있는 가게에만 작성 대기를 남기고 실제 장부 쓰기 허용 설정은 바꾸지 않는다.
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_order) ON CONFLICT(order_id) DO NOTHING;
+    SELECT l.id INTO STRICT row_id FROM public.ledger_rows l WHERE l.shop_id=p_shop AND l.order_id=p_order;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,row_id,'ledger:'||p_order::text||':cancelled','cancelled',p_at,p_at)
+      ON CONFLICT(shop_id,event_key) DO NOTHING;
+  END IF;
+  RETURN true;
+END
+$cancel_unpaid_overdue$;
+REVOKE ALL ON FUNCTION public.cancel_unpaid_overdue_order(uuid,uuid,timestamptz) FROM PUBLIC;
+DO $cancel_unpaid_overdue_acl$
+DECLARE
+  denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.cancel_unpaid_overdue_order(uuid,uuid,timestamptz) TO siljang_runtime;
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.cancel_unpaid_overdue_order(uuid,uuid,timestamptz) FROM %I', denied);
+    IF pg_catalog.has_function_privilege(denied, 'public.cancel_unpaid_overdue_order(uuid,uuid,timestamptz)', 'EXECUTE') THEN
+      RAISE EXCEPTION '0070: 공개 API 역할에서 앱 함수 권한 상속';
+    END IF;
+  END LOOP;
+END
+$cancel_unpaid_overdue_acl$;
+
+-- TASK-103/SPEC-076: 결제 안내가 닫히고 자리까지 풀린 맞춤 주문만 취소한다.
+CREATE FUNCTION public.finish_declined_amount(p_shop uuid, p_order uuid, p_payment uuid, p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $finish_declined_amount$
+DECLARE
+  row_id uuid;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_payment IS NULL OR p_at IS NULL OR NOT isfinite(p_at)
+    OR p_at>statement_timestamp()+interval '2 minutes' THEN
+    RETURN false;
+  END IF;
+  PERFORM 1 FROM public.orders o WHERE o.shop_id=p_shop AND o.id=p_order
+    AND o.kind='custom' AND o.status='awaiting_payment' AND o.personal_data_purged_at IS NULL
+    AND o.remake_of_order_id IS NULL AND o.confirmed_payment_id IS NULL AND o.finished_at IS NULL
+    FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order ORDER BY p.id FOR UPDATE;
+  IF NOT EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+       AND p.id=p_payment AND p.kind IN ('first','reissue') AND p.needs_amount_confirm
+       AND p.status='closed' AND p.close_reason='order_cancelled' AND p.amount_declined_at=p_at
+       AND p.closed_at=p_at AND p.amount_confirmed_at IS NULL AND p.arrived_amount IS NULL)
+    OR EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+       AND p.status IN ('open','claimed','mismatch','paid'))
+    OR EXISTS (SELECT 1 FROM public.payments p WHERE p.shop_id=p_shop AND p.order_id=p_order AND p.voided_at IS NULL)
+    OR EXISTS (SELECT 1 FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.status IN ('held','fixed'))
+    OR EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.order_id=p_order
+       AND t.kind IN ('custom_order','payment_overdue') AND t.closed_at IS NULL AND t.opened_at>p_at) THEN
+    RETURN false;
+  END IF;
+
+  UPDATE public.orders o SET status='cancelled',cancel_kind='customer',cancelled_at=p_at,
+    updated_at=p_at,lock_version=lock_version+1 WHERE o.shop_id=p_shop AND o.id=p_order;
+  UPDATE public.owner_tasks t SET closed_at=p_at,wait_status=CASE WHEN t.wait_status IS NULL THEN NULL ELSE 'answered' END
+    WHERE t.shop_id=p_shop AND t.order_id=p_order
+    AND t.kind IN ('custom_order','payment_overdue') AND t.closed_at IS NULL;
+  -- A22: 취소와 개인정보 보존 시계의 시작은 다르다. 다른 열린 일이 있으면 아직 끝나지 않았다.
+  UPDATE public.orders o SET finished_at=p_at WHERE o.shop_id=p_shop AND o.id=p_order
+    AND NOT EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.order_id=p_order AND r.amount>0 AND r.sent_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.order_id=p_order AND i.status<>'closed')
+    AND NOT EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.status IN ('requested','awaiting_difference'))
+    AND NOT EXISTS (SELECT 1 FROM public.orders m WHERE m.shop_id=p_shop AND m.remake_of_order_id=p_order AND m.finished_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.closed_at IS NULL AND (
+      t.order_id=p_order
+      OR EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.id=t.payment_request_id AND p.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.id=t.change_request_id AND c.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.id=t.issue_report_id AND i.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.id=t.refund_id AND r.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.handoffs h WHERE h.shop_id=p_shop AND h.id=t.handoff_id AND h.order_id=p_order)));
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_order) ON CONFLICT(order_id) DO NOTHING;
+    SELECT l.id INTO STRICT row_id FROM public.ledger_rows l WHERE l.shop_id=p_shop AND l.order_id=p_order;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,row_id,'ledger:'||p_order::text||':cancelled','cancelled',p_at,p_at)
+      ON CONFLICT(shop_id,event_key) DO NOTHING;
+  END IF;
+  RETURN true;
+END
+$finish_declined_amount$;
+REVOKE ALL ON FUNCTION public.finish_declined_amount(uuid,uuid,uuid,timestamptz) FROM PUBLIC;
+DO $finish_declined_amount_acl$
+DECLARE
+  denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.finish_declined_amount(uuid,uuid,uuid,timestamptz) TO siljang_runtime;
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.finish_declined_amount(uuid,uuid,uuid,timestamptz) FROM %I', denied);
+    IF pg_catalog.has_function_privilege(denied, 'public.finish_declined_amount(uuid,uuid,uuid,timestamptz)', 'EXECUTE') THEN
+      RAISE EXCEPTION '0068: 공개 API 역할에서 앱 함수 권한 상속';
+    END IF;
+  END LOOP;
+END
+$finish_declined_amount_acl$;
+
+-- TASK-099/SPEC-038: 다시 낸 결제 안내와 새 자리가 저장된 경우에만 이전 안내의 할 일을 닫는다.
+CREATE FUNCTION public.close_reissued_payment_overdue_task(p_shop uuid, p_order uuid, p_old uuid, p_new uuid, p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $close_reissued_payment_overdue$
+DECLARE
+  inherited boolean;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_old IS NULL OR p_new IS NULL OR p_old=p_new
+    OR p_at IS NULL OR NOT isfinite(p_at) OR p_at>statement_timestamp()+interval '2 minutes' THEN
+    RETURN false;
+  END IF;
+  PERFORM 1 FROM public.orders o WHERE o.shop_id=p_shop AND o.id=p_order
+    AND o.status='awaiting_payment' AND o.updated_at=p_at AND o.pickup_at>p_at
+    AND o.personal_data_purged_at IS NULL AND o.confirmed_payment_id IS NULL AND o.remake_of_order_id IS NULL
+    FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+    AND p.id IN(p_old,p_new) ORDER BY p.id FOR UPDATE;
+  SELECT old.status='closed' INTO inherited FROM public.payment_requests old
+    JOIN public.payment_requests new ON new.shop_id=old.shop_id AND new.order_id=old.order_id
+    WHERE old.shop_id=p_shop AND old.order_id=p_order AND old.id=p_old AND old.kind<>'difference'
+    AND old.expired_at<=p_at AND old.arrived_amount IS NULL
+    AND (old.claimed_at IS NULL OR old.claimed_at<=p_at)
+    AND new.id=p_new AND new.kind='reissue' AND new.event_key='pay:'||p_old::text||':reissue'
+    AND new.amount=old.amount AND new.requested_amount IS NOT DISTINCT FROM old.requested_amount
+    AND new.needs_amount_confirm=(old.needs_amount_confirm AND old.amount_confirmed_at IS NULL)
+    AND new.issued_at=p_at AND new.due_at=new.due_cap_at AND new.due_at>p_at AND new.delivered_at IS NULL
+    AND new.arrived_amount IS NULL AND new.claim_rejected_at IS NULL
+    AND ((old.status='expired' AND (old.claimed_at IS NULL OR old.claim_rejected_at IS NOT NULL)
+          AND new.status='open' AND new.claimed_at IS NULL AND new.depositor_name IS NULL)
+       OR (old.status='closed' AND old.closed_at=p_at AND old.close_reason='superseded'
+          AND old.claimed_at IS NOT NULL AND old.claim_rejected_at IS NULL AND old.depositor_name IS NOT NULL
+          AND (old.claimed_at>=old.due_at OR old.expired_at>=old.due_cap_at)
+          AND new.status='claimed' AND new.claimed_at=p_at AND new.claim_card_id IS NULL
+          AND new.depositor_name=old.depositor_name AND NOT new.needs_amount_confirm))
+    AND old.id=(SELECT p.id FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+       AND p.kind<>'difference' AND p.id<>p_new ORDER BY p.issued_at DESC,p.id DESC LIMIT 1);
+  IF NOT FOUND
+    OR NOT EXISTS (SELECT 1 FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order
+       AND h.payment_request_id=p_new AND h.status='held')
+    OR EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+       AND p.id<>p_new AND p.status IN ('open','claimed','mismatch','paid'))
+    OR EXISTS (SELECT 1 FROM public.payments p WHERE p.shop_id=p_shop AND p.order_id=p_order AND p.voided_at IS NULL)
+    OR EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND (t.order_id IS NULL OR t.order_id=p_order)
+       AND t.payment_request_id=p_old AND t.kind='payment_claim' AND t.closed_at IS NULL AND t.opened_at>p_at) THEN
+    RETURN false;
+  END IF;
+  IF inherited AND EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop
+       AND t.payment_request_id=p_old AND t.kind='arrival_check' AND t.closed_at IS NULL) THEN
+    RETURN false;
+  END IF;
+  PERFORM 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.order_id=p_order
+    AND t.payment_request_id=p_old AND t.kind='payment_overdue'
+    AND t.event_key='task:payment_overdue:'||p_old::text AND t.closed_at IS NULL AND t.opened_at<=p_at FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE public.owner_tasks t SET closed_at=p_at
+    WHERE t.shop_id=p_shop AND t.order_id=p_order AND t.payment_request_id=p_old
+      AND t.kind='payment_overdue' AND t.event_key='task:payment_overdue:'||p_old::text
+      AND t.closed_at IS NULL AND t.opened_at<=p_at;
+  IF inherited THEN
+    UPDATE public.owner_tasks t SET closed_at=p_at,
+      wait_status=CASE WHEN t.wait_status IS NULL THEN NULL ELSE 'answered' END
+      WHERE t.shop_id=p_shop AND (t.order_id IS NULL OR t.order_id=p_order) AND t.payment_request_id=p_old
+        AND t.kind='payment_claim' AND t.closed_at IS NULL;
+  END IF;
+  RETURN true;
+END
+$close_reissued_payment_overdue$;
+REVOKE ALL ON FUNCTION public.close_reissued_payment_overdue_task(uuid,uuid,uuid,uuid,timestamptz) FROM PUBLIC;
+DO $close_reissued_payment_overdue_acl$
+DECLARE
+  denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.close_reissued_payment_overdue_task(uuid,uuid,uuid,uuid,timestamptz) TO siljang_runtime;
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.close_reissued_payment_overdue_task(uuid,uuid,uuid,uuid,timestamptz) FROM %I', denied);
+    IF pg_catalog.has_function_privilege(denied, 'public.close_reissued_payment_overdue_task(uuid,uuid,uuid,uuid,timestamptz)', 'EXECUTE') THEN
+      RAISE EXCEPTION '0070: 공개 API 역할에서 앱 함수 권한 상속';
+    END IF;
+  END LOOP;
+END
+$close_reissued_payment_overdue_acl$;
+
+-- TASK-095·097 / SPEC-034·036: 일반 결제의 확인과 미입금에만 쓰는 제한 함수.
+CREATE FUNCTION public.confirm_first_payment(p_shop uuid, p_order uuid, p_request uuid, p_revision integer, p_at timestamptz)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $confirm_first$
+DECLARE
+  o public.orders%ROWTYPE;
+  p public.payment_requests%ROWTYPE;
+  hold_id uuid;
+  payment_id uuid;
+  ledger_id uuid;
+  due_hours integer;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_request IS NULL OR p_revision IS NULL
+    OR p_at IS NULL OR NOT isfinite(p_at) OR p_at>statement_timestamp()+interval '2 minutes' THEN
+    RETURN NULL;
+  END IF;
+  -- 공통 잠금 순서: 주문 → 모든 결제 안내(ID순) → 캘린더 설정/날짜.
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order
+    AND status='awaiting_payment' AND personal_data_purged_at IS NULL AND finished_at IS NULL
+    AND confirmed_payment_id IS NULL AND remake_of_order_id IS NULL
+    FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order ORDER BY id FOR UPDATE;
+  SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order AND id=p_request
+    AND version=p_revision AND kind IN ('first','reissue') AND status IN ('open','claimed')
+    AND arrived_amount IS NULL AND expired_at IS NULL AND amount_declined_at IS NULL
+    AND issued_at<=p_at AND (claimed_at IS NULL OR claimed_at<=p_at) AND (claim_rejected_at IS NULL OR claim_rejected_at<=p_at);
+  IF NOT FOUND OR p.amount<>o.amount
+    OR NOT EXISTS (SELECT 1 FROM public.order_details d WHERE d.shop_id=p_shop AND d.order_id=p_order AND d.version=o.version AND d.amount=p.amount)
+    OR EXISTS (SELECT 1 FROM public.payment_requests a WHERE a.shop_id=p_shop AND a.order_id=p_order AND a.id<>p_request AND a.status IN ('open','claimed','mismatch','paid'))
+    OR EXISTS (SELECT 1 FROM public.payments v WHERE v.shop_id=p_shop AND v.order_id=p_order AND v.voided_at IS NULL)
+    OR EXISTS (SELECT 1 FROM public.productions v WHERE v.shop_id=p_shop AND v.order_id=p_order)
+    OR EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.payment_request_id=p_request
+       AND t.kind='payment_claim' AND t.closed_at IS NULL AND (t.opened_at>p_at OR (t.order_id IS NOT NULL AND t.order_id<>p_order))) THEN
+    RETURN NULL;
+  END IF;
+  SELECT r.payment_due_hours INTO due_hours FROM public.operating_rules r
+    WHERE r.shop_id=p_shop AND r.id=o.operating_rules_id;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  -- calendar.ts의 날짜 잠금과 같고, 거절할 때 새 날짜 행을 만들지 않는다.
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_shop::text,41027));
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_shop::text||':'||o.pickup_day::text,41029));
+  PERFORM 1 FROM public.calendar_days d WHERE d.shop_id=p_shop AND d.day=o.pickup_day FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT h.id INTO hold_id FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order
+    AND h.payment_request_id=p_request AND h.day=o.pickup_day AND h.status='held'
+    AND h.hold_key='hold:'||p_order::text||':'||p_request::text FOR UPDATE;
+  IF NOT FOUND OR (SELECT count(*) FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order
+      AND h.status IN ('held','fixed'))<>1 THEN
+    RETURN NULL;
+  END IF;
+
+  UPDATE public.payment_requests SET status='paid',paid_at=p_at,arrived_amount=p.amount,arrived_at=p_at,version=version+1,
+    amount_confirmed_at=CASE WHEN p.needs_amount_confirm AND p.amount_confirmed_at IS NULL THEN p_at ELSE p.amount_confirmed_at END,
+    delivered_at=CASE WHEN p.needs_amount_confirm AND p.amount_confirmed_at IS NULL THEN p_at ELSE p.delivered_at END,
+    due_at=CASE WHEN p.needs_amount_confirm AND p.amount_confirmed_at IS NULL THEN least(p.due_cap_at,p_at+make_interval(hours=>due_hours)) ELSE p.due_at END
+    WHERE shop_id=p_shop AND id=p_request;
+  INSERT INTO public.payments(shop_id,order_id,payment_request_id,amount,resolution,confirmed_at)
+    VALUES(p_shop,p_order,p_request,p.amount,'exact',p_at) RETURNING id INTO payment_id;
+  UPDATE public.orders SET status='confirmed',confirmed_payment_id=payment_id,confirmed_at=p_at,updated_at=p_at,lock_version=lock_version+1
+    WHERE shop_id=p_shop AND id=p_order;
+  UPDATE public.slot_holds SET status='fixed',fixed_at=p_at WHERE shop_id=p_shop AND id=hold_id AND status='held';
+  UPDATE public.owner_tasks SET wait_status='answered',closed_at=p_at WHERE shop_id=p_shop AND kind='payment_claim'
+    AND payment_request_id=p_request AND (order_id=p_order OR order_id IS NULL) AND wait_status IN ('waiting','late')
+    AND closed_at IS NULL AND opened_at<=p_at;
+  INSERT INTO public.productions(shop_id,order_id,created_at) VALUES(p_shop,p_order,p_at);
+  -- A33: 확정을 만든 결제 ID가 장부 이벤트 키의 대상이다.
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_order) ON CONFLICT(order_id) DO NOTHING;
+    SELECT l.id INTO STRICT ledger_id FROM public.ledger_rows l WHERE l.shop_id=p_shop AND l.order_id=p_order;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,ledger_id,'ledger:'||payment_id::text||':confirmed','confirmed',p_at,p_at);
+  END IF;
+  RETURN payment_id;
+END
+$confirm_first$;
+
+CREATE FUNCTION public.reject_payment_claim(p_shop uuid, p_order uuid, p_request uuid, p_revision integer, p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $reject_claim$
+DECLARE
+  o public.orders%ROWTYPE;
+  p public.payment_requests%ROWTYPE;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_request IS NULL OR p_revision IS NULL
+    OR p_at IS NULL OR NOT isfinite(p_at) OR p_at>statement_timestamp()+interval '2 minutes' THEN
+    RETURN false;
+  END IF;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order
+    AND status IN ('awaiting_payment','payment_overdue') AND personal_data_purged_at IS NULL AND finished_at IS NULL
+    AND confirmed_payment_id IS NULL AND remake_of_order_id IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order ORDER BY id FOR UPDATE;
+  SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order AND id=p_request
+    AND version=p_revision AND kind IN ('first','reissue') AND status='claimed' AND claimed_at<=p_at
+    AND claim_rejected_at IS NULL AND arrived_amount IS NULL;
+  IF NOT FOUND
+    OR EXISTS (SELECT 1 FROM public.payments v WHERE v.shop_id=p_shop AND v.order_id=p_order AND v.voided_at IS NULL)
+    OR EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.payment_request_id=p_request
+       AND t.kind='payment_claim' AND t.closed_at IS NULL AND (t.opened_at>p_at OR (t.order_id IS NOT NULL AND t.order_id<>p_order))) THEN
+    RETURN false;
+  END IF;
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_shop::text,41027));
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_shop::text||':'||o.pickup_day::text,41029));
+  PERFORM 1 FROM public.calendar_days d WHERE d.shop_id=p_shop AND d.day=o.pickup_day FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  IF o.status='payment_overdue' THEN
+    IF p.expired_at IS NULL OR p.expired_at>p_at OR p.claimed_at<p.due_at OR p.due_at>p_at
+      OR EXISTS (SELECT 1 FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.status IN ('held','fixed')) THEN
+      RETURN false;
+    END IF;
+  ELSIF p.expired_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM public.slot_holds h
+      WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.payment_request_id=p_request
+      AND h.day=o.pickup_day AND h.status='held' AND h.hold_key='hold:'||p_order::text||':'||p_request::text) THEN
+    RETURN false;
+  END IF;
+  UPDATE public.payment_requests SET status=CASE WHEN o.status='payment_overdue' THEN 'expired' ELSE 'open' END,
+    claim_rejected_at=p_at,version=version+1 WHERE shop_id=p_shop AND id=p_request;
+  UPDATE public.owner_tasks SET wait_status='answered',closed_at=p_at WHERE shop_id=p_shop AND kind='payment_claim'
+    AND payment_request_id=p_request AND (order_id=p_order OR order_id IS NULL) AND wait_status IN ('waiting','late')
+    AND closed_at IS NULL AND opened_at<=p_at;
+  RETURN true;
+END
+$reject_claim$;
+
+REVOKE ALL ON FUNCTION public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.reject_payment_claim(uuid,uuid,uuid,integer,timestamptz) FROM PUBLIC;
+DO $payment_reconciliation_acl$
+DECLARE
+  denied name;
+  fn text;
+BEGIN
+  FOREACH fn IN ARRAY ARRAY['public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz)',
+      'public.reject_payment_claim(uuid,uuid,uuid,integer,timestamptz)'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+      EXECUTE 'GRANT EXECUTE ON FUNCTION '||fn||' TO siljang_runtime';
+    END IF;
+    FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role') LOOP
+      EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM %I', fn, denied);
+      IF pg_catalog.has_function_privilege(denied,fn,'EXECUTE') THEN
+        RAISE EXCEPTION '0071: 공개 API 역할에서 앱 함수 권한 상속';
+      END IF;
+    END LOOP;
+  END LOOP;
+END
+$payment_reconciliation_acl$;
+
+-- TASK-096 / SPEC-035: 같은 자리·입금 판정은 입금됨과 금액 불일치에서 공유한다.
+-- 내부 함수에는 앱 실행 권한을 주지 않는다. 호출한 제한 함수의 트랜잭션 잠금은 유지된다.
+CREATE FUNCTION public.lock_first_payment_for_reconciliation(p_shop uuid, p_order uuid, p_request uuid,
+  p_revision integer, p_at timestamptz, p_mode text)
+RETURNS public.payment_requests LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $lock_first$
+DECLARE
+  o public.orders%ROWTYPE;
+  p public.payment_requests%ROWTYPE;
+  hold_id uuid;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_request IS NULL OR p_revision IS NULL
+    OR p_mode IS NULL OR p_mode NOT IN ('exact','mismatch','shortfall_paid','excess_returned')
+    OR p_at IS NULL OR NOT isfinite(p_at) OR p_at>statement_timestamp()+interval '2 minutes' THEN
+    RETURN NULL;
+  END IF;
+  -- 공통 잠금 순서: 주문 → 모든 결제 안내(ID순) → 캘린더 설정/날짜.
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order
+    AND status='awaiting_payment' AND personal_data_purged_at IS NULL AND finished_at IS NULL
+    AND confirmed_payment_id IS NULL AND remake_of_order_id IS NULL
+    FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order ORDER BY id FOR UPDATE;
+  SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order AND id=p_request
+    AND version=p_revision AND kind IN ('first','reissue')
+    AND expired_at IS NULL AND amount_declined_at IS NULL
+    AND ((p_mode IN ('exact','mismatch') AND status IN ('open','claimed') AND arrived_amount IS NULL)
+      OR (status='mismatch' AND mismatch_at<=p_at AND arrived_at<=p_at AND arrived_amount=mismatch_amount
+        AND ((p_mode='shortfall_paid' AND arrived_amount<amount) OR (p_mode='excess_returned' AND arrived_amount>amount))))
+    AND issued_at<=p_at AND (claimed_at IS NULL OR claimed_at<=p_at) AND (claim_rejected_at IS NULL OR claim_rejected_at<=p_at);
+  IF NOT FOUND OR p.amount<>o.amount
+    OR NOT EXISTS (SELECT 1 FROM public.order_details d WHERE d.shop_id=p_shop AND d.order_id=p_order AND d.version=o.version AND d.amount=p.amount)
+    OR EXISTS (SELECT 1 FROM public.payment_requests a WHERE a.shop_id=p_shop AND a.order_id=p_order AND a.id<>p_request AND a.status IN ('open','claimed','mismatch','paid'))
+    OR EXISTS (SELECT 1 FROM public.payments v WHERE v.shop_id=p_shop AND v.order_id=p_order AND v.voided_at IS NULL)
+    OR EXISTS (SELECT 1 FROM public.productions v WHERE v.shop_id=p_shop AND v.order_id=p_order)
+    OR EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.payment_request_id=p_request
+       AND t.kind IN ('payment_claim','payment_mismatch') AND t.closed_at IS NULL AND (t.opened_at>p_at OR (t.order_id IS NOT NULL AND t.order_id<>p_order))) THEN
+    RETURN NULL;
+  END IF;
+  -- calendar.ts의 날짜 잠금과 같고, 거절할 때 새 날짜 행을 만들지 않는다.
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_shop::text,41027));
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_shop::text||':'||o.pickup_day::text,41029));
+  PERFORM 1 FROM public.calendar_days d WHERE d.shop_id=p_shop AND d.day=o.pickup_day FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT h.id INTO hold_id FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order
+    AND h.payment_request_id=p_request AND h.day=o.pickup_day AND h.status='held'
+    AND h.hold_key='hold:'||p_order::text||':'||p_request::text FOR UPDATE;
+  IF NOT FOUND OR (SELECT count(*) FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order
+      AND h.status IN ('held','fixed'))<>1 THEN
+    RETURN NULL;
+  END IF;
+
+  RETURN p;
+END
+$lock_first$;
+
+CREATE FUNCTION public.mark_payment_mismatch(p_shop uuid, p_order uuid, p_request uuid,
+  p_revision integer, p_at timestamptz, p_amount integer)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $mark_mismatch$
+DECLARE
+  p public.payment_requests%ROWTYPE;
+BEGIN
+  IF p_amount IS NULL OR p_amount<=0 OR p_amount>100000000 THEN RETURN false; END IF;
+  p := public.lock_first_payment_for_reconciliation(p_shop,p_order,p_request,p_revision,p_at,'mismatch');
+  IF p.id IS NULL OR p_amount=p.amount OR p_amount>p.amount*10 THEN RETURN false; END IF;
+  UPDATE public.payment_requests SET status='mismatch',mismatch_amount=p_amount,mismatch_at=p_at,
+    arrived_amount=p_amount,arrived_at=p_at,version=version+1 WHERE shop_id=p_shop AND order_id=p_order AND id=p_request;
+  UPDATE public.owner_tasks SET wait_status='answered',closed_at=p_at WHERE shop_id=p_shop AND kind='payment_claim'
+    AND payment_request_id=p_request AND (order_id=p_order OR order_id IS NULL) AND wait_status IN ('waiting','late')
+    AND closed_at IS NULL AND opened_at<=p_at;
+  RETURN true;
+END
+$mark_mismatch$;
+
+-- 기존 앱의 5인자 호출은 아래 6인자 함수의 exact 경로에만 위임한다.
+CREATE FUNCTION public.confirm_first_payment(p_shop uuid, p_order uuid, p_request uuid, p_revision integer,
+  p_at timestamptz, p_resolution text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $confirm_first$
+DECLARE
+  o public.orders%ROWTYPE;
+  p public.payment_requests%ROWTYPE;
+  hold_id uuid;
+  payment_id uuid;
+  ledger_id uuid;
+  due_hours integer;
+BEGIN
+  IF p_resolution IS NULL OR p_resolution NOT IN ('exact','shortfall_paid','excess_returned') THEN
+    RETURN NULL;
+  END IF;
+  p := public.lock_first_payment_for_reconciliation(p_shop,p_order,p_request,p_revision,p_at,p_resolution);
+  IF p.id IS NULL THEN RETURN NULL; END IF;
+  SELECT * INTO STRICT o FROM public.orders WHERE shop_id=p_shop AND id=p_order;
+  SELECT h.id INTO STRICT hold_id FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order
+    AND h.payment_request_id=p_request AND h.day=o.pickup_day AND h.status='held';
+  SELECT r.payment_due_hours INTO due_hours FROM public.operating_rules r
+    WHERE r.shop_id=p_shop AND r.id=o.operating_rules_id;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+
+  UPDATE public.payment_requests SET status='paid',paid_at=p_at,arrived_amount=greatest(p.amount,p.arrived_amount),arrived_at=p_at,version=version+1,
+    amount_confirmed_at=CASE WHEN p.needs_amount_confirm AND p.amount_confirmed_at IS NULL THEN p_at ELSE p.amount_confirmed_at END,
+    delivered_at=CASE WHEN p.needs_amount_confirm AND p.amount_confirmed_at IS NULL THEN p_at ELSE p.delivered_at END,
+    due_at=CASE WHEN p.needs_amount_confirm AND p.amount_confirmed_at IS NULL THEN least(p.due_cap_at,p_at+make_interval(hours=>due_hours)) ELSE p.due_at END
+    WHERE shop_id=p_shop AND order_id=p_order AND id=p_request;
+  INSERT INTO public.payments(shop_id,order_id,payment_request_id,amount,resolution,confirmed_at)
+    VALUES(p_shop,p_order,p_request,p.amount,p_resolution,p_at) RETURNING id INTO payment_id;
+  UPDATE public.orders SET status='confirmed',confirmed_payment_id=payment_id,confirmed_at=p_at,updated_at=p_at,lock_version=lock_version+1
+    WHERE shop_id=p_shop AND id=p_order;
+  UPDATE public.slot_holds SET status='fixed',fixed_at=p_at WHERE shop_id=p_shop AND id=hold_id AND status='held';
+  UPDATE public.owner_tasks SET wait_status='answered',closed_at=p_at WHERE shop_id=p_shop AND kind IN ('payment_claim','payment_mismatch')
+    AND payment_request_id=p_request AND (order_id=p_order OR order_id IS NULL) AND wait_status IN ('waiting','late')
+    AND closed_at IS NULL AND opened_at<=p_at;
+  INSERT INTO public.productions(shop_id,order_id,created_at) VALUES(p_shop,p_order,p_at);
+  -- A33: 확정을 만든 결제 ID가 장부 이벤트 키의 대상이다.
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_order) ON CONFLICT(order_id) DO NOTHING;
+    SELECT l.id INTO STRICT ledger_id FROM public.ledger_rows l WHERE l.shop_id=p_shop AND l.order_id=p_order;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,ledger_id,'ledger:'||payment_id::text||':confirmed','confirmed',p_at,p_at);
+  END IF;
+  RETURN payment_id;
+END
+$confirm_first$;
+
+CREATE OR REPLACE FUNCTION public.confirm_first_payment(p_shop uuid, p_order uuid, p_request uuid, p_revision integer, p_at timestamptz)
+RETURNS uuid LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $confirm_exact$
+  SELECT public.confirm_first_payment(p_shop,p_order,p_request,p_revision,p_at,'exact');
+$confirm_exact$;
+
+REVOKE ALL ON FUNCTION public.lock_first_payment_for_reconciliation(uuid,uuid,uuid,integer,timestamptz,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.mark_payment_mismatch(uuid,uuid,uuid,integer,timestamptz,integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz) FROM PUBLIC;
+DO $payment_mismatch_acl$
+DECLARE
+  denied name;
+  fn text;
+  internal_fn text := 'public.lock_first_payment_for_reconciliation(uuid,uuid,uuid,integer,timestamptz,text)';
+BEGIN
+  FOREACH fn IN ARRAY ARRAY[internal_fn,
+      'public.mark_payment_mismatch(uuid,uuid,uuid,integer,timestamptz,integer)',
+      'public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz,text)',
+      'public.confirm_first_payment(uuid,uuid,uuid,integer,timestamptz)'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+      IF fn=internal_fn THEN
+        EXECUTE 'REVOKE ALL ON FUNCTION '||fn||' FROM siljang_runtime';
+      ELSE
+        EXECUTE 'GRANT EXECUTE ON FUNCTION '||fn||' TO siljang_runtime';
+      END IF;
+    END IF;
+    FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role') LOOP
+      EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM %I', fn, denied);
+      IF pg_catalog.has_function_privilege(denied,fn,'EXECUTE') THEN
+        RAISE EXCEPTION '0072: 공개 API 역할에서 앱 함수 권한 상속';
+      END IF;
+    END LOOP;
+  END LOOP;
+END
+$payment_mismatch_acl$;
+
+-- A22 / TASK-158: 정기 삭제 직전에 누락된 주문 보존 시각만 복구한다.
+-- 기존 주문 종료 명령을 교체하지 않고, 실제 종료 시각을 원본 업무에서 다시 판정한다.
+CREATE FUNCTION public.settled_order_at(p_shop uuid, p_order uuid)
+RETURNS timestamptz LANGUAGE sql STABLE STRICT SET search_path = pg_catalog, pg_temp
+AS $settled_order_at$
+  WITH target AS (
+    SELECT o.id, o.status,
+      CASE o.status
+        WHEN 'rejected' THEN o.rejected_at
+        WHEN 'cancelled' THEN o.cancelled_at
+        WHEN 'received' THEN pr.handed_over_at
+        WHEN 'no_pickup' THEN pr.no_pickup_at
+      END AS terminal_at
+    FROM public.orders o
+    LEFT JOIN public.productions pr ON pr.shop_id=p_shop AND pr.order_id=o.id
+    WHERE o.shop_id=p_shop AND o.id=p_order AND o.finished_at IS NULL
+      AND o.personal_data_purged_at IS NULL
+      AND o.status IN ('rejected','cancelled','received','no_pickup')
+  ), related_handoffs AS (
+    SELECT h.id,h.status,h.answered_at,h.closed_at FROM public.handoffs h
+    WHERE h.shop_id=p_shop AND (
+      p_order IN (h.order_id,h.day_used_order_id,h.limit_used_order_id)
+      OR EXISTS (SELECT 1 FROM public.handoff_questions q
+        WHERE q.shop_id=p_shop AND q.handoff_id=h.id AND q.order_id=p_order))
+  ), related_refunds AS (
+    SELECT r.id,r.amount,r.decided_at,r.sent_at FROM public.refunds r
+    WHERE r.shop_id=p_shop AND (r.order_id=p_order OR r.cancelled_order_id=p_order
+      OR EXISTS (SELECT 1 FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.id=r.issue_report_id AND i.order_id=p_order))
+  ), related_tasks AS (
+    SELECT t.closed_at FROM public.owner_tasks t
+    WHERE t.shop_id=p_shop AND (
+      t.order_id=p_order
+      OR EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.id=t.payment_request_id AND p.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.id=t.change_request_id AND c.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.id=t.issue_report_id AND i.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM related_refunds r WHERE r.id=t.refund_id)
+      OR EXISTS (SELECT 1 FROM related_handoffs h WHERE h.id=t.handoff_id))
+  )
+  SELECT greatest(o.terminal_at,
+    (SELECT max(greatest(p.closed_at,p.expired_at,p.paid_at,p.arrived_at,p.claim_rejected_at))
+      FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order),
+    (SELECT max(greatest(p.confirmed_at,p.voided_at))
+      FROM public.payments p WHERE p.shop_id=p_shop AND p.order_id=p_order),
+    (SELECT max(greatest(r.decided_at,r.sent_at)) FROM related_refunds r),
+    (SELECT max(i.closed_at) FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.order_id=p_order),
+    (SELECT max(greatest(c.applied_at,c.closed_at,c.decided_at))
+      FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order),
+    (SELECT max(t.closed_at) FROM related_tasks t),
+    (SELECT max(greatest(h.answered_at,h.closed_at)) FROM related_handoffs h),
+    (SELECT max(m.finished_at) FROM public.orders m WHERE m.shop_id=p_shop AND m.remake_of_order_id=p_order))
+  FROM target o
+  WHERE o.terminal_at IS NOT NULL AND isfinite(o.terminal_at)
+    AND NOT EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order AND p.status IN ('open','claimed','mismatch'))
+    AND NOT EXISTS (SELECT 1 FROM related_refunds r WHERE r.amount>0 AND r.sent_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.order_id=p_order AND i.status<>'closed')
+    AND NOT EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order
+      AND (c.status IN ('requested','awaiting_difference')
+        OR (c.status LIKE 'closed_%' AND c.closed_at IS NULL)))
+    AND NOT EXISTS (SELECT 1 FROM public.orders m WHERE m.shop_id=p_shop AND m.remake_of_order_id=p_order AND m.finished_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM related_tasks t WHERE t.closed_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM related_handoffs h WHERE h.status='open')
+    -- 확인된 결제는 받은 주문에서 정상 종료 상태다. 취소/거절은 환불 결정(0원 포함)까지 필요하다.
+    AND (o.status IN ('received','no_pickup') OR (
+      NOT EXISTS (
+        SELECT 1 FROM public.payments p
+        WHERE p.shop_id=p_shop AND p.order_id=p_order AND p.voided_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM public.refunds r
+            WHERE r.shop_id=p_shop AND r.order_id=p_order AND r.cancelled_order_id=p_order
+              AND r.decided_at>=p.confirmed_at))
+      AND NOT EXISTS (
+        SELECT 1 FROM public.payment_requests p
+        WHERE p.shop_id=p_shop AND p.order_id=p_order AND p.arrived_amount>
+          coalesce((SELECT sum(a.amount) FROM public.payments a
+            WHERE a.shop_id=p_shop AND a.order_id=p_order AND a.payment_request_id=p.id AND a.voided_at IS NULL),0)
+          AND NOT EXISTS (SELECT 1 FROM public.refunds r
+            WHERE r.shop_id=p_shop AND r.order_id=p_order AND r.payment_request_id=p.id
+              AND r.counted_arrived_amount>=p.arrived_amount AND r.decided_at>=p.arrived_at))
+    ));
+$settled_order_at$;
+
+-- 선점 후 다른 SQL 문에서 다시 판정한다. 업무 행은 잠그지 않고 바쁜 주문은 다음 실행에 넘긴다.
+-- caller가 준 시각은 대상의 상한일 뿐, finished_at의 값으로 쓰지 않는다.
+CREATE FUNCTION public.finish_settled_order(p_shop uuid, p_order uuid, p_now timestamptz)
+RETURNS boolean LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $finish_settled_order$
+DECLARE v_at timestamptz;
+BEGIN
+  IF NOT isfinite(p_now) THEN RETURN false; END IF;
+  PERFORM 1 FROM public.orders o WHERE o.shop_id=p_shop AND o.id=p_order
+    AND o.finished_at IS NULL AND o.personal_data_purged_at IS NULL
+    AND o.status IN ('rejected','cancelled','received','no_pickup')
+    FOR UPDATE SKIP LOCKED;
+  IF NOT FOUND THEN RETURN false; END IF;
+  v_at := public.settled_order_at(p_shop,p_order);
+  IF v_at IS NULL OR NOT isfinite(v_at) OR v_at>least(p_now,statement_timestamp()) THEN
+    RETURN false;
+  END IF;
+  UPDATE public.orders o SET finished_at=v_at
+    WHERE o.shop_id=p_shop AND o.id=p_order AND o.finished_at IS NULL AND o.personal_data_purged_at IS NULL;
+  RETURN FOUND;
+END
+$finish_settled_order$;
+
+-- 아직 열린 업무는 배치를 차지하지 않으며, ID와 판정 시각 외의 내용은 반환하지 않는다.
+CREATE FUNCTION public.find_settled_orders(p_now timestamptz, p_limit integer, p_seen uuid[])
+RETURNS TABLE(shop_id uuid,id uuid,due_at timestamptz)
+LANGUAGE plpgsql STABLE STRICT SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $find_settled_orders$
+BEGIN
+  IF NOT isfinite(p_now) OR p_limit<1 OR p_limit>1000 OR cardinality(p_seen)>100000 THEN RETURN; END IF;
+  RETURN QUERY
+    WITH candidates AS MATERIALIZED (
+      SELECT o.shop_id,o.id,public.settled_order_at(o.shop_id,o.id) AS due_at
+      FROM public.orders o
+      WHERE o.finished_at IS NULL AND o.personal_data_purged_at IS NULL
+        AND o.status IN ('rejected','cancelled','received','no_pickup')
+        AND NOT (o.id=ANY(p_seen))
+    )
+    SELECT c.shop_id,c.id,c.due_at FROM candidates c
+    WHERE isfinite(c.due_at) AND c.due_at<=least(p_now,statement_timestamp())
+    ORDER BY c.due_at,c.id LIMIT p_limit;
+END
+$find_settled_orders$;
+
+REVOKE ALL ON FUNCTION public.settled_order_at(uuid,uuid),
+  public.finish_settled_order(uuid,uuid,timestamptz),
+  public.find_settled_orders(timestamptz,integer,uuid[]) FROM PUBLIC;
+DO $finished_order_acl$
+DECLARE denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_purge') THEN
+    GRANT EXECUTE ON FUNCTION public.finish_settled_order(uuid,uuid,timestamptz),
+      public.find_settled_orders(timestamptz,integer,uuid[]) TO siljang_purge;
+    -- 커밋 때 기존 지연 제약(orders_remake_finish)이 실행 역할로 두 주문의 관계 ID를 읽는다.
+    GRANT SELECT (remake_of_order_id) ON public.orders TO siljang_purge;
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_runtime','siljang_purge') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.settled_order_at(uuid,uuid) FROM %I',denied);
+    IF denied<>'siljang_purge' THEN
+      EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.finish_settled_order(uuid,uuid,timestamptz), public.find_settled_orders(timestamptz,integer,uuid[]) FROM %I',denied);
+    END IF;
+    IF pg_catalog.has_function_privilege(denied,'public.settled_order_at(uuid,uuid)','EXECUTE')
+      OR (denied<>'siljang_purge' AND (
+        pg_catalog.has_function_privilege(denied,'public.finish_settled_order(uuid,uuid,timestamptz)','EXECUTE')
+        OR pg_catalog.has_function_privilege(denied,'public.find_settled_orders(timestamptz,integer,uuid[])','EXECUTE'))) THEN
+      RAISE EXCEPTION '0073: 보존 시각 복구 함수의 제한 권한 상속';
+    END IF;
+  END LOOP;
+END
+$finished_order_acl$;
+
+-- TASK-102 / SPEC-071 / A22·A29·A33: 결제로 확인하지 않는 입금과 해당 대조 할 일만 처리한다.
+CREATE FUNCTION public.record_unmatched_payment(p_shop uuid, p_order uuid, p_request uuid,
+  p_revision integer, p_at timestamptz, p_amount integer, p_wait_due timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $record_unmatched$
+DECLARE
+  o public.orders%ROWTYPE;
+  p public.payment_requests%ROWTYPE;
+  t public.owner_tasks%ROWTYPE;
+  sum_arrived integer;
+  counted integer;
+  refund_cause text;
+  task_id uuid;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_request IS NULL OR p_revision IS NULL
+    OR p_at IS NULL OR NOT isfinite(p_at) OR p_at>statement_timestamp()+interval '2 minutes'
+    OR (p_amount IS NOT NULL AND (p_amount<1 OR p_amount>100000000 OR p_wait_due IS NULL
+      OR NOT isfinite(p_wait_due) OR p_wait_due<p_at))
+    OR (p_amount IS NULL AND p_wait_due IS NOT NULL) THEN
+    RETURN false;
+  END IF;
+  -- 주문 -> 결제 안내 ID 순 -> 해당 할 일. 결제·취소·연장·정기 삭제와 같은 주문 잠금.
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order
+    AND personal_data_purged_at IS NULL
+    AND (finished_at IS NULL OR finished_at>p_at-interval '30 days')
+    AND (cancelled_at IS NULL OR cancelled_at<=p_at)
+    AND remake_of_order_id IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order ORDER BY id FOR UPDATE;
+  SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order AND id=p_request
+    AND version=p_revision AND issued_at<=p_at
+    AND (arrived_at IS NULL OR arrived_at<=p_at)
+    AND (closed_at IS NULL OR closed_at<=p_at)
+    AND (paid_at IS NULL OR paid_at<=p_at)
+    AND (expired_at IS NULL OR expired_at<=p_at);
+  IF NOT FOUND OR NOT (p.status IN ('closed','paid') OR
+      (p.status='expired' AND (o.status='cancelled' OR (p.kind='difference' AND EXISTS (
+        SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order
+          AND c.id=p.change_request_id AND c.status='closed_no_difference' AND c.closed_at<=p_at))))) THEN
+    RETURN false;
+  END IF;
+  -- 서로 다른 주문을 가리키거나 아직 생기지 않은 업무에는 손대지 않는다.
+  PERFORM 1 FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.closed_at IS NULL
+    AND ((a.payment_request_id=p_request AND a.kind IN ('arrival_check','refund_decision'))
+      OR (a.order_id=p_order AND a.kind='refund_decision' AND a.payment_request_id IS NULL))
+    ORDER BY a.id FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.payment_request_id=p_request
+    AND a.kind IN ('arrival_check','refund_decision') AND a.closed_at IS NULL
+    AND (a.order_id IS DISTINCT FROM p_order OR a.opened_at>p_at)) THEN RETURN false; END IF;
+
+  IF p_amount IS NULL THEN
+    -- 미입금은 금액이 없는 대조 할 일을 닫는 결정이다. 기존 받은 금액이나 결제 확인을 바꾸지 않는다.
+    IF p.status='paid' OR p.arrived_amount IS NOT NULL OR NOT EXISTS (
+      SELECT 1 FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+        AND a.payment_request_id=p_request AND a.kind='arrival_check' AND a.closed_at IS NULL) THEN
+      RETURN false;
+    END IF;
+    UPDATE public.payment_requests SET version=version+1 WHERE shop_id=p_shop AND order_id=p_order AND id=p_request;
+  ELSE
+    IF coalesce(p.arrived_amount,0)::bigint+p_amount>least(100000000::bigint,p.amount::bigint*10) THEN
+      RETURN false;
+    END IF;
+    sum_arrived := coalesce(p.arrived_amount,0)+p_amount;
+    -- 384의 접미사 없는 키도 포함하여 이미 열린 업무(사유·대기 시각·알림)를 재사용한다.
+    IF (SELECT count(*) FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+      AND a.payment_request_id=p_request AND a.kind='refund_decision' AND a.closed_at IS NULL)>1 THEN
+      RETURN false;
+    END IF;
+    SELECT * INTO t FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+      AND a.payment_request_id=p_request AND a.kind='refund_decision' AND a.closed_at IS NULL;
+    task_id := t.id;
+    IF task_id IS NULL THEN
+      SELECT coalesce(max(r.counted_arrived_amount),0) INTO counted FROM public.refunds r
+        WHERE r.shop_id=p_shop AND r.order_id=p_order AND r.payment_request_id=p_request;
+      IF counted>0 OR p.status='paid' THEN
+        refund_cause := 'over_received';
+      ELSIF o.status='cancelled' AND o.cancel_kind IN ('customer','shop')
+        AND p.close_reason='order_cancelled'
+        AND ((p.claimed_at IS NOT NULL AND p.claimed_at<=p.closed_at AND p.claim_rejected_at IS NULL)
+          OR p.mismatch_at<=p.closed_at) THEN
+        IF EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.cancelled_order_id=p_order) THEN
+          refund_cause := 'over_received';
+        ELSE
+          refund_cause := CASE o.cancel_kind WHEN 'customer' THEN 'customer_cancel' ELSE 'shop_cancel' END;
+        END IF;
+      ELSIF o.status='cancelled' THEN
+        refund_cause := 'paid_after_cancel';
+      ELSE
+        refund_cause := 'over_received';
+      END IF;
+      -- 취소 API가 결제 안내 없이 주문에만 남긴 취소 환불 업무도 같은 취소의 한 건이다.
+      -- 이 입금이 취소의 계산에 드는 경우에만 결제 안내를 연결한다. 확인된 결제의 추가 입금이나
+      -- 취소 전에 닫힌 별도 안내는 취소 환불 업무에 합치지 않는다(A29). 사유/이벤트 키/대기/알림은 유지한다.
+      IF refund_cause IN ('customer_cancel','shop_cancel') THEN
+        IF (SELECT count(*) FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+            AND a.payment_request_id IS NULL AND a.kind='refund_decision' AND a.closed_at IS NULL
+            AND a.detail->>'cause'=refund_cause)>1 OR EXISTS (SELECT 1 FROM public.owner_tasks a
+              WHERE a.shop_id=p_shop AND a.order_id=p_order AND a.payment_request_id IS NULL
+                AND a.kind='refund_decision' AND a.closed_at IS NULL AND a.detail->>'cause'=refund_cause
+                AND a.opened_at>p_at) THEN RETURN false; END IF;
+        SELECT a.id INTO task_id FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+          AND a.payment_request_id IS NULL AND a.kind='refund_decision' AND a.closed_at IS NULL
+          AND a.detail->>'cause'=refund_cause AND a.opened_at<=p_at;
+        IF task_id IS NOT NULL THEN
+          UPDATE public.owner_tasks SET payment_request_id=p_request WHERE shop_id=p_shop AND id=task_id;
+        END IF;
+      END IF;
+    END IF;
+
+    UPDATE public.payment_requests SET arrived_amount=sum_arrived,arrived_at=p_at,version=version+1
+      WHERE shop_id=p_shop AND order_id=p_order AND id=p_request;
+    -- A22: "끝난 뒤 늦은 신고나 들어온 입금 대조로 그 주문의 일이 다시 열리면 finished_at을 비우고
+    -- ... 다시 끝날 때까지 지우지 않습니다." 결제 안내가 있는 원래 주문만 대상이며 재제작에는 안내가 없다.
+    -- 기존 보존 시각이 있었을 때만 주문 revision을 바꾼다. 다른 주문 저장을 불필요하게 막지 않는다.
+    UPDATE public.orders SET finished_at=NULL, lock_version=lock_version+1, updated_at=p_at
+      WHERE shop_id=p_shop AND id=p_order AND finished_at IS NOT NULL;
+
+    IF task_id IS NULL THEN
+      INSERT INTO public.owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,wait_status,wait_due_at,opened_at,detail)
+        VALUES(p_shop,'task:refund_decision:'||p_request::text||':'||sum_arrived::text,p_order,p_request,
+          'refund_decision','waiting',p_wait_due,p_at,jsonb_build_object('cause',refund_cause)) RETURNING id INTO task_id;
+      INSERT INTO public.owner_alerts(shop_id,event_key,owner_task_id,kind,next_attempt_at,created_at)
+        VALUES(p_shop,'alert:new_task:'||task_id::text,task_id,'new_task',p_at,p_at);
+    END IF;
+  END IF;
+  -- 현재 안내의 대조만 닫고, 끝난 시각이 비어 있으면 0073 정기 복구가 실제 업무 종료 시각으로 채운다.
+  UPDATE public.owner_tasks SET closed_at=p_at, detail=coalesce(detail,'{}'::jsonb)||
+    jsonb_build_object('result',CASE WHEN p_amount IS NULL THEN 'not_received' ELSE 'arrived' END)
+    WHERE shop_id=p_shop AND order_id=p_order AND payment_request_id=p_request
+      AND kind='arrival_check' AND closed_at IS NULL;
+  RETURN true;
+END
+$record_unmatched$;
+
+REVOKE ALL ON FUNCTION public.record_unmatched_payment(uuid,uuid,uuid,integer,timestamptz,integer,timestamptz) FROM PUBLIC;
+DO $unmatched_payment_acl$
+DECLARE denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.record_unmatched_payment(uuid,uuid,uuid,integer,timestamptz,integer,timestamptz) TO siljang_runtime;
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.record_unmatched_payment(uuid,uuid,uuid,integer,timestamptz,integer,timestamptz) FROM %I',denied);
+    IF pg_catalog.has_function_privilege(denied,'public.record_unmatched_payment(uuid,uuid,uuid,integer,timestamptz,integer,timestamptz)','EXECUTE') THEN
+      RAISE EXCEPTION '0074: 제한 함수의 공개 역할 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$unmatched_payment_acl$;
+
+-- TASK-101 / SPEC-070 / A17·A33: 제작 전 첫/다시 낸 결제 확인만 취소한다.
+CREATE FUNCTION public.void_first_payment(p_shop uuid,p_order uuid,p_request uuid,p_revision integer,
+  p_at timestamptz,p_reason text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $void_first$
+DECLARE
+  o public.orders%ROWTYPE;
+  p public.payment_requests%ROWTYPE;
+  v public.payments%ROWTYPE;
+  hold_id uuid;
+  production_id uuid;
+  ledger_id uuid;
+  undo_amount_confirm boolean;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_request IS NULL OR p_revision IS NULL
+    OR p_at IS NULL OR NOT isfinite(p_at) OR p_at>statement_timestamp()+interval '2 minutes'
+    OR p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 200 THEN RETURN NULL; END IF;
+  -- 주문 -> 모든 결제 안내(ID 순) -> 날짜 -> 제작 행. 실패하는 검사는 쓰기보다 먼저 끝낸다.
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order AND status='confirmed'
+    AND personal_data_purged_at IS NULL AND finished_at IS NULL AND remake_of_order_id IS NULL
+    AND confirmed_payment_id IS NOT NULL AND confirmed_at<=p_at AND updated_at<=p_at FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order ORDER BY id FOR UPDATE;
+  SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order AND id=p_request
+    AND version=p_revision AND kind IN ('first','reissue') AND status='paid' AND paid_at<=p_at
+    AND arrived_amount=amount AND arrived_at<=p_at AND expired_at IS NULL AND amount_declined_at IS NULL;
+  IF NOT FOUND OR p.amount<>o.amount THEN RETURN NULL; END IF;
+  SELECT * INTO v FROM public.payments WHERE shop_id=p_shop AND order_id=p_order AND payment_request_id=p_request
+    AND id=o.confirmed_payment_id AND voided_at IS NULL AND amount=p.amount AND confirmed_at=p.paid_at
+    AND confirmed_at=o.confirmed_at AND confirmed_at<=p_at FOR UPDATE;
+  IF NOT FOUND OR v.resolution='excess_returned'
+    OR EXISTS (SELECT 1 FROM public.payments x WHERE x.shop_id=p_shop AND x.order_id=p_order AND x.id<>v.id AND x.voided_at IS NULL)
+    OR EXISTS (SELECT 1 FROM public.payment_requests x WHERE x.shop_id=p_shop AND x.order_id=p_order AND x.id<>p_request AND x.status IN ('open','claimed','mismatch','paid'))
+    OR EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.status IN ('requested','awaiting_difference','applied'))
+    OR EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.order_id=p_order)
+    OR EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.kind='refund_decision' AND t.closed_at IS NULL
+      AND (t.order_id=p_order OR EXISTS (SELECT 1 FROM public.payment_requests x WHERE x.shop_id=p_shop AND x.order_id=p_order AND x.id=t.payment_request_id)))
+    THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_shop::text,41027));
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_shop::text||':'||o.pickup_day::text,41029));
+  PERFORM 1 FROM public.calendar_days d WHERE d.shop_id=p_shop AND d.day=o.pickup_day FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT h.id INTO hold_id FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order
+    AND h.payment_request_id=p_request AND h.day=o.pickup_day AND h.status='fixed'
+    AND h.fixed_at<=p_at AND h.hold_key='hold:'||p_order::text||':'||p_request::text FOR UPDATE;
+  IF NOT FOUND OR (SELECT count(*) FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.status IN ('held','fixed'))<>1 THEN RETURN NULL; END IF;
+  SELECT pr.id INTO production_id FROM public.productions pr WHERE pr.shop_id=p_shop AND pr.order_id=p_order
+    AND pr.created_at<=p_at AND pr.custom_material_ordered_at IS NULL AND pr.production_started_at IS NULL
+    AND pr.completed_at IS NULL AND pr.handed_over_at IS NULL AND pr.no_pickup_at IS NULL AND pr.discarded_at IS NULL
+    AND NOT pr.changed_after_start FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  -- 실제 손님 새 금액 확인은 유지한다. 잘못 확인한 결제가 대신 남긴 확인과 시계만 원복한다.
+  undo_amount_confirm := p.needs_amount_confirm AND p.amount_confirmed_at=v.confirmed_at
+    AND NOT EXISTS (SELECT 1 FROM public.confirm_cards k WHERE k.shop_id=p_shop AND k.id=p.amount_card_id
+      AND k.order_id=p_order AND k.kind='amount_confirm' AND k.used_at=p.amount_confirmed_at
+      AND k.outcome='done' AND k.payload->'result'->>'outcome'='amount_confirmed');
+  IF undo_amount_confirm AND p.claimed_at IS NOT NULL THEN RETURN NULL; END IF;
+
+  UPDATE public.payments SET voided_at=p_at,void_reason=p_reason WHERE shop_id=p_shop AND id=v.id;
+  UPDATE public.payment_requests SET status='open',paid_at=NULL,arrived_amount=NULL,arrived_at=NULL,
+    mismatch_amount=NULL,mismatch_at=NULL,version=version+1,
+    amount_confirmed_at=CASE WHEN undo_amount_confirm THEN NULL ELSE p.amount_confirmed_at END,
+    delivered_at=CASE WHEN undo_amount_confirm THEN NULL ELSE p.delivered_at END,
+    due_at=CASE WHEN undo_amount_confirm THEN p.due_cap_at ELSE p.due_at END
+    WHERE shop_id=p_shop AND id=p_request AND order_id=p_order;
+  UPDATE public.orders SET status='awaiting_payment',confirmed_payment_id=NULL,confirmed_at=NULL,updated_at=p_at,lock_version=lock_version+1
+    WHERE shop_id=p_shop AND id=p_order;
+  UPDATE public.slot_holds SET status='held',fixed_at=NULL WHERE shop_id=p_shop AND id=hold_id;
+  DELETE FROM public.productions WHERE shop_id=p_shop AND id=production_id;
+  -- 전송이 끝났거나 콜백이 선점한 안내는 전송 규칙에 맡긴다. 그 외 옛 확정 안내는 폐기한다.
+  UPDATE public.notifications n SET status='dropped',next_attempt_at=NULL,reply_claim_id=NULL,reply_claim_until=NULL
+    WHERE n.shop_id=p_shop AND n.order_id=p_order AND n.kind='order_confirmed' AND n.sent_at IS NULL
+      AND n.status IN ('pending','retrying','deferred') AND (n.reply_claim_until IS NULL OR n.reply_claim_until<=p_at)
+      AND (n.event_key='notice:'||v.id::text||':order_confirmed' OR
+        (n.event_key='notice:'||p_order::text||':order_confirmed' AND NOT EXISTS (
+          SELECT 1 FROM public.payments prior WHERE prior.shop_id=p_shop AND prior.order_id=p_order AND prior.id<>v.id AND prior.voided_at IS NOT NULL)));
+  -- 결제 확인으로 폐기됐던 미전달 결제 안내는 다음 대화에서 다시 확인할 수 있게 한다.
+  IF p.delivered_at IS NULL OR undo_amount_confirm THEN
+    UPDATE public.notifications n SET status='deferred',next_attempt_at=NULL
+      WHERE n.shop_id=p_shop AND n.order_id=p_order AND n.kind='payment_request' AND n.status='dropped'
+        AND n.sent_at IS NULL AND n.event_key='notice:'||p_request::text||':payment_request';
+  END IF;
+  -- SPEC-064: 각 이벤트는 보존하고 장부 실행기는 그 주문의 최신 값으로 적는다.
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_order) ON CONFLICT(order_id) DO NOTHING;
+    SELECT l.id INTO STRICT ledger_id FROM public.ledger_rows l WHERE l.shop_id=p_shop AND l.order_id=p_order;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,ledger_id,'ledger:'||v.id::text||':payment_voided','payment_voided',p_at,p_at);
+  END IF;
+  RETURN v.id;
+END
+$void_first$;
+
+REVOKE ALL ON FUNCTION public.void_first_payment(uuid,uuid,uuid,integer,timestamptz,text) FROM PUBLIC;
+DO $void_payment_acl$
+DECLARE denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.void_first_payment(uuid,uuid,uuid,integer,timestamptz,text) TO siljang_runtime;
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.void_first_payment(uuid,uuid,uuid,integer,timestamptz,text) FROM %I',denied);
+    IF pg_catalog.has_function_privilege(denied,'public.void_first_payment(uuid,uuid,uuid,integer,timestamptz,text)','EXECUTE') THEN
+      RAISE EXCEPTION '0075: 제한 함수의 공개 역할 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$void_payment_acl$;
+
+-- 확인 취소 이전에 이미 답한 요청은 연장/취소에서 다시 대조하지 않는다.
+CREATE OR REPLACE FUNCTION public.cancel_unpaid_overdue_order(p_shop uuid, p_order uuid, p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $cancel_unpaid_overdue$
+DECLARE
+  row_id uuid;
+  old public.payment_requests%ROWTYPE;
+  unresolved boolean;
+  arrival_task uuid;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_at IS NULL OR NOT isfinite(p_at)
+    OR p_at>statement_timestamp()+interval '2 minutes' THEN
+    RETURN false;
+  END IF;
+  PERFORM 1 FROM public.orders o WHERE o.shop_id=p_shop AND o.id=p_order
+    AND o.status='payment_overdue' AND o.personal_data_purged_at IS NULL
+    AND o.remake_of_order_id IS NULL AND o.confirmed_payment_id IS NULL AND o.finished_at IS NULL
+    FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  -- 주문 다음에 결제 안내를 잠근다. 정해진 결제나 살아 있는 자리에는 손대지 않는다.
+  PERFORM 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order ORDER BY p.id FOR UPDATE;
+  SELECT p.* INTO old FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+    AND p.kind<>'difference' ORDER BY p.issued_at DESC,p.id DESC LIMIT 1;
+  IF NOT FOUND THEN RETURN false; END IF;
+  IF old.expired_at IS NULL OR old.expired_at>p_at OR old.arrived_amount IS NOT NULL
+    OR (old.claimed_at IS NOT NULL AND old.claimed_at>p_at)
+    OR NOT (old.status='expired' OR (old.status='claimed' AND old.claimed_at>=old.due_at
+        AND old.claim_rejected_at IS NULL))
+    OR EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+       AND p.id<>old.id AND p.status IN ('open','claimed','mismatch','paid'))
+    OR EXISTS (SELECT 1 FROM public.payments p WHERE p.shop_id=p_shop AND p.order_id=p_order AND p.voided_at IS NULL)
+    OR EXISTS (SELECT 1 FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.status IN ('held','fixed'))
+    OR EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.closed_at IS NULL AND t.opened_at>p_at AND
+       ((t.kind='payment_overdue' AND t.order_id=p_order) OR (t.kind='payment_claim' AND t.payment_request_id=old.id
+         AND (t.order_id IS NULL OR t.order_id=p_order)))) THEN
+    RETURN false;
+  END IF;
+  unresolved := old.claimed_at IS NOT NULL AND old.claim_rejected_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM public.payments v WHERE v.shop_id=p_shop AND v.order_id=p_order
+      AND v.payment_request_id=old.id AND v.voided_at>=old.claimed_at);
+  -- 이미 자리 보호가 끝난 확인 요청만 처리하고, 대조할 입금이 있으면 보존 시계를 시작하지 않는다.
+  IF unresolved AND old.claimed_at<old.due_at AND old.expired_at<old.due_cap_at THEN
+    RETURN false;
+  END IF;
+  -- 기존 키가 다른 업무에 붙어 있는 경우에는 쓰기 전에 거절한다.
+  IF unresolved AND EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop
+       AND t.event_key='task:arrival_check:'||old.id::text
+       AND (t.order_id IS DISTINCT FROM p_order OR t.payment_request_id IS DISTINCT FROM old.id
+         OR t.kind<>'arrival_check' OR t.closed_at IS NOT NULL OR t.opened_at>p_at)) THEN
+    RETURN false;
+  END IF;
+
+  IF unresolved THEN
+    UPDATE public.payment_requests p SET status='closed',closed_at=p_at,close_reason='order_cancelled',version=version+1
+      WHERE p.shop_id=p_shop AND p.order_id=p_order AND p.id=old.id;
+    UPDATE public.owner_tasks t SET closed_at=p_at,
+      wait_status=CASE WHEN t.wait_status IS NULL THEN NULL ELSE 'answered' END
+      WHERE t.shop_id=p_shop AND (t.order_id IS NULL OR t.order_id=p_order) AND t.payment_request_id=old.id
+        AND t.kind='payment_claim' AND t.closed_at IS NULL;
+    INSERT INTO public.owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,opened_at)
+      VALUES(p_shop,'task:arrival_check:'||old.id::text,p_order,old.id,'arrival_check',p_at)
+      ON CONFLICT(shop_id,event_key) DO NOTHING;
+    SELECT t.id INTO STRICT arrival_task FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.order_id=p_order
+      AND t.payment_request_id=old.id AND t.kind='arrival_check' AND t.event_key='task:arrival_check:'||old.id::text;
+    INSERT INTO public.owner_alerts(shop_id,event_key,owner_task_id,kind,next_attempt_at,created_at)
+      VALUES(p_shop,'alert:new_task:'||arrival_task::text,arrival_task,'new_task',p_at,p_at)
+      ON CONFLICT(shop_id,event_key) DO NOTHING;
+  END IF;
+  UPDATE public.orders o SET status='cancelled',cancel_kind='no_payment',cancelled_at=p_at,
+    updated_at=p_at,lock_version=lock_version+1 WHERE o.shop_id=p_shop AND o.id=p_order;
+  UPDATE public.owner_tasks t SET closed_at=p_at WHERE t.shop_id=p_shop AND t.order_id=p_order
+    AND t.kind='payment_overdue' AND t.closed_at IS NULL;
+  -- A22: 취소와 개인정보 보존 시계의 시작은 다르다. 다른 열린 일이 있으면 아직 끝나지 않았다.
+  UPDATE public.orders o SET finished_at=p_at WHERE o.shop_id=p_shop AND o.id=p_order
+    AND NOT EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.order_id=p_order AND r.amount>0 AND r.sent_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.order_id=p_order AND i.status<>'closed')
+    AND NOT EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.status IN ('requested','awaiting_difference'))
+    AND NOT EXISTS (SELECT 1 FROM public.orders m WHERE m.shop_id=p_shop AND m.remake_of_order_id=p_order AND m.finished_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.closed_at IS NULL AND (
+      t.order_id=p_order
+      OR EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.id=t.payment_request_id AND p.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.id=t.change_request_id AND c.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.issue_reports i WHERE i.shop_id=p_shop AND i.id=t.issue_report_id AND i.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.id=t.refund_id AND r.order_id=p_order)
+      OR EXISTS (SELECT 1 FROM public.handoffs h WHERE h.shop_id=p_shop AND h.id=t.handoff_id AND h.order_id=p_order)));
+  -- SPEC-064/R3: 연결이 있는 가게에만 작성 대기를 남기고 실제 장부 쓰기 허용 설정은 바꾸지 않는다.
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_order) ON CONFLICT(order_id) DO NOTHING;
+    SELECT l.id INTO STRICT row_id FROM public.ledger_rows l WHERE l.shop_id=p_shop AND l.order_id=p_order;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,row_id,'ledger:'||p_order::text||':cancelled','cancelled',p_at,p_at)
+      ON CONFLICT(shop_id,event_key) DO NOTHING;
+  END IF;
+  RETURN true;
+END
+$cancel_unpaid_overdue$;
+
+-- 확인 취소 이전에 이미 답한 요청은 연장/취소에서 다시 대조하지 않는다.
+CREATE OR REPLACE FUNCTION public.close_reissued_payment_overdue_task(p_shop uuid, p_order uuid, p_old uuid, p_new uuid, p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $close_reissued_payment_overdue$
+DECLARE
+  inherited boolean;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_old IS NULL OR p_new IS NULL OR p_old=p_new
+    OR p_at IS NULL OR NOT isfinite(p_at) OR p_at>statement_timestamp()+interval '2 minutes' THEN
+    RETURN false;
+  END IF;
+  PERFORM 1 FROM public.orders o WHERE o.shop_id=p_shop AND o.id=p_order
+    AND o.status='awaiting_payment' AND o.updated_at=p_at AND o.pickup_at>p_at
+    AND o.personal_data_purged_at IS NULL AND o.confirmed_payment_id IS NULL AND o.remake_of_order_id IS NULL
+    FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+    AND p.id IN(p_old,p_new) ORDER BY p.id FOR UPDATE;
+  SELECT old.status='closed' INTO inherited FROM public.payment_requests old
+    JOIN public.payment_requests new ON new.shop_id=old.shop_id AND new.order_id=old.order_id
+    WHERE old.shop_id=p_shop AND old.order_id=p_order AND old.id=p_old AND old.kind<>'difference'
+    AND old.expired_at<=p_at AND old.arrived_amount IS NULL
+    AND (old.claimed_at IS NULL OR old.claimed_at<=p_at)
+    AND new.id=p_new AND new.kind='reissue' AND new.event_key='pay:'||p_old::text||':reissue'
+    AND new.amount=old.amount AND new.requested_amount IS NOT DISTINCT FROM old.requested_amount
+    AND new.needs_amount_confirm=(old.needs_amount_confirm AND old.amount_confirmed_at IS NULL)
+    AND new.issued_at=p_at AND new.due_at=new.due_cap_at AND new.due_at>p_at AND new.delivered_at IS NULL
+    AND new.arrived_amount IS NULL AND new.claim_rejected_at IS NULL
+    AND ((old.status='expired' AND (old.claimed_at IS NULL OR old.claim_rejected_at IS NOT NULL OR EXISTS (SELECT 1 FROM public.payments v WHERE v.shop_id=p_shop AND v.order_id=p_order AND v.payment_request_id=old.id AND v.voided_at>=old.claimed_at))
+          AND new.status='open' AND new.claimed_at IS NULL AND new.depositor_name IS NULL)
+       OR (old.status='closed' AND old.closed_at=p_at AND old.close_reason='superseded'
+          AND old.claimed_at IS NOT NULL AND old.claim_rejected_at IS NULL AND old.depositor_name IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM public.payments v WHERE v.shop_id=p_shop AND v.order_id=p_order AND v.payment_request_id=old.id AND v.voided_at>=old.claimed_at)
+          AND (old.claimed_at>=old.due_at OR old.expired_at>=old.due_cap_at)
+          AND new.status='claimed' AND new.claimed_at=p_at AND new.claim_card_id IS NULL
+          AND new.depositor_name=old.depositor_name AND NOT new.needs_amount_confirm))
+    AND old.id=(SELECT p.id FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+       AND p.kind<>'difference' AND p.id<>p_new ORDER BY p.issued_at DESC,p.id DESC LIMIT 1);
+  IF NOT FOUND
+    OR NOT EXISTS (SELECT 1 FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order
+       AND h.payment_request_id=p_new AND h.status='held')
+    OR EXISTS (SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+       AND p.id<>p_new AND p.status IN ('open','claimed','mismatch','paid'))
+    OR EXISTS (SELECT 1 FROM public.payments p WHERE p.shop_id=p_shop AND p.order_id=p_order AND p.voided_at IS NULL)
+    OR EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND (t.order_id IS NULL OR t.order_id=p_order)
+       AND t.payment_request_id=p_old AND t.kind='payment_claim' AND t.closed_at IS NULL AND t.opened_at>p_at) THEN
+    RETURN false;
+  END IF;
+  IF inherited AND EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop
+       AND t.payment_request_id=p_old AND t.kind='arrival_check' AND t.closed_at IS NULL) THEN
+    RETURN false;
+  END IF;
+  PERFORM 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.order_id=p_order
+    AND t.payment_request_id=p_old AND t.kind='payment_overdue'
+    AND t.event_key='task:payment_overdue:'||p_old::text AND t.closed_at IS NULL AND t.opened_at<=p_at FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE public.owner_tasks t SET closed_at=p_at
+    WHERE t.shop_id=p_shop AND t.order_id=p_order AND t.payment_request_id=p_old
+      AND t.kind='payment_overdue' AND t.event_key='task:payment_overdue:'||p_old::text
+      AND t.closed_at IS NULL AND t.opened_at<=p_at;
+  IF inherited THEN
+    UPDATE public.owner_tasks t SET closed_at=p_at,
+      wait_status=CASE WHEN t.wait_status IS NULL THEN NULL ELSE 'answered' END
+      WHERE t.shop_id=p_shop AND (t.order_id IS NULL OR t.order_id=p_order) AND t.payment_request_id=p_old
+        AND t.kind='payment_claim' AND t.closed_at IS NULL;
+  END IF;
+  RETURN true;
+END
+$close_reissued_payment_overdue$;
+
+-- SPEC-071: 확인 취소로 이미 처리된 요청은 취소 시점의 미대조 요청이 아니다.
+CREATE OR REPLACE FUNCTION public.record_unmatched_payment(p_shop uuid, p_order uuid, p_request uuid,
+  p_revision integer, p_at timestamptz, p_amount integer, p_wait_due timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $record_unmatched$
+DECLARE
+  o public.orders%ROWTYPE;
+  p public.payment_requests%ROWTYPE;
+  t public.owner_tasks%ROWTYPE;
+  sum_arrived integer;
+  counted integer;
+  refund_cause text;
+  task_id uuid;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_request IS NULL OR p_revision IS NULL
+    OR p_at IS NULL OR NOT isfinite(p_at) OR p_at>statement_timestamp()+interval '2 minutes'
+    OR (p_amount IS NOT NULL AND (p_amount<1 OR p_amount>100000000 OR p_wait_due IS NULL
+      OR NOT isfinite(p_wait_due) OR p_wait_due<p_at))
+    OR (p_amount IS NULL AND p_wait_due IS NOT NULL) THEN
+    RETURN false;
+  END IF;
+  -- 주문 -> 결제 안내 ID 순 -> 해당 할 일. 결제·취소·연장·정기 삭제와 같은 주문 잠금.
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order
+    AND personal_data_purged_at IS NULL
+    AND (finished_at IS NULL OR finished_at>p_at-interval '30 days')
+    AND (cancelled_at IS NULL OR cancelled_at<=p_at)
+    AND remake_of_order_id IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order ORDER BY id FOR UPDATE;
+  SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order AND id=p_request
+    AND version=p_revision AND issued_at<=p_at
+    AND (arrived_at IS NULL OR arrived_at<=p_at)
+    AND (closed_at IS NULL OR closed_at<=p_at)
+    AND (paid_at IS NULL OR paid_at<=p_at)
+    AND (expired_at IS NULL OR expired_at<=p_at);
+  IF NOT FOUND OR NOT (p.status IN ('closed','paid') OR
+      (p.status='expired' AND (o.status='cancelled' OR (p.kind='difference' AND EXISTS (
+        SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order
+          AND c.id=p.change_request_id AND c.status='closed_no_difference' AND c.closed_at<=p_at))))) THEN
+    RETURN false;
+  END IF;
+  -- 서로 다른 주문을 가리키거나 아직 생기지 않은 업무에는 손대지 않는다.
+  PERFORM 1 FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.closed_at IS NULL
+    AND ((a.payment_request_id=p_request AND a.kind IN ('arrival_check','refund_decision'))
+      OR (a.order_id=p_order AND a.kind='refund_decision' AND a.payment_request_id IS NULL))
+    ORDER BY a.id FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.payment_request_id=p_request
+    AND a.kind IN ('arrival_check','refund_decision') AND a.closed_at IS NULL
+    AND (a.order_id IS DISTINCT FROM p_order OR a.opened_at>p_at)) THEN RETURN false; END IF;
+
+  IF p_amount IS NULL THEN
+    -- 미입금은 금액이 없는 대조 할 일을 닫는 결정이다. 기존 받은 금액이나 결제 확인을 바꾸지 않는다.
+    IF p.status='paid' OR p.arrived_amount IS NOT NULL OR NOT EXISTS (
+      SELECT 1 FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+        AND a.payment_request_id=p_request AND a.kind='arrival_check' AND a.closed_at IS NULL) THEN
+      RETURN false;
+    END IF;
+    UPDATE public.payment_requests SET version=version+1 WHERE shop_id=p_shop AND order_id=p_order AND id=p_request;
+  ELSE
+    IF coalesce(p.arrived_amount,0)::bigint+p_amount>least(100000000::bigint,p.amount::bigint*10) THEN
+      RETURN false;
+    END IF;
+    sum_arrived := coalesce(p.arrived_amount,0)+p_amount;
+    -- 384의 접미사 없는 키도 포함하여 이미 열린 업무(사유·대기 시각·알림)를 재사용한다.
+    IF (SELECT count(*) FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+      AND a.payment_request_id=p_request AND a.kind='refund_decision' AND a.closed_at IS NULL)>1 THEN
+      RETURN false;
+    END IF;
+    SELECT * INTO t FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+      AND a.payment_request_id=p_request AND a.kind='refund_decision' AND a.closed_at IS NULL;
+    task_id := t.id;
+    IF task_id IS NULL THEN
+      SELECT coalesce(max(r.counted_arrived_amount),0) INTO counted FROM public.refunds r
+        WHERE r.shop_id=p_shop AND r.order_id=p_order AND r.payment_request_id=p_request;
+      IF counted>0 OR p.status='paid' THEN
+        refund_cause := 'over_received';
+      ELSIF o.status='cancelled' AND o.cancel_kind IN ('customer','shop')
+        AND p.close_reason='order_cancelled'
+        AND ((p.claimed_at IS NOT NULL AND p.claimed_at<=p.closed_at AND p.claim_rejected_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM public.payments v WHERE v.shop_id=p_shop AND v.order_id=p_order AND v.payment_request_id=p.id AND v.voided_at>=p.claimed_at))
+          OR p.mismatch_at<=p.closed_at) THEN
+        IF EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.cancelled_order_id=p_order) THEN
+          refund_cause := 'over_received';
+        ELSE
+          refund_cause := CASE o.cancel_kind WHEN 'customer' THEN 'customer_cancel' ELSE 'shop_cancel' END;
+        END IF;
+      ELSIF o.status='cancelled' THEN
+        refund_cause := 'paid_after_cancel';
+      ELSE
+        refund_cause := 'over_received';
+      END IF;
+      -- 취소 API가 결제 안내 없이 주문에만 남긴 취소 환불 업무도 같은 취소의 한 건이다.
+      -- 이 입금이 취소의 계산에 드는 경우에만 결제 안내를 연결한다. 확인된 결제의 추가 입금이나
+      -- 취소 전에 닫힌 별도 안내는 취소 환불 업무에 합치지 않는다(A29). 사유/이벤트 키/대기/알림은 유지한다.
+      IF refund_cause IN ('customer_cancel','shop_cancel') THEN
+        IF (SELECT count(*) FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+            AND a.payment_request_id IS NULL AND a.kind='refund_decision' AND a.closed_at IS NULL
+            AND a.detail->>'cause'=refund_cause)>1 OR EXISTS (SELECT 1 FROM public.owner_tasks a
+              WHERE a.shop_id=p_shop AND a.order_id=p_order AND a.payment_request_id IS NULL
+                AND a.kind='refund_decision' AND a.closed_at IS NULL AND a.detail->>'cause'=refund_cause
+                AND a.opened_at>p_at) THEN RETURN false; END IF;
+        SELECT a.id INTO task_id FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+          AND a.payment_request_id IS NULL AND a.kind='refund_decision' AND a.closed_at IS NULL
+          AND a.detail->>'cause'=refund_cause AND a.opened_at<=p_at;
+        IF task_id IS NOT NULL THEN
+          UPDATE public.owner_tasks SET payment_request_id=p_request WHERE shop_id=p_shop AND id=task_id;
+        END IF;
+      END IF;
+    END IF;
+
+    UPDATE public.payment_requests SET arrived_amount=sum_arrived,arrived_at=p_at,version=version+1
+      WHERE shop_id=p_shop AND order_id=p_order AND id=p_request;
+    -- A22: "끝난 뒤 늦은 신고나 들어온 입금 대조로 그 주문의 일이 다시 열리면 finished_at을 비우고
+    -- ... 다시 끝날 때까지 지우지 않습니다." 결제 안내가 있는 원래 주문만 대상이며 재제작에는 안내가 없다.
+    -- 기존 보존 시각이 있었을 때만 주문 revision을 바꾼다. 다른 주문 저장을 불필요하게 막지 않는다.
+    UPDATE public.orders SET finished_at=NULL, lock_version=lock_version+1, updated_at=p_at
+      WHERE shop_id=p_shop AND id=p_order AND finished_at IS NOT NULL;
+
+    IF task_id IS NULL THEN
+      INSERT INTO public.owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,wait_status,wait_due_at,opened_at,detail)
+        VALUES(p_shop,'task:refund_decision:'||p_request::text||':'||sum_arrived::text,p_order,p_request,
+          'refund_decision','waiting',p_wait_due,p_at,jsonb_build_object('cause',refund_cause)) RETURNING id INTO task_id;
+      INSERT INTO public.owner_alerts(shop_id,event_key,owner_task_id,kind,next_attempt_at,created_at)
+        VALUES(p_shop,'alert:new_task:'||task_id::text,task_id,'new_task',p_at,p_at);
+    END IF;
+  END IF;
+  -- 현재 안내의 대조만 닫고, 끝난 시각이 비어 있으면 0073 정기 복구가 실제 업무 종료 시각으로 채운다.
+  UPDATE public.owner_tasks SET closed_at=p_at, detail=coalesce(detail,'{}'::jsonb)||
+    jsonb_build_object('result',CASE WHEN p_amount IS NULL THEN 'not_received' ELSE 'arrived' END)
+    WHERE shop_id=p_shop AND order_id=p_order AND payment_request_id=p_request
+      AND kind='arrival_check' AND closed_at IS NULL;
+  RETURN true;
+END
+$record_unmatched$;
+
+-- TASK-123: 입금 대조 때마다 주문 revision을 올린다(미입금은 그대로). 0075의 UPDATE 조건 한 줄만 변경.
+CREATE OR REPLACE FUNCTION public.record_unmatched_payment(p_shop uuid, p_order uuid, p_request uuid,
+  p_revision integer, p_at timestamptz, p_amount integer, p_wait_due timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $record_unmatched$
+DECLARE
+  o public.orders%ROWTYPE;
+  p public.payment_requests%ROWTYPE;
+  t public.owner_tasks%ROWTYPE;
+  sum_arrived integer;
+  counted integer;
+  refund_cause text;
+  task_id uuid;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_request IS NULL OR p_revision IS NULL
+    OR p_at IS NULL OR NOT isfinite(p_at) OR p_at>statement_timestamp()+interval '2 minutes'
+    OR (p_amount IS NOT NULL AND (p_amount<1 OR p_amount>100000000 OR p_wait_due IS NULL
+      OR NOT isfinite(p_wait_due) OR p_wait_due<p_at))
+    OR (p_amount IS NULL AND p_wait_due IS NOT NULL) THEN
+    RETURN false;
+  END IF;
+  -- 주문 -> 결제 안내 ID 순 -> 해당 할 일. 결제·취소·연장·정기 삭제와 같은 주문 잠금.
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order
+    AND personal_data_purged_at IS NULL
+    AND (finished_at IS NULL OR finished_at>p_at-interval '30 days')
+    AND (cancelled_at IS NULL OR cancelled_at<=p_at)
+    AND remake_of_order_id IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order ORDER BY id FOR UPDATE;
+  SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order AND id=p_request
+    AND version=p_revision AND issued_at<=p_at
+    AND (arrived_at IS NULL OR arrived_at<=p_at)
+    AND (closed_at IS NULL OR closed_at<=p_at)
+    AND (paid_at IS NULL OR paid_at<=p_at)
+    AND (expired_at IS NULL OR expired_at<=p_at);
+  IF NOT FOUND OR NOT (p.status IN ('closed','paid') OR
+      (p.status='expired' AND (o.status='cancelled' OR (p.kind='difference' AND EXISTS (
+        SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order
+          AND c.id=p.change_request_id AND c.status='closed_no_difference' AND c.closed_at<=p_at))))) THEN
+    RETURN false;
+  END IF;
+  -- 서로 다른 주문을 가리키거나 아직 생기지 않은 업무에는 손대지 않는다.
+  PERFORM 1 FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.closed_at IS NULL
+    AND ((a.payment_request_id=p_request AND a.kind IN ('arrival_check','refund_decision'))
+      OR (a.order_id=p_order AND a.kind='refund_decision' AND a.payment_request_id IS NULL))
+    ORDER BY a.id FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.payment_request_id=p_request
+    AND a.kind IN ('arrival_check','refund_decision') AND a.closed_at IS NULL
+    AND (a.order_id IS DISTINCT FROM p_order OR a.opened_at>p_at)) THEN RETURN false; END IF;
+
+  IF p_amount IS NULL THEN
+    -- 미입금은 금액이 없는 대조 할 일을 닫는 결정이다. 기존 받은 금액이나 결제 확인을 바꾸지 않는다.
+    IF p.status='paid' OR p.arrived_amount IS NOT NULL OR NOT EXISTS (
+      SELECT 1 FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+        AND a.payment_request_id=p_request AND a.kind='arrival_check' AND a.closed_at IS NULL) THEN
+      RETURN false;
+    END IF;
+    UPDATE public.payment_requests SET version=version+1 WHERE shop_id=p_shop AND order_id=p_order AND id=p_request;
+  ELSE
+    IF coalesce(p.arrived_amount,0)::bigint+p_amount>least(100000000::bigint,p.amount::bigint*10) THEN
+      RETURN false;
+    END IF;
+    sum_arrived := coalesce(p.arrived_amount,0)+p_amount;
+    -- 384의 접미사 없는 키도 포함하여 이미 열린 업무(사유·대기 시각·알림)를 재사용한다.
+    IF (SELECT count(*) FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+      AND a.payment_request_id=p_request AND a.kind='refund_decision' AND a.closed_at IS NULL)>1 THEN
+      RETURN false;
+    END IF;
+    SELECT * INTO t FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+      AND a.payment_request_id=p_request AND a.kind='refund_decision' AND a.closed_at IS NULL;
+    task_id := t.id;
+    IF task_id IS NULL THEN
+      SELECT coalesce(max(r.counted_arrived_amount),0) INTO counted FROM public.refunds r
+        WHERE r.shop_id=p_shop AND r.order_id=p_order AND r.payment_request_id=p_request;
+      IF counted>0 OR p.status='paid' THEN
+        refund_cause := 'over_received';
+      ELSIF o.status='cancelled' AND o.cancel_kind IN ('customer','shop')
+        AND p.close_reason='order_cancelled'
+        AND ((p.claimed_at IS NOT NULL AND p.claimed_at<=p.closed_at AND p.claim_rejected_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM public.payments v WHERE v.shop_id=p_shop AND v.order_id=p_order AND v.payment_request_id=p.id AND v.voided_at>=p.claimed_at))
+          OR p.mismatch_at<=p.closed_at) THEN
+        IF EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.cancelled_order_id=p_order) THEN
+          refund_cause := 'over_received';
+        ELSE
+          refund_cause := CASE o.cancel_kind WHEN 'customer' THEN 'customer_cancel' ELSE 'shop_cancel' END;
+        END IF;
+      ELSIF o.status='cancelled' THEN
+        refund_cause := 'paid_after_cancel';
+      ELSE
+        refund_cause := 'over_received';
+      END IF;
+      -- 취소 API가 결제 안내 없이 주문에만 남긴 취소 환불 업무도 같은 취소의 한 건이다.
+      -- 이 입금이 취소의 계산에 드는 경우에만 결제 안내를 연결한다. 확인된 결제의 추가 입금이나
+      -- 취소 전에 닫힌 별도 안내는 취소 환불 업무에 합치지 않는다(A29). 사유/이벤트 키/대기/알림은 유지한다.
+      IF refund_cause IN ('customer_cancel','shop_cancel') THEN
+        IF (SELECT count(*) FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+            AND a.payment_request_id IS NULL AND a.kind='refund_decision' AND a.closed_at IS NULL
+            AND a.detail->>'cause'=refund_cause)>1 OR EXISTS (SELECT 1 FROM public.owner_tasks a
+              WHERE a.shop_id=p_shop AND a.order_id=p_order AND a.payment_request_id IS NULL
+                AND a.kind='refund_decision' AND a.closed_at IS NULL AND a.detail->>'cause'=refund_cause
+                AND a.opened_at>p_at) THEN RETURN false; END IF;
+        SELECT a.id INTO task_id FROM public.owner_tasks a WHERE a.shop_id=p_shop AND a.order_id=p_order
+          AND a.payment_request_id IS NULL AND a.kind='refund_decision' AND a.closed_at IS NULL
+          AND a.detail->>'cause'=refund_cause AND a.opened_at<=p_at;
+        IF task_id IS NOT NULL THEN
+          UPDATE public.owner_tasks SET payment_request_id=p_request WHERE shop_id=p_shop AND id=task_id;
+        END IF;
+      END IF;
+    END IF;
+
+    UPDATE public.payment_requests SET arrived_amount=sum_arrived,arrived_at=p_at,version=version+1
+      WHERE shop_id=p_shop AND order_id=p_order AND id=p_request;
+    -- A22: "끝난 뒤 늦은 신고나 들어온 입금 대조로 그 주문의 일이 다시 열리면 finished_at을 비우고
+    -- ... 다시 끝날 때까지 지우지 않습니다." 결제 안내가 있는 원래 주문만 대상이며 재제작에는 안내가 없다.
+    -- 기존 보존 시각이 있었을 때만 주문 revision을 바꾼다. 다른 주문 저장을 불필요하게 막지 않는다.
+    UPDATE public.orders SET finished_at=NULL, lock_version=lock_version+1, updated_at=p_at
+      WHERE shop_id=p_shop AND id=p_order;
+
+    IF task_id IS NULL THEN
+      INSERT INTO public.owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,wait_status,wait_due_at,opened_at,detail)
+        VALUES(p_shop,'task:refund_decision:'||p_request::text||':'||sum_arrived::text,p_order,p_request,
+          'refund_decision','waiting',p_wait_due,p_at,jsonb_build_object('cause',refund_cause)) RETURNING id INTO task_id;
+      INSERT INTO public.owner_alerts(shop_id,event_key,owner_task_id,kind,next_attempt_at,created_at)
+        VALUES(p_shop,'alert:new_task:'||task_id::text,task_id,'new_task',p_at,p_at);
+    END IF;
+  END IF;
+  -- 현재 안내의 대조만 닫고, 끝난 시각이 비어 있으면 0073 정기 복구가 실제 업무 종료 시각으로 채운다.
+  UPDATE public.owner_tasks SET closed_at=p_at, detail=coalesce(detail,'{}'::jsonb)||
+    jsonb_build_object('result',CASE WHEN p_amount IS NULL THEN 'not_received' ELSE 'arrived' END)
+    WHERE shop_id=p_shop AND order_id=p_order AND payment_request_id=p_request
+      AND kind='arrival_check' AND closed_at IS NULL;
+  RETURN true;
+END
+$record_unmatched$;
+
+-- 0072: 이전 결제 안내의 환불 결정과 새 안내의 불일치 입금이 겹칠 수 있어 주문 revision도 증가.
+CREATE OR REPLACE FUNCTION public.mark_payment_mismatch(p_shop uuid, p_order uuid, p_request uuid,
+  p_revision integer, p_at timestamptz, p_amount integer)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $mark_mismatch$
+DECLARE
+  p public.payment_requests%ROWTYPE;
+BEGIN
+  IF p_amount IS NULL OR p_amount<=0 OR p_amount>100000000 THEN RETURN false; END IF;
+  p := public.lock_first_payment_for_reconciliation(p_shop,p_order,p_request,p_revision,p_at,'mismatch');
+  IF p.id IS NULL OR p_amount=p.amount OR p_amount>p.amount*10 THEN RETURN false; END IF;
+  UPDATE public.payment_requests SET status='mismatch',mismatch_amount=p_amount,mismatch_at=p_at,
+    arrived_amount=p_amount,arrived_at=p_at,version=version+1 WHERE shop_id=p_shop AND order_id=p_order AND id=p_request;
+  UPDATE public.orders SET lock_version=lock_version+1,updated_at=p_at WHERE shop_id=p_shop AND id=p_order;
+  UPDATE public.owner_tasks SET wait_status='answered',closed_at=p_at WHERE shop_id=p_shop AND kind='payment_claim'
+    AND payment_request_id=p_request AND (order_id=p_order OR order_id IS NULL) AND wait_status IN ('waiting','late')
+    AND closed_at IS NULL AND opened_at<=p_at;
+  RETURN true;
+END
+$mark_mismatch$;
+
+-- 기존 환불·재제작 트리거는 제한 함수 안에서도 동일한 규칙과 테이블을 사용한다.
+CREATE OR REPLACE FUNCTION public.refunds_unconfirmed_check() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $unconfirmed$
+DECLARE
+  arrived integer;
+  confirmed bigint;
+  latest integer;
+  prior integer;
+BEGIN
+  IF NEW.payment_request_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+  SELECT r.arrived_amount INTO arrived FROM public.payment_requests r WHERE r.id = NEW.payment_request_id AND r.shop_id = NEW.shop_id FOR NO KEY UPDATE;
+  IF NOT FOUND THEN
+    RETURN NEW;
+  END IF;
+  IF arrived IS NULL THEN
+    RAISE EXCEPTION 'refunds_unconfirmed: 그 결제 안내에 들어온 금액이 없음' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.counted_arrived_amount IS NULL THEN
+    NEW.counted_arrived_amount := arrived;
+  END IF;
+  IF NEW.counted_arrived_amount > arrived THEN
+    RAISE EXCEPTION 'refunds_unconfirmed: 셈한 들어온 금액(%원)이 그 결제 안내의 들어온 금액(%원)을 넘음', NEW.counted_arrived_amount, arrived
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'INSERT' OR NEW.payment_request_id IS DISTINCT FROM OLD.payment_request_id
+     OR NEW.counted_arrived_amount IS DISTINCT FROM OLD.counted_arrived_amount THEN
+    SELECT max(f.counted_arrived_amount) INTO latest FROM public.refunds f WHERE f.payment_request_id = NEW.payment_request_id AND f.id <> NEW.id;
+    IF NEW.counted_arrived_amount < latest THEN
+      RAISE EXCEPTION 'refunds_unconfirmed: 앞 환불이 그 결제 안내의 들어온 금액을 %원까지 셈함(새 환불은 그보다 적게 셈하지 못함)', latest
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  IF NEW.cause NOT IN ('paid_after_cancel', 'over_received') THEN
+    RETURN NEW;
+  END IF;
+  SELECT max(f.counted_arrived_amount) INTO prior FROM public.refunds f
+   WHERE f.payment_request_id = NEW.payment_request_id AND f.id <> NEW.id AND f.counted_arrived_amount < NEW.counted_arrived_amount;
+  SELECT coalesce(sum(p.amount), 0) INTO confirmed FROM public.payments p WHERE p.payment_request_id = NEW.payment_request_id AND p.voided_at IS NULL;
+  IF NEW.calculated_amount > NEW.counted_arrived_amount - greatest(confirmed, coalesce(prior, 0)) THEN
+    RAISE EXCEPTION 'refunds_unconfirmed: 환불 계산값(%원)이 그 결제 안내에서 결제로 확인하지 않았고 앞 환불이 셈하지 않은 몫(%원)을 넘음',
+      NEW.calculated_amount, NEW.counted_arrived_amount - greatest(confirmed, coalesce(prior, 0)) USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$unconfirmed$;
+
+CREATE OR REPLACE FUNCTION public.refunds_cancelled_check() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $cancelled$
+BEGIN
+  IF NEW.cancelled_order_id IS NOT NULL AND NEW.cancelled_order_id <> NEW.order_id AND EXISTS (
+       SELECT 1 FROM public.orders o WHERE o.id = NEW.cancelled_order_id AND o.shop_id = NEW.shop_id
+          AND o.remake_of_order_id IS DISTINCT FROM NEW.order_id) THEN
+    RAISE EXCEPTION 'refunds_cancelled: 취소 환불의 취소한 주문(%)은 환불을 남기는 주문(%)이나 그 재제작 주문이어야 함', NEW.cancelled_order_id, NEW.order_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$cancelled$;
+
+CREATE OR REPLACE FUNCTION public.remake_money_check() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $remake_money$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.orders o WHERE o.id = NEW.order_id AND o.shop_id = NEW.shop_id AND o.remake_of_order_id IS NOT NULL) THEN
+    RAISE EXCEPTION '%: 재제작 주문(%)에는 결제 안내·환불·장부 행을 두지 않고 원래 주문에 남김', TG_NAME, NEW.order_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$remake_money$;
+
+-- 계산은 API-049와 공통인 서버 helper에서 수행한다. 제한 함수는 금액과 근거의 경계,
+-- 소유 관계, 업무 및 입금 합계를 다시 확인하고 생성한 행의 ID만 반환한다.
+CREATE FUNCTION public.decide_order_refund(p_shop uuid,p_requested uuid,p_root uuid,p_task uuid,p_payment uuid,p_change uuid,
+  p_cause text,p_decision text,p_amount integer,p_calculated integer,p_basis jsonb,p_reason text,
+  p_revision integer,p_counted integer,p_at timestamptz)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $decide_refund$
+DECLARE
+  o public.orders%ROWTYPE; root public.orders%ROWTYPE; t public.owner_tasks%ROWTYPE;
+  p public.payment_requests%ROWTYPE; received bigint; decided bigint; counted integer; confirmed bigint;
+  target_id uuid; refund_id uuid; send_task_id uuid; ledger_id uuid; refund_key text;
+  k text; n numeric; rule_version integer;
+BEGIN
+  IF p_at IS NULL OR NOT isfinite(p_at) OR p_revision IS NULL OR p_amount IS NULL OR p_calculated IS NULL
+    OR p_amount NOT BETWEEN 0 AND 100000000 OR p_calculated NOT BETWEEN 0 AND p_amount
+    OR p_cause IS NULL OR p_cause NOT IN ('customer_cancel','shop_cancel','change_reduced','paid_after_cancel','over_received')
+    OR p_decision IS NULL OR p_decision NOT IN ('full','partial','none')
+    OR (p_decision='none')<>(p_amount=0) OR (p_cause='change_reduced' AND p_decision='full')
+    OR (p_amount<>p_calculated)<>(p_reason IS NOT NULL)
+    OR (p_reason IS NOT NULL AND (char_length(p_reason) NOT BETWEEN 1 AND 200 OR btrim(p_reason)=''))
+    OR (p_cause='change_reduced')<>(p_change IS NOT NULL)
+    OR (p_cause IN ('paid_after_cancel','over_received') AND p_payment IS NULL)
+    OR (p_cause='change_reduced' AND p_payment IS NOT NULL)
+    OR (p_payment IS NULL)<>(p_counted IS NULL) THEN RETURN NULL; END IF;
+
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_requested AND personal_data_purged_at IS NULL
+    AND finished_at IS NULL AND lock_version=p_revision FOR UPDATE;
+  IF NOT FOUND OR coalesce(o.remake_of_order_id,o.id) IS DISTINCT FROM p_root THEN RETURN NULL; END IF;
+  SELECT * INTO root FROM public.orders WHERE shop_id=p_shop AND id=p_root AND remake_of_order_id IS NULL
+    AND personal_data_purged_at IS NULL AND finished_at IS NULL FOR UPDATE;
+  IF NOT FOUND OR root.customer_id IS DISTINCT FROM o.customer_id THEN RETURN NULL; END IF;
+  IF p_cause IN ('customer_cancel','shop_cancel') THEN
+    IF o.status<>'cancelled' OR o.cancelled_at>p_at
+      OR o.cancel_kind IS DISTINCT FROM (CASE p_cause WHEN 'customer_cancel' THEN 'customer' ELSE 'shop' END) THEN RETURN NULL; END IF;
+  ELSIF p_requested<>p_root THEN RETURN NULL;
+  END IF;
+
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_root ORDER BY id FOR UPDATE;
+  SELECT coalesce(sum(arrived_amount),0) INTO received FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_root;
+  SELECT coalesce(sum(amount),0) INTO decided FROM public.refunds WHERE shop_id=p_shop AND order_id=p_root;
+  IF received>100000000 OR decided+p_amount>received THEN RETURN NULL; END IF;
+  IF p_payment IS NOT NULL THEN
+    SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_root AND id=p_payment;
+    IF NOT FOUND OR p.status NOT IN ('paid','expired','closed') OR p.arrived_amount IS DISTINCT FROM p_counted
+      OR p_counted<1 OR p.arrived_at>p_at THEN RETURN NULL; END IF;
+    SELECT coalesce(max(counted_arrived_amount),0) INTO counted FROM public.refunds
+      WHERE shop_id=p_shop AND order_id=p_root AND payment_request_id=p_payment;
+    IF counted>=p_counted THEN RETURN NULL; END IF;
+    IF p_cause IN ('paid_after_cancel','over_received') THEN
+      SELECT coalesce(sum(amount),0) INTO confirmed FROM public.payments
+        WHERE shop_id=p_shop AND order_id=p_root AND payment_request_id=p_payment AND voided_at IS NULL;
+      IF p_counted<=greatest(counted,confirmed)
+        OR p_calculated<>least(p_counted-greatest(counted,confirmed),received-decided) THEN RETURN NULL; END IF;
+    ELSIF counted<>0 THEN RETURN NULL;
+    END IF;
+  END IF;
+  IF p_change IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.change_requests c
+    WHERE c.shop_id=p_shop AND c.id=p_change AND c.order_id=p_root AND c.status='applied'
+      AND c.amount_delta<0 AND p_calculated=least(-c.amount_delta,received-decided)) THEN RETURN NULL; END IF;
+  IF p_decision='full' AND p_amount<>(CASE WHEN p_cause IN ('paid_after_cancel','over_received') THEN p_calculated ELSE received-decided END)
+    THEN RETURN NULL; END IF;
+  SELECT * INTO t FROM public.owner_tasks WHERE shop_id=p_shop AND id=p_task AND kind='refund_decision'
+    AND order_id=p_requested AND closed_at IS NULL AND opened_at<=p_at AND detail->>'cause'=p_cause
+    AND change_request_id IS NOT DISTINCT FROM p_change AND payment_request_id IS NOT DISTINCT FROM p_payment
+    AND wait_status IN ('waiting','late') FOR UPDATE;
+  IF NOT FOUND OR EXISTS (SELECT 1 FROM public.owner_tasks other WHERE other.shop_id=p_shop AND other.id<>p_task
+    AND other.kind='refund_decision' AND other.order_id=p_requested AND other.closed_at IS NULL
+    AND other.detail->>'cause'=p_cause AND other.change_request_id IS NOT DISTINCT FROM p_change
+    AND ((p_cause IN ('customer_cancel','shop_cancel')) OR other.payment_request_id IS NOT DISTINCT FROM p_payment)) THEN RETURN NULL; END IF;
+
+  -- 허용된 근거 필드만. 수치/시각/조문/재제작 주문 참조 이외의 데이터는 받지 않는다.
+  IF p_basis IS NULL OR jsonb_typeof(p_basis)<>'object' OR octet_length(p_basis::text)>8192
+    OR NOT (p_basis ?& ARRAY['operatingRulesVersion','clauseTitles','cancelledAt','customMaterialOrderedAt','productionStartedAt',
+       'tierRefundPct','preProductionRefundPct','pickupBasisAt','cancellationFeeKrw','receivedAmount','excludedAmount','remakeOrder'])
+    OR (SELECT count(*) FROM jsonb_object_keys(p_basis))<>12 THEN RETURN NULL; END IF;
+  FOREACH k IN ARRAY ARRAY['operatingRulesVersion','cancellationFeeKrw','receivedAmount','excludedAmount','tierRefundPct','preProductionRefundPct'] LOOP
+    IF k IN ('tierRefundPct','preProductionRefundPct') AND p_basis->k='null'::jsonb THEN CONTINUE; END IF;
+    IF jsonb_typeof(p_basis->k)<>'number' THEN RETURN NULL; END IF;
+    n := (p_basis->>k)::numeric;
+    IF n<>trunc(n) OR n<0 OR n>(CASE k WHEN 'operatingRulesVersion' THEN 2147483647 WHEN 'cancellationFeeKrw' THEN 10000000
+       WHEN 'tierRefundPct' THEN 100 WHEN 'preProductionRefundPct' THEN 100 ELSE 100000000 END) THEN RETURN NULL; END IF;
+  END LOOP;
+  SELECT version INTO rule_version FROM public.operating_rules WHERE shop_id=p_shop AND id=root.operating_rules_id;
+  IF (p_basis->>'operatingRulesVersion')::numeric IS DISTINCT FROM rule_version
+    OR (p_basis->>'receivedAmount')::numeric<>received THEN RETURN NULL; END IF;
+  FOREACH k IN ARRAY ARRAY['cancelledAt','customMaterialOrderedAt','productionStartedAt','pickupBasisAt'] LOOP
+    IF p_basis->k='null'::jsonb THEN CONTINUE; END IF;
+    IF jsonb_typeof(p_basis->k)<>'string' OR (p_basis->>k)!~'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$'
+      THEN RETURN NULL; END IF;
+  END LOOP;
+  IF jsonb_typeof(p_basis->'clauseTitles')<>'array' THEN RETURN NULL; END IF;
+  IF jsonb_array_length(p_basis->'clauseTitles')<>(CASE WHEN p_cause IN ('customer_cancel','shop_cancel') THEN 1 ELSE 0 END) THEN RETURN NULL; END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_basis->'clauseTitles') x(value)
+    WHERE jsonb_typeof(x.value)<>'string' OR char_length(x.value#>>'{}') NOT BETWEEN 1 AND 60
+      OR ((x.value#>>'{}') NOT IN ('가게 사정 취소','제작 전 취소','제작 뒤 취소')
+        AND NOT EXISTS (SELECT 1 FROM public.rule_clauses c WHERE c.shop_id=p_shop AND c.operating_rules_id=root.operating_rules_id
+          AND c.clause_key IN ('pre_production_cancel','staged_refund') AND c.title=x.value#>>'{}'))) THEN RETURN NULL; END IF;
+  IF p_basis->'remakeOrder' IS DISTINCT FROM (CASE WHEN p_requested=p_root THEN 'null'::jsonb
+    ELSE jsonb_build_object('orderId',o.id,'orderNo',o.order_no) END) THEN RETURN NULL; END IF;
+
+  -- 같은 업무/결제 안내의 입금 합에는 UNIQUE 제약도 적용한다.
+  target_id := CASE WHEN p_cause IN ('customer_cancel','shop_cancel') THEN p_requested
+    WHEN p_cause='change_reduced' THEN p_change ELSE p_payment END;
+  refund_key := 'refund:'||target_id::text||':'||p_cause||CASE WHEN p_cause IN ('paid_after_cancel','over_received') THEN ':'||p_counted::text ELSE '' END;
+  INSERT INTO public.refunds(shop_id,order_id,cause,change_request_id,payment_request_id,counted_arrived_amount,cancelled_order_id,
+    event_key,decision,amount,calculated_amount,calc_basis,override_reason,decided_at)
+  VALUES(p_shop,p_root,p_cause,p_change,p_payment,p_counted,CASE WHEN p_cause IN ('customer_cancel','shop_cancel') THEN p_requested ELSE NULL END,
+    refund_key,p_decision,p_amount,p_calculated,p_basis,p_reason,p_at)
+  ON CONFLICT DO NOTHING RETURNING id INTO refund_id;
+  IF refund_id IS NULL THEN RETURN NULL; END IF;
+  UPDATE public.owner_tasks SET wait_status='answered',closed_at=p_at WHERE shop_id=p_shop AND id=p_task;
+  IF p_amount>0 THEN
+    INSERT INTO public.owner_tasks(shop_id,event_key,order_id,refund_id,kind,opened_at)
+      VALUES(p_shop,'task:refund_send:'||refund_id::text,p_root,refund_id,'refund_send',p_at) RETURNING id INTO send_task_id;
+    INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+      VALUES(p_shop,'notice:'||refund_id::text||':refund',o.customer_id,o.consultation_id,p_root,'refund','refund:v1',
+        '환불 금액은 '||p_amount::text||'원이에요. 가게 계좌에서 반환하거나 카드 결제를 취소해 드려요. 계좌로 환불받으시려면 은행, 계좌번호, 예금주를 한 번에 적어 주세요. 카드로 결제하셨다면 계좌는 적지 않으셔도 돼요.','deferred',p_at);
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_root) ON CONFLICT(order_id) DO NOTHING;
+    SELECT l.id INTO STRICT ledger_id FROM public.ledger_rows l WHERE l.shop_id=p_shop AND l.order_id=p_root;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,ledger_id,'ledger:'||refund_id::text||':refund','refund',p_at,p_at);
+  END IF;
+  UPDATE public.orders SET lock_version=lock_version+1,updated_at=p_at WHERE shop_id=p_shop AND id IN (p_requested,p_root);
+  RETURN refund_id;
+END
+$decide_refund$;
+
+-- xmin은 제한된 컬럼 SELECT만으로 읽을 수 없어 계좌 없는 투영으로 제공한다.
+CREATE FUNCTION public.read_order_refund(p_shop uuid,p_refund uuid)
+RETURNS TABLE(shop_id uuid,id uuid,order_id uuid,cause text,decision text,amount integer,calculated_amount integer,
+  calc_basis jsonb,override_reason text,method text,decided_at timestamptz,sent_at timestamptz,revision text)
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $read_refund$
+  SELECT r.shop_id,r.id,r.order_id,r.cause,r.decision,r.amount,r.calculated_amount,r.calc_basis,r.override_reason,
+    r.method,r.decided_at,r.sent_at,r.xmin::text
+  FROM public.refunds r JOIN public.orders o ON o.shop_id=p_shop AND o.id=r.order_id
+  LEFT JOIN public.orders c ON c.shop_id=p_shop AND c.id=r.cancelled_order_id
+  WHERE r.shop_id=p_shop AND r.id=p_refund AND o.personal_data_purged_at IS NULL AND c.personal_data_purged_at IS NULL
+$read_refund$;
+
+CREATE FUNCTION public.read_order_refund_account(p_shop uuid,p_refund uuid)
+RETURNS TABLE(shop_id uuid,bank_name text,account_enc text,holder_name text)
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $read_refund_account$
+  SELECT r.shop_id,r.refund_bank_name,r.refund_account_enc,r.refund_holder_name
+  FROM public.refunds r JOIN public.orders o ON o.shop_id=p_shop AND o.id=r.order_id
+  LEFT JOIN public.orders c ON c.shop_id=p_shop AND c.id=r.cancelled_order_id
+  WHERE r.shop_id=p_shop AND r.id=p_refund AND o.personal_data_purged_at IS NULL AND c.personal_data_purged_at IS NULL
+$read_refund_account$;
+
+CREATE FUNCTION public.mark_order_refund_sent(p_shop uuid,p_refund uuid,p_revision text,p_method text,
+  p_bank text,p_enc text,p_last4 text,p_holder text,p_at timestamptz)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $mark_refund_sent$
+DECLARE
+  f public.refunds%ROWTYPE; o public.orders%ROWTYPE; root public.orders%ROWTYPE; ledger_id uuid; rv text;
+  send_task_id uuid;
+BEGIN
+  IF p_at IS NULL OR NOT isfinite(p_at) OR p_method IS NULL OR p_method NOT IN ('bank_transfer','card_cancel')
+    OR p_revision IS NULL OR p_revision!~'^[A-Za-z0-9._-]{1,64}$'
+    OR (p_enc IS NULL)<>(p_last4 IS NULL) OR (p_enc IS NULL)<>(p_bank IS NULL) OR (p_enc IS NULL)<>(p_holder IS NULL)
+    OR (p_enc IS NOT NULL AND (p_method<>'bank_transfer' OR p_enc!~'^v[1-9][0-9]{0,2}:[A-Za-z0-9_-]{39,}$'
+      OR char_length(p_enc)>256 OR p_last4!~'^[0-9]{4}$' OR char_length(p_bank) NOT BETWEEN 1 AND 30
+      OR char_length(p_holder) NOT BETWEEN 1 AND 30 OR btrim(p_bank)='' OR btrim(p_holder)='')) THEN RETURN 'invalid_state'; END IF;
+  SELECT * INTO f FROM public.refunds WHERE shop_id=p_shop AND id=p_refund;
+  IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=coalesce(f.cancelled_order_id,f.order_id)
+    AND personal_data_purged_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+  SELECT * INTO root FROM public.orders WHERE shop_id=p_shop AND id=f.order_id AND personal_data_purged_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+  SELECT * INTO f FROM public.refunds WHERE shop_id=p_shop AND id=p_refund FOR UPDATE;
+  SELECT xmin::text INTO rv FROM public.refunds WHERE shop_id=p_shop AND id=p_refund;
+  IF f.sent_at IS NOT NULL THEN RETURN 'unchanged'; END IF;
+  IF f.amount=0 OR f.decided_at>p_at OR rv IS DISTINCT FROM p_revision OR o.finished_at IS NOT NULL OR root.finished_at IS NOT NULL THEN RETURN 'invalid_state'; END IF;
+  IF p_method='bank_transfer' AND p_enc IS NULL AND f.refund_account_enc IS NULL THEN RETURN 'account_required'; END IF;
+  PERFORM 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.refund_id=p_refund AND t.kind='refund_send'
+    AND t.order_id=f.order_id AND t.closed_at IS NULL AND t.opened_at<=p_at ORDER BY t.id FOR UPDATE;
+  IF (SELECT count(*) FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.refund_id=p_refund AND t.kind='refund_send'
+    AND t.order_id=f.order_id AND t.closed_at IS NULL AND t.opened_at<=p_at)<>1 THEN RETURN 'invalid_state'; END IF;
+  UPDATE public.refunds SET method=p_method,sent_at=p_at,
+    refund_bank_name=coalesce(p_bank,refund_bank_name),refund_account_enc=coalesce(p_enc,refund_account_enc),
+    refund_account_last4=coalesce(p_last4,refund_account_last4),refund_holder_name=coalesce(p_holder,refund_holder_name)
+    WHERE shop_id=p_shop AND id=p_refund;
+  UPDATE public.owner_tasks SET closed_at=p_at WHERE shop_id=p_shop AND order_id=f.order_id AND refund_id=p_refund
+    AND kind='refund_send' AND closed_at IS NULL RETURNING id INTO send_task_id;
+  INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+    VALUES(p_shop,'notice:'||p_refund::text||':refund_sent',o.customer_id,o.consultation_id,f.order_id,'refund_sent','refund_sent:v1',
+      '환불 '||f.amount::text||'원을 '||CASE p_method WHEN 'bank_transfer' THEN '보냈어요.' ELSE '카드 결제 취소로 돌려드렸어요.' END,
+      'deferred',p_at);
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,f.order_id) ON CONFLICT(order_id) DO NOTHING;
+    SELECT l.id INTO STRICT ledger_id FROM public.ledger_rows l WHERE l.shop_id=p_shop AND l.order_id=f.order_id;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,ledger_id,'ledger:'||p_refund::text||':refund_sent','refund_sent',p_at,p_at);
+  END IF;
+  RETURN 'done';
+END
+$mark_refund_sent$;
+
+REVOKE ALL ON FUNCTION public.decide_order_refund(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,integer,jsonb,text,integer,integer,timestamptz),
+  public.mark_order_refund_sent(uuid,uuid,text,text,text,text,text,text,timestamptz),
+  public.read_order_refund(uuid,uuid), public.read_order_refund_account(uuid,uuid) FROM PUBLIC;
+DO $refund_acl$
+DECLARE denied name; fn text;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT SELECT (cancelled_order_id) ON public.refunds TO siljang_runtime;
+  END IF;
+  FOREACH fn IN ARRAY ARRAY[
+    'public.decide_order_refund(uuid,uuid,uuid,uuid,uuid,uuid,text,text,integer,integer,jsonb,text,integer,integer,timestamptz)',
+    'public.mark_order_refund_sent(uuid,uuid,text,text,text,text,text,text,timestamptz)',
+    'public.read_order_refund(uuid,uuid)', 'public.read_order_refund_account(uuid,uuid)'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+      EXECUTE 'GRANT EXECUTE ON FUNCTION '||fn||' TO siljang_runtime';
+    END IF;
+    FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+      EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM %I',fn,denied);
+      IF pg_catalog.has_function_privilege(denied,fn,'EXECUTE') THEN
+        RAISE EXCEPTION '0076: 제한 함수의 공개 역할 실행 권한 상속';
+      END IF;
+    END LOOP;
+  END LOOP;
+END
+$refund_acl$;
+
+-- 항목 539 / SPEC-033: 취소한 확인 뒤의 새 요청만 이전 거절 표시를 비울 수 있다.
+CREATE FUNCTION public.reclaim_payment_claim(p_shop uuid,p_order uuid,p_request uuid,p_revision integer,
+  p_void uuid,p_card uuid,p_at timestamptz,p_depositor text,p_expired_here boolean)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $reclaim$
+DECLARE
+  o public.orders%ROWTYPE;
+  p public.payment_requests%ROWTYPE;
+  latest_void uuid;
+  void_at timestamptz;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_request IS NULL OR p_revision IS NULL
+    OR p_void IS NULL OR p_card IS NULL OR p_at IS NULL OR NOT isfinite(p_at)
+    OR p_at>statement_timestamp()+interval '2 minutes' OR p_expired_here IS NULL
+    OR p_depositor IS NULL OR char_length(p_depositor) NOT BETWEEN 1 AND 30 OR btrim(p_depositor)='' THEN RETURN false; END IF;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order
+    AND status IN ('awaiting_payment','payment_overdue') AND personal_data_purged_at IS NULL
+    AND finished_at IS NULL AND remake_of_order_id IS NULL AND confirmed_payment_id IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order AND id=p_request
+    AND kind IN ('first','reissue') AND status IN ('open','expired') AND version=p_revision
+    AND claimed_at IS NOT NULL AND arrived_amount IS NULL AND paid_at IS NULL
+    AND delivered_at<=p_at AND issued_at<=p_at AND due_cap_at>p_at
+    AND (NOT needs_amount_confirm OR amount_confirmed_at IS NOT NULL) AND amount_declined_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  IF (p.status='open' AND (o.status<>'awaiting_payment' OR p.expired_at IS NOT NULL OR p.due_at<=p_at))
+    OR (p.status='expired' AND (o.status<>'payment_overdue' OR p.expired_at IS NULL OR p.expired_at>p_at OR p.due_at>p_at))
+    OR (p_expired_here AND (p.status<>'expired' OR p.expired_at<>p_at)) THEN RETURN false; END IF;
+  SELECT v.id,v.voided_at INTO latest_void,void_at FROM public.payments v
+    LEFT JOIN public.notifications n ON n.shop_id=p_shop AND n.order_id=v.order_id AND n.kind='payment_corrected'
+      AND n.event_key='notice:'||v.id::text||':payment_corrected'
+    WHERE v.shop_id=p_shop AND v.order_id=p_order AND v.payment_request_id=p_request AND v.voided_at IS NOT NULL
+    ORDER BY v.voided_at DESC,substring(n.template_key from '^payment_corrected:v1:([0-9]{1,10})$')::bigint DESC NULLS LAST,v.confirmed_at DESC,v.id DESC LIMIT 1;
+  IF NOT FOUND OR latest_void<>p_void OR void_at<=p.claimed_at OR p_at<=void_at
+    OR (p.claim_rejected_at IS NOT NULL AND p.claim_rejected_at>void_at)
+    OR EXISTS (SELECT 1 FROM public.payments v WHERE v.shop_id=p_shop AND v.order_id=p_order AND v.voided_at IS NULL)
+    OR EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.payment_request_id=p_request AND t.kind='payment_claim' AND t.closed_at IS NULL)
+    OR NOT EXISTS (SELECT 1 FROM public.confirm_cards c WHERE c.shop_id=p_shop AND c.id=p_card
+      AND c.order_id=p_order AND c.customer_id=o.customer_id AND c.consultation_id=o.consultation_id
+      AND c.kind='payment_claim' AND c.order_version=o.version AND c.used_at IS NULL AND c.created_at<=p_at AND c.expires_at>p_at
+      AND c.payload->'paymentClaimBinding'->>'paymentRequestId'=p_request::text
+      AND c.payload->'paymentClaimBinding'->'amount'=to_jsonb(p.amount)
+      AND c.payload->'paymentClaimBinding'->>'dueAt'=to_char(p.due_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      AND c.payload->'paymentClaimBinding'->'awaitingDelivery'='false'::jsonb
+      AND c.payload->'paymentClaimBinding'->'version'=to_jsonb(CASE WHEN p_expired_here THEN p_revision-1 ELSE p_revision END))
+    THEN RETURN false; END IF;
+  UPDATE public.payment_requests SET status='claimed',claimed_at=p_at,claim_card_id=p_card,depositor_name=p_depositor,
+    claim_rejected_at=NULL,version=version+1 WHERE shop_id=p_shop AND order_id=p_order AND id=p_request;
+  RETURN true;
+END
+$reclaim$;
+
+REVOKE ALL ON FUNCTION public.reclaim_payment_claim(uuid,uuid,uuid,integer,uuid,uuid,timestamptz,text,boolean) FROM PUBLIC;
+DO $reclaim_acl$
+DECLARE denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.reclaim_payment_claim(uuid,uuid,uuid,integer,uuid,uuid,timestamptz,text,boolean) TO siljang_runtime;
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.reclaim_payment_claim(uuid,uuid,uuid,integer,uuid,uuid,timestamptz,text,boolean) FROM %I',denied);
+    IF pg_catalog.has_function_privilege(denied,'public.reclaim_payment_claim(uuid,uuid,uuid,integer,uuid,uuid,timestamptz,text,boolean)','EXECUTE') THEN
+      RAISE EXCEPTION '0077: 제한 함수의 공개 역할 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$reclaim_acl$;
+
+-- 새 요청 때 이전 거절 표시를 비워도 닫힌 업무의 결과를 보존한다.
+CREATE OR REPLACE FUNCTION public.reject_payment_claim(p_shop uuid, p_order uuid, p_request uuid, p_revision integer, p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $reject_claim$
+DECLARE
+  o public.orders%ROWTYPE;
+  p public.payment_requests%ROWTYPE;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_request IS NULL OR p_revision IS NULL
+    OR p_at IS NULL OR NOT isfinite(p_at) OR p_at>statement_timestamp()+interval '2 minutes' THEN
+    RETURN false;
+  END IF;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order
+    AND status IN ('awaiting_payment','payment_overdue') AND personal_data_purged_at IS NULL AND finished_at IS NULL
+    AND confirmed_payment_id IS NULL AND remake_of_order_id IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order ORDER BY id FOR UPDATE;
+  SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_order AND id=p_request
+    AND version=p_revision AND kind IN ('first','reissue') AND status='claimed' AND claimed_at<=p_at
+    AND claim_rejected_at IS NULL AND arrived_amount IS NULL;
+  IF NOT FOUND
+    OR EXISTS (SELECT 1 FROM public.payments v WHERE v.shop_id=p_shop AND v.order_id=p_order AND v.voided_at IS NULL)
+    OR EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.payment_request_id=p_request
+       AND t.kind='payment_claim' AND t.closed_at IS NULL AND (t.opened_at>p_at OR (t.order_id IS NOT NULL AND t.order_id<>p_order))) THEN
+    RETURN false;
+  END IF;
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_shop::text,41027));
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_shop::text||':'||o.pickup_day::text,41029));
+  PERFORM 1 FROM public.calendar_days d WHERE d.shop_id=p_shop AND d.day=o.pickup_day FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  IF o.status='payment_overdue' THEN
+    IF p.expired_at IS NULL OR p.expired_at>p_at OR p.claimed_at<p.due_at OR p.due_at>p_at
+      OR EXISTS (SELECT 1 FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.status IN ('held','fixed')) THEN
+      RETURN false;
+    END IF;
+  ELSIF p.expired_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM public.slot_holds h
+      WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.payment_request_id=p_request
+      AND h.day=o.pickup_day AND h.status='held' AND h.hold_key='hold:'||p_order::text||':'||p_request::text) THEN
+    RETURN false;
+  END IF;
+  UPDATE public.payment_requests SET status=CASE WHEN o.status='payment_overdue' THEN 'expired' ELSE 'open' END,
+    claim_rejected_at=p_at,version=version+1 WHERE shop_id=p_shop AND id=p_request;
+  UPDATE public.owner_tasks SET wait_status='answered',closed_at=p_at,detail=coalesce(detail,'{}'::jsonb)||jsonb_build_object('result','not_received') WHERE shop_id=p_shop AND kind='payment_claim'
+    AND payment_request_id=p_request AND (order_id=p_order OR order_id IS NULL) AND wait_status IN ('waiting','late')
+    AND closed_at IS NULL AND opened_at<=p_at;
+  RETURN true;
+END
+$reject_claim$;
+
+-- TASK-122 / SPEC-046: 0078의 취소 단일 구현. 인증된 두 경로만 실행한다.
+CREATE FUNCTION public.cancel_order_payment(p_shop uuid,p_order uuid,p_status text)
+RETURNS public.payment_requests LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp
+AS $cancel_payment$
+DECLARE p public.payment_requests%ROWTYPE;
+BEGIN
+  -- 만료된 첫/다시 낸 현 안내 또는 여전히 열린 변경의 만료 안내만 취소로 닫는다.
+  SELECT * INTO p FROM public.payment_requests x WHERE x.shop_id=p_shop AND x.order_id=p_order AND (
+    x.status IN ('open','claimed','mismatch') OR (x.status='expired' AND (
+      (x.kind IN ('first','reissue') AND p_status='payment_overdue' AND NOT EXISTS (
+        SELECT 1 FROM public.payment_requests newer WHERE newer.shop_id=p_shop AND newer.order_id=p_order
+          AND newer.kind IN ('first','reissue') AND (newer.issued_at,newer.id)>(x.issued_at,x.id)))
+      OR (x.kind='difference' AND EXISTS (
+        SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.id=x.change_request_id
+          AND c.status='awaiting_difference')))))
+    ORDER BY (x.status IN ('open','claimed','mismatch')) DESC,x.issued_at DESC,x.id DESC LIMIT 1;
+  RETURN p;
+END
+$cancel_payment$;
+
+CREATE FUNCTION public.cancel_order_has_claim(p_shop uuid,p_order uuid,p public.payment_requests)
+RETURNS boolean LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp
+AS $cancel_claim$
+BEGIN
+  RETURN p.id IS NOT NULL AND (p.status='claimed' OR (p.status='expired' AND p.claimed_at IS NOT NULL
+    AND p.claim_rejected_at IS NULL AND NOT EXISTS (SELECT 1 FROM public.payments v
+      WHERE v.shop_id=p_shop AND v.order_id=p_order AND v.payment_request_id=p.id AND v.voided_at>=p.claimed_at)));
+END
+$cancel_claim$;
+
+-- 0078의 달력→자리→변경→제작 잠금 순서는 미리보기와 실제 취소에 공통이다.
+CREATE FUNCTION public.lock_cancel_order_dependencies(p_shop uuid,p_order uuid)
+RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp
+AS $cancel_dependencies$
+DECLARE hold_day date;
+BEGIN
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_shop::text,41027));
+  FOR hold_day IN SELECT DISTINCT h.day FROM public.slot_holds h
+    WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.status IN ('held','fixed') ORDER BY h.day LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended(p_shop::text||':'||hold_day::text,41029));
+    PERFORM 1 FROM public.calendar_days d WHERE d.shop_id=p_shop AND d.day=hold_day FOR UPDATE;
+  END LOOP;
+  PERFORM 1 FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.status IN ('held','fixed') ORDER BY h.id FOR UPDATE;
+  PERFORM 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.status IN ('requested','awaiting_difference') ORDER BY c.id FOR UPDATE;
+  PERFORM 1 FROM public.productions pr WHERE pr.shop_id=p_shop AND pr.order_id=p_order FOR UPDATE;
+END
+$cancel_dependencies$;
+
+CREATE FUNCTION public.cancel_order_core(p_shop uuid,p_order uuid,p_revision integer,p_at timestamptz,
+  p_kind text,p_reason text,p_wait_due timestamptz)
+RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp
+AS $cancel_core$
+DECLARE
+  o public.orders%ROWTYPE;
+  root public.orders%ROWTYPE;
+  p public.payment_requests%ROWTYPE;
+  has_claim boolean;
+  received bigint;
+  decided bigint;
+  task_id uuid;
+  ledger_id uuid;
+  compensation text;
+BEGIN
+  IF p_shop IS NULL OR p_order IS NULL OR p_revision IS NULL OR p_at IS NULL OR NOT isfinite(p_at)
+    OR p_at>statement_timestamp()+interval '2 minutes' OR p_kind IS NULL OR p_kind NOT IN ('shop','customer')
+    OR (p_kind='shop' AND (p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 200 OR btrim(p_reason)=''))
+    OR (p_kind='customer' AND p_reason IS NOT NULL)
+    OR p_wait_due IS NULL OR NOT isfinite(p_wait_due) OR p_wait_due<p_at THEN RETURN 'invalid_state'; END IF;
+  -- 손님/상담은 API에서 먼저 잠근다. 주문(재제작→원래 주문)→결제 안내→달력 날짜 오름차순.
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order AND personal_data_purged_at IS NULL FOR UPDATE;
+  IF NOT FOUND OR o.status NOT IN ('requested','awaiting_payment','payment_overdue','confirmed')
+    OR o.finished_at IS NOT NULL OR o.lock_version<>p_revision OR greatest(o.requested_at,o.updated_at)>p_at
+    THEN RETURN 'invalid_state'; END IF;
+  SELECT * INTO root FROM public.orders WHERE shop_id=p_shop AND id=coalesce(o.remake_of_order_id,o.id)
+    AND remake_of_order_id IS NULL AND personal_data_purged_at IS NULL AND finished_at IS NULL FOR UPDATE;
+  IF NOT FOUND OR root.customer_id IS DISTINCT FROM o.customer_id OR root.updated_at>p_at THEN RETURN 'invalid_state'; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=root.id ORDER BY id FOR UPDATE;
+  p := public.cancel_order_payment(p_shop,p_order,o.status);
+  has_claim := public.cancel_order_has_claim(p_shop,p_order,p);
+  -- 이미 이 취소의 결정/업무가 있거나, 맞추는 중인 안내에 별도 업무가 있는 모순된 기록은 변경하지 않는다.
+  IF EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.order_id=p_order
+       AND t.kind='refund_decision' AND t.detail->>'cause'=p_kind||'_cancel')
+    OR EXISTS (SELECT 1 FROM public.refunds r WHERE r.shop_id=p_shop AND r.order_id=root.id AND r.cancelled_order_id=p_order)
+    OR (p.status='mismatch' AND EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.order_id=p_order
+      AND t.payment_request_id=p.id AND t.kind='refund_decision' AND t.closed_at IS NULL))
+    OR (p.id IS NOT NULL AND greatest(p.issued_at,p.claimed_at,p.mismatch_at,p.arrived_at,p.expired_at)>p_at)
+    THEN RETURN 'invalid_state'; END IF;
+  SELECT coalesce(sum(arrived_amount),0) INTO received FROM public.payment_requests WHERE shop_id=p_shop AND order_id=root.id;
+  SELECT coalesce(sum(amount),0) INTO decided FROM public.refunds WHERE shop_id=p_shop AND order_id=root.id;
+  IF decided>received THEN RETURN 'invalid_state'; END IF;
+  PERFORM public.lock_cancel_order_dependencies(p_shop,p_order);
+  -- 열린 대기 업무를 종료하되, 기존 환불/별도 입금 대조/신고는 유지한다.
+  PERFORM 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.closed_at IS NULL
+    AND t.kind IN ('custom_order','change_request','payment_claim','payment_mismatch','payment_overdue')
+    AND (t.order_id=p_order
+      OR EXISTS (SELECT 1 FROM public.payment_requests a WHERE a.shop_id=p_shop AND a.order_id=p_order AND a.id=t.payment_request_id)
+      OR EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.id=t.change_request_id))
+    ORDER BY t.id FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.closed_at IS NULL
+    AND t.kind IN ('custom_order','change_request','payment_claim','payment_mismatch','payment_overdue')
+    AND (t.order_id=p_order
+      OR EXISTS (SELECT 1 FROM public.payment_requests a WHERE a.shop_id=p_shop AND a.order_id=p_order AND a.id=t.payment_request_id)
+      OR EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.id=t.change_request_id))
+    AND t.opened_at>p_at) THEN RETURN 'invalid_state'; END IF;
+
+  UPDATE public.orders SET status='cancelled',cancel_kind=p_kind,cancelled_at=p_at,cancel_reason=p_reason,
+    updated_at=p_at,lock_version=lock_version+1 WHERE shop_id=p_shop AND id=p_order;
+  IF root.id<>p_order THEN
+    UPDATE public.orders SET lock_version=lock_version+1,updated_at=p_at WHERE shop_id=p_shop AND id=root.id;
+  END IF;
+  UPDATE public.slot_holds SET status='released',released_at=p_at,release_reason='order_cancelled'
+    WHERE shop_id=p_shop AND order_id=p_order AND status IN ('held','fixed');
+  IF p.id IS NOT NULL THEN
+    UPDATE public.payment_requests SET status='closed',closed_at=p_at,close_reason='order_cancelled',version=version+1
+      WHERE shop_id=p_shop AND order_id=p_order AND id=p.id;
+  END IF;
+  UPDATE public.change_requests SET status='closed_by_cancel',closed_at=p_at,lock_version=lock_version+1
+    WHERE shop_id=p_shop AND order_id=p_order AND status IN ('requested','awaiting_difference');
+  UPDATE public.owner_tasks t SET closed_at=p_at,wait_status=CASE WHEN t.wait_status IS NULL THEN NULL ELSE 'answered' END
+    WHERE t.shop_id=p_shop AND t.closed_at IS NULL
+      AND t.kind IN ('custom_order','change_request','payment_claim','payment_mismatch','payment_overdue')
+      AND (t.order_id=p_order
+        OR EXISTS (SELECT 1 FROM public.payment_requests a WHERE a.shop_id=p_shop AND a.order_id=p_order AND a.id=t.payment_request_id)
+        OR EXISTS (SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.id=t.change_request_id));
+  IF has_claim AND NOT EXISTS (SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.order_id=p_order
+      AND t.payment_request_id=p.id AND t.kind='arrival_check' AND t.closed_at IS NULL) THEN
+    INSERT INTO public.owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,opened_at)
+      VALUES(p_shop,'task:arrival_check:'||p.id::text,p_order,p.id,'arrival_check',p_at) RETURNING id INTO task_id;
+    INSERT INTO public.owner_alerts(shop_id,event_key,owner_task_id,kind,next_attempt_at,created_at)
+      VALUES(p_shop,'alert:new_task:'||task_id::text,task_id,'new_task',p_at,p_at);
+  END IF;
+  -- 계산값이 0이어도 미결정 수신 금액이 있으면 정할 일은 남긴다. 바탕 계산은 API-049와 공유한다.
+  IF received>decided THEN
+    INSERT INTO public.owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,wait_status,wait_due_at,opened_at,detail)
+      VALUES(p_shop,'task:refund_decision:'||p_kind||'_cancel:'||p_order::text,p_order,
+        CASE WHEN p.status='mismatch' THEN p.id ELSE NULL END,'refund_decision','waiting',p_wait_due,p_at,
+        jsonb_build_object('cause',p_kind||'_cancel')) RETURNING id INTO task_id;
+    INSERT INTO public.owner_alerts(shop_id,event_key,owner_task_id,kind,next_attempt_at,created_at)
+      VALUES(p_shop,'alert:new_task:'||task_id::text,task_id,'new_task',p_at,p_at);
+  END IF;
+  -- 0075와 같이 이미 전달된/선점된 안내는 전송 규칙에 맡기고, 아직 나가지 않은 옛 안내만 폐기한다.
+  UPDATE public.notifications n SET status='dropped',next_attempt_at=NULL,reply_claim_id=NULL,reply_claim_until=NULL
+    WHERE n.shop_id=p_shop AND n.order_id=p_order AND n.sent_at IS NULL
+      AND n.status IN ('pending','retrying','deferred') AND (n.reply_claim_until IS NULL OR n.reply_claim_until<=p_at)
+      AND n.kind IN ('order_confirmed','payment_request','payment_mismatch','payment_corrected','day_before','completion_photo',
+        'change_result','change_not_applied');
+  IF p_kind='shop' THEN
+    SELECT effect_text INTO compensation FROM public.rule_clauses WHERE shop_id=p_shop
+      AND operating_rules_id=root.operating_rules_id AND clause_key='shop_cancel_compensation';
+  END IF;
+  INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+    VALUES(p_shop,'notice:'||p_order::text||':cancelled',o.customer_id,o.consultation_id,p_order,'cancelled','cancelled:'||p_kind||':v1',
+      CASE WHEN p_kind='shop' THEN '가게 사정으로 주문이 취소됐어요. 주문번호 '||o.order_no||coalesce(chr(10)||compensation,'')
+        ELSE '주문을 취소했어요. 주문번호 '||o.order_no END,'deferred',p_at);
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,root.id) ON CONFLICT(order_id) DO NOTHING;
+    SELECT l.id INTO STRICT ledger_id FROM public.ledger_rows l WHERE l.shop_id=p_shop AND l.order_id=root.id;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,ledger_id,'ledger:'||p_order::text||':cancelled','cancelled',p_at,p_at);
+  END IF;
+  RETURN 'done';
+END
+$cancel_core$;
+-- 기존 API-048 시그니처와 권한, 검증·부수효과를 유지한다.
+CREATE FUNCTION public.cancel_order_by_shop(p_shop uuid,p_order uuid,p_revision integer,p_at timestamptz,
+  p_reason text,p_wait_due timestamptz)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $shop_cancel$
+BEGIN
+  RETURN public.cancel_order_core(p_shop,p_order,p_revision,p_at,'shop',p_reason,p_wait_due);
+END
+$shop_cancel$;
+
+REVOKE ALL ON FUNCTION public.cancel_order_by_shop(uuid,uuid,integer,timestamptz,text,timestamptz) FROM PUBLIC;
+DO $shop_cancel_acl$
+DECLARE denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.cancel_order_by_shop(uuid,uuid,integer,timestamptz,text,timestamptz) TO siljang_runtime;
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.cancel_order_by_shop(uuid,uuid,integer,timestamptz,text,timestamptz) FROM %I',denied);
+    IF pg_catalog.has_function_privilege(denied,'public.cancel_order_by_shop(uuid,uuid,integer,timestamptz,text,timestamptz)','EXECUTE') THEN
+      RAISE EXCEPTION '0078: 제한 함수의 공개 역할 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$shop_cancel_acl$;
+
+-- 손님·상담은 카드 경로가 먼저 잠근다. 실제 계산을 하기 전에 0078과 동일한 순서로
+-- 주문→원래 주문→결제 안내→날짜/자리/변경→제작을 잡는다. 규정은 스냅샷의 행도 잠근다.
+CREATE FUNCTION public.lock_customer_cancel_source(p_shop uuid,p_order uuid,p_customer uuid,p_consultation uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $cancel_source$
+DECLARE o public.orders%ROWTYPE; root public.orders%ROWTYPE; p public.payment_requests%ROWTYPE;
+BEGIN
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order
+    AND customer_id=p_customer AND consultation_id=p_consultation AND personal_data_purged_at IS NULL
+    AND finished_at IS NULL AND status IN ('requested','awaiting_payment','payment_overdue','confirmed') FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT * INTO root FROM public.orders WHERE shop_id=p_shop AND id=coalesce(o.remake_of_order_id,o.id)
+    AND customer_id=p_customer AND remake_of_order_id IS NULL AND personal_data_purged_at IS NULL AND finished_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=root.id ORDER BY id FOR UPDATE;
+  PERFORM public.lock_cancel_order_dependencies(p_shop,p_order);
+  PERFORM 1 FROM public.operating_rules WHERE shop_id=p_shop AND id=root.operating_rules_id FOR SHARE;
+  p := public.cancel_order_payment(p_shop,p_order,o.status);
+  RETURN jsonb_build_object('revision',o.lock_version,'payment',CASE WHEN p.id IS NULL THEN NULL ELSE
+    jsonb_build_object('id',p.id,'status',p.status,'version',p.version,'amount',p.amount,
+      'dueAt',p.due_at,'dueCapAt',p.due_cap_at,'arrivedAmount',p.arrived_amount,
+      'claim',public.cancel_order_has_claim(p_shop,p_order,p)) END);
+END
+$cancel_source$;
+
+-- 외부 입력은 card key/choice뿐이다. 카드·주문 소유와 만료를 SQL에서도 대조한다.
+-- 호출자는 위 잠금에 걸린 서버 자료로 계산을 다시 하고 저장한 binding이 같은 경우에만 호출한다.
+CREATE FUNCTION public.cancel_order_by_customer(p_shop uuid,p_card uuid,p_customer uuid,p_consultation uuid,
+  p_revision integer,p_binding text,p_at timestamptz,p_wait_due timestamptz)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $customer_cancel$
+DECLARE c public.confirm_cards%ROWTYPE; source jsonb;
+BEGIN
+  IF p_binding IS NULL OR octet_length(p_binding)>8192 OR p_at IS NULL OR NOT isfinite(p_at) THEN RETURN 'invalid_state'; END IF;
+  PERFORM 1 FROM public.customers WHERE shop_id=p_shop AND id=p_customer FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+  PERFORM 1 FROM public.consultations WHERE shop_id=p_shop AND id=p_consultation AND customer_id=p_customer
+    AND status NOT IN ('ended','deleted','dropped') FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+  SELECT * INTO c FROM public.confirm_cards WHERE shop_id=p_shop AND id=p_card AND customer_id=p_customer
+    AND consultation_id=p_consultation AND kind='cancel' AND used_at IS NULL AND created_at<=p_at AND expires_at>p_at;
+  IF NOT FOUND OR c.order_id IS NULL THEN RETURN 'invalid_state'; END IF;
+  source := public.lock_customer_cancel_source(p_shop,c.order_id,p_customer,p_consultation);
+  IF source IS NULL OR (source->>'revision')::integer IS DISTINCT FROM p_revision THEN RETURN 'invalid_state'; END IF;
+  SELECT * INTO c FROM public.confirm_cards WHERE shop_id=p_shop AND id=p_card AND customer_id=p_customer
+    AND consultation_id=p_consultation AND kind='cancel' AND used_at IS NULL AND created_at<=p_at AND expires_at>p_at FOR UPDATE;
+  IF NOT FOUND OR c.payload->>'cancelBinding' IS DISTINCT FROM p_binding OR NOT EXISTS (
+    SELECT 1 FROM public.orders o WHERE o.shop_id=p_shop AND o.id=c.order_id AND o.customer_id=p_customer
+      AND o.consultation_id=p_consultation AND o.version=c.order_version)
+    THEN RETURN 'invalid_state'; END IF;
+  RETURN public.cancel_order_core(p_shop,c.order_id,p_revision,p_at,'customer',NULL,p_wait_due);
+END
+$customer_cancel$;
+
+-- 공통부는 wrapper의 함수 소유자로만 실행된다. 좁은 두 손님 함수만 서버 역할에 허용한다.
+DO $cancel_acl$
+DECLARE fn text; denied name;
+BEGIN
+  FOREACH fn IN ARRAY ARRAY[
+    'public.cancel_order_payment(uuid,uuid,text)',
+    'public.cancel_order_has_claim(uuid,uuid,public.payment_requests)',
+    'public.lock_cancel_order_dependencies(uuid,uuid)',
+    'public.cancel_order_core(uuid,uuid,integer,timestamptz,text,text,timestamptz)',
+    'public.lock_customer_cancel_source(uuid,uuid,uuid,uuid)',
+    'public.cancel_order_by_customer(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz)'
+  ] LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM PUBLIC',fn);
+    FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge','siljang_runtime') LOOP
+      EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM %I',fn,denied);
+      IF pg_catalog.has_function_privilege(denied,fn,'EXECUTE') THEN
+        RAISE EXCEPTION '0079: 제한 함수의 공개 역할 실행 권한 상속';
+      END IF;
+    END LOOP;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.lock_customer_cancel_source(uuid,uuid,uuid,uuid),
+      public.cancel_order_by_customer(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz) TO siljang_runtime;
+  END IF;
+END
+$cancel_acl$;
+
+-- 살아 있는 주문의 가게 사정 사유는 필수다. 삭제 전환에서만 해당 개인정보를 제거한다.
+CREATE FUNCTION public.purge_shop_cancel_reason() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp
+AS $purge_shop_cancel_reason$
+BEGIN
+  NEW.cancel_reason := NULL;
+  RETURN NEW;
+END
+$purge_shop_cancel_reason$;
+CREATE TRIGGER orders_purge_shop_cancel_reason BEFORE UPDATE OF personal_data_purged_at ON public.orders
+  FOR EACH ROW WHEN (OLD.personal_data_purged_at IS NULL AND NEW.personal_data_purged_at IS NOT NULL)
+  EXECUTE FUNCTION public.purge_shop_cancel_reason();
+REVOKE ALL ON FUNCTION public.purge_shop_cancel_reason() FROM PUBLIC;
+DO $purge_reason_acl$
+DECLARE denied name;
+BEGIN
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname IN ('anon','authenticated','service_role','siljang_runtime','siljang_purge') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.purge_shop_cancel_reason() FROM %I',denied);
+    IF pg_catalog.has_function_privilege(denied,'public.purge_shop_cancel_reason()','EXECUTE') THEN
+      RAISE EXCEPTION '0078: 삭제 트리거 함수의 직접 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$purge_reason_acl$;
+
+-- 그 가게의 그 손님이 이번 상담에서 실제로 말한 계좌만, 원래 주문의 열린 환불 모두에 남긴다.
+-- 손님→상담→메시지→재제작 주문→원래 주문→환불 ID 순서. 보내기·삭제와 직렬화한다.
+CREATE FUNCTION public.save_customer_refund_account(p_shop uuid,p_customer uuid,p_consultation uuid,p_message uuid,
+  p_order uuid,p_placeholder text,p_bank text,p_enc text,p_last4 text,p_holder text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $save_refund_account$
+DECLARE source_at timestamptz; source_body text; eligible integer; changed integer;
+BEGIN
+  IF p_shop IS NULL OR p_customer IS NULL OR p_consultation IS NULL OR p_message IS NULL OR p_order IS NULL
+    OR p_placeholder IS NULL OR p_placeholder!~'^\[계좌번호[0-9]{1,3}\]$'
+    OR p_enc IS NULL OR p_enc!~'^v[1-9][0-9]{0,2}:[A-Za-z0-9_-]{39,}$' OR char_length(p_enc)>256
+    OR p_last4 IS NULL OR p_last4!~'^[0-9]{4}$'
+    OR p_bank IS NULL OR char_length(p_bank) NOT BETWEEN 1 AND 30 OR btrim(p_bank)=''
+    OR p_holder IS NULL OR char_length(p_holder) NOT BETWEEN 1 AND 30 OR btrim(p_holder)=''
+    OR p_bank~'[[:cntrl:]0-9［］]' OR p_holder~'[[:cntrl:]0-9［］]'
+    OR position('[' in p_bank)>0 OR position(']' in p_bank)>0
+    OR position('[' in p_holder)>0 OR position(']' in p_holder)>0 THEN RETURN 'invalid'; END IF;
+  PERFORM 1 FROM public.customers WHERE shop_id=p_shop AND id=p_customer FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'invalid'; END IF;
+  PERFORM 1 FROM public.consultations WHERE shop_id=p_shop AND id=p_consultation AND customer_id=p_customer
+    AND turn_trace_id=p_message::text AND status NOT IN ('ended','deleted','dropped') FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'invalid'; END IF;
+  SELECT created_at,body_masked INTO source_at,source_body FROM public.messages
+    WHERE shop_id=p_shop AND id=p_message AND consultation_id=p_consultation
+      AND direction='inbound' AND author='customer' AND kind='text' FOR UPDATE;
+  IF NOT FOUND OR source_body IS NULL OR NOT isfinite(source_at) OR position(p_placeholder in source_body)=0
+    OR (SELECT count(DISTINCT v[1]) FROM regexp_matches(source_body,'(\[계좌번호[0-9]{1,3}\])','g') v)<>1
+    OR NOT EXISTS (SELECT 1 FROM public.masked_values WHERE shop_id=p_shop AND consultation_id=p_consultation
+      AND kind='account' AND placeholder=p_placeholder AND original_enc IS NOT NULL AND last4=p_last4)
+    THEN RETURN 'invalid'; END IF;
+
+  -- 재제작 취소 환불의 주문부터 잡는다(0076과 동일). 손님 잠금으로 새 결정·보냄과도 차례를 정한다.
+  PERFORM 1 FROM public.orders c WHERE c.shop_id=p_shop AND c.customer_id=p_customer AND c.id<>p_order
+    AND c.remake_of_order_id=p_order AND EXISTS (
+      SELECT 1 FROM public.refunds f WHERE f.shop_id=p_shop AND f.order_id=p_order AND f.cancelled_order_id=c.id
+        AND f.amount>0 AND f.sent_at IS NULL AND f.decided_at<=source_at)
+    ORDER BY c.id FOR UPDATE;
+  PERFORM 1 FROM public.orders WHERE shop_id=p_shop AND id=p_order AND customer_id=p_customer
+    AND remake_of_order_id IS NULL AND personal_data_purged_at IS NULL AND finished_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'none'; END IF;
+  PERFORM 1 FROM public.refunds f WHERE f.shop_id=p_shop AND f.order_id=p_order AND f.amount>0
+    AND f.sent_at IS NULL AND f.method IS DISTINCT FROM 'card_cancel' AND f.decided_at<=source_at
+    AND (f.cancelled_order_id IS NULL OR EXISTS (
+      SELECT 1 FROM public.orders c WHERE c.shop_id=p_shop AND c.id=f.cancelled_order_id AND c.customer_id=p_customer
+        AND c.personal_data_purged_at IS NULL AND c.finished_at IS NULL
+        AND (c.id=p_order OR c.remake_of_order_id=p_order)))
+    ORDER BY f.id FOR UPDATE;
+  GET DIAGNOSTICS eligible = ROW_COUNT;
+  IF eligible=0 THEN RETURN 'none'; END IF;
+  UPDATE public.refunds f SET refund_bank_name=p_bank,refund_account_enc=p_enc,
+    refund_account_last4=p_last4,refund_holder_name=p_holder,refund_account_received_at=source_at
+    WHERE f.shop_id=p_shop AND f.order_id=p_order AND f.amount>0
+      AND f.sent_at IS NULL AND f.method IS DISTINCT FROM 'card_cancel' AND f.decided_at<=source_at
+      AND (f.refund_account_received_at IS NULL OR f.refund_account_received_at<source_at)
+      AND (f.cancelled_order_id IS NULL OR EXISTS (
+        SELECT 1 FROM public.orders c WHERE c.shop_id=p_shop AND c.id=f.cancelled_order_id AND c.customer_id=p_customer
+          AND c.personal_data_purged_at IS NULL AND c.finished_at IS NULL
+          AND (c.id=p_order OR c.remake_of_order_id=p_order)));
+  GET DIAGNOSTICS changed = ROW_COUNT;
+  RETURN CASE WHEN changed=0 THEN 'unchanged' ELSE 'saved' END;
+END
+$save_refund_account$;
+
+REVOKE ALL ON FUNCTION public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text) FROM PUBLIC;
+DO $refund_account_acl$
+DECLARE denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text) TO siljang_runtime;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_purge') THEN
+    GRANT SELECT (refund_account_received_at), UPDATE (refund_account_received_at) ON public.refunds TO siljang_purge;
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text) FROM %I',denied);
+    IF pg_catalog.has_function_privilege(denied,'public.save_customer_refund_account(uuid,uuid,uuid,uuid,uuid,text,text,text,text,text)','EXECUTE') THEN
+      RAISE EXCEPTION '0080: 제한 함수의 공개 역할 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$refund_account_acl$;
+
+-- TASK-116 / SPEC-041: 확정 주문의 변경 제안만 남긴다. 주문/금액/자리는 쓰지 않는다.
+CREATE FUNCTION public.lock_customer_change_source(p_shop uuid,p_order uuid,p_customer uuid,p_consultation uuid,
+  p_new_pickup timestamptz)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $change_source$
+DECLARE o public.orders%ROWTYPE; root public.orders%ROWTYPE; hold_day date; new_day date; zone text;
+BEGIN
+  PERFORM 1 FROM public.customers WHERE shop_id=p_shop AND id=p_customer FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.consultations WHERE shop_id=p_shop AND id=p_consultation AND customer_id=p_customer
+    AND status NOT IN ('ended','deleted','dropped') FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order AND customer_id=p_customer
+    AND consultation_id=p_consultation AND status='confirmed' AND finished_at IS NULL AND personal_data_purged_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT * INTO root FROM public.orders WHERE shop_id=p_shop AND id=coalesce(o.remake_of_order_id,o.id)
+    AND customer_id=p_customer AND remake_of_order_id IS NULL AND finished_at IS NULL AND personal_data_purged_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=root.id ORDER BY id FOR UPDATE;
+  SELECT time_zone INTO zone FROM public.shops WHERE id=p_shop;
+  IF p_new_pickup IS NOT NULL THEN
+    IF NOT isfinite(p_new_pickup) THEN RETURN NULL; END IF;
+    new_day := (p_new_pickup AT TIME ZONE zone)::date;
+  END IF;
+  -- 0079와 동일한 달력 설정→모든 관련 날짜 오름차순→자리→변경→제작 잠금.
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_shop::text,41027));
+  FOR hold_day IN
+    SELECT day FROM (
+      SELECT h.day FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.status IN ('held','fixed')
+      UNION SELECT o.pickup_day UNION SELECT new_day WHERE new_day IS NOT NULL
+    ) days ORDER BY day
+  LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended(p_shop::text||':'||hold_day::text,41029));
+    PERFORM 1 FROM public.calendar_days d WHERE d.shop_id=p_shop AND d.day=hold_day FOR UPDATE;
+  END LOOP;
+  PERFORM 1 FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=p_order AND h.status IN ('held','fixed') ORDER BY h.id FOR UPDATE;
+  PERFORM 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.status IN ('requested','awaiting_difference') ORDER BY c.id FOR UPDATE;
+  PERFORM 1 FROM public.productions pr WHERE pr.shop_id=p_shop AND pr.order_id=p_order FOR UPDATE;
+  PERFORM 1 FROM public.operating_rules WHERE shop_id=p_shop AND id=root.operating_rules_id FOR SHARE;
+  PERFORM 1 FROM public.price_lists WHERE shop_id=p_shop AND id=o.price_list_id FOR SHARE;
+  RETURN o.lock_version;
+END
+$change_source$;
+
+-- 잠긴 원본에서 TS가 계산한 변경 마감/가격표/날짜/표시 binding과 기존 카드가 일치해야 한다.
+-- 변경 마감의 별도 계산은 만들지 않는다. 호출자의 같은 거래 안에서 받은 p_at을 사용한다.
+CREATE FUNCTION public.request_customer_change(p_shop uuid,p_card uuid,p_customer uuid,p_consultation uuid,
+  p_revision integer,p_binding text,p_at timestamptz,p_wait_due timestamptz)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $request_change$
+DECLARE c public.confirm_cards%ROWTYPE; proposed jsonb; binding jsonb; new_pickup timestamptz;
+  needs_day boolean; request_id uuid; task_id uuid; revision integer;
+BEGIN
+  IF p_binding IS NULL OR octet_length(p_binding)>32768 OR p_revision IS NULL
+    OR p_at IS NULL OR NOT isfinite(p_at) OR p_at>statement_timestamp()+interval '2 minutes'
+    OR p_wait_due IS NULL OR NOT isfinite(p_wait_due) OR p_wait_due<p_at THEN RETURN 'invalid_state'; END IF;
+  PERFORM 1 FROM public.customers WHERE shop_id=p_shop AND id=p_customer FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+  PERFORM 1 FROM public.consultations WHERE shop_id=p_shop AND id=p_consultation AND customer_id=p_customer
+    AND status NOT IN ('ended','deleted','dropped') FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+  SELECT * INTO c FROM public.confirm_cards WHERE shop_id=p_shop AND id=p_card AND customer_id=p_customer
+    AND consultation_id=p_consultation AND kind='change_request' AND created_at<=p_at AND expires_at>p_at;
+  IF NOT FOUND OR c.order_id IS NULL OR c.used_at IS NOT NULL THEN RETURN 'invalid_state'; END IF;
+  proposed := c.payload->'proposedChanges';
+  IF c.payload->>'changeBinding' IS DISTINCT FROM p_binding OR jsonb_typeof(proposed) IS DISTINCT FROM 'object'
+    OR proposed='{}'::jsonb THEN RETURN 'invalid_state'; END IF;
+  binding := p_binding::jsonb;
+  IF binding->'proposal' IS DISTINCT FROM proposed OR jsonb_typeof(binding->'needsOwnerDay') IS DISTINCT FROM 'boolean'
+    OR proposed - ARRAY['size','flavor','design','extras','designNotes','lettering','colors','pickupAt','courierPickup'] <> '{}'::jsonb
+    THEN RETURN 'invalid_state'; END IF;
+  needs_day := (binding->>'needsOwnerDay')::boolean;
+  new_pickup := (proposed->>'pickupAt')::timestamptz;
+  IF needs_day AND new_pickup IS NULL THEN RETURN 'invalid_state'; END IF;
+  revision := public.lock_customer_change_source(p_shop,c.order_id,p_customer,p_consultation,new_pickup);
+  IF revision IS DISTINCT FROM p_revision THEN RETURN 'invalid_state'; END IF;
+  SELECT * INTO c FROM public.confirm_cards WHERE shop_id=p_shop AND id=p_card AND customer_id=p_customer
+    AND consultation_id=p_consultation AND kind='change_request' AND used_at IS NULL AND created_at<=p_at AND expires_at>p_at FOR UPDATE;
+  IF NOT FOUND OR c.payload->>'changeBinding' IS DISTINCT FROM p_binding
+    OR c.payload->'proposedChanges' IS DISTINCT FROM proposed OR NOT EXISTS (
+      SELECT 1 FROM public.orders o WHERE o.shop_id=p_shop AND o.id=c.order_id AND o.customer_id=p_customer
+        AND o.consultation_id=p_consultation AND o.version=c.order_version AND o.lock_version=p_revision
+        AND o.status='confirmed' AND o.confirmed_at<=p_at AND greatest(o.requested_at,o.updated_at)<=p_at
+        AND o.finished_at IS NULL AND o.personal_data_purged_at IS NULL)
+    THEN RETURN 'invalid_state'; END IF;
+
+  -- 동일 카드의 최초 결과와 다른 카드의 열린 요청을 구분한다. 부분 유일 색인은 최후 방어선이다.
+  IF EXISTS (SELECT 1 FROM public.change_requests r WHERE r.shop_id=p_shop AND r.order_id=c.order_id AND r.card_id=p_card)
+    THEN RETURN 'done'; END IF;
+  IF EXISTS (SELECT 1 FROM public.change_requests r WHERE r.shop_id=p_shop AND r.order_id=c.order_id AND r.status IN ('requested','awaiting_difference'))
+    THEN RETURN 'open_request'; END IF;
+  INSERT INTO public.change_requests(shop_id,order_id,card_id,base_version,changes,new_pickup_at,needs_owner_day,created_at)
+    VALUES(p_shop,c.order_id,p_card,c.order_version,proposed,new_pickup,needs_day,p_at)
+    ON CONFLICT DO NOTHING RETURNING id INTO request_id;
+  IF request_id IS NULL THEN
+    IF EXISTS (SELECT 1 FROM public.change_requests r WHERE r.shop_id=p_shop AND r.order_id=c.order_id AND r.card_id=p_card)
+      THEN RETURN 'done'; END IF;
+    IF EXISTS (SELECT 1 FROM public.change_requests r WHERE r.shop_id=p_shop AND r.order_id=c.order_id AND r.status IN ('requested','awaiting_difference'))
+      THEN RETURN 'open_request'; END IF;
+    RETURN 'invalid_state';
+  END IF;
+  INSERT INTO public.owner_tasks(shop_id,event_key,order_id,change_request_id,kind,wait_status,wait_due_at,opened_at)
+    VALUES(p_shop,'task:change_request:'||request_id::text,c.order_id,request_id,'change_request','waiting',p_wait_due,p_at)
+    RETURNING id INTO task_id;
+  INSERT INTO public.owner_alerts(shop_id,event_key,owner_task_id,kind,next_attempt_at,created_at)
+    VALUES(p_shop,'alert:new_task:'||task_id::text,task_id,'new_task',p_at,p_at);
+  RETURN 'done';
+END
+$request_change$;
+
+DO $change_acl$
+DECLARE fn text; denied name;
+BEGIN
+  FOREACH fn IN ARRAY ARRAY[
+    'public.lock_customer_change_source(uuid,uuid,uuid,uuid,timestamptz)',
+    'public.request_customer_change(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz)'
+  ] LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM PUBLIC',fn);
+    FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge','siljang_runtime') LOOP
+      EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM %I',fn,denied);
+      IF pg_catalog.has_function_privilege(denied,fn,'EXECUTE') THEN
+        RAISE EXCEPTION '0081: 제한 함수의 공개 역할 실행 권한 상속';
+      END IF;
+    END LOOP;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.lock_customer_change_source(uuid,uuid,uuid,uuid,timestamptz),
+      public.request_customer_change(uuid,uuid,uuid,uuid,integer,text,timestamptz,timestamptz) TO siljang_runtime;
+  END IF;
+END
+$change_acl$;
+
+-- TASK-117 / TASK-120: 즉시 반영·거절·마감과 감소분 환불.
+-- 0원 첫 주문은 여전히 불가. 결제된 주문의 변경 반영 버전만 0원이 될 수 있다.
+ALTER TABLE public.orders DROP CONSTRAINT orders_amount_paid_chk;
+ALTER TABLE public.orders ADD CONSTRAINT orders_amount_paid_chk CHECK
+  (remake_of_order_id IS NOT NULL OR amount>=1 OR (version>1 AND confirmed_at IS NOT NULL));
+
+-- 일반 확정 주문을 직접 0원으로 수정할 수 없고, 연결된 반영 버전만 허용한다.
+CREATE FUNCTION public.orders_zero_change_check()
+RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $zero$
+BEGIN
+  IF NEW.amount=0 AND NEW.remake_of_order_id IS NULL AND NOT EXISTS (
+    SELECT 1 FROM public.order_details d JOIN public.change_requests c ON c.shop_id=d.shop_id AND c.id=d.change_request_id
+    WHERE d.shop_id=NEW.shop_id AND d.order_id=NEW.id AND d.version=NEW.version AND d.amount=0
+      AND d.source='change_request' AND c.order_id=NEW.id AND c.status='applied' AND c.applied_version=NEW.version
+      AND c.amount_delta<=0
+  ) THEN
+    RAISE EXCEPTION 'orders_amount_paid_chk: 반영된 변경 버전만 0원 가능'
+      USING ERRCODE='check_violation', CONSTRAINT='orders_amount_paid_chk';
+  END IF;
+  RETURN NEW;
+END
+$zero$;
+CREATE TRIGGER orders_zero_change BEFORE INSERT OR UPDATE OF amount,version ON public.orders
+  FOR EACH ROW EXECUTE FUNCTION public.orders_zero_change_check();
+
+-- 내부 함수. 먼저 변경 ID로 소속 주문을 찾고 0079/0081 순서를 따른다.
+CREATE FUNCTION public.lock_owner_change(p_shop uuid,p_change uuid)
+RETURNS uuid LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $lock$
+DECLARE o public.orders%ROWTYPE; root public.orders%ROWTYPE; c public.change_requests%ROWTYPE;
+  hold_day date; zone text;
+BEGIN
+  SELECT * INTO c FROM public.change_requests WHERE shop_id=p_shop AND id=p_change;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=c.order_id;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.customers WHERE shop_id=p_shop AND id=o.customer_id AND purged_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.consultations WHERE shop_id=p_shop AND id=o.consultation_id AND customer_id=o.customer_id
+    AND status<>'deleted' FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=c.order_id AND personal_data_purged_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT * INTO root FROM public.orders WHERE shop_id=p_shop AND id=coalesce(o.remake_of_order_id,o.id)
+    AND customer_id=o.customer_id AND remake_of_order_id IS NULL AND personal_data_purged_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=root.id ORDER BY id FOR UPDATE;
+  SELECT time_zone INTO zone FROM public.shops WHERE id=p_shop;
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_shop::text,41027));
+  FOR hold_day IN SELECT day FROM (
+    SELECT h.day FROM public.slot_holds h WHERE h.shop_id=p_shop AND h.order_id=o.id AND h.status IN ('held','fixed')
+    UNION SELECT o.pickup_day UNION SELECT (c.new_pickup_at AT TIME ZONE zone)::date WHERE c.new_pickup_at IS NOT NULL
+  ) days ORDER BY day LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended(p_shop::text||':'||hold_day::text,41029));
+    PERFORM 1 FROM public.calendar_days d WHERE d.shop_id=p_shop AND d.day=hold_day FOR UPDATE;
+  END LOOP;
+  PERFORM 1 FROM public.slot_holds WHERE shop_id=p_shop AND order_id=o.id AND status IN ('held','fixed') ORDER BY id FOR UPDATE;
+  PERFORM 1 FROM public.change_requests WHERE shop_id=p_shop AND id=p_change FOR UPDATE;
+  PERFORM 1 FROM public.productions WHERE shop_id=p_shop AND order_id=o.id FOR UPDATE;
+  PERFORM 1 FROM public.operating_rules WHERE shop_id=p_shop AND id=root.operating_rules_id FOR SHARE;
+  PERFORM 1 FROM public.price_lists WHERE shop_id=p_shop AND id=o.price_list_id FOR SHARE;
+  PERFORM 1 FROM public.price_options WHERE shop_id=p_shop AND price_list_id=o.price_list_id ORDER BY id FOR SHARE;
+  PERFORM 1 FROM public.designs WHERE shop_id=p_shop AND price_list_id=o.price_list_id ORDER BY id FOR SHARE;
+  PERFORM 1 FROM public.price_option_rules WHERE shop_id=p_shop AND price_list_id=o.price_list_id ORDER BY id FOR SHARE;
+  RETURN o.id;
+END
+$lock$;
+
+-- 지연 안내의 다른 종류를 조회할 때 변경 내용/버전 열 권한이 없어도 마감만 안전하게 읽는다.
+CREATE FUNCTION public.owner_change_wait_deadline(p_shop uuid,p_change uuid)
+RETURNS timestamptz LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $deadline$
+  SELECT d.pickup_at-make_interval(hours=>r.change_deadline_hours)
+  FROM public.change_requests c
+  JOIN public.orders o ON o.shop_id=p_shop AND o.id=c.order_id
+  JOIN public.orders root ON root.shop_id=p_shop AND root.id=coalesce(o.remake_of_order_id,o.id)
+  JOIN public.operating_rules r ON r.shop_id=p_shop AND r.id=root.operating_rules_id
+  JOIN public.order_details d ON d.shop_id=p_shop AND d.order_id=o.id AND d.version=c.base_version
+  WHERE c.shop_id=p_shop AND c.id=p_change AND o.personal_data_purged_at IS NULL
+$deadline$;
+
+-- API와 정기 작업에서 동일한 상태·마감 검사 및 닫힘 쓰기를 수행한다.
+CREATE FUNCTION public.close_owner_change_no_answer(p_shop uuid,p_change uuid,p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $close$
+DECLARE order_id_locked uuid; o public.orders%ROWTYPE;
+BEGIN
+  IF p_at IS NULL OR NOT isfinite(p_at) THEN RETURN false; END IF;
+  order_id_locked := public.lock_owner_change(p_shop,p_change);
+  IF order_id_locked IS NULL THEN RETURN false; END IF;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=order_id_locked;
+  UPDATE public.change_requests c SET status='closed_no_answer',closed_at=p_at,lock_version=c.lock_version+1
+    WHERE c.shop_id=p_shop AND c.id=p_change AND c.order_id=o.id AND c.status='requested'
+      AND c.decided_at IS NULL AND c.created_at<=p_at AND o.status='confirmed' AND o.finished_at IS NULL
+      AND public.owner_change_wait_deadline(p_shop,p_change)<=p_at;
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE public.owner_tasks SET closed_at=p_at,wait_status='closed_no_answer'
+    WHERE shop_id=p_shop AND change_request_id=p_change AND kind='change_request' AND closed_at IS NULL;
+  INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+    VALUES(p_shop,'notice:'||p_change::text||':no_answer_closed',o.customer_id,o.consultation_id,o.id,
+      'no_answer_closed','no_answer_closed:change:v1','사장님이 변경 마감까지 답하지 못해 변경 요청이 닫혔어요. 주문은 원래대로예요','deferred',p_at);
+  RETURN true;
+END
+$close$;
+
+CREATE FUNCTION public.decide_owner_change(p_shop uuid,p_change uuid,p_owner uuid,p_revision text,p_at timestamptz,
+  p_decision text,p_delta integer,p_reason text,p_confirm text[],p_wait_due timestamptz)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $decide$
+DECLARE o public.orders%ROWTYPE; root public.orders%ROWTYPE; c public.change_requests%ROWTYPE;
+  d public.order_details%ROWTYPE; deadline timestamptz; order_id_locked uuid;
+  proposal jsonb; pickup timestamptz; zone text; day_new date; today date; cal public.business_calendars%ROWTYPE;
+  day_row public.calendar_days%ROWTYPE; old_slot uuid; closed_day boolean; overbooking boolean;
+  missing_closed boolean; missing_over boolean; size_id uuid; flavor_id uuid; design_id uuid; design_option_id uuid;
+  priced_design uuid; catalog_option uuid; extras uuid[]; chosen uuid[]; count_extras integer; detail_id uuid;
+  task_id uuid; ledger_id uuid; notice_body text;
+BEGIN
+  IF p_at IS NULL OR NOT isfinite(p_at) OR p_revision IS NULL OR p_decision IS NULL
+    OR p_decision NOT IN ('accept','reject') OR (p_decision='accept')<>(p_delta IS NOT NULL)
+    OR (p_delta IS NOT NULL AND p_delta NOT BETWEEN -10000000 AND 10000000)
+    OR (p_reason IS NOT NULL AND (p_decision<>'reject' OR char_length(p_reason)>200))
+    OR p_confirm IS NULL OR array_position(p_confirm,NULL) IS NOT NULL OR NOT p_confirm <@ ARRAY['closed_day','overbooking']::text[]
+    OR p_wait_due IS NULL OR NOT isfinite(p_wait_due) OR p_wait_due<p_at THEN RETURN 'invalid_state'; END IF;
+  SELECT time_zone INTO zone FROM public.shops WHERE id=p_shop AND owner_id=p_owner;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  order_id_locked := public.lock_owner_change(p_shop,p_change);
+  IF order_id_locked IS NULL THEN RETURN 'not_found'; END IF;
+  SELECT * INTO c FROM public.change_requests WHERE shop_id=p_shop AND id=p_change;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=order_id_locked;
+  SELECT * INTO root FROM public.orders WHERE shop_id=p_shop AND id=coalesce(o.remake_of_order_id,o.id);
+  IF o.finished_at<=p_at-interval '30 days' OR root.finished_at<=p_at-interval '30 days' THEN RETURN 'not_found'; END IF;
+  IF o.status='cancelled' OR c.status='closed_by_cancel' THEN RETURN 'order_cancelled'; END IF;
+  IF c.status='closed_no_answer' THEN RETURN 'closed_no_answer'; END IF;
+  IF c.status<>'requested' OR c.decided_at IS NOT NULL THEN RETURN 'already_decided'; END IF;
+  IF o.status<>'confirmed' OR o.finished_at IS NOT NULL OR root.finished_at IS NOT NULL OR c.created_at>p_at
+    OR greatest(o.requested_at,o.updated_at,root.updated_at)>p_at THEN RETURN 'invalid_state'; END IF;
+  deadline := public.owner_change_wait_deadline(p_shop,p_change);
+  IF deadline IS NULL THEN RETURN 'invalid_state'; END IF;
+  IF deadline<=p_at THEN
+    IF public.close_owner_change_no_answer(p_shop,p_change,p_at) THEN RETURN 'closed_now'; END IF;
+    RETURN 'invalid_state';
+  END IF;
+  IF c.lock_version::text<>p_revision THEN RETURN 'version_conflict'; END IF;
+  IF p_decision='reject' THEN
+    UPDATE public.change_requests SET status='rejected',decided_at=p_at,reject_reason=p_reason,closed_at=p_at,lock_version=lock_version+1
+      WHERE shop_id=p_shop AND id=p_change;
+    notice_body := '사장님이 변경 요청을 받기 어렵다고 답했어요. 주문은 원래대로예요'||
+      CASE WHEN btrim(coalesce(p_reason,''))<>'' THEN chr(10)||'사유: '||p_reason ELSE '' END;
+  ELSE
+    IF c.base_version<>o.version THEN RETURN 'invalid_state'; END IF;
+    IF o.remake_of_order_id IS NOT NULL AND p_delta<>0 THEN RETURN 'remake_amount'; END IF;
+    IF o.amount+p_delta NOT BETWEEN 0 AND 10000000 THEN RETURN 'amount_range'; END IF;
+    -- TASK-118/119에서 이 분기만 차액 결제 전체 트랜잭션으로 교체한다.
+    IF p_delta>0 THEN RETURN 'increase_not_ready'; END IF;
+    SELECT * INTO d FROM public.order_details WHERE shop_id=p_shop AND order_id=o.id AND version=o.version;
+    IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+    proposal := c.changes;
+    IF jsonb_typeof(proposal)<>'object' OR proposal='{}'::jsonb
+      OR proposal-ARRAY['size','flavor','design','extras','designNotes','lettering','colors','pickupAt','courierPickup']<>'{}'::jsonb
+      THEN RETURN 'invalid_state'; END IF;
+    pickup := coalesce(c.new_pickup_at,d.pickup_at);
+    day_new := (pickup AT TIME ZONE zone)::date;
+    today := (p_at AT TIME ZONE zone)::date;
+    IF c.new_pickup_at IS NOT NULL AND (NOT isfinite(pickup) OR pickup<=p_at OR day_new NOT BETWEEN today AND today+59)
+      THEN RETURN 'pickup_unavailable'; END IF;
+    size_id := d.size_option_id; flavor_id := d.flavor_option_id; design_id := d.design_id; design_option_id := d.design_option_id;
+    SELECT coalesce(array_agg(option_id),'{}'::uuid[]) INTO extras FROM public.order_detail_extras WHERE shop_id=p_shop AND order_detail_id=d.id;
+    IF proposal ? 'size' THEN
+      SELECT id INTO size_id FROM public.price_options WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND option_group='size' AND name=proposal->>'size';
+      IF NOT FOUND THEN RETURN 'option_unavailable'; END IF;
+    END IF;
+    IF proposal ? 'flavor' THEN
+      SELECT id INTO flavor_id FROM public.price_options WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND option_group='flavor' AND name=proposal->>'flavor';
+      IF NOT FOUND THEN RETURN 'option_unavailable'; END IF;
+    END IF;
+    IF proposal ? 'design' THEN
+      SELECT id,price_option_id INTO design_id,catalog_option FROM public.designs WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND name=proposal->>'design';
+      SELECT id INTO design_option_id FROM public.price_options WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND option_group='design' AND name=proposal->>'design';
+      IF (design_id IS NULL)=(design_option_id IS NULL) THEN RETURN 'option_unavailable'; END IF;
+    END IF;
+    IF proposal ? 'extras' THEN
+      IF jsonb_typeof(proposal->'extras')<>'array' THEN RETURN 'option_unavailable'; END IF;
+      SELECT coalesce(array_agg(DISTINCT p.id),'{}'::uuid[]),count(DISTINCT p.id) INTO extras,count_extras
+        FROM jsonb_array_elements_text(proposal->'extras') n(name)
+        JOIN public.price_options p ON p.shop_id=p_shop AND p.price_list_id=d.price_list_id AND p.option_group='extra' AND p.name=n.name;
+      IF count_extras<>jsonb_array_length(proposal->'extras') THEN RETURN 'option_unavailable'; END IF;
+    END IF;
+    IF proposal ?| ARRAY['size','flavor','design','extras'] THEN
+      SELECT price_option_id INTO catalog_option FROM public.designs WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND id=design_id;
+      priced_design := coalesce(design_option_id,catalog_option);
+      chosen := array_remove(ARRAY[size_id,flavor_id,priced_design]||extras,NULL);
+      IF EXISTS(SELECT 1 FROM public.price_option_rules WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND rule_kind='exclude'
+          AND option_a_id=ANY(chosen) AND option_b_id=ANY(chosen)) THEN RETURN 'option_unavailable'; END IF;
+    END IF;
+    IF day_new<>o.pickup_day THEN
+      SELECT id INTO old_slot FROM public.slot_holds WHERE shop_id=p_shop AND order_id=o.id AND day=o.pickup_day AND status='fixed';
+      IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+      SELECT * INTO cal FROM public.business_calendars WHERE shop_id=p_shop;
+      IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+      SELECT * INTO day_row FROM public.calendar_days WHERE shop_id=p_shop AND day=day_new;
+      closed_day := coalesce(day_row.closed,false) OR extract(isodow FROM day_new)::smallint=ANY(cal.closed_weekdays);
+      overbooking := day_row.manually_closed_at IS NOT NULL
+        OR p_at>=((day_new-cal.order_cutoff_days+cal.order_cutoff_time) AT TIME ZONE zone)
+        OR (SELECT count(*)>=coalesce(day_row.capacity,cal.daily_capacity) OR coalesce(bool_or(overbooked),false)
+            FROM public.slot_holds WHERE shop_id=p_shop AND day=day_new AND status IN ('held','fixed','done'));
+      missing_closed := closed_day AND NOT 'closed_day'=ANY(p_confirm);
+      missing_over := overbooking AND NOT 'overbooking'=ANY(p_confirm);
+      IF missing_closed AND missing_over THEN RETURN 'confirm_both'; END IF;
+      IF missing_closed THEN RETURN 'confirm_closed'; END IF;
+      IF missing_over THEN RETURN 'confirm_over'; END IF;
+      INSERT INTO public.calendar_days(shop_id,day) VALUES(p_shop,day_new) ON CONFLICT DO NOTHING;
+      UPDATE public.slot_holds SET status='released',released_at=p_at,release_reason='date_changed' WHERE shop_id=p_shop AND id=old_slot;
+      INSERT INTO public.slot_holds(shop_id,day,order_id,hold_key,status,overbooked,fixed_at,created_at)
+        VALUES(p_shop,day_new,o.id,'hold:'||o.id::text||':'||p_change::text,'fixed',closed_day OR overbooking,p_at,p_at);
+    END IF;
+    INSERT INTO public.order_details(shop_id,order_id,version,source,change_request_id,quote_id,price_list_id,pickup_at,courier_pickup,
+      size_option_id,flavor_option_id,design_option_id,design_id,design_notes,lettering,colors,allergy_consent,allergy_consent_version,
+      allergy_consent_at,allergy_answer,excluded_ingredients,customer_name,customer_phone,amount,created_at)
+      VALUES(p_shop,o.id,o.version+1,'change_request',p_change,d.quote_id,d.price_list_id,pickup,
+        coalesce((proposal->>'courierPickup')::boolean,d.courier_pickup),size_id,flavor_id,design_option_id,design_id,
+        coalesce(proposal->>'designNotes',d.design_notes),coalesce(proposal->>'lettering',d.lettering),coalesce(proposal->>'colors',d.colors),
+        d.allergy_consent,d.allergy_consent_version,d.allergy_consent_at,d.allergy_answer,d.excluded_ingredients,d.customer_name,d.customer_phone,o.amount+p_delta,p_at)
+      RETURNING id INTO detail_id;
+    INSERT INTO public.order_detail_extras(shop_id,order_detail_id,price_list_id,option_id)
+      SELECT p_shop,detail_id,d.price_list_id,x FROM unnest(extras) x;
+    UPDATE public.change_requests SET status='applied',amount_delta=p_delta,decided_at=p_at,applied_at=p_at,
+      applied_version=o.version+1,lock_version=lock_version+1 WHERE shop_id=p_shop AND id=p_change;
+    UPDATE public.orders SET version=o.version+1,amount=o.amount+p_delta,pickup_at=pickup,pickup_day=day_new,
+      updated_at=p_at,lock_version=lock_version+1 WHERE shop_id=p_shop AND id=o.id;
+    UPDATE public.productions SET changed_after_start=true WHERE shop_id=p_shop AND order_id=o.id
+      AND (custom_material_ordered_at IS NOT NULL OR production_started_at IS NOT NULL);
+    IF p_delta<0 THEN
+      INSERT INTO public.owner_tasks(shop_id,event_key,order_id,change_request_id,kind,wait_status,wait_due_at,opened_at,detail)
+        VALUES(p_shop,'task:refund_decision:change_reduced:'||p_change::text,o.id,p_change,'refund_decision','waiting',p_wait_due,p_at,
+          jsonb_build_object('cause','change_reduced')) RETURNING id INTO task_id;
+      INSERT INTO public.owner_alerts(shop_id,event_key,owner_task_id,kind,next_attempt_at,created_at)
+        VALUES(p_shop,'alert:new_task:'||task_id::text,task_id,'new_task',p_at,p_at);
+    END IF;
+    IF EXISTS(SELECT 1 FROM public.ledger_links WHERE shop_id=p_shop AND status<>'unlinked') THEN
+      INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,root.id) ON CONFLICT(order_id) DO NOTHING;
+      SELECT id INTO STRICT ledger_id FROM public.ledger_rows WHERE shop_id=p_shop AND order_id=root.id;
+      INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+        VALUES(p_shop,ledger_id,'ledger:'||p_change::text||CASE WHEN o.remake_of_order_id IS NULL THEN ':changed' ELSE ':remake:changed' END,
+          CASE WHEN o.remake_of_order_id IS NULL THEN 'changed' ELSE 'remake' END,p_at,p_at);
+    END IF;
+    notice_body := '변경 요청이 반영됐어요. 주문번호 '||o.order_no||', 주문 금액 '||(o.amount+p_delta)::text||'원'||
+      CASE WHEN c.new_pickup_at IS NOT NULL THEN chr(10)||'새 픽업 일시: '||to_char(pickup AT TIME ZONE zone,'YYYY-MM-DD HH24:MI') ELSE '' END||
+      CASE WHEN p_delta<0 THEN chr(10)||'차액 환불을 사장님이 확인해요' ELSE '' END;
+  END IF;
+  UPDATE public.owner_tasks SET closed_at=p_at,wait_status='answered' WHERE shop_id=p_shop AND change_request_id=p_change
+    AND kind='change_request' AND closed_at IS NULL;
+  INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+    VALUES(p_shop,'notice:'||p_change::text||':change_result',o.customer_id,o.consultation_id,o.id,'change_result',
+      'change_result:'||CASE WHEN p_decision='accept' THEN 'applied' ELSE 'rejected' END||':v1',notice_body,'deferred',p_at);
+  RETURN 'done';
+END
+$decide$;
+
+-- 다른 미결정 감소분은 현재 환불의 가용 금액에서 제외한다.
+CREATE FUNCTION public.pending_change_refund_amount(p_shop uuid,p_order uuid,p_except uuid)
+RETURNS bigint LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $pending$
+  SELECT coalesce(sum(-c.amount_delta),0) FROM public.change_requests c
+  WHERE c.shop_id=p_shop AND c.order_id=p_order AND c.status='applied' AND c.amount_delta<0
+    AND c.id IS DISTINCT FROM p_except
+    AND NOT EXISTS(SELECT 1 FROM public.refunds f WHERE f.shop_id=p_shop AND f.change_request_id=c.id)
+$pending$;
+
+CREATE OR REPLACE FUNCTION public.decide_order_refund(p_shop uuid,p_requested uuid,p_root uuid,p_task uuid,p_payment uuid,p_change uuid,
+  p_cause text,p_decision text,p_amount integer,p_calculated integer,p_basis jsonb,p_reason text,
+  p_revision integer,p_counted integer,p_at timestamptz)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $decide_refund$
+DECLARE
+  o public.orders%ROWTYPE; root public.orders%ROWTYPE; t public.owner_tasks%ROWTYPE;
+  p public.payment_requests%ROWTYPE; received bigint; decided bigint; available bigint; counted integer; confirmed bigint;
+  target_id uuid; refund_id uuid; send_task_id uuid; ledger_id uuid; refund_key text;
+  k text; n numeric; rule_version integer;
+BEGIN
+  IF p_at IS NULL OR NOT isfinite(p_at) OR p_revision IS NULL OR p_amount IS NULL OR p_calculated IS NULL
+    OR p_amount NOT BETWEEN 0 AND 100000000 OR p_calculated NOT BETWEEN 0 AND p_amount
+    OR p_cause IS NULL OR p_cause NOT IN ('customer_cancel','shop_cancel','change_reduced','paid_after_cancel','over_received')
+    OR p_decision IS NULL OR p_decision NOT IN ('full','partial','none')
+    OR (p_decision='none')<>(p_amount=0) OR (p_cause='change_reduced' AND p_decision='full')
+    OR (p_amount<>p_calculated)<>(p_reason IS NOT NULL)
+    OR (p_reason IS NOT NULL AND (char_length(p_reason) NOT BETWEEN 1 AND 200 OR btrim(p_reason)=''))
+    OR (p_cause='change_reduced')<>(p_change IS NOT NULL)
+    OR (p_cause IN ('paid_after_cancel','over_received') AND p_payment IS NULL)
+    OR (p_cause='change_reduced' AND p_payment IS NOT NULL)
+    OR (p_payment IS NULL)<>(p_counted IS NULL) THEN RETURN NULL; END IF;
+
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_requested AND personal_data_purged_at IS NULL
+    AND finished_at IS NULL AND lock_version=p_revision FOR UPDATE;
+  IF NOT FOUND OR coalesce(o.remake_of_order_id,o.id) IS DISTINCT FROM p_root THEN RETURN NULL; END IF;
+  SELECT * INTO root FROM public.orders WHERE shop_id=p_shop AND id=p_root AND remake_of_order_id IS NULL
+    AND personal_data_purged_at IS NULL AND finished_at IS NULL FOR UPDATE;
+  IF NOT FOUND OR root.customer_id IS DISTINCT FROM o.customer_id THEN RETURN NULL; END IF;
+  IF p_cause IN ('customer_cancel','shop_cancel') THEN
+    IF o.status<>'cancelled' OR o.cancelled_at>p_at
+      OR o.cancel_kind IS DISTINCT FROM (CASE p_cause WHEN 'customer_cancel' THEN 'customer' ELSE 'shop' END) THEN RETURN NULL; END IF;
+  ELSIF p_requested<>p_root THEN RETURN NULL;
+  END IF;
+
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_root ORDER BY id FOR UPDATE;
+  SELECT coalesce(sum(arrived_amount),0) INTO received FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_root;
+  SELECT coalesce(sum(amount),0) INTO decided FROM public.refunds WHERE shop_id=p_shop AND order_id=p_root;
+  available := greatest(0,received-decided-public.pending_change_refund_amount(p_shop,p_root,p_change));
+  IF received>100000000 OR decided>received OR p_amount>available THEN RETURN NULL; END IF;
+  IF p_payment IS NOT NULL THEN
+    SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_root AND id=p_payment;
+    IF NOT FOUND OR p.status NOT IN ('paid','expired','closed') OR p.arrived_amount IS DISTINCT FROM p_counted
+      OR p_counted<1 OR p.arrived_at>p_at THEN RETURN NULL; END IF;
+    SELECT coalesce(max(counted_arrived_amount),0) INTO counted FROM public.refunds
+      WHERE shop_id=p_shop AND order_id=p_root AND payment_request_id=p_payment;
+    IF counted>=p_counted THEN RETURN NULL; END IF;
+    IF p_cause IN ('paid_after_cancel','over_received') THEN
+      SELECT coalesce(sum(amount),0) INTO confirmed FROM public.payments
+        WHERE shop_id=p_shop AND order_id=p_root AND payment_request_id=p_payment AND voided_at IS NULL;
+      IF p_counted<=greatest(counted,confirmed)
+        OR p_calculated<>least(p_counted-greatest(counted,confirmed),available) THEN RETURN NULL; END IF;
+    ELSIF counted<>0 THEN RETURN NULL;
+    END IF;
+  END IF;
+  IF p_change IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.change_requests c
+    WHERE c.shop_id=p_shop AND c.id=p_change AND c.order_id=p_root AND c.status='applied'
+      AND c.amount_delta<0 AND p_calculated=least(-c.amount_delta,available)) THEN RETURN NULL; END IF;
+  IF p_decision='full' AND p_amount<>(CASE WHEN p_cause IN ('paid_after_cancel','over_received') THEN p_calculated ELSE available END)
+    THEN RETURN NULL; END IF;
+  SELECT * INTO t FROM public.owner_tasks WHERE shop_id=p_shop AND id=p_task AND kind='refund_decision'
+    AND order_id=p_requested AND closed_at IS NULL AND opened_at<=p_at AND detail->>'cause'=p_cause
+    AND change_request_id IS NOT DISTINCT FROM p_change AND payment_request_id IS NOT DISTINCT FROM p_payment
+    AND wait_status IN ('waiting','late') FOR UPDATE;
+  IF NOT FOUND OR EXISTS (SELECT 1 FROM public.owner_tasks other WHERE other.shop_id=p_shop AND other.id<>p_task
+    AND other.kind='refund_decision' AND other.order_id=p_requested AND other.closed_at IS NULL
+    AND other.detail->>'cause'=p_cause AND other.change_request_id IS NOT DISTINCT FROM p_change
+    AND ((p_cause IN ('customer_cancel','shop_cancel')) OR other.payment_request_id IS NOT DISTINCT FROM p_payment)) THEN RETURN NULL; END IF;
+
+  -- 허용된 근거 필드만. 수치/시각/조문/재제작 주문 참조 이외의 데이터는 받지 않는다.
+  IF p_basis IS NULL OR jsonb_typeof(p_basis)<>'object' OR octet_length(p_basis::text)>8192
+    OR NOT (p_basis ?& ARRAY['operatingRulesVersion','clauseTitles','cancelledAt','customMaterialOrderedAt','productionStartedAt',
+       'tierRefundPct','preProductionRefundPct','pickupBasisAt','cancellationFeeKrw','receivedAmount','excludedAmount','remakeOrder'])
+    OR (SELECT count(*) FROM jsonb_object_keys(p_basis))<>12 THEN RETURN NULL; END IF;
+  FOREACH k IN ARRAY ARRAY['operatingRulesVersion','cancellationFeeKrw','receivedAmount','excludedAmount','tierRefundPct','preProductionRefundPct'] LOOP
+    IF k IN ('tierRefundPct','preProductionRefundPct') AND p_basis->k='null'::jsonb THEN CONTINUE; END IF;
+    IF jsonb_typeof(p_basis->k)<>'number' THEN RETURN NULL; END IF;
+    n := (p_basis->>k)::numeric;
+    IF n<>trunc(n) OR n<0 OR n>(CASE k WHEN 'operatingRulesVersion' THEN 2147483647 WHEN 'cancellationFeeKrw' THEN 10000000
+       WHEN 'tierRefundPct' THEN 100 WHEN 'preProductionRefundPct' THEN 100 ELSE 100000000 END) THEN RETURN NULL; END IF;
+  END LOOP;
+  SELECT version INTO rule_version FROM public.operating_rules WHERE shop_id=p_shop AND id=root.operating_rules_id;
+  IF (p_basis->>'operatingRulesVersion')::numeric IS DISTINCT FROM rule_version
+    OR (p_basis->>'receivedAmount')::numeric<>received THEN RETURN NULL; END IF;
+  FOREACH k IN ARRAY ARRAY['cancelledAt','customMaterialOrderedAt','productionStartedAt','pickupBasisAt'] LOOP
+    IF p_basis->k='null'::jsonb THEN CONTINUE; END IF;
+    IF jsonb_typeof(p_basis->k)<>'string' OR (p_basis->>k)!~'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$'
+      THEN RETURN NULL; END IF;
+  END LOOP;
+  IF jsonb_typeof(p_basis->'clauseTitles')<>'array' THEN RETURN NULL; END IF;
+  IF jsonb_array_length(p_basis->'clauseTitles')<>(CASE WHEN p_cause IN ('customer_cancel','shop_cancel') THEN 1 ELSE 0 END) THEN RETURN NULL; END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_basis->'clauseTitles') x(value)
+    WHERE jsonb_typeof(x.value)<>'string' OR char_length(x.value#>>'{}') NOT BETWEEN 1 AND 60
+      OR ((x.value#>>'{}') NOT IN ('가게 사정 취소','제작 전 취소','제작 뒤 취소')
+        AND NOT EXISTS (SELECT 1 FROM public.rule_clauses c WHERE c.shop_id=p_shop AND c.operating_rules_id=root.operating_rules_id
+          AND c.clause_key IN ('pre_production_cancel','staged_refund') AND c.title=x.value#>>'{}'))) THEN RETURN NULL; END IF;
+  IF p_basis->'remakeOrder' IS DISTINCT FROM (CASE WHEN p_requested=p_root THEN 'null'::jsonb
+    ELSE jsonb_build_object('orderId',o.id,'orderNo',o.order_no) END) THEN RETURN NULL; END IF;
+
+  -- 같은 업무/결제 안내의 입금 합에는 UNIQUE 제약도 적용한다.
+  target_id := CASE WHEN p_cause IN ('customer_cancel','shop_cancel') THEN p_requested
+    WHEN p_cause='change_reduced' THEN p_change ELSE p_payment END;
+  refund_key := 'refund:'||target_id::text||':'||p_cause||CASE WHEN p_cause IN ('paid_after_cancel','over_received') THEN ':'||p_counted::text ELSE '' END;
+  INSERT INTO public.refunds(shop_id,order_id,cause,change_request_id,payment_request_id,counted_arrived_amount,cancelled_order_id,
+    event_key,decision,amount,calculated_amount,calc_basis,override_reason,decided_at)
+  VALUES(p_shop,p_root,p_cause,p_change,p_payment,p_counted,CASE WHEN p_cause IN ('customer_cancel','shop_cancel') THEN p_requested ELSE NULL END,
+    refund_key,p_decision,p_amount,p_calculated,p_basis,p_reason,p_at)
+  ON CONFLICT DO NOTHING RETURNING id INTO refund_id;
+  IF refund_id IS NULL THEN RETURN NULL; END IF;
+  UPDATE public.owner_tasks SET wait_status='answered',closed_at=p_at WHERE shop_id=p_shop AND id=p_task;
+  IF p_amount>0 THEN
+    INSERT INTO public.owner_tasks(shop_id,event_key,order_id,refund_id,kind,opened_at)
+      VALUES(p_shop,'task:refund_send:'||refund_id::text,p_root,refund_id,'refund_send',p_at) RETURNING id INTO send_task_id;
+    INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+      VALUES(p_shop,'notice:'||refund_id::text||':refund',o.customer_id,o.consultation_id,p_root,'refund','refund:v1',
+        '환불 금액은 '||p_amount::text||'원이에요. 가게 계좌에서 반환하거나 카드 결제를 취소해 드려요. 계좌로 환불받으시려면 은행, 계좌번호, 예금주를 한 번에 적어 주세요. 카드로 결제하셨다면 계좌는 적지 않으셔도 돼요.','deferred',p_at);
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_root) ON CONFLICT(order_id) DO NOTHING;
+    SELECT l.id INTO STRICT ledger_id FROM public.ledger_rows l WHERE l.shop_id=p_shop AND l.order_id=p_root;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,ledger_id,'ledger:'||refund_id::text||':refund','refund',p_at,p_at);
+  END IF;
+  UPDATE public.orders SET lock_version=lock_version+1,updated_at=p_at WHERE shop_id=p_shop AND id IN (p_requested,p_root);
+  RETURN refund_id;
+END
+$decide_refund$;
+
+DO $acl$
+DECLARE fn text; denied name;
+BEGIN
+  FOREACH fn IN ARRAY ARRAY[
+    'public.orders_zero_change_check()',
+    'public.lock_owner_change(uuid,uuid)',
+    'public.owner_change_wait_deadline(uuid,uuid)',
+    'public.close_owner_change_no_answer(uuid,uuid,timestamptz)',
+    'public.decide_owner_change(uuid,uuid,uuid,text,timestamptz,text,integer,text,text[],timestamptz)',
+    'public.pending_change_refund_amount(uuid,uuid,uuid)'
+  ] LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC',fn);
+    FOR denied IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge','siljang_runtime') LOOP
+      EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',fn,denied);
+      IF has_function_privilege(denied,fn,'EXECUTE') THEN RAISE EXCEPTION '0082: 제한 함수의 공개 역할 실행 권한 상속'; END IF;
+    END LOOP;
+  END LOOP;
+  IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.owner_change_wait_deadline(uuid,uuid),
+      public.close_owner_change_no_answer(uuid,uuid,timestamptz),
+      public.decide_owner_change(uuid,uuid,uuid,text,timestamptz,text,integer,text,text[],timestamptz),
+      public.pending_change_refund_amount(uuid,uuid,uuid) TO siljang_runtime;
+  END IF;
+END
+$acl$;
+
+-- TASK-118/119/120: 수락·차액 발급·반영은 동일한 주문/버전 판정과 저장 경로를 사용한다.
+-- 기존 주문의 가격표 버전은 바뀌지 않는다. 차액 확인 때 현재 가격/휴무/정원은 다시 판정하지 않는다.
+CREATE FUNCTION public.accept_or_apply_owner_change_locked(p_shop uuid,p_change uuid,p_at timestamptz,
+  p_delta integer,p_confirm text[],p_wait_due timestamptz,p_payment uuid)
+RETURNS text LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $apply$
+DECLARE o public.orders%ROWTYPE; root public.orders%ROWTYPE; c public.change_requests%ROWTYPE;
+  d public.order_details%ROWTYPE; deadline timestamptz; account public.payment_accounts%ROWTYPE; payment_id uuid; new_slot uuid;
+  proposal jsonb; pickup timestamptz; zone text; day_new date; today date; cal public.business_calendars%ROWTYPE;
+  day_row public.calendar_days%ROWTYPE; old_slot uuid; closed_day boolean; overbooking boolean;
+  missing_closed boolean; missing_over boolean; size_id uuid; flavor_id uuid; design_id uuid; design_option_id uuid;
+  priced_design uuid; catalog_option uuid; extras uuid[]; chosen uuid[]; count_extras integer; detail_id uuid;
+  task_id uuid; ledger_id uuid; notice_body text;
+BEGIN
+  SELECT * INTO c FROM public.change_requests WHERE shop_id=p_shop AND id=p_change;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=c.order_id;
+  SELECT * INTO root FROM public.orders WHERE shop_id=p_shop AND id=coalesce(o.remake_of_order_id,o.id);
+  SELECT time_zone INTO zone FROM public.shops WHERE id=p_shop;
+  IF o.id IS NULL OR root.id IS NULL OR o.status<>'confirmed' OR o.finished_at IS NOT NULL
+    OR root.finished_at IS NOT NULL OR o.personal_data_purged_at IS NOT NULL
+    OR c.base_version<>o.version THEN RETURN 'invalid_state'; END IF;
+  IF p_payment IS NULL THEN
+    IF c.status<>'requested' OR c.decided_at IS NOT NULL OR EXISTS (
+      SELECT 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=root.id
+        AND status IN ('open','claimed','mismatch')) THEN RETURN 'invalid_state'; END IF;
+  ELSIF c.status<>'awaiting_difference' OR c.amount_delta IS DISTINCT FROM p_delta OR p_delta<=0
+    OR NOT EXISTS(SELECT 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=o.id
+      AND id=p_payment AND kind='difference' AND change_request_id=p_change AND amount=p_delta
+      AND status IN ('open','claimed','mismatch')) THEN RETURN 'invalid_state'; END IF;
+  IF o.remake_of_order_id IS NOT NULL AND p_delta<>0 THEN RETURN 'remake_amount'; END IF;
+  IF o.amount+p_delta NOT BETWEEN 0 AND 10000000 THEN RETURN 'amount_range'; END IF;
+  SELECT * INTO d FROM public.order_details WHERE shop_id=p_shop AND order_id=o.id AND version=o.version;
+  IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+  proposal := c.changes;
+  IF jsonb_typeof(proposal)<>'object' OR proposal='{}'::jsonb
+    OR proposal-ARRAY['size','flavor','design','extras','designNotes','lettering','colors','pickupAt','courierPickup']<>'{}'::jsonb
+    THEN RETURN 'invalid_state'; END IF;
+  pickup := coalesce(c.new_pickup_at,d.pickup_at);
+  day_new := (pickup AT TIME ZONE zone)::date;
+  today := (p_at AT TIME ZONE zone)::date;
+  IF p_payment IS NOT NULL AND (NOT isfinite(pickup) OR pickup<=p_at) THEN RETURN 'invalid_state'; END IF;
+  IF p_payment IS NULL AND c.new_pickup_at IS NOT NULL AND (NOT isfinite(pickup) OR pickup<=p_at OR day_new NOT BETWEEN today AND today+59)
+    THEN RETURN 'pickup_unavailable'; END IF;
+  size_id := d.size_option_id; flavor_id := d.flavor_option_id; design_id := d.design_id; design_option_id := d.design_option_id;
+  SELECT coalesce(array_agg(option_id),'{}'::uuid[]) INTO extras FROM public.order_detail_extras WHERE shop_id=p_shop AND order_detail_id=d.id;
+  IF proposal ? 'size' THEN
+    SELECT id INTO size_id FROM public.price_options WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND option_group='size' AND name=proposal->>'size';
+    IF NOT FOUND THEN RETURN 'option_unavailable'; END IF;
+  END IF;
+  IF proposal ? 'flavor' THEN
+    SELECT id INTO flavor_id FROM public.price_options WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND option_group='flavor' AND name=proposal->>'flavor';
+    IF NOT FOUND THEN RETURN 'option_unavailable'; END IF;
+  END IF;
+  IF proposal ? 'design' THEN
+    SELECT id,price_option_id INTO design_id,catalog_option FROM public.designs WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND name=proposal->>'design';
+    SELECT id INTO design_option_id FROM public.price_options WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND option_group='design' AND name=proposal->>'design';
+    IF (design_id IS NULL)=(design_option_id IS NULL) THEN RETURN 'option_unavailable'; END IF;
+  END IF;
+  IF proposal ? 'extras' THEN
+    IF jsonb_typeof(proposal->'extras')<>'array' THEN RETURN 'option_unavailable'; END IF;
+    SELECT coalesce(array_agg(DISTINCT p.id),'{}'::uuid[]),count(DISTINCT p.id) INTO extras,count_extras
+      FROM jsonb_array_elements_text(proposal->'extras') n(name)
+      JOIN public.price_options p ON p.shop_id=p_shop AND p.price_list_id=d.price_list_id AND p.option_group='extra' AND p.name=n.name;
+    IF count_extras<>jsonb_array_length(proposal->'extras') THEN RETURN 'option_unavailable'; END IF;
+  END IF;
+  IF p_payment IS NULL AND proposal ?| ARRAY['size','flavor','design','extras'] THEN
+    SELECT price_option_id INTO catalog_option FROM public.designs WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND id=design_id;
+    priced_design := coalesce(design_option_id,catalog_option);
+    chosen := array_remove(ARRAY[size_id,flavor_id,priced_design]||extras,NULL);
+    IF EXISTS(SELECT 1 FROM public.price_option_rules WHERE shop_id=p_shop AND price_list_id=d.price_list_id AND rule_kind='exclude'
+        AND option_a_id=ANY(chosen) AND option_b_id=ANY(chosen)) THEN RETURN 'option_unavailable'; END IF;
+  END IF;
+  IF day_new<>o.pickup_day THEN
+    SELECT id INTO old_slot FROM public.slot_holds WHERE shop_id=p_shop AND order_id=o.id AND day=o.pickup_day AND status='fixed';
+    IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+    IF p_payment IS NOT NULL THEN
+      SELECT id INTO new_slot FROM public.slot_holds WHERE shop_id=p_shop AND order_id=o.id AND day=day_new
+        AND payment_request_id=p_payment AND hold_key='hold:'||o.id::text||':'||p_change::text AND status='held';
+      IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+    ELSE
+      SELECT * INTO cal FROM public.business_calendars WHERE shop_id=p_shop;
+      IF NOT FOUND THEN RETURN 'invalid_state'; END IF;
+      SELECT * INTO day_row FROM public.calendar_days WHERE shop_id=p_shop AND day=day_new;
+      closed_day := coalesce(day_row.closed,false) OR extract(isodow FROM day_new)::smallint=ANY(cal.closed_weekdays);
+      overbooking := day_row.manually_closed_at IS NOT NULL
+        OR p_at>=((day_new-cal.order_cutoff_days+cal.order_cutoff_time) AT TIME ZONE zone)
+        OR (SELECT count(*)>=coalesce(day_row.capacity,cal.daily_capacity) OR coalesce(bool_or(overbooked),false)
+            FROM public.slot_holds WHERE shop_id=p_shop AND day=day_new AND status IN ('held','fixed','done'));
+      missing_closed := closed_day AND NOT 'closed_day'=ANY(p_confirm);
+      missing_over := overbooking AND NOT 'overbooking'=ANY(p_confirm);
+      IF missing_closed AND missing_over THEN RETURN 'confirm_both'; END IF;
+      IF missing_closed THEN RETURN 'confirm_closed'; END IF;
+      IF missing_over THEN RETURN 'confirm_over'; END IF;
+    END IF;
+  END IF;
+  IF p_payment IS NOT NULL AND (
+    NOT EXISTS(SELECT 1 FROM public.slot_holds WHERE shop_id=p_shop AND order_id=o.id AND day=o.pickup_day AND status='fixed')
+    OR (SELECT count(*) FROM public.slot_holds WHERE shop_id=p_shop AND order_id=o.id AND status IN ('held','fixed'))
+      <>CASE WHEN day_new=o.pickup_day THEN 1 ELSE 2 END
+  ) THEN RETURN 'invalid_state'; END IF;
+  -- 금액 증가 수락: 현재 계좌를 고정하고 변경·결제·자리·안내만 남긴다.
+  IF p_delta>0 AND p_payment IS NULL THEN
+    IF NOT EXISTS(SELECT 1 FROM public.slot_holds WHERE shop_id=p_shop AND order_id=o.id AND day=o.pickup_day AND status='fixed')
+      OR (SELECT count(*) FROM public.slot_holds WHERE shop_id=p_shop AND order_id=o.id AND status IN ('held','fixed'))<>1
+      THEN RETURN 'invalid_state'; END IF;
+    deadline := public.owner_change_wait_deadline(p_shop,p_change);
+    IF deadline IS NULL OR deadline<=p_at THEN RETURN 'invalid_state'; END IF;
+    PERFORM 1 FROM public.shops WHERE id=p_shop FOR SHARE;
+    SELECT * INTO account FROM public.payment_accounts WHERE shop_id=p_shop AND retired_at IS NULL FOR SHARE;
+    IF NOT FOUND THEN RETURN 'not_found'; END IF;
+    INSERT INTO public.payment_requests(shop_id,order_id,kind,change_request_id,event_key,amount,needs_amount_confirm,
+      payment_account_id,card_payment_url,issued_at,due_at,due_cap_at)
+    VALUES(p_shop,o.id,'difference',p_change,'pay:'||p_change::text||':difference',p_delta,true,
+      account.id,account.card_payment_url,p_at,deadline,deadline) RETURNING id INTO payment_id;
+    UPDATE public.change_requests SET status='awaiting_difference',amount_delta=p_delta,decided_at=p_at,lock_version=lock_version+1
+      WHERE shop_id=p_shop AND id=p_change;
+    IF day_new<>o.pickup_day THEN
+      INSERT INTO public.calendar_days(shop_id,day) VALUES(p_shop,day_new) ON CONFLICT DO NOTHING;
+      INSERT INTO public.slot_holds(shop_id,day,order_id,payment_request_id,hold_key,status,overbooked,created_at)
+        VALUES(p_shop,day_new,o.id,payment_id,'hold:'||o.id::text||':'||p_change::text,'held',closed_day OR overbooking,p_at);
+    END IF;
+    UPDATE public.owner_tasks SET closed_at=p_at,wait_status='answered' WHERE shop_id=p_shop AND change_request_id=p_change
+      AND kind='change_request' AND closed_at IS NULL;
+    INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+      VALUES(p_shop,'notice:'||payment_id::text||':payment_request',o.customer_id,o.consultation_id,o.id,'payment_request',
+        'payment_request:v1','결제 안내를 확인해 주세요','deferred',p_at);
+    RETURN 'done';
+  END IF;
+  -- 반영: 사장님이 확보한 새 날짜 자리만 확정한다. 옛 자리를 먼저 풀어 UNIQUE를 지킨다.
+  IF day_new<>o.pickup_day THEN
+    INSERT INTO public.calendar_days(shop_id,day) VALUES(p_shop,day_new) ON CONFLICT DO NOTHING;
+    UPDATE public.slot_holds SET status='released',released_at=p_at,release_reason='date_changed' WHERE shop_id=p_shop AND id=old_slot;
+    IF p_payment IS NOT NULL THEN
+      UPDATE public.slot_holds SET status='fixed',fixed_at=p_at WHERE shop_id=p_shop AND id=new_slot;
+    ELSE
+      INSERT INTO public.slot_holds(shop_id,day,order_id,hold_key,status,overbooked,fixed_at,created_at)
+        VALUES(p_shop,day_new,o.id,'hold:'||o.id::text||':'||p_change::text,'fixed',closed_day OR overbooking,p_at,p_at);
+    END IF;
+  END IF;
+  INSERT INTO public.order_details(shop_id,order_id,version,source,change_request_id,quote_id,price_list_id,pickup_at,courier_pickup,
+    size_option_id,flavor_option_id,design_option_id,design_id,design_notes,lettering,colors,allergy_consent,allergy_consent_version,
+    allergy_consent_at,allergy_answer,excluded_ingredients,customer_name,customer_phone,amount,created_at)
+    VALUES(p_shop,o.id,o.version+1,'change_request',p_change,d.quote_id,d.price_list_id,pickup,
+      coalesce((proposal->>'courierPickup')::boolean,d.courier_pickup),size_id,flavor_id,design_option_id,design_id,
+      coalesce(proposal->>'designNotes',d.design_notes),coalesce(proposal->>'lettering',d.lettering),coalesce(proposal->>'colors',d.colors),
+      d.allergy_consent,d.allergy_consent_version,d.allergy_consent_at,d.allergy_answer,d.excluded_ingredients,d.customer_name,d.customer_phone,o.amount+p_delta,p_at)
+    RETURNING id INTO detail_id;
+  INSERT INTO public.order_detail_extras(shop_id,order_detail_id,price_list_id,option_id)
+    SELECT p_shop,detail_id,d.price_list_id,x FROM unnest(extras) x;
+  UPDATE public.change_requests SET status='applied',amount_delta=p_delta,decided_at=coalesce(c.decided_at,p_at),applied_at=p_at,
+    applied_version=o.version+1,lock_version=lock_version+1 WHERE shop_id=p_shop AND id=p_change;
+  UPDATE public.orders SET version=o.version+1,amount=o.amount+p_delta,pickup_at=pickup,pickup_day=day_new,
+    updated_at=p_at,lock_version=lock_version+1 WHERE shop_id=p_shop AND id=o.id;
+  UPDATE public.productions SET changed_after_start=true WHERE shop_id=p_shop AND order_id=o.id
+    AND (custom_material_ordered_at IS NOT NULL OR production_started_at IS NOT NULL);
+  IF p_delta<0 THEN
+    INSERT INTO public.owner_tasks(shop_id,event_key,order_id,change_request_id,kind,wait_status,wait_due_at,opened_at,detail)
+      VALUES(p_shop,'task:refund_decision:change_reduced:'||p_change::text,o.id,p_change,'refund_decision','waiting',p_wait_due,p_at,
+        jsonb_build_object('cause','change_reduced')) RETURNING id INTO task_id;
+    INSERT INTO public.owner_alerts(shop_id,event_key,owner_task_id,kind,next_attempt_at,created_at)
+      VALUES(p_shop,'alert:new_task:'||task_id::text,task_id,'new_task',p_at,p_at);
+  END IF;
+  IF EXISTS(SELECT 1 FROM public.ledger_links WHERE shop_id=p_shop AND status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,root.id) ON CONFLICT(order_id) DO NOTHING;
+    SELECT id INTO STRICT ledger_id FROM public.ledger_rows WHERE shop_id=p_shop AND order_id=root.id;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,ledger_id,'ledger:'||p_change::text||CASE WHEN o.remake_of_order_id IS NULL THEN ':changed' ELSE ':remake:changed' END,
+        CASE WHEN o.remake_of_order_id IS NULL THEN 'changed' ELSE 'remake' END,p_at,p_at);
+  END IF;
+  notice_body := '변경 요청이 반영됐어요. 주문번호 '||o.order_no||', 주문 금액 '||(o.amount+p_delta)::text||'원'||
+    CASE WHEN c.new_pickup_at IS NOT NULL THEN chr(10)||'새 픽업 일시: '||to_char(pickup AT TIME ZONE zone,'YYYY-MM-DD HH24:MI') ELSE '' END||
+    CASE WHEN p_delta<0 THEN chr(10)||'차액 환불을 사장님이 확인해요' ELSE '' END;
+  UPDATE public.owner_tasks SET closed_at=p_at,wait_status='answered' WHERE shop_id=p_shop AND change_request_id=p_change
+    AND kind='change_request' AND closed_at IS NULL;
+  INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+    VALUES(p_shop,'notice:'||p_change::text||':change_result',o.customer_id,o.consultation_id,o.id,'change_result',
+      'change_result:applied:v1',notice_body,'deferred',p_at);
+  RETURN 'done';
+END
+$apply$;
+
+CREATE OR REPLACE FUNCTION public.decide_owner_change(p_shop uuid,p_change uuid,p_owner uuid,p_revision text,p_at timestamptz,
+  p_decision text,p_delta integer,p_reason text,p_confirm text[],p_wait_due timestamptz)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $decide$
+DECLARE o public.orders%ROWTYPE; root public.orders%ROWTYPE; c public.change_requests%ROWTYPE;
+  deadline timestamptz; order_id_locked uuid; zone text; notice_body text;
+BEGIN
+  IF p_at IS NULL OR NOT isfinite(p_at) OR p_revision IS NULL OR p_decision IS NULL
+    OR p_decision NOT IN ('accept','reject') OR (p_decision='accept')<>(p_delta IS NOT NULL)
+    OR (p_delta IS NOT NULL AND p_delta NOT BETWEEN -10000000 AND 10000000)
+    OR (p_reason IS NOT NULL AND (p_decision<>'reject' OR char_length(p_reason)>200))
+    OR p_confirm IS NULL OR array_position(p_confirm,NULL) IS NOT NULL OR NOT p_confirm <@ ARRAY['closed_day','overbooking']::text[]
+    OR p_wait_due IS NULL OR NOT isfinite(p_wait_due) OR p_wait_due<p_at THEN RETURN 'invalid_state'; END IF;
+  SELECT time_zone INTO zone FROM public.shops WHERE id=p_shop AND owner_id=p_owner;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  order_id_locked := public.lock_owner_change(p_shop,p_change);
+  IF order_id_locked IS NULL THEN RETURN 'not_found'; END IF;
+  SELECT * INTO c FROM public.change_requests WHERE shop_id=p_shop AND id=p_change;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=order_id_locked;
+  SELECT * INTO root FROM public.orders WHERE shop_id=p_shop AND id=coalesce(o.remake_of_order_id,o.id);
+  IF o.finished_at<=p_at-interval '30 days' OR root.finished_at<=p_at-interval '30 days' THEN RETURN 'not_found'; END IF;
+  IF o.status='cancelled' OR c.status='closed_by_cancel' THEN RETURN 'order_cancelled'; END IF;
+  IF c.status='closed_no_answer' THEN RETURN 'closed_no_answer'; END IF;
+  IF c.status<>'requested' OR c.decided_at IS NOT NULL THEN RETURN 'already_decided'; END IF;
+  IF o.status<>'confirmed' OR o.finished_at IS NOT NULL OR root.finished_at IS NOT NULL OR c.created_at>p_at
+    OR greatest(o.requested_at,o.updated_at,root.updated_at)>p_at THEN RETURN 'invalid_state'; END IF;
+  deadline := public.owner_change_wait_deadline(p_shop,p_change);
+  IF deadline IS NULL THEN RETURN 'invalid_state'; END IF;
+  IF deadline<=p_at THEN
+    IF public.close_owner_change_no_answer(p_shop,p_change,p_at) THEN RETURN 'closed_now'; END IF;
+    RETURN 'invalid_state';
+  END IF;
+  IF c.lock_version::text<>p_revision THEN RETURN 'version_conflict'; END IF;
+  IF p_decision='reject' THEN
+    UPDATE public.change_requests SET status='rejected',decided_at=p_at,reject_reason=p_reason,closed_at=p_at,lock_version=lock_version+1
+      WHERE shop_id=p_shop AND id=p_change;
+    notice_body := '사장님이 변경 요청을 받기 어렵다고 답했어요. 주문은 원래대로예요'||
+      CASE WHEN btrim(coalesce(p_reason,''))<>'' THEN chr(10)||'사유: '||p_reason ELSE '' END;
+  ELSE
+    RETURN public.accept_or_apply_owner_change_locked(p_shop,p_change,p_at,p_delta,p_confirm,p_wait_due,NULL);
+  END IF;
+  UPDATE public.owner_tasks SET closed_at=p_at,wait_status='answered' WHERE shop_id=p_shop AND change_request_id=p_change
+    AND kind='change_request' AND closed_at IS NULL;
+  INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+    VALUES(p_shop,'notice:'||p_change::text||':change_result',o.customer_id,o.consultation_id,o.id,'change_result',
+      'change_result:'||CASE WHEN p_decision='accept' THEN 'applied' ELSE 'rejected' END||':v1',notice_body,'deferred',p_at);
+  RETURN 'done';
+END
+$decide$;
+
+
+-- 조회는 잠금 없이 시작하되, 0082와 같은 손님/상담/주문/결제/날짜 순으로 다시 검증한다.
+CREATE FUNCTION public.lock_difference_change(p_shop uuid,p_request uuid)
+RETURNS uuid LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $lock$
+DECLARE change_id uuid; order_id_locked uuid;
+BEGIN
+  SELECT change_request_id INTO change_id FROM public.payment_requests
+    WHERE shop_id=p_shop AND id=p_request AND kind='difference';
+  IF change_id IS NULL THEN RETURN NULL; END IF;
+  order_id_locked := public.lock_owner_change(p_shop,change_id);
+  IF order_id_locked IS NULL OR NOT EXISTS(
+    SELECT 1 FROM public.payment_requests p JOIN public.change_requests c
+      ON c.shop_id=p_shop AND c.id=p.change_request_id AND c.order_id=p.order_id
+    WHERE p.shop_id=p_shop AND p.id=p_request AND p.order_id=order_id_locked AND p.kind='difference'
+      AND c.id=change_id AND c.status='awaiting_difference' AND c.amount_delta=p.amount AND c.decided_at IS NOT NULL
+  ) THEN RETURN NULL; END IF;
+  RETURN change_id;
+END
+$lock$;
+
+-- 닫힘·대조가 끝난 해당 안내와 할 일의 미발송 글만 폐기한다.
+CREATE FUNCTION public.drop_difference_notices(p_shop uuid,p_request uuid,p_order uuid)
+RETURNS void LANGUAGE sql SET search_path=pg_catalog,pg_temp AS $drop$
+  UPDATE public.notifications n SET status='dropped',next_attempt_at=NULL,reply_claim_id=NULL,reply_claim_until=NULL
+  WHERE n.shop_id=p_shop AND n.order_id=p_order AND n.sent_at IS NULL AND n.status IN ('pending','retrying','deferred')
+    AND (n.event_key='notice:'||p_request::text||':payment_request'
+      OR (n.event_key='notice:'||p_request::text||':payment_mismatch' AND EXISTS (
+        SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.id=p_request AND p.status<>'mismatch'))
+      OR (n.kind='delay_notice' AND EXISTS (
+        SELECT 1 FROM public.owner_tasks t WHERE t.shop_id=p_shop AND t.payment_request_id=p_request
+          AND t.kind IN ('payment_claim','payment_mismatch') AND t.closed_at IS NOT NULL
+          AND n.event_key='notice:'||t.id::text||':delay_notice')))
+$drop$;
+
+-- 세 끝(기한, 손님 거절, 맞추는 중 닫기)은 같은 저장 경로로 들어간다.
+-- 이미 받은 금액은 없애지 않고 호출자가 해당 환불 할 일을 같은 트랜잭션에서 남긴다.
+CREATE FUNCTION public.close_difference_locked(p_shop uuid,p_request uuid,p_change uuid,p_at timestamptz,p_mode text)
+RETURNS boolean LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $close$
+DECLARE p public.payment_requests%ROWTYPE; c public.change_requests%ROWTYPE; o public.orders%ROWTYPE;
+BEGIN
+  SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND id=p_request AND kind='difference' AND change_request_id=p_change;
+  SELECT * INTO c FROM public.change_requests WHERE shop_id=p_shop AND id=p_change AND order_id=p.order_id AND status='awaiting_difference';
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p.order_id AND personal_data_purged_at IS NULL;
+  IF p.id IS NULL OR c.id IS NULL OR o.id IS NULL OR o.status='cancelled'
+    OR p_at IS NULL OR NOT isfinite(p_at) OR greatest(p.issued_at,p.claimed_at,p.mismatch_at,p.arrived_at,c.decided_at)>p_at
+    OR NOT (CASE p_mode
+      WHEN 'expiry' THEN (p.status='open' AND p.due_at<=p_at) OR (p.status='claimed' AND p.due_cap_at<=p_at)
+      WHEN 'decline' THEN p.status='open' AND p.needs_amount_confirm AND p.amount_confirmed_at IS NULL
+        AND p.amount_declined_at IS NULL AND p.arrived_amount IS NULL AND p.due_cap_at>p_at
+      WHEN 'close_change' THEN p.status='mismatch'
+      ELSE false END) THEN RETURN false; END IF;
+  UPDATE public.payment_requests SET status=CASE WHEN p_mode='expiry' THEN 'expired' ELSE 'closed' END,
+    expired_at=CASE WHEN p_mode='expiry' THEN p_at ELSE expired_at END,
+    closed_at=CASE WHEN p_mode='expiry' THEN NULL ELSE p_at END,
+    close_reason=CASE WHEN p_mode='expiry' THEN NULL ELSE 'change_closed' END,
+    amount_declined_at=CASE WHEN p_mode='decline' THEN p_at ELSE amount_declined_at END,
+    version=version+1 WHERE shop_id=p_shop AND id=p_request;
+  UPDATE public.slot_holds SET status='released',released_at=p_at,release_reason='change_closed'
+    WHERE shop_id=p_shop AND order_id=o.id AND payment_request_id=p_request
+      AND hold_key='hold:'||o.id::text||':'||p_change::text AND status='held';
+  UPDATE public.change_requests SET status='closed_no_difference',closed_at=p_at,lock_version=lock_version+1
+    WHERE shop_id=p_shop AND id=p_change;
+  UPDATE public.owner_tasks SET closed_at=p_at,
+    wait_status=CASE WHEN p_mode='expiry' AND kind='payment_claim' THEN 'closed_no_answer' ELSE 'answered' END
+    WHERE shop_id=p_shop AND payment_request_id=p_request AND (order_id=o.id OR order_id IS NULL)
+      AND kind IN ('payment_claim','payment_mismatch') AND closed_at IS NULL;
+  PERFORM public.drop_difference_notices(p_shop,p_request,o.id);
+  INSERT INTO public.owner_alerts(shop_id,event_key,kind,next_attempt_at,created_at)
+    VALUES(p_shop,'alert:change_not_applied:'||p_change::text,'change_not_applied',p_at,p_at);
+  -- 손님이 직접 거절한 때는 카드 응답 자체가 한 번의 안내이다.
+  IF p_mode<>'decline' THEN
+    INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+      VALUES(p_shop,'notice:'||p_change::text||':change_not_applied',o.customer_id,o.consultation_id,o.id,'change_not_applied',
+        'change_not_applied:v1','변경 요청이 반영되지 않았어요. 주문은 원래대로예요','deferred',p_at);
+  END IF;
+  RETURN true;
+END
+$close$;
+
+-- 정기 작업은 후보를 잠그지 않고 고르고, 여기서 잠금 아래 상태·기한을 다시 본다.
+CREATE FUNCTION public.expire_difference_payment(p_shop uuid,p_request uuid,p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $expiry$
+DECLARE change_id uuid;
+BEGIN
+  IF p_at IS NULL OR NOT isfinite(p_at) THEN RETURN false; END IF;
+  change_id := public.lock_difference_change(p_shop,p_request);
+  IF change_id IS NULL THEN RETURN false; END IF;
+  RETURN public.close_difference_locked(p_shop,p_request,change_id,p_at,'expiry');
+END
+$expiry$;
+
+-- API-071에서 검증된 카드만 손님 거절로 닫을 수 있다. 카드 결과는 같은 트랜잭션에서 남긴다.
+CREATE FUNCTION public.decline_difference_payment(p_shop uuid,p_request uuid,p_card uuid,p_customer uuid,p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $decline$
+DECLARE change_id uuid;
+BEGIN
+  IF p_at IS NULL OR NOT isfinite(p_at) THEN RETURN false; END IF;
+  change_id := public.lock_difference_change(p_shop,p_request);
+  IF change_id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM public.payment_requests p JOIN public.orders o ON o.shop_id=p_shop AND o.id=p.order_id
+    JOIN public.confirm_cards k ON k.shop_id=p_shop AND k.id=p.amount_card_id AND k.order_id=o.id
+      AND k.customer_id=o.customer_id AND k.consultation_id=o.consultation_id
+    WHERE p.shop_id=p_shop AND p.id=p_request AND k.id=p_card AND o.customer_id=p_customer
+      AND k.kind='amount_confirm' AND k.used_at IS NULL AND k.order_version=o.version
+      AND k.created_at<=p_at AND k.expires_at>p_at AND o.status='confirmed'
+  ) THEN RETURN false; END IF;
+  RETURN public.close_difference_locked(p_shop,p_request,change_id,p_at,'decline');
+END
+$decline$;
+
+-- API-059: 상태/금액/버전과 날짜 확보를 같은 잠금에서 검사한다.
+-- 값에 맞는 결제만 새 버전과 같은 트랜잭션으로 저장한다. 원래 주문의 확정 결제 ID는 유지한다.
+CREATE FUNCTION public.reconcile_difference_payment(p_shop uuid,p_order uuid,p_request uuid,p_revision integer,
+  p_at timestamptz,p_mode text,p_amount integer,p_resolution text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $reconcile$
+DECLARE p public.payment_requests%ROWTYPE; c public.change_requests%ROWTYPE; o public.orders%ROWTYPE;
+  change_id uuid; payment_id uuid; due_hours integer; applied text;
+BEGIN
+  IF p_at IS NULL OR NOT isfinite(p_at) OR p_revision IS NULL OR p_mode IS NULL
+    OR p_mode NOT IN ('received','not_received','mismatch','resolved','close_change')
+    OR (p_mode='mismatch')<>(p_amount IS NOT NULL) OR (p_mode='resolved')<>(p_resolution IS NOT NULL)
+    OR (p_resolution IS NOT NULL AND p_resolution NOT IN ('shortfall_paid','excess_returned'))
+    THEN RETURN jsonb_build_object('outcome','invalid_state'); END IF;
+  change_id := public.lock_difference_change(p_shop,p_request);
+  IF change_id IS NULL THEN RETURN jsonb_build_object('outcome','invalid_state'); END IF;
+  SELECT * INTO STRICT c FROM public.change_requests WHERE shop_id=p_shop AND id=change_id;
+  SELECT * INTO p FROM public.payment_requests WHERE shop_id=p_shop AND id=p_request AND order_id=p_order;
+  SELECT * INTO o FROM public.orders WHERE shop_id=p_shop AND id=p_order;
+  IF p.id IS NULL OR o.id IS NULL OR o.status='cancelled' OR p.expired_at IS NOT NULL
+    OR greatest(p.issued_at,p.claimed_at,p.claim_rejected_at,p.mismatch_at,p.arrived_at,c.decided_at)>p_at
+    OR p.amount_declined_at IS NOT NULL THEN RETURN jsonb_build_object('outcome','invalid_state'); END IF;
+  IF p.version<>p_revision THEN RETURN jsonb_build_object('outcome','version_conflict'); END IF;
+  IF p_mode='close_change' THEN
+    IF NOT public.close_difference_locked(p_shop,p_request,change_id,p_at,'close_change') THEN
+      RETURN jsonb_build_object('outcome','invalid_state'); END IF;
+  ELSIF p_mode='not_received' THEN
+    IF p.status<>'claimed' THEN RETURN jsonb_build_object('outcome','invalid_state'); END IF;
+    UPDATE public.payment_requests SET status='open',claim_rejected_at=p_at,version=version+1
+      WHERE shop_id=p_shop AND id=p_request;
+    UPDATE public.owner_tasks SET closed_at=p_at,wait_status='answered',detail=coalesce(detail,'{}'::jsonb)||jsonb_build_object('result','not_received')
+      WHERE shop_id=p_shop AND payment_request_id=p_request AND kind='payment_claim'
+        AND (order_id=p_order OR order_id IS NULL) AND closed_at IS NULL;
+    IF p.due_at<=p_at AND NOT public.close_difference_locked(p_shop,p_request,change_id,p_at,'expiry') THEN
+      RAISE EXCEPTION 'difference expiry rejected after claim rejection';
+    END IF;
+    -- 기한 전 미입금은 결제 안내를 다시 표시할 수 있게 둔다.
+  ELSIF p_mode='mismatch' THEN
+    IF p.status NOT IN ('open','claimed') OR p.arrived_amount IS NOT NULL OR p_amount<=0
+      OR p_amount>p.amount*10 OR p_amount=p.amount THEN RETURN jsonb_build_object('outcome','invalid_state'); END IF;
+    UPDATE public.payment_requests SET status='mismatch',mismatch_amount=p_amount,mismatch_at=p_at,
+      arrived_amount=p_amount,arrived_at=p_at,version=version+1 WHERE shop_id=p_shop AND id=p_request;
+    UPDATE public.owner_tasks SET closed_at=p_at,wait_status='answered' WHERE shop_id=p_shop AND payment_request_id=p_request
+      AND kind='payment_claim' AND (order_id=p_order OR order_id IS NULL) AND closed_at IS NULL;
+    PERFORM public.drop_difference_notices(p_shop,p_request,p_order);
+  ELSE
+    IF NOT (CASE p_mode WHEN 'received' THEN p.status IN ('open','claimed') AND p.arrived_amount IS NULL
+      WHEN 'resolved' THEN p.status='mismatch' AND p.arrived_amount=p.mismatch_amount
+        AND ((p_resolution='shortfall_paid' AND p.arrived_amount<p.amount)
+          OR (p_resolution='excess_returned' AND p.arrived_amount>p.amount))
+      ELSE false END) THEN RETURN jsonb_build_object('outcome','invalid_state'); END IF;
+    SELECT payment_due_hours INTO due_hours FROM public.operating_rules WHERE shop_id=p_shop AND id=o.operating_rules_id;
+    IF due_hours IS NULL THEN RETURN jsonb_build_object('outcome','invalid_state'); END IF;
+    -- 여기까지는 쓰기 없음. 이미 확보한 자리/기존 가격표/본 버전을 사용하며 지나간 픽업은 반영하지 않는다.
+    applied := public.accept_or_apply_owner_change_locked(p_shop,change_id,p_at,p.amount,ARRAY[]::text[],p_at,p_request);
+    IF applied<>'done' THEN RETURN jsonb_build_object('outcome','invalid_state'); END IF;
+    UPDATE public.payment_requests SET status='paid',paid_at=p_at,arrived_amount=greatest(p.amount,p.arrived_amount),
+      arrived_at=p_at,version=version+1,
+      amount_confirmed_at=coalesce(p.amount_confirmed_at,p_at),delivered_at=coalesce(p.delivered_at,p_at),
+      due_at=CASE WHEN p.amount_confirmed_at IS NULL THEN least(p.due_cap_at,p_at+make_interval(hours=>due_hours)) ELSE p.due_at END
+      WHERE shop_id=p_shop AND id=p_request;
+    INSERT INTO public.payments(shop_id,order_id,payment_request_id,amount,resolution,confirmed_at)
+      VALUES(p_shop,p_order,p_request,p.amount,coalesce(p_resolution,'exact'),p_at) RETURNING id INTO payment_id;
+    UPDATE public.owner_tasks SET closed_at=p_at,wait_status='answered' WHERE shop_id=p_shop AND payment_request_id=p_request
+      AND kind IN ('payment_claim','payment_mismatch') AND (order_id=p_order OR order_id IS NULL) AND closed_at IS NULL;
+    PERFORM public.drop_difference_notices(p_shop,p_request,p_order);
+  END IF;
+  RETURN jsonb_build_object('outcome','done','paymentId',payment_id);
+END
+$reconcile$;
+
+DO $acl$
+DECLARE fn text; denied name;
+BEGIN
+  FOREACH fn IN ARRAY ARRAY[
+    'public.accept_or_apply_owner_change_locked(uuid,uuid,timestamptz,integer,text[],timestamptz,uuid)',
+    'public.lock_difference_change(uuid,uuid)',
+    'public.drop_difference_notices(uuid,uuid,uuid)',
+    'public.close_difference_locked(uuid,uuid,uuid,timestamptz,text)',
+    'public.expire_difference_payment(uuid,uuid,timestamptz)',
+    'public.decline_difference_payment(uuid,uuid,uuid,uuid,timestamptz)',
+    'public.reconcile_difference_payment(uuid,uuid,uuid,integer,timestamptz,text,integer,text)'
+  ] LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC',fn);
+    FOR denied IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge','siljang_runtime') LOOP
+      EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',fn,denied);
+      IF has_function_privilege(denied,fn,'EXECUTE') THEN RAISE EXCEPTION '0083: 제한 함수의 공개 역할 실행 권한 상속'; END IF;
+    END LOOP;
+  END LOOP;
+  IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.expire_difference_payment(uuid,uuid,timestamptz),
+      public.decline_difference_payment(uuid,uuid,uuid,uuid,timestamptz),
+      public.reconcile_difference_payment(uuid,uuid,uuid,integer,timestamptz,text,integer,text) TO siljang_runtime;
+  END IF;
+END
+$acl$;
+
+-- API-045·051의 읽기 값과 API-052·053의 잠금 후 비교에 같은 revision을 쓴다.
+CREATE FUNCTION public.production_revision(p_xmin xid,p_order_version integer)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,pg_temp
+AS $revision$ SELECT p_xmin::text || '.' || p_order_version::text $revision$;
+
+CREATE FUNCTION public.change_production_mark(p_shop uuid,p_order uuid,p_owner uuid,p_revision text,p_mark text,p_undo boolean)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $production_mark$
+DECLARE
+  ord public.orders%ROWTYPE;
+  prod record;
+  marked_at timestamptz;
+  changed_at timestamptz;
+  new_mark_at timestamptz;
+BEGIN
+  IF p_revision IS NULL OR p_revision !~ '^[A-Za-z0-9._-]{1,64}$'
+    OR p_mark IS NULL OR p_mark NOT IN ('custom_material_ordered','production_started','completed')
+    OR p_undo IS NULL THEN RETURN 'validation_failed'; END IF;
+  -- 다른 명령과 같은 순서(주문 → 제작)로 잠근 뒤 현재 상태와 revision을 확인한다.
+  SELECT o.* INTO ord FROM public.orders o JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
+    WHERE o.shop_id=p_shop AND o.id=p_order AND o.personal_data_purged_at IS NULL FOR UPDATE OF o;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  SELECT p.*,public.production_revision(p.xmin,ord.version) AS revision INTO prod
+    FROM public.productions p WHERE p.shop_id=p_shop AND p.order_id=p_order FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  changed_at := clock_timestamp();
+  IF ord.finished_at<=changed_at-interval '30 days' THEN RETURN 'not_found'; END IF;
+  IF ord.status<>'confirmed' OR ord.finished_at IS NOT NULL OR prod.handed_over_at IS NOT NULL
+    OR prod.no_pickup_at IS NOT NULL OR prod.discarded_at IS NOT NULL THEN RETURN 'invalid_state'; END IF;
+
+  marked_at := CASE p_mark
+    WHEN 'custom_material_ordered' THEN prod.custom_material_ordered_at
+    WHEN 'production_started' THEN prod.production_started_at
+    WHEN 'completed' THEN prod.completed_at
+  END;
+  IF (marked_at IS NULL)=p_undo THEN RETURN 'unchanged'; END IF;
+  IF prod.revision<>p_revision THEN RETURN 'version_conflict'; END IF;
+  IF p_undo THEN
+    IF changed_at<marked_at OR changed_at>=marked_at+interval '5 minutes' THEN RETURN 'undo_window_passed'; END IF;
+    IF p_mark='completed' AND EXISTS (
+      SELECT 1 FROM public.completion_photos cp WHERE cp.shop_id=p_shop AND cp.production_id=prod.id
+    ) THEN RETURN 'invalid_state'; END IF;
+    INSERT INTO public.production_undos(shop_id,order_id,production_id,mark,marked_at,undone_at)
+      VALUES(p_shop,p_order,prod.id,p_mark,marked_at,changed_at);
+  ELSE
+    new_mark_at := changed_at;
+  END IF;
+  UPDATE public.productions p SET
+    custom_material_ordered_at=CASE WHEN p_mark='custom_material_ordered' THEN new_mark_at ELSE p.custom_material_ordered_at END,
+    production_started_at=CASE WHEN p_mark='production_started' THEN new_mark_at ELSE p.production_started_at END,
+    completed_at=CASE WHEN p_mark='completed' THEN new_mark_at ELSE p.completed_at END
+    WHERE p.shop_id=p_shop AND p.id=prod.id;
+  -- 주문을 먼저 잠근 이 명령 안에서만 상세의 주문 revision도 올린다.
+  UPDATE public.orders SET lock_version=lock_version+1 WHERE shop_id=p_shop AND id=p_order;
+  RETURN 'done';
+END
+$production_mark$;
+
+-- 0059의 시연 초기화에 앞서 같은 트랜잭션에서 합성 제작 이력만 지운다.
+CREATE FUNCTION public.clear_demo_with_production_undos(p_operator uuid,p_at timestamptz)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $demo_clear$
+DECLARE demo_shop constant uuid := 'de000000-0000-4000-8000-000000000001';
+BEGIN
+  IF public.operator_demo_lock(p_operator) THEN
+    PERFORM 1 FROM public.orders WHERE shop_id=demo_shop ORDER BY id FOR UPDATE;
+    DELETE FROM public.portfolio_items WHERE shop_id=demo_shop AND completion_photo_id IS NOT NULL;
+    DELETE FROM public.photo_consents WHERE shop_id=demo_shop AND scope='completion_photo';
+    WITH removed AS (
+      DELETE FROM public.completion_photos WHERE shop_id=demo_shop RETURNING storage_key
+    )
+    INSERT INTO public.file_deletions(shop_id,storage_key,source,queued_at)
+      SELECT demo_shop,storage_key,'completion_photo',p_at FROM removed ON CONFLICT(storage_key) DO NOTHING;
+    DELETE FROM public.production_undos WHERE shop_id=demo_shop;
+  END IF;
+  RETURN public.operator_demo_fixtures(p_operator,NULL,p_at,true);
+END
+$demo_clear$;
+
+REVOKE ALL ON FUNCTION public.production_revision(xid,integer),
+  public.change_production_mark(uuid,uuid,uuid,text,text,boolean),
+  public.clear_demo_with_production_undos(uuid,timestamptz) FROM PUBLIC;
+DO $production_mark_acl$
+DECLARE denied name;
+DECLARE signature text;
+BEGIN
+  FOREACH signature IN ARRAY ARRAY[
+    'public.production_revision(xid,integer)',
+    'public.change_production_mark(uuid,uuid,uuid,text,text,boolean)',
+    'public.clear_demo_with_production_undos(uuid,timestamptz)'
+  ] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+      EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO siljang_runtime',signature);
+    END IF;
+    FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+      EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',signature,denied);
+      IF pg_catalog.has_function_privilege(denied,signature,'EXECUTE') THEN
+        RAISE EXCEPTION '0084: 제작 함수의 공개 역할 실행 권한 상속';
+      END IF;
+    END LOOP;
+  END LOOP;
+END
+$production_mark_acl$;
+
+-- TASK-136·137 / A27: 주문과 제작 상태, 종료 시각, 후속 업무를 한 트랜잭션에서 기록한다.
+CREATE FUNCTION public.record_order_disposition(p_shop uuid,p_order uuid,p_owner uuid,p_revision text,
+  p_action text,p_kind text,p_confirmed boolean)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
+AS $disposition$
+DECLARE
+  ord public.orders%ROWTYPE;
+  root public.orders%ROWTYPE;
+  prod record;
+  change_row record;
+  payment_id uuid;
+  ledger_id uuid;
+  event_kind text;
+  zone text;
+  changed_at timestamptz;
+  review_time time;
+BEGIN
+  IF p_revision IS NULL OR p_revision !~ '^[A-Za-z0-9._-]{1,64}$'
+    OR p_action IS NULL OR p_action NOT IN ('handover','no_pickup','discard')
+    OR p_confirmed IS NULL
+    OR (p_action='handover' AND (p_kind IS NULL OR p_kind NOT IN ('pickup','courier')))
+    OR (p_action<>'handover' AND (p_kind IS NOT NULL OR p_confirmed))
+    THEN RETURN 'validation_failed'; END IF;
+
+  SELECT o.* INTO ord FROM public.orders o JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
+    WHERE o.shop_id=p_shop AND o.id=p_order AND o.personal_data_purged_at IS NULL;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  -- 변경·취소 카드 및 만료 함수가 사용하는 손님과 상담 잠금을 먼저 잡는다.
+  PERFORM 1 FROM public.customers WHERE shop_id=p_shop AND id=ord.customer_id AND purged_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  PERFORM 1 FROM public.consultations WHERE shop_id=p_shop AND id=ord.consultation_id
+    AND customer_id=ord.customer_id AND status<>'deleted' FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  SELECT * INTO root FROM public.orders WHERE shop_id=p_shop AND id=coalesce(ord.remake_of_order_id,ord.id)
+    AND customer_id=ord.customer_id AND remake_of_order_id IS NULL AND personal_data_purged_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  IF root.id=p_order THEN
+    ord := root;
+  ELSE
+    -- 기존 환불 명령은 재제작 주문을 먼저 잠글 수 있다. 그 잠금에 걸리면 다시 읽도록 응답한다.
+    SELECT * INTO ord FROM public.orders WHERE shop_id=p_shop AND id=p_order
+      AND remake_of_order_id=root.id AND customer_id=root.customer_id AND personal_data_purged_at IS NULL
+      FOR UPDATE NOWAIT;
+    IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  END IF;
+  SELECT p.*,public.production_revision(p.xmin,ord.version) AS revision INTO prod
+    FROM public.productions p WHERE p.shop_id=p_shop AND p.order_id=p_order FOR UPDATE;
+  changed_at := clock_timestamp();
+  IF ord.finished_at<=changed_at-interval '30 days' OR root.finished_at<=changed_at-interval '30 days' THEN
+    RETURN 'not_found';
+  END IF;
+  IF ord.status NOT IN ('confirmed','no_pickup','received') THEN RETURN 'invalid_state'; END IF;
+  IF prod.id IS NULL THEN RETURN 'internal'; END IF;
+
+  IF p_action='handover' THEN
+    IF prod.discarded_at IS NOT NULL THEN RETURN 'invalid_state'; END IF;
+    IF ord.status='received' THEN
+      IF prod.handover_kind=p_kind THEN RETURN 'unchanged'; END IF;
+      RETURN 'already_decided';
+    END IF;
+  ELSIF p_action='no_pickup' THEN
+    IF ord.status='received' OR ord.pickup_at IS NULL OR changed_at<=ord.pickup_at THEN RETURN 'invalid_state'; END IF;
+    IF ord.status='no_pickup' THEN RETURN 'unchanged'; END IF;
+  ELSE
+    IF ord.status<>'no_pickup' THEN RETURN 'invalid_state'; END IF;
+    IF prod.discarded_at IS NOT NULL THEN RETURN 'unchanged'; END IF;
+  END IF;
+  -- 유효한 변경이나 입금 대조는 사장님이 먼저 끝낸다. 이미 지난 요청은 기존 업무 함수로만 닫는다.
+  IF p_action<>'discard' AND EXISTS (
+    SELECT 1 FROM public.change_requests c WHERE c.shop_id=p_shop AND c.order_id=p_order AND (
+      (c.status='requested' AND (
+        (public.owner_change_wait_deadline(p_shop,c.id)<=changed_at) IS NOT TRUE OR c.created_at>changed_at
+      )) OR (c.status='awaiting_difference' AND NOT EXISTS (
+        SELECT 1 FROM public.payment_requests p WHERE p.shop_id=p_shop AND p.order_id=p_order
+          AND p.change_request_id=c.id AND p.kind='difference' AND p.status='open' AND p.arrived_amount IS NULL
+          AND p.due_at<=changed_at
+      ))
+    )
+  ) THEN RETURN 'invalid_state'; END IF;
+  IF p_revision<>(CASE WHEN position('.' IN p_revision)>0 THEN prod.revision ELSE ord.lock_version::text END) THEN
+    RETURN 'version_conflict';
+  END IF;
+  SELECT time_zone INTO zone FROM public.shops WHERE id=p_shop AND owner_id=p_owner;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  IF p_action='discard' THEN
+    UPDATE public.productions SET discarded_at=changed_at WHERE shop_id=p_shop AND id=prod.id;
+    UPDATE public.orders SET lock_version=lock_version+1,updated_at=changed_at WHERE shop_id=p_shop AND id=p_order;
+    RETURN 'done';
+  END IF;
+  IF p_action='handover' AND (changed_at AT TIME ZONE zone)::date<(ord.pickup_at AT TIME ZONE zone)::date
+    AND NOT p_confirmed THEN RETURN 'confirmation_required'; END IF;
+  FOR change_row IN SELECT id,status FROM public.change_requests
+    WHERE shop_id=p_shop AND order_id=p_order AND status IN ('requested','awaiting_difference') ORDER BY id
+  LOOP
+    IF change_row.status='requested' THEN
+      IF NOT public.close_owner_change_no_answer(p_shop,change_row.id,changed_at) THEN
+        RAISE SQLSTATE 'P0085';
+      END IF;
+    ELSE
+      SELECT id INTO STRICT payment_id FROM public.payment_requests
+        WHERE shop_id=p_shop AND order_id=p_order AND change_request_id=change_row.id AND kind='difference'
+          AND status='open' AND arrived_amount IS NULL AND due_at<=changed_at;
+      IF NOT public.expire_difference_payment(p_shop,payment_id,changed_at) THEN
+        RAISE SQLSTATE 'P0085';
+      END IF;
+    END IF;
+  END LOOP;
+
+  UPDATE public.productions SET
+    handed_over_at=CASE WHEN p_action='handover' THEN changed_at END,
+    handover_kind=CASE WHEN p_action='handover' THEN p_kind END,
+    no_pickup_at=CASE WHEN p_action='no_pickup' THEN changed_at ELSE no_pickup_at END
+    WHERE shop_id=p_shop AND id=prod.id;
+  UPDATE public.orders SET status=CASE WHEN p_action='handover' THEN 'received' ELSE 'no_pickup' END,
+    finished_at=NULL,lock_version=lock_version+1,updated_at=changed_at WHERE shop_id=p_shop AND id=p_order;
+  UPDATE public.orders SET finished_at=public.settled_order_at(p_shop,p_order) WHERE shop_id=p_shop AND id=p_order;
+  IF root.id<>p_order THEN
+    -- 미수령으로 이미 종료했던 원래 주문도 늦은 인도/업무의 종료 시각을 반영한다.
+    UPDATE public.orders SET finished_at=NULL WHERE shop_id=p_shop AND id=root.id AND finished_at IS NOT NULL;
+    UPDATE public.orders SET finished_at=public.settled_order_at(p_shop,root.id) WHERE shop_id=p_shop AND id=root.id;
+  END IF;
+
+  IF EXISTS(SELECT 1 FROM public.ledger_links WHERE shop_id=p_shop AND status<>'unlinked') THEN
+    event_kind := CASE WHEN p_action='handover' THEN 'handed_over' ELSE 'no_pickup' END;
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,root.id) ON CONFLICT(order_id) DO NOTHING;
+    SELECT id INTO STRICT ledger_id FROM public.ledger_rows WHERE shop_id=p_shop AND order_id=root.id;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,ledger_id,'ledger:'||p_order::text||CASE WHEN root.id<>p_order THEN ':remake:' ELSE ':' END||event_kind,
+        CASE WHEN root.id<>p_order THEN 'remake' ELSE event_kind END,changed_at,changed_at)
+      ON CONFLICT(shop_id,event_key) DO NOTHING;
+  END IF;
+  IF p_action='handover' AND root.id=p_order AND NOT EXISTS (
+    SELECT 1 FROM public.issue_reports WHERE shop_id=p_shop AND order_id=p_order
+  ) THEN
+    SELECT review_request_time INTO review_time FROM public.business_calendars WHERE shop_id=p_shop FOR SHARE;
+    INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,
+      status,scheduled_for,created_at)
+      VALUES(p_shop,'notice:'||p_order::text||':review_request',ord.customer_id,ord.consultation_id,p_order,
+        'review_request','review_request:v1','케이크 후기를 남겨 주세요','deferred',
+        (((changed_at AT TIME ZONE zone)::date+1)+coalesce(review_time,'11:00'::time)) AT TIME ZONE zone,changed_at)
+      ON CONFLICT(shop_id,event_key) DO NOTHING;
+  END IF;
+  RETURN 'done';
+EXCEPTION WHEN lock_not_available THEN
+  RETURN 'version_conflict';
+WHEN SQLSTATE 'P0085' THEN
+  RETURN 'invalid_state';
+END
+$disposition$;
+
+REVOKE ALL ON FUNCTION public.record_order_disposition(uuid,uuid,uuid,text,text,text,boolean) FROM PUBLIC;
+DO $disposition_acl$
+DECLARE denied name;
+DECLARE command_signature constant text := 'public.record_order_disposition(uuid,uuid,uuid,text,text,text,boolean)';
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO siljang_runtime',command_signature);
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',command_signature,denied);
+    IF pg_catalog.has_function_privilege(denied,command_signature,'EXECUTE') THEN
+      RAISE EXCEPTION '0085: 인도 함수의 공개 역할 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$disposition_acl$;
+
+-- TASK-139·140: 수집·접수에 필요한 권한만 함수로 연다.
+CREATE FUNCTION public.collect_customer_issue(p_shop uuid, p_customer uuid, p_consultation uuid,
+  p_order uuid, p_message uuid, p_description text, p_health boolean, p_at timestamptz)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $collect_issue$
+DECLARE
+  collecting public.issue_details%ROWTYPE;
+  order_status text;
+BEGIN
+  PERFORM c.id FROM public.consultations c JOIN public.messages m ON m.shop_id=c.shop_id
+    AND m.consultation_id=c.id AND m.id=p_message AND m.direction='inbound' AND m.author='customer'
+  WHERE c.shop_id=p_shop AND c.id=p_consultation AND c.customer_id=p_customer
+    AND c.status NOT IN ('ended','deleted','dropped') FOR UPDATE OF c;
+  IF NOT FOUND THEN RETURN false; END IF;
+  IF p_order IS NOT NULL THEN
+    SELECT o.status INTO order_status FROM public.orders o LEFT JOIN public.productions p ON p.shop_id=o.shop_id AND p.order_id=o.id
+    WHERE o.shop_id=p_shop AND o.id=p_order AND o.customer_id=p_customer AND o.personal_data_purged_at IS NULL
+      AND (o.status<>'received' OR isfinite(p.handed_over_at)) FOR UPDATE OF o;
+    IF NOT FOUND THEN RETURN false; END IF;
+  ELSIF p_description IS NOT NULL THEN
+    RETURN false;
+  END IF;
+
+  SELECT * INTO collecting FROM public.issue_details i WHERE i.shop_id=p_shop AND i.consultation_id=p_consultation
+    AND i.status='collecting' FOR UPDATE;
+  IF order_status <> 'received' THEN
+    UPDATE public.issue_details SET status='abandoned',updated_at=p_at
+      WHERE id=collecting.id AND order_id IS NULL;
+    RETURN false;
+  END IF;
+  IF FOUND AND ((collecting.order_id IS NOT NULL AND collecting.order_id IS DISTINCT FROM p_order)
+    OR collecting.content_purged_at IS NOT NULL) THEN
+    UPDATE public.issue_details SET status='abandoned',updated_at=p_at WHERE id=collecting.id;
+    collecting.id := NULL;
+  END IF;
+  IF collecting.id IS NULL THEN
+    INSERT INTO public.issue_details (shop_id,consultation_id,order_id,description,health_concern,created_at,updated_at)
+      VALUES (p_shop,p_consultation,p_order,p_description,p_health,p_at,p_at);
+  ELSE
+    UPDATE public.issue_details SET order_id=p_order,description=coalesce(p_description,description),
+      health_concern=health_concern OR p_health,updated_at=p_at WHERE id=collecting.id;
+  END IF;
+  RETURN true;
+END
+$collect_issue$;
+REVOKE ALL ON FUNCTION public.collect_customer_issue(uuid,uuid,uuid,uuid,uuid,text,boolean,timestamptz) FROM PUBLIC;
+
+CREATE FUNCTION public.read_collecting_issue(p_shop uuid, p_customer uuid, p_consultation uuid)
+RETURNS TABLE(details_id uuid, order_id uuid, photo_count integer, health_concern boolean)
+LANGUAGE sql STRICT STABLE SECURITY DEFINER SET search_path = pg_catalog AS $read_collecting$
+  SELECT i.id,i.order_id,
+    (SELECT count(*)::integer FROM public.issue_photos ip WHERE ip.shop_id=p_shop AND ip.issue_details_id=i.id),i.health_concern
+  FROM public.issue_details i
+  JOIN public.consultations c ON c.shop_id=p_shop AND c.id=i.consultation_id AND c.customer_id=p_customer
+    AND c.status NOT IN ('ended','deleted','dropped')
+  LEFT JOIN public.orders o ON o.shop_id=p_shop AND o.id=i.order_id AND o.customer_id=p_customer AND o.status='received'
+    AND o.personal_data_purged_at IS NULL
+  WHERE i.shop_id=p_shop AND i.consultation_id=p_consultation AND i.status='collecting' AND i.content_purged_at IS NULL
+    AND (i.order_id IS NULL OR o.id IS NOT NULL)
+$read_collecting$;
+REVOKE ALL ON FUNCTION public.read_collecting_issue(uuid,uuid,uuid) FROM PUBLIC;
+
+CREATE FUNCTION public.submit_customer_issue(p_shop uuid, p_customer uuid, p_consultation uuid,
+  p_order uuid, p_details uuid, p_card uuid, p_at timestamptz)
+RETURNS TABLE(report_id uuid, late boolean)
+LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path = pg_catalog AS $report_issue$
+DECLARE
+  received_at timestamptz;
+  allowed_hours smallint;
+  first_report uuid;
+  is_late boolean;
+  created_report uuid;
+BEGIN
+  SELECT p.handed_over_at INTO received_at FROM public.orders o
+  JOIN public.productions p ON p.shop_id=o.shop_id AND p.order_id=o.id
+  WHERE o.shop_id=p_shop AND o.id=p_order AND o.customer_id=p_customer AND o.status='received'
+    AND o.personal_data_purged_at IS NULL AND isfinite(p.handed_over_at) FOR UPDATE OF o;
+  IF NOT FOUND THEN RETURN; END IF;
+  PERFORM c.id FROM public.confirm_cards c WHERE c.shop_id=p_shop AND c.id=p_card AND c.customer_id=p_customer
+    AND c.consultation_id=p_consultation AND c.order_id=p_order AND c.kind='issue_report'
+    AND c.used_at IS NULL AND c.expires_at>p_at
+    AND c.payload->'issueReportBinding'->>'detailsId'=p_details::text FOR UPDATE;
+  IF NOT FOUND THEN RETURN; END IF;
+  UPDATE public.issue_details i SET status='reported',updated_at=p_at
+    WHERE i.shop_id=p_shop AND i.id=p_details AND i.consultation_id=p_consultation AND i.order_id=p_order
+    AND i.status='collecting' AND i.content_purged_at IS NULL AND length(btrim(i.description))>0;
+  IF NOT FOUND THEN RETURN; END IF;
+
+  SELECT r.issue_report_hours INTO allowed_hours FROM public.operating_rules r
+    WHERE r.shop_id=p_shop ORDER BY r.version DESC LIMIT 1;
+  is_late := p_at>received_at+coalesce(allowed_hours,24)*interval '1 hour';
+  SELECT coalesce(r.follows_report_id,r.id) INTO first_report FROM public.issue_reports r
+    WHERE r.shop_id=p_shop AND r.order_id=p_order ORDER BY r.reported_at,r.id LIMIT 1;
+  INSERT INTO public.issue_reports (shop_id,order_id,issue_details_id,card_id,follows_report_id,late,reported_at)
+    VALUES (p_shop,p_order,p_details,p_card,first_report,is_late,p_at) RETURNING id INTO created_report;
+  -- 열린 신고가 있는 동안 주문은 개인정보 정리의 종료 시각 기준을 충족하지 않는다.
+  UPDATE public.orders SET finished_at=NULL WHERE shop_id=p_shop AND id=p_order AND finished_at IS NOT NULL;
+  RETURN QUERY SELECT created_report,is_late;
+END
+$report_issue$;
+REVOKE ALL ON FUNCTION public.submit_customer_issue(uuid,uuid,uuid,uuid,uuid,uuid,timestamptz) FROM PUBLIC;
+
+CREATE FUNCTION public.attach_customer_issue_photo(p_shop uuid, p_customer uuid, p_consultation uuid,
+  p_details uuid, p_message uuid, p_index integer, p_key text, p_content_type text, p_byte_size integer)
+RETURNS boolean
+LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path = pg_catalog AS $issue_photo$
+DECLARE
+  received_at timestamptz;
+  next_position integer;
+BEGIN
+  SELECT m.created_at INTO received_at FROM public.messages m JOIN public.consultations c ON c.shop_id=m.shop_id
+    AND c.id=m.consultation_id AND c.customer_id=p_customer AND c.status NOT IN ('ended','deleted','dropped')
+  WHERE m.shop_id=p_shop AND m.id=p_message AND m.consultation_id=p_consultation AND m.direction='inbound'
+    AND m.trace_id='kakao-issue-photo:'||p_message::text AND m.kakao_callback_enc IS NOT NULL FOR UPDATE OF c;
+  IF NOT FOUND OR p_index NOT BETWEEN 1 AND 5 OR p_key<>'shops/'||p_shop::text||'/issue/'||p_message::text||'/'||p_index::text THEN RETURN false; END IF;
+  PERFORM o.id FROM public.orders o JOIN public.issue_details i ON i.shop_id=o.shop_id AND i.order_id=o.id
+  WHERE o.shop_id=p_shop AND o.customer_id=p_customer AND o.status='received' AND o.personal_data_purged_at IS NULL
+    AND i.id=p_details AND i.consultation_id=p_consultation AND i.status='collecting'
+    AND i.content_purged_at IS NULL FOR UPDATE OF o,i;
+  IF NOT FOUND THEN RETURN false; END IF;
+  IF EXISTS (SELECT 1 FROM public.issue_photos ip WHERE ip.shop_id=p_shop AND ip.message_id=p_message AND ip.storage_key=p_key) THEN
+    RETURN true;
+  END IF;
+  SELECT min(slot) INTO next_position FROM generate_series(1,5) slot WHERE NOT EXISTS (
+    SELECT 1 FROM public.issue_photos ip WHERE ip.shop_id=p_shop AND ip.issue_details_id=p_details AND ip.position=slot);
+  IF next_position IS NULL THEN RETURN false; END IF;
+  INSERT INTO public.issue_photos (shop_id,issue_details_id,message_id,position,storage_key,content_type,byte_size,created_at)
+    VALUES(p_shop,p_details,p_message,next_position,p_key,p_content_type,p_byte_size,received_at);
+  UPDATE public.issue_details SET updated_at=greatest(updated_at,received_at) WHERE id=p_details;
+  RETURN true;
+END
+$issue_photo$;
+REVOKE ALL ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid,uuid,integer,text,text,integer) FROM PUBLIC;
+
+-- API-064: 가게 사장님에게만 신고와 화면에 필요한 항목을 반환한다.
+-- 보상 환불 한도와 사장님 신고 응답은 같은 원래 주문의 금액을 읽는다.
+CREATE FUNCTION public.issue_report_refund_balance(p_shop uuid,p_order uuid)
+RETURNS TABLE(received_amount bigint,refunded_amount bigint,refundable_amount bigint)
+LANGUAGE sql STRICT STABLE SET search_path=pg_catalog AS $issue_balance$
+  SELECT received,refunded,greatest(received-refunded,0)
+  FROM (
+    SELECT coalesce((SELECT sum(pr.arrived_amount) FROM public.payment_requests pr
+      WHERE pr.shop_id=p_shop AND pr.order_id=p_order),0) AS received,
+      coalesce((SELECT sum(rf.amount) FROM public.refunds rf
+        WHERE rf.shop_id=p_shop AND rf.order_id=p_order),0) AS refunded
+  ) totals
+$issue_balance$;
+REVOKE ALL ON FUNCTION public.issue_report_refund_balance(uuid,uuid) FROM PUBLIC;
+
+DO $issue_balance_acl$
+DECLARE
+  signature constant text := 'public.issue_report_refund_balance(uuid,uuid)';
+  denied name;
+BEGIN
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname IN ('anon','authenticated','service_role','siljang_purge','siljang_runtime')
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',signature,denied);
+    IF pg_catalog.has_function_privilege(denied,signature,'EXECUTE') THEN
+      RAISE EXCEPTION '0091: 신고 환불 한도 함수의 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$issue_balance_acl$;
+
+CREATE FUNCTION public.read_owner_issue_report(p_shop uuid, p_owner uuid, p_report uuid)
+RETURNS TABLE(report jsonb, photo_keys text[], customer_id uuid, reporter_id uuid, time_zone text)
+LANGUAGE sql STRICT STABLE SECURITY DEFINER SET search_path=pg_catalog AS $owner_report$
+  SELECT jsonb_build_object(
+    'issueReportId',r.id,'order',jsonb_build_object('orderId',o.id,'orderNo',o.order_no),
+    'originalOrder',CASE WHEN original.id IS NOT NULL THEN jsonb_build_object('orderId',original.id,'orderNo',original.order_no) END,
+    'orderVersion',o.version,'paidAmount',balance.received_amount,'refundableAmount',balance.refundable_amount,
+    'late',r.late,'status',r.status,'description',i.description,'healthConcern',i.health_concern,
+    'firstReport',CASE WHEN first_report.id IS NOT NULL THEN
+      jsonb_build_object('issueReportId',first_report.id,'status',first_report.status) END,
+    'followUps',coalesce((
+      SELECT jsonb_agg(jsonb_build_object('issueReportId',later.id,'reportedAt',later.reported_at) ORDER BY later.reported_at,later.id)
+      FROM (SELECT l.id,l.reported_at FROM public.issue_reports l
+        WHERE l.shop_id=p_shop AND l.order_id=o.id AND l.follows_report_id=r.id ORDER BY l.reported_at,l.id LIMIT 20) later
+    ),'[]'::jsonb),
+    'problemKind',r.problem_kind,'compensation',r.compensation,'noCompensationReason',r.no_compensation_reason,
+    'otherCompensationNote',r.other_compensation_note,'otherCompensationAmount',r.other_compensation_amount,
+    'decidedAt',r.decided_at,'closedAt',r.closed_at,
+    'remakeOrder',CASE WHEN remake.id IS NOT NULL THEN jsonb_build_object('orderId',remake.id,'orderNo',remake.order_no) END,
+    'refund',CASE WHEN f.id IS NOT NULL THEN jsonb_build_object(
+      'refundId',f.id,'cause',f.cause,'decision',f.decision,'amount',f.amount,'decidedAt',f.decided_at,'sentAt',f.sent_at
+    ) END,
+    'reportedBy',r.reported_by,
+    'handoff',CASE WHEN h.id IS NOT NULL THEN jsonb_build_object('handoffId',h.id,'createdAt',h.created_at) END,
+    'reportedAt',r.reported_at,'revision',r.xmin::text),
+    ARRAY(SELECT ip.storage_key FROM public.issue_photos ip
+      WHERE ip.shop_id=p_shop AND ip.issue_details_id=i.id AND i.content_purged_at IS NULL ORDER BY ip.position),
+    o.customer_id,c.customer_id,s.time_zone
+  FROM public.issue_reports r
+  JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
+  JOIN public.orders o ON o.shop_id=p_shop AND o.id=r.order_id AND o.personal_data_purged_at IS NULL
+  JOIN public.issue_details i ON i.shop_id=p_shop AND i.id=r.issue_details_id
+  JOIN public.consultations c ON c.shop_id=p_shop AND c.id=i.consultation_id
+  LEFT JOIN public.orders original ON original.shop_id=p_shop AND original.id=o.remake_of_order_id
+  LEFT JOIN public.issue_reports first_report
+    ON first_report.shop_id=p_shop AND first_report.order_id=o.id AND first_report.id=r.follows_report_id
+  CROSS JOIN LATERAL public.issue_report_refund_balance(p_shop,coalesce(o.remake_of_order_id,o.id)) balance
+  LEFT JOIN public.orders remake ON remake.shop_id=p_shop AND remake.id=r.remake_order_id
+  LEFT JOIN public.handoffs h ON h.shop_id=p_shop AND h.id=r.handoff_id
+  LEFT JOIN LATERAL (
+    SELECT rf.id,rf.cause,rf.decision,rf.amount,rf.decided_at,rf.sent_at FROM public.refunds rf
+    WHERE rf.shop_id=p_shop AND rf.issue_report_id=r.id ORDER BY rf.decided_at DESC,rf.id LIMIT 1
+  ) f ON true
+  WHERE r.shop_id=p_shop AND r.id=p_report
+$owner_report$;
+REVOKE ALL ON FUNCTION public.read_owner_issue_report(uuid,uuid,uuid) FROM PUBLIC;
+
+-- API-083: 상담과 에스컬레이션 건의 리비전을 검증한 요청만 호출한다.
+CREATE FUNCTION public.report_issue_from_handoff(p_shop uuid, p_owner uuid, p_handoff uuid, p_description text, p_at timestamptz)
+RETURNS TABLE(report_id uuid, late boolean)
+LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $from_handoff$
+DECLARE
+  ord uuid;
+  consultation uuid;
+  received_at timestamptz;
+  handoff_at timestamptz;
+  allowed_hours smallint;
+  first_report uuid;
+  details uuid;
+  is_late boolean;
+  created_report uuid;
+BEGIN
+  SELECT h.order_id,h.consultation_id,p.handed_over_at,h.created_at INTO ord,consultation,received_at,handoff_at
+  FROM public.handoffs h
+  JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
+  JOIN public.consultations c ON c.shop_id=p_shop AND c.id=h.consultation_id AND c.status<>'deleted'
+  JOIN public.orders o ON o.shop_id=p_shop AND o.id=h.order_id AND o.customer_id<>c.customer_id
+  JOIN public.productions p ON p.shop_id=p_shop AND p.order_id=o.id
+  WHERE h.shop_id=p_shop AND h.id=p_handoff AND h.status='open' AND h.reason='other_user'
+    AND o.status='received' AND o.personal_data_purged_at IS NULL AND isfinite(p.handed_over_at) FOR UPDATE OF h,o;
+  IF NOT FOUND OR char_length(p_description) NOT BETWEEN 1 AND 1000 OR length(btrim(p_description))=0 THEN RETURN; END IF;
+  IF EXISTS (SELECT 1 FROM public.issue_reports r WHERE r.shop_id=p_shop AND r.handoff_id=p_handoff) THEN RETURN; END IF;
+
+  SELECT r.issue_report_hours INTO allowed_hours FROM public.operating_rules r
+    WHERE r.shop_id=p_shop ORDER BY r.version DESC LIMIT 1;
+  is_late := handoff_at>received_at+coalesce(allowed_hours,24)*interval '1 hour';
+  SELECT coalesce(r.follows_report_id,r.id) INTO first_report FROM public.issue_reports r
+    WHERE r.shop_id=p_shop AND r.order_id=ord AND r.status<>'closed' ORDER BY r.reported_at,r.id LIMIT 1;
+  INSERT INTO public.issue_details (shop_id,consultation_id,order_id,description,status,created_at,updated_at)
+    VALUES (p_shop,consultation,ord,p_description,'reported',p_at,p_at) RETURNING id INTO details;
+  INSERT INTO public.issue_reports (shop_id,order_id,issue_details_id,follows_report_id,late,reported_at,reported_by,handoff_id)
+    VALUES (p_shop,ord,details,first_report,is_late,p_at,'owner_from_handoff',p_handoff) RETURNING id INTO created_report;
+  UPDATE public.orders SET finished_at=NULL WHERE shop_id=p_shop AND id=ord AND finished_at IS NOT NULL;
+  RETURN QUERY SELECT created_report,is_late;
+END
+$from_handoff$;
+REVOKE ALL ON FUNCTION public.report_issue_from_handoff(uuid,uuid,uuid,text,timestamptz) FROM PUBLIC;
+
+DO $owner_issue_acl$
+DECLARE
+  routine text;
+  denied name;
+BEGIN
+  FOREACH routine IN ARRAY ARRAY[
+    'public.read_owner_issue_report(uuid,uuid,uuid)',
+    'public.report_issue_from_handoff(uuid,uuid,uuid,text,timestamptz)'
+  ] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+      EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO siljang_runtime',routine);
+    END IF;
+    FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+      EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',routine,denied);
+      IF pg_catalog.has_function_privilege(denied,routine,'EXECUTE') THEN
+        RAISE EXCEPTION '0088: 신고 함수의 공개 역할 실행 권한 상속';
+      END IF;
+    END LOOP;
+  END LOOP;
+END
+$owner_issue_acl$;
+
+-- 늦은 재제작 신고의 접수는 재제작 주문과 원래 주문을 함께 다시 연다(A22).
+CREATE FUNCTION public.reopen_issue_money_order() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $reopen$
+DECLARE original uuid;
+BEGIN
+  SELECT o.remake_of_order_id INTO original FROM public.orders o
+    WHERE o.shop_id=NEW.shop_id AND o.id=NEW.order_id;
+  IF original IS NOT NULL THEN
+    PERFORM 1 FROM public.orders WHERE shop_id=NEW.shop_id AND id=original AND personal_data_purged_at IS NULL FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Archived remake origin'; END IF;
+    UPDATE public.orders SET finished_at=NULL WHERE shop_id=NEW.shop_id AND id=original AND finished_at IS NOT NULL;
+  END IF;
+  RETURN NEW;
+END
+$reopen$;
+CREATE TRIGGER issue_reports_reopen_money_order BEFORE INSERT ON public.issue_reports
+  FOR EACH ROW WHEN (NEW.status='reported') EXECUTE FUNCTION public.reopen_issue_money_order();
+
+-- 감사 대상은 주문자와 이번 결정으로 닫은 신고들의 신고자다. 재생에서도 같은 범위를 기록한다.
+CREATE FUNCTION public.issue_compensation_subjects(p_shop uuid,p_owner uuid,p_report uuid)
+RETURNS TABLE(customer_id uuid)
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $subjects$
+  SELECT o.customer_id FROM public.issue_reports r
+    JOIN public.shops s ON s.id=r.shop_id AND s.owner_id=p_owner
+    JOIN public.orders o ON o.shop_id=r.shop_id AND o.id=r.order_id AND o.personal_data_purged_at IS NULL
+    WHERE r.shop_id=p_shop AND r.id=p_report
+  UNION
+  SELECT c.customer_id FROM public.issue_reports r
+    JOIN public.shops s ON s.id=r.shop_id AND s.owner_id=p_owner
+    JOIN public.orders o ON o.shop_id=r.shop_id AND o.id=r.order_id AND o.personal_data_purged_at IS NULL
+    JOIN public.issue_details i ON i.shop_id=r.shop_id AND i.id=r.issue_details_id
+    JOIN public.consultations c ON c.shop_id=i.shop_id AND c.id=i.consultation_id
+    WHERE r.shop_id=p_shop AND (r.id=p_report OR r.resolved_with_report_id=p_report)
+$subjects$;
+
+CREATE FUNCTION public.record_issue_compensation_refund(p_shop uuid,p_report uuid,p_order uuid,p_root uuid,
+  p_amount integer,p_full boolean,p_at timestamptz)
+RETURNS uuid LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $refund$
+DECLARE
+  original public.orders%ROWTYPE;
+  source public.orders%ROWTYPE;
+  received bigint;
+  decided bigint;
+  remaining bigint;
+  amount_to_write integer;
+  rule_version integer;
+  saved uuid;
+  ledger_id uuid;
+BEGIN
+  -- 호출자는 일반 환불(API-050)과 같은 원래 주문 행 잠금을 보유한다.
+  SELECT * INTO STRICT original FROM public.orders WHERE shop_id=p_shop AND id=p_root;
+  SELECT * INTO STRICT source FROM public.orders WHERE shop_id=p_shop AND id=p_order;
+  PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_root ORDER BY id FOR UPDATE;
+  SELECT received_amount,refunded_amount,refundable_amount INTO STRICT received,decided,remaining
+    FROM public.issue_report_refund_balance(p_shop,p_root);
+  IF remaining<=0 OR received>100000000 OR (NOT p_full AND p_amount>remaining) THEN RETURN NULL; END IF;
+  amount_to_write := CASE WHEN p_full THEN remaining ELSE p_amount END;
+  SELECT version INTO STRICT rule_version FROM public.operating_rules WHERE shop_id=p_shop AND id=original.operating_rules_id;
+  INSERT INTO public.refunds(shop_id,order_id,issue_report_id,cause,event_key,decision,amount,calculated_amount,calc_basis,decided_at)
+  VALUES(p_shop,p_root,p_report,'compensation','refund:'||p_report::text||':compensation',
+    CASE WHEN p_full THEN 'full' ELSE 'partial' END,amount_to_write,amount_to_write,
+    jsonb_build_object('operatingRulesVersion',rule_version,'clauseTitles','[]'::jsonb,'cancelledAt',NULL,
+      'customMaterialOrderedAt',NULL,'productionStartedAt',NULL,'tierRefundPct',NULL,'preProductionRefundPct',NULL,
+      'pickupBasisAt',NULL,'cancellationFeeKrw',0,'receivedAmount',received,'excludedAmount',decided,
+      'remakeOrder',CASE WHEN p_order<>p_root THEN jsonb_build_object('orderId',source.id,'orderNo',source.order_no) END),p_at)
+  RETURNING id INTO saved;
+  INSERT INTO public.owner_tasks(shop_id,event_key,order_id,refund_id,kind,opened_at)
+    VALUES(p_shop,'task:refund_send:'||saved::text,p_root,saved,'refund_send',p_at);
+  INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+  VALUES(p_shop,'notice:'||saved::text||':refund',original.customer_id,original.consultation_id,p_root,'refund','refund:v1',
+    '환불 금액은 '||amount_to_write::text||'원이에요. 가게 계좌에서 반환하거나 카드 결제를 취소해 드려요. 계좌로 환불받으시려면 은행, 계좌번호, 예금주를 한 번에 적어 주세요. 카드로 결제하셨다면 계좌는 적지 않으셔도 돼요.',
+    'deferred',p_at);
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,p_root) ON CONFLICT(order_id) DO NOTHING;
+    SELECT id INTO STRICT ledger_id FROM public.ledger_rows WHERE shop_id=p_shop AND order_id=p_root;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+      VALUES(p_shop,ledger_id,'ledger:'||saved::text||':refund','refund',p_at,p_at);
+  END IF;
+  RETURN saved;
+END
+$refund$;
+
+-- 결정에 필요한 행은 손님, 상담, 신고 주문, 원래 주문, 신고 순으로 잠근다.
+CREATE FUNCTION public.lock_issue_compensation(p_shop uuid,p_owner uuid,p_report uuid,p_revision text)
+RETURNS TABLE(outcome text,reported_order_id uuid,original_order_id uuid,reporter text,reported_at timestamptz)
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $lock$
+DECLARE
+  ord public.orders%ROWTYPE;
+  report record;
+  original uuid;
+BEGIN
+  SELECT o.* INTO ord FROM public.issue_reports r
+    JOIN public.shops s ON s.id=r.shop_id AND s.owner_id=p_owner
+    JOIN public.orders o ON o.shop_id=r.shop_id AND o.id=r.order_id AND o.personal_data_purged_at IS NULL
+    WHERE r.shop_id=p_shop AND r.id=p_report;
+  IF NOT FOUND THEN RETURN QUERY SELECT 'not_found',NULL::uuid,NULL::uuid,NULL::text,NULL::timestamptz; RETURN; END IF;
+
+  PERFORM 1 FROM public.customers WHERE shop_id=p_shop AND id=ord.customer_id AND purged_at IS NULL FOR KEY SHARE;
+  IF NOT FOUND THEN RETURN QUERY SELECT 'not_found',NULL::uuid,NULL::uuid,NULL::text,NULL::timestamptz; RETURN; END IF;
+  PERFORM 1 FROM public.consultations WHERE shop_id=p_shop AND id=ord.consultation_id AND status<>'deleted' FOR KEY SHARE;
+  IF NOT FOUND THEN RETURN QUERY SELECT 'not_found',NULL::uuid,NULL::uuid,NULL::text,NULL::timestamptz; RETURN; END IF;
+  SELECT o.* INTO ord FROM public.orders o WHERE o.shop_id=p_shop AND o.id=ord.id AND o.personal_data_purged_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN QUERY SELECT 'not_found',NULL::uuid,NULL::uuid,NULL::text,NULL::timestamptz; RETURN; END IF;
+  original := coalesce(ord.remake_of_order_id,ord.id);
+  IF original<>ord.id THEN
+    PERFORM 1 FROM public.orders WHERE shop_id=p_shop AND id=original AND customer_id=ord.customer_id
+      AND remake_of_order_id IS NULL AND personal_data_purged_at IS NULL FOR UPDATE;
+    IF NOT FOUND THEN RETURN QUERY SELECT 'not_found',NULL::uuid,NULL::uuid,NULL::text,NULL::timestamptz; RETURN; END IF;
+  END IF;
+  SELECT r.*,r.xmin::text AS revision INTO STRICT report FROM public.issue_reports r
+    WHERE r.shop_id=p_shop AND r.id=p_report AND r.order_id=ord.id FOR UPDATE;
+
+  IF report.status<>'reported' OR EXISTS (SELECT 1 FROM public.issue_reports first
+    WHERE first.shop_id=p_shop AND first.order_id=ord.id AND first.id=report.follows_report_id AND first.status<>'closed') THEN
+    RETURN QUERY SELECT 'already_decided',NULL::uuid,NULL::uuid,NULL::text,NULL::timestamptz; RETURN;
+  END IF;
+  IF p_revision IS DISTINCT FROM report.revision THEN RETURN QUERY SELECT 'version_conflict',NULL::uuid,NULL::uuid,NULL::text,NULL::timestamptz; RETURN; END IF;
+  IF ord.status<>'received' THEN
+    RETURN QUERY SELECT 'invalid_state',NULL::uuid,NULL::uuid,NULL::text,NULL::timestamptz; RETURN;
+  END IF;
+  RETURN QUERY SELECT 'done',ord.id,original,report.reported_by,report.reported_at;
+END
+$lock$;
+
+-- 호출자는 lock_issue_compensation의 잠금을 보유한다. 결정과 후속 신고 종료의 공통 처리다.
+CREATE FUNCTION public.complete_issue_compensation(p_shop uuid,p_report uuid,p_order uuid,p_root uuid,
+  p_kind text,p_compensation text,p_reason text,p_note text,p_other_amount integer,p_remake uuid,p_reporter text,p_at timestamptz)
+RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $complete$
+DECLARE
+  closed_reports uuid[];
+  notice_body text;
+BEGIN
+  UPDATE public.issue_reports SET status='closed',problem_kind=p_kind,compensation=p_compensation,decided_at=p_at,
+    closed_at=p_at,remake_order_id=p_remake,no_compensation_reason=p_reason,other_compensation_note=p_note,other_compensation_amount=p_other_amount
+    WHERE shop_id=p_shop AND id=p_report;
+  WITH closed AS (
+    UPDATE public.issue_reports SET status='closed',problem_kind=coalesce(problem_kind,'other'),
+      compensation=coalesce(compensation,'none'),decided_at=coalesce(decided_at,p_at),
+      closed_at=p_at,resolved_with_report_id=p_report
+      WHERE shop_id=p_shop AND order_id=p_order AND follows_report_id=p_report AND status<>'closed'
+      RETURNING id
+  ) SELECT coalesce(array_agg(id),'{}'::uuid[]) INTO closed_reports FROM closed;
+  UPDATE public.owner_tasks SET wait_status='answered',closed_at=p_at,
+    detail=CASE WHEN issue_report_id=p_report THEN detail
+      ELSE coalesce(detail,'{}'::jsonb)||jsonb_build_object('resolution','첫 신고와 함께 처리') END
+    WHERE shop_id=p_shop AND kind='issue_report' AND closed_at IS NULL
+      AND (issue_report_id=p_report OR issue_report_id=ANY(closed_reports));
+  IF p_reporter='orderer' OR cardinality(closed_reports)>0 THEN
+    notice_body := CASE p_compensation
+      WHEN 'other_compensation' THEN '사장님이 직접 연락해 보상을 처리해 드려요'
+      WHEN 'remake' THEN '문제 신고 결과 재제작이 정해졌어요.'
+      WHEN 'partial_refund' THEN '문제 신고 결과 일부 환불이 정해졌어요.'
+      WHEN 'full_refund' THEN '문제 신고 결과 전액 환불이 정해졌어요.'
+      ELSE '문제 신고 처리가 끝났어요.'
+    END;
+    INSERT INTO public.notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+    SELECT p_shop,'notice:'||p_report::text||':compensation',o.customer_id,i.consultation_id,p_order,
+      'compensation','compensation:v1',notice_body,'deferred',p_at
+      FROM public.issue_reports r
+      JOIN public.issue_details i ON i.shop_id=r.shop_id AND i.id=r.issue_details_id
+      JOIN public.orders o ON o.shop_id=r.shop_id AND o.id=r.order_id
+      JOIN public.consultations c ON c.shop_id=i.shop_id AND c.id=i.consultation_id AND c.customer_id=o.customer_id
+      WHERE r.shop_id=p_shop AND (r.id=p_report OR r.id=ANY(closed_reports)) AND r.reported_by='orderer'
+      ORDER BY (r.id=p_report) DESC,r.reported_at,r.id
+      LIMIT 1;
+  END IF;
+
+  UPDATE public.orders SET finished_at=NULL,lock_version=lock_version+1,updated_at=p_at
+    WHERE shop_id=p_shop AND id IN (p_order,p_root);
+  UPDATE public.orders SET finished_at=public.settled_order_at(p_shop,p_order) WHERE shop_id=p_shop AND id=p_order;
+  IF p_root<>p_order THEN
+    UPDATE public.orders SET finished_at=public.settled_order_at(p_shop,p_root) WHERE shop_id=p_shop AND id=p_root;
+  END IF;
+END
+$complete$;
+
+CREATE FUNCTION public.decide_owner_issue_compensation(p_shop uuid,p_owner uuid,p_report uuid,p_revision text,
+  p_kind text,p_compensation text,p_amount integer,p_reason text,p_note text,p_other_amount integer,p_confirmed boolean,p_at timestamptz)
+RETURNS TABLE(outcome text, refund_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $decide$
+DECLARE
+  target record;
+  saved uuid;
+BEGIN
+  SELECT * INTO STRICT target FROM public.lock_issue_compensation(p_shop,p_owner,p_report,p_revision);
+  IF target.outcome<>'done' THEN RETURN QUERY SELECT target.outcome,NULL::uuid; RETURN; END IF;
+  IF p_at IS NULL OR NOT isfinite(p_at) OR p_at<target.reported_at
+    OR p_compensation IS NULL OR p_compensation NOT IN ('partial_refund','full_refund','other_compensation','none')
+    OR p_kind IS NULL OR p_kind NOT IN ('spoiled','foreign_matter','other')
+    OR (p_compensation='partial_refund')<>(p_amount IS NOT NULL)
+    OR (p_amount IS NOT NULL AND p_amount NOT BETWEEN 1 AND 100000000)
+    OR (p_compensation='other_compensation')<>(p_note IS NOT NULL)
+    OR (p_note IS NOT NULL AND (char_length(p_note) NOT BETWEEN 1 AND 200 OR btrim(p_note)=''))
+    OR (p_other_amount IS NOT NULL AND (p_compensation<>'other_compensation' OR p_other_amount NOT BETWEEN 0 AND 100000000))
+    OR (p_reason IS NOT NULL AND (p_compensation<>'none' OR p_kind='other'
+      OR char_length(p_reason) NOT BETWEEN 1 AND 200 OR btrim(p_reason)='')) THEN
+    RETURN QUERY SELECT 'invalid_state',NULL::uuid; RETURN;
+  END IF;
+
+  IF p_compensation='none' AND p_kind<>'other' THEN
+    IF p_confirmed IS DISTINCT FROM true THEN RETURN QUERY SELECT 'confirmation_required',NULL::uuid; RETURN; END IF;
+    IF p_reason IS NULL THEN RETURN QUERY SELECT 'reason_required',NULL::uuid; RETURN; END IF;
+  END IF;
+  IF p_compensation IN ('partial_refund','full_refund') THEN
+    saved := public.record_issue_compensation_refund(p_shop,p_report,target.reported_order_id,target.original_order_id,p_amount,
+      p_compensation='full_refund',p_at);
+    IF saved IS NULL THEN RETURN QUERY SELECT 'exceeds_received',NULL::uuid; RETURN; END IF;
+  END IF;
+  PERFORM public.complete_issue_compensation(p_shop,p_report,target.reported_order_id,target.original_order_id,
+    p_kind,p_compensation,p_reason,p_note,p_other_amount,NULL,target.reporter,p_at);
+  RETURN QUERY SELECT 'done',saved;
+END
+$decide$;
+
+DO $issue_compensation_acl$
+DECLARE
+  routine text;
+  denied name;
+BEGIN
+  FOREACH routine IN ARRAY ARRAY[
+    'public.reopen_issue_money_order()',
+    'public.record_issue_compensation_refund(uuid,uuid,uuid,uuid,integer,boolean,timestamptz)',
+    'public.lock_issue_compensation(uuid,uuid,uuid,text)',
+    'public.complete_issue_compensation(uuid,uuid,uuid,uuid,text,text,text,text,integer,uuid,text,timestamptz)',
+    'public.issue_compensation_subjects(uuid,uuid,uuid)',
+    'public.decide_owner_issue_compensation(uuid,uuid,uuid,text,text,text,integer,text,text,integer,boolean,timestamptz)'
+  ] LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC',routine);
+    FOR denied IN SELECT rolname FROM pg_catalog.pg_roles
+      WHERE rolname IN ('anon','authenticated','service_role','siljang_purge','siljang_runtime')
+    LOOP
+      EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',routine,denied);
+      IF pg_catalog.has_function_privilege(denied,routine,'EXECUTE') THEN
+        RAISE EXCEPTION '0089: 제한 함수의 실행 권한 상속';
+      END IF;
+    END LOOP;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.issue_compensation_subjects(uuid,uuid,uuid),
+      public.decide_owner_issue_compensation(uuid,uuid,uuid,text,text,text,integer,text,text,integer,boolean,timestamptz)
+      TO siljang_runtime;
+  END IF;
+END
+$issue_compensation_acl$;
+
+-- TASK-142 / SPEC-060. 보상 결정과 같은 잠금 안에서 재제작 주문과 확정 자리를 만든다.
+CREATE FUNCTION public.decide_owner_issue_remake(p_shop uuid,p_owner uuid,p_report uuid,p_revision text,p_kind text,
+  p_pickup timestamptz,p_confirm text[],p_order_no text,p_at timestamptz)
+RETURNS TABLE(outcome text,remake_id uuid,pickup_day text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $remake$
+DECLARE
+  target record;
+  source public.orders%ROWTYPE;
+  original public.orders%ROWTYPE;
+  detail public.order_details%ROWTYPE;
+  cal public.business_calendars%ROWTYPE;
+  day_row public.calendar_days%ROWTYPE;
+  zone text;
+  day_for_pickup date;
+  closed_day boolean;
+  overbooking boolean;
+  confirm_closed boolean;
+  confirm_overbooking boolean;
+  new_order uuid;
+  new_detail uuid;
+  ledger_id uuid;
+BEGIN
+  SELECT * INTO STRICT target FROM public.lock_issue_compensation(p_shop,p_owner,p_report,p_revision);
+  IF target.outcome<>'done' THEN RETURN QUERY SELECT target.outcome,NULL::uuid,NULL::text; RETURN; END IF;
+  IF p_at IS NULL OR NOT isfinite(p_at) OR p_at<target.reported_at
+    OR p_kind IS NULL OR p_kind NOT IN ('spoiled','foreign_matter','other')
+    OR p_order_no IS NULL OR p_order_no!~'^[A-Z0-9]{8}$' OR p_confirm IS NULL
+    OR array_position(p_confirm,NULL) IS NOT NULL OR NOT p_confirm <@ ARRAY['closed_day','overbooking']::text[] THEN
+    RETURN QUERY SELECT 'invalid_state',NULL::uuid,NULL::text; RETURN;
+  END IF;
+  IF p_pickup IS NULL OR NOT isfinite(p_pickup) OR p_pickup<=p_at OR p_pickup>p_at+interval '1440 hours' THEN
+    RETURN QUERY SELECT 'outside_window',NULL::uuid,NULL::text; RETURN;
+  END IF;
+
+  SELECT time_zone INTO STRICT zone FROM public.shops WHERE id=p_shop AND owner_id=p_owner;
+  day_for_pickup := (p_pickup AT TIME ZONE zone)::date;
+  -- 변경/취소 및 자리 잡기와 같은 가게 공유 잠금과 날짜 전용 잠금이다.
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_shop::text,41027));
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_shop::text||':'||day_for_pickup::text,41029));
+  SELECT * INTO cal FROM public.business_calendars WHERE shop_id=p_shop;
+  IF NOT FOUND THEN RETURN QUERY SELECT 'invalid_state',NULL::uuid,NULL::text; RETURN; END IF;
+  SELECT * INTO day_row FROM public.calendar_days WHERE shop_id=p_shop AND day=day_for_pickup FOR UPDATE;
+  closed_day := coalesce(day_row.closed,false) OR extract(isodow FROM day_for_pickup)::smallint=ANY(cal.closed_weekdays);
+  overbooking := day_row.manually_closed_at IS NOT NULL
+    OR p_at>=((day_for_pickup-cal.order_cutoff_days+cal.order_cutoff_time) AT TIME ZONE zone)
+    OR (SELECT count(*)>=coalesce(day_row.capacity,cal.daily_capacity) OR coalesce(bool_or(overbooked),false)
+        FROM public.slot_holds WHERE shop_id=p_shop AND day=day_for_pickup AND status IN ('held','fixed','done'));
+  confirm_closed := closed_day AND NOT 'closed_day'=ANY(p_confirm);
+  confirm_overbooking := overbooking AND NOT 'overbooking'=ANY(p_confirm);
+  IF confirm_closed OR confirm_overbooking THEN
+    RETURN QUERY SELECT CASE WHEN confirm_closed AND confirm_overbooking THEN 'confirm_both'
+      WHEN confirm_closed THEN 'confirm_closed' ELSE 'confirm_overbooking' END,NULL::uuid,day_for_pickup::text;
+    RETURN;
+  END IF;
+
+  SELECT * INTO STRICT source FROM public.orders WHERE shop_id=p_shop AND id=target.reported_order_id;
+  SELECT * INTO STRICT original FROM public.orders WHERE shop_id=p_shop AND id=target.original_order_id;
+  SELECT * INTO STRICT detail FROM public.order_details WHERE shop_id=p_shop AND order_id=source.id AND version=source.version;
+  IF detail.price_list_id<>original.price_list_id THEN
+    RETURN QUERY SELECT 'invalid_state',NULL::uuid,NULL::text; RETURN;
+  END IF;
+  INSERT INTO public.orders(shop_id,order_no,customer_id,consultation_id,kind,status,price_list_id,operating_rules_id,
+    pickup_at,pickup_day,amount,remake_of_order_id,requested_at,confirmed_at,updated_at)
+  VALUES(p_shop,p_order_no,source.customer_id,source.consultation_id,source.kind,'confirmed',original.price_list_id,
+    original.operating_rules_id,p_pickup,day_for_pickup,0,original.id,p_at,p_at,p_at)
+  ON CONFLICT(shop_id,order_no) DO NOTHING RETURNING id INTO new_order;
+  IF new_order IS NULL THEN RETURN QUERY SELECT 'order_number_conflict',NULL::uuid,NULL::text; RETURN; END IF;
+
+  INSERT INTO public.order_details(shop_id,order_id,version,source,price_list_id,pickup_at,courier_pickup,
+    size_option_id,flavor_option_id,design_option_id,design_id,design_notes,lettering,colors,allergy_consent,allergy_consent_version,
+    allergy_consent_at,allergy_answer,excluded_ingredients,customer_name,customer_phone,amount,created_at)
+  VALUES(p_shop,new_order,1,'remake',original.price_list_id,p_pickup,detail.courier_pickup,
+    detail.size_option_id,detail.flavor_option_id,detail.design_option_id,detail.design_id,detail.design_notes,
+    detail.lettering,detail.colors,detail.allergy_consent,detail.allergy_consent_version,detail.allergy_consent_at,
+    detail.allergy_answer,detail.excluded_ingredients,detail.customer_name,detail.customer_phone,0,p_at)
+  RETURNING id INTO new_detail;
+  INSERT INTO public.order_detail_extras(shop_id,order_detail_id,price_list_id,option_id)
+  SELECT p_shop,new_detail,e.price_list_id,e.option_id FROM public.order_detail_extras e
+    WHERE e.shop_id=p_shop AND e.order_detail_id=detail.id;
+  INSERT INTO public.calendar_days(shop_id,day) VALUES(p_shop,day_for_pickup) ON CONFLICT DO NOTHING;
+  INSERT INTO public.slot_holds(shop_id,day,order_id,hold_key,status,overbooked,fixed_at,created_at)
+  VALUES(p_shop,day_for_pickup,new_order,'hold:'||new_order::text||':remake','fixed',closed_day OR overbooking,p_at,p_at);
+  INSERT INTO public.productions(shop_id,order_id,needs_custom_material,created_at)
+  SELECT p_shop,new_order,p.needs_custom_material,p_at FROM public.productions p
+    WHERE p.shop_id=p_shop AND p.order_id=source.id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Missing source production'; END IF;
+
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,original.id) ON CONFLICT(order_id) DO NOTHING;
+    SELECT id INTO STRICT ledger_id FROM public.ledger_rows WHERE shop_id=p_shop AND order_id=original.id;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+    VALUES(p_shop,ledger_id,'ledger:'||new_order::text||':remake:created','remake',p_at,p_at);
+  END IF;
+  PERFORM public.complete_issue_compensation(p_shop,p_report,source.id,original.id,p_kind,'remake',
+    NULL,NULL,NULL,new_order,target.reporter,p_at);
+  UPDATE public.notifications SET body='문제 신고 결과 재제작이 정해졌어요. 새 픽업 일시: '
+    ||to_char(p_pickup AT TIME ZONE zone,'YYYY-MM-DD HH24:MI')
+    WHERE shop_id=p_shop AND event_key='notice:'||p_report::text||':compensation' AND kind='compensation';
+  RETURN QUERY SELECT 'done',new_order,NULL::text;
+END
+$remake$;
+REVOKE ALL ON FUNCTION public.decide_owner_issue_remake(uuid,uuid,uuid,text,text,timestamptz,text[],text,timestamptz) FROM PUBLIC;
+
+DO $issue_remake_acl$
+DECLARE
+  signature constant text := 'public.decide_owner_issue_remake(uuid,uuid,uuid,text,text,timestamptz,text[],text,timestamptz)';
+  denied name;
+BEGIN
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',signature,denied);
+    IF pg_catalog.has_function_privilege(denied,signature,'EXECUTE') THEN
+      RAISE EXCEPTION '0090: 재제작 함수의 실행 권한 상속';
+    END IF;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.decide_owner_issue_remake(uuid,uuid,uuid,text,text,timestamptz,text[],text,timestamptz)
+      TO siljang_runtime;
+  END IF;
+END
+$issue_remake_acl$;
+
+-- API-066: 현재 후기만 읽으며 사진 경로는 서버의 서명에만 쓴다.
+CREATE FUNCTION public.read_owner_reviews(
+  p_shop uuid, p_owner uuid, p_after_at timestamptz, p_after_id uuid, p_limit integer
+)
+RETURNS TABLE (
+  review_id uuid, order_id uuid, order_no text, customer_id uuid, version integer, body text,
+  created_at timestamptz, cursor_at text, time_zone text, photos jsonb
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $owner_reviews$
+  SELECT page.id,page.order_id,page.order_no,page.customer_id,page.version,page.body,page.created_at,
+    to_char(page.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),page.time_zone,
+    coalesce((
+      SELECT jsonb_agg(jsonb_build_object(
+        'id',photo.id,'storageKey',photo.storage_key,
+        'consent',CASE WHEN pc.withdrawn_at IS NOT NULL THEN 'withdrawn'
+          WHEN pc.publishable THEN 'consented' ELSE 'not_consented' END,
+        'inPortfolio',coalesce(pc.publishable,false) AND EXISTS (
+          SELECT 1 FROM public.portfolio_items item
+          WHERE item.shop_id=p_shop AND item.photo_consent_id=pc.id
+            AND item.review_photo_id=photo.id AND item.unpublished_at IS NULL
+        )
+      ) ORDER BY photo.position)
+      FROM public.review_photos photo
+      LEFT JOIN public.photo_consents pc ON pc.shop_id=p_shop AND pc.order_id=page.order_id
+        AND pc.scope='review_photo' AND pc.review_photo_id=photo.id
+      WHERE photo.shop_id=p_shop AND photo.review_id=page.id
+    ),'[]'::jsonb)
+  FROM (
+    SELECT r.id,r.order_id,o.order_no::text,o.customer_id,r.version,r.body,r.created_at,s.time_zone::text
+    FROM public.reviews r
+    JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
+    JOIN public.orders o ON o.shop_id=p_shop AND o.id=r.order_id
+    JOIN public.consultations c ON c.shop_id=p_shop AND c.id=o.consultation_id AND c.status<>'deleted'
+    WHERE r.shop_id=p_shop AND r.superseded_at IS NULL
+      AND o.status='received' AND o.personal_data_purged_at IS NULL
+      AND (p_after_at IS NULL OR r.created_at<p_after_at OR (r.created_at=p_after_at AND r.id>p_after_id))
+    ORDER BY r.created_at DESC,r.id
+    LIMIT least(greatest(coalesce(p_limit,0),0),101)
+  ) page
+  ORDER BY page.created_at DESC,page.id
+$owner_reviews$;
+REVOKE ALL ON FUNCTION public.read_owner_reviews(uuid,uuid,timestamptz,uuid,integer) FROM PUBLIC;
+
+DO $owner_reviews_acl$
+DECLARE
+  signature constant text := 'public.read_owner_reviews(uuid,uuid,timestamptz,uuid,integer)';
+  denied name;
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO siljang_runtime',signature);
+  END IF;
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname IN ('anon','authenticated','service_role','siljang_purge')
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',signature,denied);
+    IF pg_catalog.has_function_privilege(denied,signature,'EXECUTE') THEN
+      RAISE EXCEPTION '0092: 후기 목록 함수의 공개 역할 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$owner_reviews_acl$;
+
+-- TASK-146: 사진 출처를 한 곳에서 확인하고 정기 정리 뒤에는 주문 참조를 감춘다.
+CREATE VIEW public.portfolio_photo_sources AS
+SELECT p.shop_id,p.id AS photo_id,'completion_photo'::text AS source,p.storage_key,p.created_at,w.order_id
+FROM public.completion_photos p
+JOIN public.productions w ON w.shop_id=p.shop_id AND w.id=p.production_id
+UNION ALL
+SELECT p.shop_id,p.id,'review_photo',p.storage_key,p.created_at,r.order_id
+FROM public.review_photos p
+JOIN public.reviews r ON r.shop_id=p.shop_id AND r.id=p.review_id;
+
+CREATE VIEW public.portfolio_photo_details AS
+SELECT p.*,o.customer_id,
+  CASE WHEN o.personal_data_purged_at IS NULL AND c.status<>'deleted' THEN o.id END AS visible_order_id,
+  CASE WHEN o.personal_data_purged_at IS NULL AND c.status<>'deleted' THEN o.order_no::text END AS order_no,
+  s.time_zone::text AS time_zone,pc.id AS consent_id,pc.publishable AS publishable,
+  CASE WHEN pc.withdrawn_at IS NOT NULL THEN 'withdrawn'
+    WHEN pc.publishable THEN 'consented' ELSE 'not_consented' END AS consent
+FROM public.portfolio_photo_sources p
+JOIN public.orders o ON o.shop_id=p.shop_id AND o.id=p.order_id
+JOIN public.shops s ON s.id=p.shop_id
+JOIN public.consultations c ON c.shop_id=p.shop_id AND c.id=o.consultation_id
+LEFT JOIN public.photo_consents pc ON pc.shop_id=p.shop_id AND pc.order_id=p.order_id AND pc.scope=p.source
+  AND coalesce(pc.completion_photo_id,pc.review_photo_id)=p.photo_id;
+REVOKE ALL ON public.portfolio_photo_sources,public.portfolio_photo_details FROM PUBLIC;
+
+CREATE FUNCTION public.read_owner_portfolio(p_shop uuid,p_owner uuid,p_now timestamptz,p_item uuid)
+RETURNS TABLE(item_id uuid, source text, photo_id uuid, storage_key text, order_id uuid,
+  order_no text, customer_id uuid, time_zone text, consent text, published_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+  SELECT entry.item_id,entry.source,entry.photo_id,entry.storage_key,entry.visible_order_id,
+    entry.order_no,entry.customer_id,entry.time_zone,entry.consent,entry.published_at
+  FROM (
+    (SELECT i.id AS item_id,p.source,p.photo_id,p.storage_key,p.visible_order_id,p.order_no,p.customer_id,
+       p.time_zone,p.consent,i.published_at,i.published_at AS sort_at,i.id AS sort_id
+     FROM public.portfolio_items i
+     JOIN public.portfolio_photo_details p ON p.shop_id=p_shop AND
+       ((p.source='completion_photo' AND p.photo_id=i.completion_photo_id) OR
+        (p.source='review_photo' AND p.photo_id=i.review_photo_id))
+     JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
+     WHERE i.shop_id=p_shop AND (i.id=p_item OR (p_item IS NULL AND i.unpublished_at IS NULL
+       AND i.published_at<=p_now AND p.publishable AND p.consent_id=i.photo_consent_id))
+     ORDER BY i.published_at DESC,i.id LIMIT 200)
+    UNION ALL
+    (SELECT NULL::uuid,p.source,p.photo_id,p.storage_key,p.visible_order_id,p.order_no,p.customer_id,p.time_zone,
+       p.consent,NULL::timestamptz,p.created_at,p.photo_id
+     FROM public.portfolio_photo_details p
+     JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
+     WHERE p.shop_id=p_shop AND p_item IS NULL
+     ORDER BY p.created_at DESC,p.photo_id,p.source LIMIT 200)
+  ) entry
+  ORDER BY entry.sort_at DESC,entry.sort_id,entry.source
+$fn$;
+
+-- 공개 조회에는 사진 서명에 필요한 저장 위치만 넘긴다.
+CREATE FUNCTION public.read_public_portfolio(p_shop uuid,p_now timestamptz)
+RETURNS TABLE(storage_key text)
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+  SELECT p.storage_key FROM public.portfolio_items i
+  JOIN public.portfolio_photo_details p ON p.shop_id=p_shop AND p.consent_id=i.photo_consent_id
+    AND ((p.source='completion_photo' AND p.photo_id=i.completion_photo_id) OR
+         (p.source='review_photo' AND p.photo_id=i.review_photo_id))
+  JOIN public.shops s ON s.id=p_shop AND s.booking_issued_at IS NOT NULL
+  WHERE i.shop_id=p_shop AND i.unpublished_at IS NULL AND i.published_at<=p_now AND p.publishable
+  ORDER BY i.published_at DESC,i.id LIMIT 100
+$fn$;
+
+CREATE FUNCTION public.publish_owner_portfolio_photo(p_shop uuid,p_owner uuid,p_source text,p_photo uuid,p_now timestamptz)
+RETURNS TABLE(outcome text,item_id uuid)
+LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE
+  target record;
+  consent public.photo_consents%ROWTYPE;
+  existing uuid;
+BEGIN
+  SELECT p.order_id INTO target FROM public.portfolio_photo_details p
+  JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
+  WHERE p.shop_id=p_shop AND p.source=p_source AND p.photo_id=p_photo;
+  IF NOT FOUND THEN RETURN QUERY SELECT 'reference_not_found'::text,NULL::uuid; RETURN; END IF;
+
+  -- 철회와 같은 주문을 먼저 잡고 사진과 동의를 잠근다.
+  PERFORM 1 FROM public.orders o WHERE o.shop_id=p_shop AND o.id=target.order_id FOR UPDATE;
+  IF p_source='completion_photo' THEN
+    PERFORM 1 FROM public.completion_photos p WHERE p.shop_id=p_shop AND p.id=p_photo FOR UPDATE;
+  ELSE
+    PERFORM 1 FROM public.review_photos p WHERE p.shop_id=p_shop AND p.id=p_photo FOR UPDATE;
+  END IF;
+  IF NOT FOUND THEN RETURN QUERY SELECT 'reference_not_found'::text,NULL::uuid; RETURN; END IF;
+  SELECT c.* INTO consent FROM public.photo_consents c
+  JOIN public.portfolio_photo_details p ON p.shop_id=p_shop AND p.consent_id=c.id
+    AND p.source=p_source AND p.photo_id=p_photo AND p.order_id=target.order_id
+  WHERE c.shop_id=p_shop FOR UPDATE OF c;
+  IF NOT FOUND OR NOT consent.consented OR NOT consent.publishable OR consent.withdrawn_at IS NOT NULL THEN
+    RETURN QUERY SELECT 'photo_consent_missing'::text,NULL::uuid; RETURN;
+  END IF;
+
+  SELECT i.id INTO existing FROM public.portfolio_items i
+  WHERE i.shop_id=p_shop AND i.photo_consent_id=consent.id AND i.unpublished_at IS NULL FOR UPDATE;
+  IF FOUND THEN RETURN QUERY SELECT 'unchanged'::text,existing; RETURN; END IF;
+  INSERT INTO public.portfolio_items(shop_id,photo_consent_id,completion_photo_id,review_photo_id,published_at,consent_live)
+  VALUES(p_shop,consent.id,consent.completion_photo_id,consent.review_photo_id,p_now,true)
+  RETURNING id INTO existing;
+  RETURN QUERY SELECT 'done'::text,existing;
+END
+$fn$;
+
+CREATE FUNCTION public.unpublish_owner_portfolio_item(p_shop uuid,p_owner uuid,p_item uuid,p_now timestamptz)
+RETURNS text
+LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE removed_at timestamptz;
+BEGIN
+  SELECT i.unpublished_at INTO removed_at FROM public.portfolio_items i
+  JOIN public.shops s ON s.id=p_shop AND s.owner_id=p_owner
+  WHERE i.shop_id=p_shop AND i.id=p_item FOR UPDATE OF i;
+  IF NOT FOUND THEN RETURN 'not_found'; END IF;
+  IF removed_at IS NOT NULL THEN RETURN 'unchanged'; END IF;
+  UPDATE public.portfolio_items SET unpublished_at=p_now,unpublish_reason='owner_removed',consent_live=NULL
+  WHERE shop_id=p_shop AND id=p_item;
+  RETURN 'done';
+END
+$fn$;
+
+-- 같은 사진을 다시 게시했는지 판별할 수 있게 현재 항목 ID도 카드 내부에 묶는다.
+CREATE OR REPLACE FUNCTION read_prepared_consent_withdrawal_card(requesting_shop uuid, requested_customer uuid,
+  requested_consultation uuid, requested_order uuid)
+RETURNS TABLE(order_no text, time_zone text, review_id uuid, review_version integer, photos jsonb)
+LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path = pg_catalog AS $withdrawal_card_source$
+DECLARE
+  order_source record;
+  current_review uuid;
+  current_review_version integer;
+  photo_metadata jsonb := '[]'::jsonb;
+BEGIN
+  SELECT o.order_no,s.time_zone INTO order_source
+  FROM public.orders o JOIN public.shops s ON s.id=requesting_shop
+  JOIN public.consultations c ON c.shop_id=requesting_shop AND c.id=requested_consultation
+    AND c.customer_id=requested_customer AND c.status NOT IN ('ended','deleted','dropped')
+  WHERE o.shop_id=requesting_shop AND o.id=requested_order AND o.customer_id=requested_customer
+    AND o.personal_data_purged_at IS NULL FOR UPDATE OF o;
+  IF NOT FOUND THEN RETURN; END IF;
+  SELECT r.id,r.version INTO current_review,current_review_version FROM public.reviews r
+  WHERE r.shop_id=requesting_shop AND r.order_id=requested_order AND r.superseded_at IS NULL FOR UPDATE OF r;
+  -- 동의 행을 먼저 잠근다. 사진 본문과 저장 위치는 반환하지 않는다.
+  PERFORM p.id FROM public.photo_consents p
+  WHERE p.shop_id=requesting_shop AND p.order_id=requested_order AND p.publishable
+    AND p.consented AND p.withdrawn_at IS NULL ORDER BY p.id FOR UPDATE OF p;
+  SELECT coalesce(jsonb_agg(jsonb_build_object('id',p.id,'scope',p.scope,
+    'published',item.id IS NOT NULL,'publishedItemId',item.id) ORDER BY p.id),'[]'::jsonb) INTO photo_metadata
+  FROM public.photo_consents p
+  LEFT JOIN LATERAL (
+    SELECT i.id FROM public.portfolio_items i WHERE i.shop_id=requesting_shop AND i.photo_consent_id=p.id
+      AND i.unpublished_at IS NULL
+  ) item ON true
+  WHERE p.shop_id=requesting_shop AND p.order_id=requested_order AND p.publishable
+    AND p.consented AND p.withdrawn_at IS NULL AND (
+      (p.scope='completion_photo' AND EXISTS (
+        SELECT 1 FROM public.completion_photos cp JOIN public.productions pr
+          ON pr.shop_id=requesting_shop AND pr.id=cp.production_id AND pr.order_id=requested_order
+        WHERE cp.shop_id=requesting_shop AND cp.id=p.completion_photo_id
+      )) OR (p.scope='review_photo' AND EXISTS (
+        SELECT 1 FROM public.review_photos rp JOIN public.reviews r
+          ON r.shop_id=requesting_shop AND r.id=rp.review_id AND r.order_id=requested_order
+        WHERE rp.shop_id=requesting_shop AND rp.id=p.review_photo_id
+      ))
+    );
+  RETURN QUERY SELECT order_source.order_no::text,order_source.time_zone::text,
+    current_review,current_review_version,photo_metadata;
+END
+$withdrawal_card_source$;
+
+CREATE FUNCTION public.withdraw_customer_portfolio_consent(
+  p_shop uuid,p_customer uuid,p_consultation uuid,p_order uuid,p_card uuid,p_now timestamptz
+)
+RETURNS boolean
+LANGUAGE plpgsql STRICT SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE current_ids uuid[];
+BEGIN
+  -- 0045와 같은 주문·동의 잠금을 얻고 사진별 범위를 다시 확인한다.
+  SELECT ARRAY(SELECT (v->>'id')::uuid FROM jsonb_array_elements(src.photos) v ORDER BY v->>'id')
+  INTO current_ids FROM public.read_prepared_consent_withdrawal_card(p_shop,p_customer,p_consultation,p_order) src;
+  IF coalesce(cardinality(current_ids),0)=0 THEN RETURN false; END IF;
+  PERFORM 1 FROM public.confirm_cards c
+  JOIN public.orders o ON o.shop_id=p_shop AND o.id=p_order AND o.version=c.order_version
+  WHERE c.shop_id=p_shop AND c.id=p_card AND c.kind='consent_withdrawal' AND c.order_id=p_order
+    AND c.customer_id=p_customer AND c.consultation_id=p_consultation AND c.used_at IS NULL
+    AND c.created_at<=p_now AND c.expires_at>p_now FOR UPDATE OF c;
+  IF NOT FOUND THEN RETURN false; END IF;
+
+  -- 활성 동의 FK를 지키도록 게시를 내린 뒤 같은 트랜잭션에서 철회한다.
+  UPDATE public.portfolio_items SET unpublished_at=p_now,unpublish_reason='consent_withdrawn',consent_live=NULL
+  WHERE shop_id=p_shop AND photo_consent_id=ANY(current_ids) AND unpublished_at IS NULL;
+  UPDATE public.photo_consents SET withdrawn_at=p_now,publishable=false
+  WHERE shop_id=p_shop AND id=ANY(current_ids) AND consented AND withdrawn_at IS NULL;
+  RETURN true;
+END
+$fn$;
+
+DO $acl$
+DECLARE signature text;
+  denied name;
+BEGIN
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname IN ('anon','authenticated','service_role','siljang_purge','siljang_runtime')
+  LOOP
+    EXECUTE format('REVOKE ALL ON public.portfolio_photo_sources,public.portfolio_photo_details FROM %I',denied);
+    IF pg_catalog.has_table_privilege(denied,'public.portfolio_photo_sources','SELECT')
+      OR pg_catalog.has_table_privilege(denied,'public.portfolio_photo_details','SELECT') THEN
+      RAISE EXCEPTION '0093: 내부 포트폴리오 객체에 접근 권한 상속';
+    END IF;
+  END LOOP;
+  FOREACH signature IN ARRAY ARRAY[
+    'public.read_owner_portfolio(uuid,uuid,timestamptz,uuid)',
+    'public.read_public_portfolio(uuid,timestamptz)',
+    'public.publish_owner_portfolio_photo(uuid,uuid,text,uuid,timestamptz)',
+    'public.unpublish_owner_portfolio_item(uuid,uuid,uuid,timestamptz)',
+    'public.withdraw_customer_portfolio_consent(uuid,uuid,uuid,uuid,uuid,timestamptz)'
+  ]
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC',signature);
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+      EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO siljang_runtime',signature);
+    END IF;
+    FOR denied IN SELECT rolname FROM pg_catalog.pg_roles
+      WHERE rolname IN ('anon','authenticated','service_role','siljang_purge')
+    LOOP
+      EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',signature,denied);
+      IF pg_catalog.has_function_privilege(denied,signature,'EXECUTE') THEN
+        RAISE EXCEPTION '0093: 포트폴리오 함수의 공개 역할 실행 권한 상속';
+      END IF;
+    END LOOP;
+  END LOOP;
+END
+$acl$;
+
 -- ▼ 컬럼 설명: build_erd.py가 각 컬럼 줄 끝의 설명에서 만듦. 이 아래는 손으로 고치지 않음.
 COMMENT ON COLUMN owners.id IS '사장님 ID';
 COMMENT ON COLUMN owners.kakao_account_id IS '카카오 로그인 사용자 번호. 사장님 알림을 보내는 Event API의 appUserId(SPEC-067, REQ-260). 카카오 토큰은 어디에도 두지 않음(SPEC-001, REQ-135)';
@@ -4621,6 +9125,7 @@ COMMENT ON COLUMN issue_reports.other_compensation_amount IS '그 밖의 보상�
 COMMENT ON COLUMN issue_reports.reported_by IS '신고한 사람: 주문자(신고 카드)·사장님이 에스컬레이션 건에서 남김(주문자가 아닌 사람의 말, SPEC-079)';
 COMMENT ON COLUMN issue_reports.handoff_id IS '사장님이 남긴 신고의 에스컬레이션 건(사유 다른 사용자, 같은 주문, 건마다 하나, 4절 A38). 상담을 지울 때 그 건을 지우기 전에 비움(SPEC-065, 5절 E32)';
 COMMENT ON COLUMN issue_reports.notes_purged_at IS '보상 없음 사유와 그 밖의 보상의 한 일을 비운 시각(주문이 끝난 날부터 3년, SPEC-065)';
+COMMENT ON COLUMN issue_reports.resolved_with_report_id IS '첫 신고와 함께 처리. 환불, 재제작과 안내는 참조한 신고에만 기록합니다.';
 COMMENT ON COLUMN payment_requests.id IS '결제 안내 ID';
 COMMENT ON COLUMN payment_requests.shop_id IS '가게';
 COMMENT ON COLUMN payment_requests.order_id IS '주문. 재제작 주문에는 없음(트리거 payment_requests_remake, SPEC-060)';
@@ -4641,9 +9146,9 @@ COMMENT ON COLUMN payment_requests.issued_at IS '낸 시각. 결제 기한은 �
 COMMENT ON COLUMN payment_requests.delivered_at IS '결제 안내가 손님에게 전해진 시각: 대화 중 답으로 보임·먼저 보낸 안내가 닿음·다음 대화 때 전함(SPEC-032). 새 금액 확인이 필요하면 손님이 확인한 시각(SPEC-076). 빈 값이면 ''아직 못 전함''(SPEC-037)';
 COMMENT ON COLUMN payment_requests.due_at IS '결제 기한(TERM-030): 전해진 시각에 운영규정의 결제 기한을 더한 때와 결제 기한 상한 가운데 이른 쪽. 전해지기 전에는 상한(REQ-218)';
 COMMENT ON COLUMN payment_requests.due_cap_at IS '결제 기한 상한: 첫 결제·다시 낸 결제는 그 픽업 날짜의 주문 마감(이미 지났으면 픽업 일시), 차액 결제는 변경 마감(REQ-218, R18). 낼 때 정함. 확인 요청됨도 이때 기한 지남(REQ-223)';
-COMMENT ON COLUMN payment_requests.claimed_at IS '손님이 입금했다고 알려 결제 확인을 요청한 시각(REQ-224). 기한 전이면 결제 기한 상한까지 자리를 지킴(R14, REQ-223)';
+COMMENT ON COLUMN payment_requests.claimed_at IS '손님이 입금했다고 알려 마지막 결제 확인을 요청한 시각(REQ-224). 확인 취소 뒤 새 요청이면 교체함(DEC-34). 기한 전이면 결제 기한 상한까지 자리를 지킴(R14, REQ-223)';
 COMMENT ON COLUMN payment_requests.claim_card_id IS '손님이 누른 입금 알리기 카드';
-COMMENT ON COLUMN payment_requests.claim_rejected_at IS '사장님이 ''미입금''을 고른 시각. 확인 요청은 결제 안내마다 한 번이라 다시 받지 않음(SPEC-033)';
+COMMENT ON COLUMN payment_requests.claim_rejected_at IS '사장님이 현재 요청에 ''미입금''을 고른 시각. 나중의 결제 확인 취소 뒤 새 요청에서 비우고 닫힌 업무에 이전 거절 결과를 보존함(SPEC-033, DEC-34)';
 COMMENT ON COLUMN payment_requests.depositor_name IS '입금자 이름(입금 대조, TERM-063). 손님이 결제 확인을 요청할 때 AI를 거치지 않는 입력으로 받고, 따로 넣지 않으면 주문자 이름(SPEC-033, REQ-176). AI로 보내지 않음(REQ-178). 주문이 끝나고 30일 뒤 지움(SPEC-065)';
 COMMENT ON COLUMN payment_requests.mismatch_amount IS '다르게 들어온 금액(R15). 안내 금액의 10배까지(SPEC-035)';
 COMMENT ON COLUMN payment_requests.mismatch_at IS '''금액 불일치''를 남긴 시각. 맞추는 중에는 결제 기한을 멈춤(REQ-161)';
@@ -4682,6 +9187,7 @@ COMMENT ON COLUMN refunds.refund_bank_name IS '환불받을 손님 은행(SPEC-0
 COMMENT ON COLUMN refunds.refund_account_enc IS '환불받을 손님 계좌번호를 앱이 암호화한 값(5절 E20, REQ-191). 숫자와 ''-'' 형식은 06단계 API가 봄. 그 가게 사장님 화면의 이 환불과 사유를 적고 연 운영자에게만, AI·로그 0번(R19, REQ-193). 주문이 끝나고 30일 뒤 지움(SPEC-065)';
 COMMENT ON COLUMN refunds.refund_account_last4 IS '환불받을 계좌번호 끝 4자리(운영자 화면의 가린 값, SPEC-073). 주문이 끝나고 30일 뒤 지움(SPEC-065)';
 COMMENT ON COLUMN refunds.refund_holder_name IS '환불받을 계좌의 예금주. 주문이 끝나고 30일 뒤 지움(SPEC-065)';
+COMMENT ON COLUMN refunds.refund_account_received_at IS '손님이 환불 계좌를 말한 메시지의 수신 시각. 같은 시각 또는 이전 메시지는 계좌를 덮어쓰지 않음(SPEC-049).';
 COMMENT ON COLUMN refunds.decided_at IS '정한 시각';
 COMMENT ON COLUMN refunds.sent_at IS '사장님이 ''보냄''을 표시한 시각(REQ-172). 우리는 돈을 옮기지 않음(REQ-079). 그 전까지 환불 보내기 할 일이 남음(REQ-173)';
 COMMENT ON COLUMN slot_holds.id IS '자리 ID';
@@ -4712,10 +9218,11 @@ COMMENT ON COLUMN productions.discarded_at IS '미수령 케이크 폐기 시각
 COMMENT ON COLUMN productions.created_at IS '제작 목록에 오른 시각(주문 확정)';
 COMMENT ON COLUMN production_undos.id IS '되돌림 ID';
 COMMENT ON COLUMN production_undos.shop_id IS '가게';
-COMMENT ON COLUMN production_undos.production_id IS '제작';
+COMMENT ON COLUMN production_undos.production_id IS '되돌릴 때의 제작 ID. 결제 확인 취소로 제작 행이 지워져도 보존';
 COMMENT ON COLUMN production_undos.mark IS '되돌린 표시';
 COMMENT ON COLUMN production_undos.marked_at IS '되돌린 원래 시각';
 COMMENT ON COLUMN production_undos.undone_at IS '되돌린 시각';
+COMMENT ON COLUMN production_undos.order_id IS '같은 가게의 주문';
 COMMENT ON COLUMN completion_photos.id IS '완성 사진 ID';
 COMMENT ON COLUMN completion_photos.shop_id IS '가게';
 COMMENT ON COLUMN completion_photos.production_id IS '제작';
@@ -4724,6 +9231,7 @@ COMMENT ON COLUMN completion_photos.storage_key IS '저장 위치';
 COMMENT ON COLUMN completion_photos.content_type IS '사진 종류';
 COMMENT ON COLUMN completion_photos.byte_size IS '크기(20MB까지)';
 COMMENT ON COLUMN completion_photos.created_at IS '올린 시각';
+COMMENT ON COLUMN completion_photos.upload_digest IS '같은 임시 완성 사진을 두 명령에서 쓰지 않게 하는 SHA-256';
 COMMENT ON COLUMN reviews.id IS '후기 버전 ID';
 COMMENT ON COLUMN reviews.shop_id IS '가게';
 COMMENT ON COLUMN reviews.order_id IS '받은 주문(REQ-095)';
@@ -4813,6 +9321,7 @@ COMMENT ON COLUMN notifications.fail_code IS '카카오가 받지 않거나 전�
 COMMENT ON COLUMN notifications.created_at IS '만든 시각';
 COMMENT ON COLUMN notifications.reply_claim_id IS '콜백으로 전송 중인 안내의 임시 선점 표지. 업무 ID가 아니며 전달/해제 때 비움';
 COMMENT ON COLUMN notifications.reply_claim_until IS '콜백 선점 기한. 이 동안 전날 안내 본문 갱신과 다른 전달은 기다림';
+COMMENT ON COLUMN notifications.completion_photo_ids IS '완성 사진 안내를 만들 때 첨부한 사진 ID와 순서';
 COMMENT ON COLUMN ledger_links.id IS '장부 연결 ID';
 COMMENT ON COLUMN ledger_links.shop_id IS '가게';
 COMMENT ON COLUMN ledger_links.provider IS '장부 종류(첫 버전은 구글 시트)';
@@ -4935,7 +9444,7 @@ COMMENT ON COLUMN access_logs.accessed_at IS '접속 일시. 2년이 지나면 �
 COMMENT ON COLUMN file_deletions.id IS '지울 파일 ID';
 COMMENT ON COLUMN file_deletions.shop_id IS '어느 가게의 사진 파일인지';
 COMMENT ON COLUMN file_deletions.storage_key IS '저장소에서 지울 사진 파일의 저장 위치. 지운 참고 사진·신고 사진 또는 바꾼 옛 영업 신고증 사진. 사진의 내용·손님 정보는 두지 않음';
-COMMENT ON COLUMN file_deletions.source IS '지운 참고·신고 사진과 옛 신고증 또는 중단된 후기 사진 올리기(SPEC-065)';
+COMMENT ON COLUMN file_deletions.source IS '지운 참고·신고 사진, 옛 신고증, 중단된 후기 사진 또는 초기화한 시연 완성 사진';
 COMMENT ON COLUMN file_deletions.queued_at IS '사진 행을 지우거나 신고증 사진을 바꾼 트랜잭션의 시각. 그 트랜잭션에서 이 행을 넣음(5절 E24)';
 COMMENT ON COLUMN file_deletions.attempts IS '저장소에서 지우려다 실패한 횟수. 지우면 이 행을 지움';
 COMMENT ON COLUMN file_deletions.last_tried_at IS '마지막으로 지우려다 실패한 시각. 다음 날 지우기가 다시 지움';

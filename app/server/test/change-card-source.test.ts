@@ -156,6 +156,18 @@ describeDb("변경 카드의 서버 준비 값과 실제 발급/갱신 API", () 
       "UPDATE order_details SET design_notes=$2,lettering=$3,colors=$4 WHERE order_id=$1 AND version=1",
       [shop.orderId, "가".repeat(500), "다".repeat(50), "마".repeat(100)],
     );
+    // TASK-116은 실제 가격표 이름만 받으므로 긴 표시 시험도 주문의 가격표에 선택지를 준비한다.
+    const options = [
+      ["size", "크".repeat(30)],
+      ["flavor", "맛".repeat(30)],
+      ["design", "도".repeat(30)],
+      ...Array.from({ length: 20 }, (_, index) => ["extra", String(index).padEnd(30, "추")]),
+    ];
+    for (const [group, name] of options)
+      await isolated.db.query(
+        "INSERT INTO price_options(shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position) VALUES($1,$2,$3,$4,'fixed',0,true,50)",
+        [shop.shopId, shop.priceListId, group, name],
+      );
     const card = await show(source, {
       size: "크".repeat(30),
       flavor: "맛".repeat(30),

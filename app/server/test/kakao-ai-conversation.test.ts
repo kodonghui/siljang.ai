@@ -6,7 +6,7 @@ import * as conversation from "../src/ai-conversation";
 import { type AiModel, createAiModel } from "../src/ai-model";
 import type { AiTurnOutput } from "../src/ai-turn-output";
 import { createApp } from "../src/app";
-import { pressConfirmCard, readConfirmCardDelivery } from "../src/confirm-card-store";
+import { readConfirmCardDelivery } from "../src/confirm-card-store";
 import { createPaymentRequestNotice } from "../src/customer-notice-store";
 import { FieldCryptoError, fieldCrypto } from "../src/field-crypto";
 import { createHandoffTask } from "../src/handoff-task";
@@ -150,9 +150,185 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     if (value === null || value === undefined) throw new Error("합성 시험 자료가 없어요");
     return value;
   }
-  it("결제 확인 카드는 모델 출력 뒤 이름을 붙여 전송하고 AI 입력·메시지·카드 저장에는 이름이 없음", async () => {
+  async function waitingRefund(amount = 30000) {
+    const id = newUuid();
+    await isolated.db.query(
+      `INSERT INTO refunds(id,shop_id,order_id,cause,cancelled_order_id,event_key,decision,amount,calculated_amount,calc_basis,decided_at)
+       VALUES($1,$2,$3,'customer_cancel',$3,$4,$5,$6,$6,'{}',$7)`,
+      [
+        id,
+        shop.shopId,
+        shop.orderId,
+        `refund:${shop.orderId}:customer_cancel`,
+        amount ? "partial" : "none",
+        amount,
+        new Date(+now - 1000),
+      ],
+    );
+    return id;
+  }
+
+  it.each([
+    "",
+    ", 여기로 입금해 주세요",
+    ", 여기로 송금해 주세요",
+    ", 여기로 입금 부탁드려요",
+    ", 여기로 입금해주시면 돼요",
+    ", 여기로 입금해줘",
+  ])("TASK-125 SPEC-049 #1·#2: 환불 계좌를 환불 AAD로 저장하고 정해진 문장만 답함(%s)", async (request) => {
+    const refundId = await waitingRefund();
+    const account = "123456789012";
+    const ai = consultationModel({
+      reply: "환불을 완료했어요",
+      refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "합성손님" },
+    });
+    const result = await send(shop.userKey, `국민 ${account} 합성손님${request}`);
+    expect(result.status).toBe(200);
+    const callback = await consume(required(jobs[0]), ai);
+    const row = required(
+      (
+        await isolated.db.query<{
+          refund_account_enc: string;
+          refund_account_last4: string;
+          refund_bank_name: string;
+          refund_holder_name: string;
+          sent_at: Date | null;
+        }>(
+          "SELECT refund_account_enc,refund_account_last4,refund_bank_name,refund_holder_name,sent_at FROM refunds WHERE id=$1",
+          [refundId],
+        )
+      ).rows[0],
+    );
+    expect(row).toMatchObject({
+      refund_account_enc: expect.stringMatching(/^v1:/),
+      refund_account_last4: "9012",
+      refund_bank_name: "국민은행",
+      refund_holder_name: "합성손님",
+      sent_at: null,
+    });
+    const fields = fieldCrypto(required(readSettings(env).fieldKeys));
+    expect(await fields.open(row.refund_account_enc, { purpose: "refunds.refund_account", shopId: shop.shopId })).toBe(
+      account,
+    );
+    const modelInput = JSON.stringify(required(ai.call.mock.calls[0])[0].messages);
+    expect(modelInput).toContain("[계좌번호1]");
+    expect(modelInput).not.toContain(account);
+    const body = String(required(callback.mock.calls[0])[1]?.body);
+    expect(body).toContain("환불받을 계좌를 받았어요");
+    expect(body).not.toMatch(/9012|환불을 완료/);
+  });
+
+  it("TASK-125 리뷰 P1: 환불이 없으면 입금 계좌를 포함한 주문 문의와 초안을 그대로 처리한다", async () => {
+    await isolated.db.query(
+      "UPDATE business_calendars SET order_cutoff_days=1, order_cutoff_time='18:00' WHERE shop_id=$1",
+      [shop.shopId],
+    );
+    const ai = consultationModel({ reply: "확인해 볼게요." });
+    await send(shop.userKey, "국민 123-456-789012에서 입금할게요. 내일 1호 케이크 주문돼요?");
+    const job = required(jobs[0]);
+    const body = await sentText(job, ai);
+    expect(body).toContain("그날 주문을 받을 수 있어요");
+    expect(body).not.toContain("환불받을 계좌를 남길 환불이 없어요");
+    const saved = await isolated.db.query(
+      "SELECT d.pickup_day::text,p.name AS size FROM order_drafts d JOIN messages m ON d.consultation_id=m.consultation_id JOIN price_options p ON p.id=d.size_option_id WHERE m.id=$1 AND d.status='active'",
+      [job.messageId],
+    );
+    expect(saved.rows).toEqual([{ pickup_day: "2026-11-24", size: "1호" }]);
+    expect(JSON.stringify(required(ai.call.mock.calls[0])[0].messages)).not.toContain("123-456-789012");
+  });
+
+  it("TASK-125 리뷰 P1: 환불 대기 중에도 일반 입금 확인과 기존 초안은 이어진다", async () => {
+    const refundId = await waitingRefund();
+    await send(shop.userKey, "11/30에 1호 생크림 주문할게요.");
+    await sentText(
+      required(jobs[0]),
+      consultationModel({
+        reply: "주문 준비",
+        draft_patch: { pickup_day: "2026-11-30", size: "1호", flavor: "생크림" },
+      }),
+    );
+    const drafts = () =>
+      isolated.db.query(
+        "SELECT id,pickup_day::text,size_option_id,flavor_option_id FROM order_drafts WHERE shop_id=$1 AND status='active'",
+        [shop.shopId],
+      );
+    const before = (await drafts()).rows;
+    expect(before).toHaveLength(1);
+    now = new Date(+now + 3000);
+    await send(shop.userKey, "계좌로 35,000원 입금했어요");
+    const ai = consultationModel({ reply: "합성 입금 확인", card: { kind: "payment_claim" } });
+    const body = await sentText(required(jobs[1]), ai);
+    expect(body).not.toContain("은행, 계좌번호, 예금주를 한 번에 적어 주세요");
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect(
+      (await isolated.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1 AND kind='payment_claim'", [shop.shopId]))
+        .rows,
+    ).toHaveLength(1);
+    expect((await drafts()).rows).toEqual(before);
+    expect(
+      (await isolated.db.query("SELECT refund_account_enc FROM refunds WHERE id=$1", [refundId])).rows[0]
+        ?.refund_account_enc,
+    ).toBeNull();
+  });
+
+  it("TASK-125: 0원 결정에는 계좌를 남기지 않고 같은 안내로 답한다", async () => {
+    const refundId = await waitingRefund(0);
+    const ai = consultationModel({
+      reply: "",
+      refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "합성손님" },
+    });
+    await send(shop.userKey, "환불 계좌 국민은행 123456789012 합성손님");
+    const callback = await consume(required(jobs[0]), ai);
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("환불받을 계좌를 남길 환불이 없어요");
+    expect(
+      (await isolated.db.query("SELECT refund_account_enc FROM refunds WHERE id=$1", [refundId])).rows[0]
+        ?.refund_account_enc,
+    ).toBeNull();
+  });
+
+  it("TASK-125: 환불을 기다리면 은행 없는 숫자도 계좌로 마스킹하지만 필드 없이 저장하지 않음", async () => {
+    const refundId = await waitingRefund();
+    const ai = consultationModel({ reply: "확인했어요", refund_account_patch: { account_number: "[계좌번호1]" } });
+    await send(shop.userKey, "123456789012");
+    const callback = await consume(required(jobs[0]), ai);
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("은행, 계좌번호, 예금주를 한 번에 적어 주세요");
+    expect(JSON.stringify(required(ai.call.mock.calls[0])[0].messages)).toContain("[계좌번호1]");
+    expect(
+      (await isolated.db.query("SELECT refund_account_enc FROM refunds WHERE id=$1", [refundId])).rows[0]
+        ?.refund_account_enc,
+    ).toBeNull();
+  });
+
+  it("결제 확인 카드는 모델 출력 뒤 이름을 붙이며 AI 입력·메시지·카드에 이름과 옛 거절 결과가 없음", async () => {
     const name = "합성결제표시전용손님";
     await isolated.db.query("UPDATE order_details SET customer_name=$2 WHERE order_id=$1", [shop.orderId, name]);
+    const internalMarker = "synthetic_old_rejection";
+    // 항목 539: 실제 거절·확인 취소 뒤 나감으로 돌아온 합성 안내를 준비한다.
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE payment_requests SET claimed_at=$2,claim_rejected_at=$3,depositor_name=$4 WHERE id=$1", [
+        shop.paymentRequestId,
+        new Date(+now - 2000),
+        new Date(+now - 1500),
+        name,
+      ]);
+      await tx.query(
+        "INSERT INTO payments(shop_id,order_id,payment_request_id,amount,confirmed_at,voided_at,void_reason) SELECT shop_id,order_id,id,amount,$2,$3,'합성 확인 취소' FROM payment_requests WHERE id=$1",
+        [shop.paymentRequestId, new Date(+now - 1000), new Date(+now - 500)],
+      );
+      await tx.query(
+        "INSERT INTO owner_tasks(shop_id,event_key,order_id,payment_request_id,kind,wait_status,wait_due_at,opened_at,closed_at,detail) VALUES($1,$2,$3,$4,'payment_claim','answered',$5,$6,$7,$8)",
+        [
+          shop.shopId,
+          `task:payment_claim:${shop.paymentRequestId}`,
+          shop.orderId,
+          shop.paymentRequestId,
+          now,
+          new Date(+now - 2000),
+          new Date(+now - 1500),
+          { result: "not_received", cause: internalMarker },
+        ],
+      );
+    });
     const ai = model();
     const original = required(ai.call.getMockImplementation());
     ai.call.mockImplementationOnce(async (input) => {
@@ -165,12 +341,17 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const body = String(required(callback.mock.calls[0])[1]?.body);
     expect(body).toContain(name);
     expect(body).toContain("입금자 이름이 달라요");
+    expect(body).not.toMatch(/not_received|synthetic_old_rejection/);
     expect(JSON.stringify(required(ai.call.mock.calls[0])[0].messages)).not.toContain(name);
+    expect(JSON.stringify(required(ai.call.mock.calls[0])[0].messages)).not.toMatch(
+      /not_received|synthetic_old_rejection/,
+    );
     const saved = await isolated.db.query(
       "SELECT payload::text AS value FROM confirm_cards WHERE shop_id=$1 UNION ALL SELECT body_masked FROM messages WHERE shop_id=$1",
       [shop.shopId],
     );
     expect(JSON.stringify(saved.rows)).not.toContain(name);
+    expect(JSON.stringify(saved.rows)).not.toMatch(/not_received|synthetic_old_rejection/);
     expect(ai.call).toHaveBeenCalledOnce();
   });
   function consultationModel(output: AiTurnOutput) {
@@ -235,6 +416,235 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       (await isolated.db.query("SELECT reason FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
     ).toEqual([{ reason: "ai_failure" }]);
   });
+
+  async function confirmIssueOrder(status: "confirmed" | "received") {
+    const paid = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query(
+        "UPDATE payment_requests SET status='paid',paid_at=$2,arrived_at=$2,arrived_amount=amount WHERE id=$1",
+        [shop.paymentRequestId, NOW],
+      );
+      await tx.query(
+        "INSERT INTO payments(id,shop_id,order_id,payment_request_id,amount,confirmed_at) VALUES($1,$2,$3,$4,35000,$5)",
+        [paid, shop.shopId, shop.orderId, shop.paymentRequestId, NOW],
+      );
+      await tx.query("UPDATE orders SET status='confirmed',confirmed_at=$2,confirmed_payment_id=$3 WHERE id=$1", [
+        shop.orderId,
+        NOW,
+        paid,
+      ]);
+    });
+    if (status === "received") {
+      const handedOver = new Date(NOW.getTime() - 30 * 3600_000);
+      await isolated.db.transaction(async (tx) => {
+        await tx.query("UPDATE orders SET status='received',finished_at=$2 WHERE id=$1", [shop.orderId, handedOver]);
+        await tx.query(
+          "INSERT INTO productions(shop_id,order_id,completed_at,handed_over_at,handover_kind,created_at) VALUES($1,$2,$3,$3,'pickup',$3)",
+          [shop.shopId, shop.orderId, handedOver],
+        );
+      });
+    }
+  }
+  it.each(["confirmed", "no_pickup", "discarded"])(
+    "받기 전 문제는 AI가 카드를 제안해도 에스컬레이션 건으로 남긴다 (%s, SPEC-056)",
+    async (state) => {
+      await confirmIssueOrder("confirmed");
+      if (state !== "confirmed") {
+        await isolated.db.transaction(async (tx) => {
+          await tx.query("UPDATE orders SET status='no_pickup',finished_at=$2 WHERE id=$1", [shop.orderId, NOW]);
+          await tx.query(
+            `INSERT INTO productions(shop_id,order_id,completed_at,no_pickup_at,discarded_at,created_at)
+             VALUES($1,$2,$3,$3,$4,$3)`,
+            [shop.shopId, shop.orderId, NOW, state === "discarded" ? NOW : null],
+          );
+        });
+      }
+      const orderNo = required(
+        (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+          .rows[0],
+      ).order_no;
+      const response = await send(shop.userKey, `주문번호 ${orderNo} 사진이랑 문구가 달라요`, true);
+      expect(response.status).toBe(200);
+      const callback = await consume(
+        required(jobs[0]),
+        consultationModel({
+          reply: "사장님 책임이에요. 전액 환불해 드릴게요.",
+          card: { kind: "issue_report", order_no: orderNo },
+        }),
+      );
+      expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("사장님 확인");
+      expect((await isolated.db.query("SELECT reason FROM handoffs WHERE shop_id=$1", [shop.shopId])).rows).toEqual([
+        { reason: "pre_receipt_issue" },
+      ]);
+      expect((await isolated.db.query("SELECT id FROM issue_reports WHERE shop_id=$1", [shop.shopId])).rowCount).toBe(
+        0,
+      );
+      expect(String(required(callback.mock.calls[0])[1]?.body)).not.toMatch(/폐기|책임|환불/u);
+    },
+  );
+
+  it("늦은 주문도 내용을 묻고, 기한을 직접 물을 때만 정해진 문장을 쓴다 (SPEC-057)", async () => {
+    await confirmIssueOrder("received");
+    const forbidden =
+      "배송 중 부주의가 원인이에요. 사장님 책임이고 환불과 재제작을 약속할게요. 기한이 지나 권리가 없고 환불은 불가해요.";
+    await send(shop.userKey, "케이크가 무너졌어요, 환불돼요?", true);
+    const reply = await consume(
+      required(jobs[0]),
+      consultationModel({ reply: forbidden, card: { kind: "issue_report" } }),
+    );
+    const first = String(required(reply.mock.calls[0])[1]?.body);
+    expect(first).toContain("어떤 문제가 있었는지 설명해 주세요. 사진이 있으면 함께 보내 주세요");
+    expect(first).not.toMatch(/부주의|책임|환불|재제작|권리|기한/u);
+    expect(
+      (await isolated.db.query("SELECT description FROM issue_details WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ description: "케이크가 무너졌어요, 환불돼요?" }]);
+
+    jobs.length = 0;
+    await send(shop.userKey, "하루가 지났는데 신고돼요?", true);
+    const deadline = await consume(
+      required(jobs[0]),
+      consultationModel({ reply: forbidden, issue_patch: { photo_positions: [] } }),
+    );
+    const second = String(required(deadline.mock.calls[0])[1]?.body);
+    expect(second).toContain("기한 뒤에도 신고는 받아요. 사장님이 보시고 정하실 거예요");
+    expect(second).toContain("설명해 주세요");
+    expect(second).not.toMatch(/부주의|책임|환불|재제작|권리|기한이 지나/u);
+
+    jobs.length = 0;
+    await send(shop.userKey, "상자를 열었을 때 윗부분이 옆으로 기울어졌어요", true);
+    const report = await consume(required(jobs[0]), consultationModel({ reply: forbidden }));
+    const card = String(required(report.mock.calls[0])[1]?.body);
+    expect(card).toContain("문제 신고");
+    expect(card).toContain("사진 0장");
+    expect(card).not.toMatch(/부주의|책임|환불|재제작|권리|기한/u);
+  });
+
+  it("받은 주문의 문제 신고 중에도 사장님 연결 요청을 기록한다", async () => {
+    await confirmIssueOrder("received");
+    await send(shop.userKey, "케이크가 무너졌어요. 사장님과 직접 이야기하고 싶어요", true);
+    const callback = await consume(
+      required(jobs[0]),
+      consultationModel({ reply: "", handoff: { reason: "customer_request" } }),
+    );
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("사장님 확인");
+    expect(
+      (await isolated.db.query("SELECT reason,order_id FROM handoffs WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ reason: "customer_request", order_id: shop.orderId }]);
+  });
+
+  it.each(["사진은 없어요", "사진이 없어요"])("사진 유무만 답하면 신고 설명을 보존한다 (%s)", async (answer) => {
+    await confirmIssueOrder("received");
+    const description = "케이크가 무너졌어요";
+    await send(shop.userKey, description, true);
+    await consume(required(jobs[0]), consultationModel({ reply: "" }));
+    jobs.length = 0;
+    await send(shop.userKey, answer, true);
+    const callback = await consume(required(jobs[0]), consultationModel({ reply: "" }));
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("문제 신고");
+    expect(
+      (await isolated.db.query("SELECT description FROM issue_details WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ description }]);
+  });
+
+  it.each(["received", "confirmed"] as const)(
+    "먹고 아프면 진료 안내를 보내고 같은 상담 건강 알림은 한 번만 만든다 (%s)",
+    async (status) => {
+      await confirmIssueOrder(status);
+      for (const description of ["케이크 먹고 배가 아파요", "먹고 구토가 나왔어요"]) {
+        jobs.length = 0;
+        await send(shop.userKey, description, true);
+        const callback = await consume(required(jobs[0]), consultationModel({ reply: "괜찮아요." }));
+        const body = String(required(callback.mock.calls[0])[1]?.body);
+        expect(body).toContain("몸이 불편하시면 병원 진료를 먼저 받으세요");
+        expect(body).not.toContain("괜찮아요");
+      }
+      expect(
+        (
+          await isolated.db.query("SELECT kind FROM owner_alerts WHERE shop_id=$1 AND kind='health_concern'", [
+            shop.shopId,
+          ])
+        ).rows,
+      ).toEqual([{ kind: "health_concern" }]);
+    },
+  );
+
+  it("주문이 여러 개일 때 건강 호소 없이 번호만 답해도 문제 신고를 이어 간다", async () => {
+    await confirmIssueOrder("received");
+    const orderNo = "CAKE1234";
+    const remake = newUuid();
+    await isolated.db.transaction(async (tx) => {
+      await tx.query("UPDATE orders SET order_no=$2,finished_at=NULL WHERE id=$1", [shop.orderId, orderNo]);
+      await tx.query(
+        `INSERT INTO orders(id,shop_id,order_no,customer_id,consultation_id,kind,status,price_list_id,operating_rules_id,
+                            pickup_at,pickup_day,amount,remake_of_order_id,confirmed_at)
+         SELECT $2,shop_id,'REMAKE1',customer_id,consultation_id,kind,'confirmed',price_list_id,operating_rules_id,
+                pickup_at,pickup_day,0,id,$3 FROM orders WHERE id=$1`,
+        [shop.orderId, remake, NOW],
+      );
+      await tx.query(
+        `INSERT INTO order_details(shop_id,order_id,version,source,price_list_id,pickup_at,size_option_id,
+                                   flavor_option_id,allergy_consent,allergy_consent_at,amount)
+         SELECT shop_id,$2,1,'remake',price_list_id,pickup_at,size_option_id,flavor_option_id,
+                'not_required',$3,0 FROM order_details WHERE order_id=$1 AND version=1`,
+        [shop.orderId, remake, NOW],
+      );
+    });
+
+    const details = () =>
+      isolated.db.query("SELECT order_id,health_concern FROM issue_details WHERE shop_id=$1 AND status='collecting'", [
+        shop.shopId,
+      ]);
+    await send(shop.userKey, "케이크가 무너졌어요", true);
+    const first = await sentText(required(jobs[0]), consultationModel({ reply: "확인할게요" }));
+    expect(first).toContain("주문번호를 알려 주세요");
+    expect((await details()).rows).toEqual([{ order_id: null, health_concern: false }]);
+
+    jobs.length = 0;
+    await send(shop.userKey, orderNo, true);
+    expect(jobs).toHaveLength(1);
+    const next = await sentText(required(jobs[0]), consultationModel({ reply: "확인할게요" }));
+    expect(next).toContain("어떤 문제가 있었는지 설명해 주세요");
+    expect((await details()).rows).toEqual([{ order_id: shop.orderId, health_concern: false }]);
+  });
+
+  it.each(["번호 후보가 여러 개", "번호가 일치하지 않음"])(
+    "%s에도 진료를 안내하고 번호를 확인하면 알림을 만든다",
+    async (kind) => {
+      await confirmIssueOrder("received");
+      const orderNo = required(
+        (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+          .rows[0],
+      ).order_no;
+      const suppliedNumber = kind === "번호 후보가 여러 개" ? `${orderNo} 또는 ZZZZZZZZ` : "ZZZZZZZZ";
+      await send(shop.userKey, `케이크 먹고 배가 아파요. 주문이 ${suppliedNumber}예요`, true);
+      const first = await sentText(required(jobs[0]), consultationModel({ reply: "확인할게요" }));
+      expect(first).toContain("주문번호를 알려 주세요");
+      expect(first).toContain("몸이 불편하시면 병원 진료를 먼저 받으세요");
+      const details = () =>
+        isolated.db.query(
+          "SELECT order_id,health_concern FROM issue_details WHERE shop_id=$1 AND status='collecting'",
+          [shop.shopId],
+        );
+      const alerts = () =>
+        isolated.db.query("SELECT event_key FROM owner_alerts WHERE shop_id=$1 AND kind='health_concern'", [
+          shop.shopId,
+        ]);
+      expect((await details()).rows).toEqual([{ order_id: null, health_concern: true }]);
+      expect((await alerts()).rowCount).toBe(0);
+      jobs.length = 0;
+      await send(shop.userKey, orderNo, true);
+      await sentText(required(jobs[0]), consultationModel({ reply: "확인할게요" }));
+      expect((await details()).rows).toEqual([{ order_id: shop.orderId, health_concern: true }]);
+      expect((await alerts()).rowCount).toBe(1);
+      expect((await alerts()).rows[0]?.event_key).toContain(shop.orderId);
+      jobs.length = 0;
+      await send(shop.userKey, `먹고 아직도 배가 아파요. 주문이 ${orderNo} 또는 YYYYYYYY예요`, true);
+      const ambiguousFollowup = await sentText(required(jobs[0]), consultationModel({ reply: "확인할게요" }));
+      expect(ambiguousFollowup).toContain("몸이 불편하시면 병원 진료를 먼저 받으세요");
+      expect((await details()).rows).toEqual([{ order_id: shop.orderId, health_concern: true }]);
+      expect((await alerts()).rowCount).toBe(1);
+    },
+  );
 
   it("선물 받은 다른 손님 주문의 사정은 일반 건과 별도 인계하고 주문을 손님에게 숨긴다", async () => {
     const order = (
@@ -347,6 +757,112 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
       ).toHaveLength(0);
     }
     expect(replies[0]).toEqual(replies[1]);
+  });
+
+  it("API-070 자기 주문 취소를 제안하면 실제 저장 카드만 표시하고 아직 취소하지 않는다", async () => {
+    const number = required(
+      (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0],
+    ).order_no;
+    const received = await send(shop.userKey, `${number} 주문 취소해 주세요. 합성 개인 사유입니다`);
+    expect(received.status).toBe(200);
+    expect(received.headers.get("Siljang-Outcome")).toBe("callback_pending");
+    const cb = await consume(
+      required(jobs[0]),
+      consultationModel({ reply: "확인할게요", card: { kind: "cancel", order_no: number } }),
+    );
+    const displayed = String(required(cb.mock.calls[0])[1]?.body);
+    expect(displayed).toContain("주문 취소하기");
+    expect(displayed).toContain("결제 전이라 환불할 금액이 없어요");
+    expect(displayed).not.toContain("합성 개인 사유");
+    const rows = await isolated.db.query("SELECT kind,order_id,used_at,payload FROM confirm_cards WHERE shop_id=$1", [
+      shop.shopId,
+    ]);
+    expect(rows.rows).toEqual([expect.objectContaining({ kind: "cancel", order_id: shop.orderId, used_at: null })]);
+    expect(JSON.stringify(rows.rows)).not.toContain("합성 개인 사유");
+    expect((await isolated.db.query("SELECT status FROM orders WHERE id=$1", [shop.orderId])).rows).toEqual([
+      { status: "awaiting_payment" },
+    ]);
+  });
+
+  it.each([
+    ["변경하려다가 그냥 취소할게요", "cancel", "주문 취소하기"],
+    ["변경 말고 결제 확인해 주세요", "payment_claim", "결제 확인 요청"],
+  ] as const)("TASK-116 변경 차례여도 마지막 손님 의도에 따른 카드를 준비한다: %s", async (utterance, kind, label) => {
+    const received = await send(shop.userKey, utterance);
+    expect(received.headers.get("Siljang-Outcome")).toBe("callback_pending");
+    const ai = consultationModel({ reply: "내용을 확인해 주세요", card: { kind } });
+    const callback = await consume(required(jobs[0]), ai);
+    expect(ai.call).toHaveBeenCalledOnce();
+    const input = required(ai.call.mock.calls[0])[0];
+    expect(input.promptVersion).toBe("consultation-2026-12-11-change-request");
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain(label);
+    expect(
+      (await isolated.db.query("SELECT kind,order_id,used_at FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ kind, order_id: shop.orderId, used_at: null }]);
+    expect(
+      (await isolated.db.query("SELECT id FROM change_requests WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toHaveLength(0);
+  });
+
+  it.each([
+    "내가 가족에게 사준 케이크 주문 취소해 주세요",
+    "내가 친구한테 사준 케이크 주문 취소해 주세요",
+    "내가 지인께 선물한 케이크 주문 취소해 주세요",
+    "친구 사준 케이크 주문 취소해 주세요",
+  ])("본인이 선물했거나 주문 주체가 모호하면 원래 취소 카드를 보인다: %s", async (utterance) => {
+    await send(shop.userKey, utterance, true);
+    const job = required(jobs[0]);
+    const callback = await consume(job, consultationModel({ reply: "확인할게요", card: { kind: "cancel" } }));
+    expect(String(required(callback.mock.calls[0])[1]?.body)).toContain("주문 취소하기");
+    expect(
+      (await isolated.db.query("SELECT id FROM handoffs WHERE source_message_id=$1", [job.messageId])).rows,
+    ).toHaveLength(0);
+    expect(
+      (await isolated.db.query("SELECT order_id,kind,used_at FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows,
+    ).toEqual([{ order_id: shop.orderId, kind: "cancel", used_at: null }]);
+  });
+
+  it.each([
+    "친구가 사준 케이크 주문 취소해 주세요",
+    "친구한테 받은 케이크 주문 취소해 주세요",
+    "선물로 받은 케이크 주문 취소해 주세요",
+  ])("다른 사람에게서 받은 주문이라는 명시적 사정만 이관한다: %s", async (utterance) => {
+    await send(newUuid(), utterance, true);
+    const job = required(jobs[0]);
+    const callback = await consume(job, consultationModel({ reply: "확인할게요", card: { kind: "cancel" } }));
+    expect(String(required(callback.mock.calls[0])[1]?.body)).not.toContain("주문 취소하기");
+    expect(
+      (await isolated.db.query("SELECT reason,order_id FROM handoffs WHERE source_message_id=$1", [job.messageId]))
+        .rows,
+    ).toEqual([{ reason: "other_user", order_id: null }]);
+    expect((await isolated.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1", [shop.shopId])).rows).toHaveLength(
+      0,
+    );
+  });
+
+  it("다른 사람이 주문한 사정을 말할 때에만 기존 other_user 이관을 쓴다", async () => {
+    const number = required(
+      (await isolated.db.query<{ order_no: string }>("SELECT order_no FROM orders WHERE id=$1", [shop.orderId]))
+        .rows[0],
+    ).order_no;
+    const body: string[] = [];
+    for (const value of [number, "ZZZZZZZZ"]) {
+      jobs.length = 0;
+      await send(newUuid(), `친구가 주문한 ${value} 주문을 취소해 주세요`, true);
+      const job = required(jobs[0]);
+      const callback = await consume(
+        job,
+        consultationModel({ reply: "확인할게요", card: { kind: "cancel", order_no: value } }),
+      );
+      body.push(String(required(callback.mock.calls[0])[1]?.body));
+      expect(
+        (await isolated.db.query("SELECT reason,order_id FROM handoffs WHERE source_message_id=$1", [job.messageId]))
+          .rows,
+      ).toEqual([{ reason: "other_user", order_id: value === number ? shop.orderId : null }]);
+      expect(body.at(-1)).not.toContain(value);
+    }
+    expect(body[0]).toEqual(body[1]);
   });
 
   it.each(["친구가 사준 케이크에서 쉰 냄새가 나요", "지인이 사준 케이크에서 쉰 냄새가 나요"])(
@@ -3365,6 +3881,18 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     ).toEqual([]);
   });
 
+  it.each(["환불을 보냈어요.", "환불을 결정했어요.", "환불 계좌를 받았어요."])(
+    "TASK-125: 일반 상담의 근거 없는 환불 확정·보냄·계좌 접수 답을 거절한다: %s",
+    async (reply) => {
+      await send(newUuid(), "합성 문의예요.");
+      const ai = consultationModel({ reply });
+      const logs: string[] = [];
+      const callback = await consume(required(jobs[0]), ai, {}, (line) => logs.push(line));
+      expect(ai.call).toHaveBeenCalledTimes(2);
+      expect(String(required(callback.mock.calls[0])[1]?.body)).not.toContain(reply);
+      expect(logs.map((line) => JSON.parse(line).code)).toContain("ai_output_rejected");
+    },
+  );
   it("예약 확정 표현을 다시 써도 거절되면 API-070의 정상 답변으로 집계하지 않는다", async () => {
     await send(newUuid(), "내 케이크 주문을 확인해 주세요.");
     const ai = consultationModel({ reply: "예약이 확정됐어요." });
@@ -3768,26 +4296,48 @@ describeDb("AI에 보내는 최근 대화와 출력 마스킹(TASK-066)", () => 
     const same = required(replay.card);
     expect(same.cardKey).toBe(card.buttons[0]?.extra.cardKey);
     expect(JSON.stringify(kakaoMessageOutputs([same]))).toContain("결제 기한 2026-11-23 22:00");
-    const execute = vi.fn(async () => ({
-      outcome: "payment_claimed",
-      text: "사장님께 알렸어요. 확인되면 알려 드릴게요",
-    }));
+    const cardLogs: string[] = [];
+    const response = await createApp({
+      connect: () => isolated.connect(),
+      services: { now: () => new Date(NOW.getTime() + 2000) },
+      logSink: (line) => cardLogs.push(line),
+    }).request(
+      "/api/kakao/skills/card",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Siljang-Skill-Key": key },
+        body: JSON.stringify({
+          bot: { id: shop.botId },
+          userRequest: {
+            utterance: "합성 입금",
+            block: { id: "depositor" },
+            user: { id: shop.userKey, type: "botUserKey" },
+          },
+          action: {
+            id: "synthetic-depositor",
+            params: { depositor_name: "합성 입금확인자" },
+            clientExtra: { cardKey: same.cardKey, choice: "confirm" },
+          },
+        }),
+      },
+      env,
+    );
+    expect(response.headers.get("Siljang-Outcome")).toBe("payment_claimed");
     expect(
       (
-        await pressConfirmCard(
-          scope,
-          {
-            customerId: shop.customerId,
-            consultationId: shop.consultationId,
-            cardKey: same.cardKey,
-            choice: "confirm",
-            now: new Date(NOW.getTime() + 2000),
-          },
-          execute,
-        )
-      ).outcome,
-    ).toBe("payment_claimed");
-    expect(execute).toHaveBeenCalledOnce();
+        await isolated.db.query("SELECT status,depositor_name,paid_at FROM payment_requests WHERE id=$1", [
+          shop.paymentRequestId,
+        ])
+      ).rows,
+    ).toEqual([{ status: "claimed", depositor_name: "합성 입금확인자", paid_at: null }]);
+    expect(ai.call).toHaveBeenCalledOnce();
+    expect(JSON.stringify(cardLogs)).not.toContain("합성 입금확인자");
+    now = new Date(NOW.getTime() + 3000);
+    const following = model();
+    await send(shop.userKey, "사장님 확인을 기다리고 있어요");
+    await consume(required(jobs[1]), following);
+    expect(following.call).toHaveBeenCalledOnce();
+    expect(JSON.stringify(following.call.mock.calls[0]?.[0].messages)).not.toContain("합성 입금확인자");
   });
   async function withQuote(mode = "valid") {
     const ai = model();

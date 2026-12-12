@@ -51,7 +51,7 @@ describeDb("철회 카드의 좁은 조회 권한과 오류 복구(TASK-149)", (
     consultationId: fixture.shop.consultationId,
     orderId: fixture.shop.orderId,
   });
-  it("최소 역할은 현재 손님에게 필요한 사진 수와 게시 여부만 표시한다", async () => {
+  it("최소 역할은 현재 손님에게 필요한 사진 수와 게시 여부를 읽으며 기존 게시 여부 필드도 유지한다", async () => {
     await minimumRole(async (raw) => {
       const db = shopRequestDb(createShopScope(fixture.shop.shopId, { kind: "job", job: "kakao_callback" }), raw);
       const source = await db.transaction((tx) => readPreparedConsentWithdrawalCard(tx, target()));
@@ -60,6 +60,16 @@ describeDb("철회 카드의 좁은 조회 권한과 오류 복구(TASK-149)", (
         presentation: { completionPhotoCount: 1, reviewPhotoCount: 1, publishedCount: 1 },
       });
       expect(JSON.stringify(source)).not.toMatch(/synthetic\/(?:completion|review)|합성 후기|consentIds|storage_key/);
+      const stored = await raw.query<{ photos: unknown }>(
+        "SELECT photos FROM read_prepared_consent_withdrawal_card($1,$2,$3,$4)",
+        [fixture.shop.shopId, fixture.shop.customerId, fixture.shop.consultationId, fixture.shop.orderId],
+      );
+      expect(stored.rows[0]?.photos).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ scope: "completion_photo", published: true, publishedItemId: expect.any(String) }),
+          expect.objectContaining({ scope: "review_photo", published: false, publishedItemId: null }),
+        ]),
+      );
     });
   });
   it("다른 가게·손님·상담·주문 네 범위에는 자료가 0행이다", async () => {

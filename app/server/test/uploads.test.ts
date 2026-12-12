@@ -62,7 +62,7 @@ interface Harness {
   readonly clock: { now: Date };
 }
 
-function harness(options: { timeZone?: string; limit?: number; images?: ImageBinding } = {}): Harness {
+function harness(options: { timeZone?: string; limit?: number; images?: ImageBinding; shopId?: string } = {}): Harness {
   const store = new MemoryStore();
   const limiter = new MemoryLimiter(options.limit ?? 30);
   const clock = { now: T0 };
@@ -72,7 +72,17 @@ function harness(options: { timeZone?: string; limit?: number; images?: ImageBin
     ownerAccount: async (c) => {
       const id = c.req.header(OWNER);
       if (id === undefined || !isUuid(id)) throw new ApiError("unauthenticated");
-      return createOwnerScope(id, options.timeZone);
+      return createOwnerScope(
+        id,
+        options.timeZone,
+        options.shopId
+          ? {
+              owner: { ownerId: id, alertChannelFriend: false, createdAt: T0.toISOString() },
+              shop: { shopId: options.shopId, name: "합성 가게", licenseStatus: "verified" },
+              banners: [],
+            }
+          : undefined,
+      );
     },
     services: {
       storage: store,
@@ -86,12 +96,24 @@ function harness(options: { timeZone?: string; limit?: number; images?: ImageBin
 
 const photo = (bytes: Uint8Array, name = "photo.jpg", type = "image/jpeg") => new File([bytes], name, { type });
 
-function send(h: Harness, owner: string | null, parts: readonly (readonly [string, string | File])[]) {
+function send(
+  h: Harness,
+  owner: string | null,
+  parts: readonly (readonly [string, string | File])[],
+  expectedShop?: string,
+) {
   const fd = new FormData();
   for (const [name, value] of parts) fd.append(name, value);
   return h.app.request(
     "/api/owner/uploads",
-    { method: "POST", body: fd, headers: owner === null ? {} : { [OWNER]: owner } },
+    {
+      method: "POST",
+      body: fd,
+      headers: {
+        ...(owner === null ? {} : { [OWNER]: owner }),
+        ...(expectedShop === undefined ? {} : { "X-Expected-Shop-Id": expectedShop }),
+      },
+    },
     testEnv(),
   );
 }
@@ -179,6 +201,20 @@ describe("API-007 201: 용도마다 받는 종류를 내용으로 보고 uploadI
     expect(license.byteSize).toBe(img.jpeg().length);
     const completion = await uploaded(await upload(h, owner, "completion_photo", img.jpeg(20 * MIB)));
     expect(completion.byteSize).toBe(img.jpeg().length);
+  });
+
+  it("완성 사진은 화면과 세션의 가게가 다르면 임시 저장 전에 거절한다", async () => {
+    const shopId = newUuid();
+    const owner = newUuid();
+    const h = harness({ shopId });
+    const parts = [
+      ["purpose", "completion_photo"],
+      ["file", photo(img.png())],
+    ] as const;
+    expect((await send(h, owner, parts, newUuid())).status).toBe(401);
+    expect(h.store.keys()).toEqual([]);
+    expect((await send(h, owner, parts, shopId)).status).toBe(201);
+    expect(h.store.keys()).toHaveLength(1);
   });
 });
 

@@ -123,6 +123,9 @@ export function OwnerLogin() {
   const kakaoButton = !pending && remaining === 0 && feedback?.outcome !== "server";
   return (
     <LoginLayout title="사장님 로그인">
+      {location.state?.paymentSessionExpired === true || location.state?.ownerSessionExpired === true ? (
+        <p role="status">다시 로그인해 주세요</p>
+      ) : null}
       {returnTo === null ? null : <p>로그인하면 보던 화면으로 돌아가요</p>}
       <div className="ui-stack owner-login-form" aria-busy={pending}>
         {feedback ? (

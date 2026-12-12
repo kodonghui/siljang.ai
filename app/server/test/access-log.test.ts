@@ -34,7 +34,7 @@ import { createShopPair, type ShopFixture } from "./support/shops";
 import { serverSources } from "./support/source-scan";
 
 // 접속기록 남기기(TASK-024; 04 SPEC-074 수락 기준 #1~#3, 05 앱 규칙 A24·E21·TBL-053, 06 README 5절 '접속기록', REQ-196).
-// 06의 접속기록 API(사장님 API-040~066, 운영자 API-074~077)는 아직 하나도 없어(뒤 TASK가 만듦), 이 파일 안에서만 붙이는
+// 06의 접속기록 API(사장님 API-040~069, 운영자 API-074~077)는 아직 하나도 없어(뒤 TASK가 만듦), 이 파일 안에서만 붙이는
 // 시험용 경로(/test/access/…, APP_ROUTES에 없고 운영 빌드에 없음)로 도구와 경로 선언이 일하는지 본다.
 
 const OWNER_HEADER = "x-test-owner";
@@ -289,9 +289,9 @@ function failure(fn: () => unknown): string {
 describe("06과 같은 접속기록 API 목록(SPEC-074)", () => {
   const operations = contractOperations();
 
-  it("06 components.x-corthex.jobs의 SPEC-074 범위(API-040~066, API-074~077)와 ACCESS_LOG_APIS가 같음", () => {
+  it("06 components.x-corthex.jobs의 SPEC-074 범위(API-040~069, API-074~077, API-083)와 ACCESS_LOG_APIS가 같음", () => {
     const fromContract = contractAccessApis();
-    expect(fromContract.length).toBe(31);
+    expect(fromContract.length).toBe(35);
     expect([...ACCESS_LOG_APIS.keys()].sort()).toEqual([...fromContract].sort());
   });
 
@@ -299,8 +299,9 @@ describe("06과 같은 접속기록 API 목록(SPEC-074)", () => {
     const readme = readFileSync(new URL("../../../docs/06-api/README.md", import.meta.url), "utf8");
     const line = readme.split("\n").find((l) => l.startsWith("- **접속기록**(SPEC-074"));
     expect(line).toBeDefined();
-    expect(line).toContain("API-040~066");
+    expect(line).toContain("API-040~069");
     expect(line).toContain("API-074~077");
+    expect(line).toContain("API-040~069·083");
   });
 
   it("목록의 API는 모두 06에 있고 부르는 쪽(사장님·운영자 세션)이 06과 같음, SPEC-074를 적은 06 API는 모두 목록에 있음", () => {

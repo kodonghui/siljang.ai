@@ -6,6 +6,8 @@ import { type ShopDb, withShopSavepoint } from "./shop-scope";
 
 export interface ConsentWithdrawalBinding {
   readonly sourceHash: string;
+  readonly consentHash?: string;
+  readonly publishedItemIds?: readonly string[];
 }
 export type ConsentWithdrawalSource =
   | {
@@ -24,7 +26,7 @@ async function readSource(
       time_zone: string;
       review_id: string | null;
       review_version: number | null;
-      photos: { id: string; scope: "completion_photo" | "review_photo"; published: boolean }[];
+      photos: { id: string; scope: "completion_photo" | "review_photo"; publishedItemId: string | null }[];
     }>(
       "SELECT order_no,time_zone,review_id,review_version,photos FROM read_prepared_consent_withdrawal_card($1,$2,$3,$4)",
       [input.customerId, input.consultationId, input.orderId],
@@ -33,17 +35,38 @@ async function readSource(
   if (row === undefined) return { available: false, reason: "not_ready", text: "잠시 뒤 다시 말씀해 주세요" };
   if (row.photos.length === 0)
     return { available: false, reason: "no_consented_photos", text: NO_CONSENTED_PHOTOS_TEXT };
-  const data = [row.order_no, row.time_zone, row.review_id, row.review_version, row.photos];
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(data))));
+  const context = [row.order_no, row.time_zone, row.review_id, row.review_version];
+  const sources = row.photos.map(({ id, scope }) => ({ id, scope }));
+  const publishedItemIds = row.photos.flatMap(({ publishedItemId }) =>
+    publishedItemId === null ? [] : [publishedItemId],
+  );
+  const hash = async (value: unknown) => {
+    const bytes = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value))),
+    );
+    return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  };
+  // 기존 카드의 해시는 유지하고 새 카드에는 동의 집합과 게시 항목 ID도 묶는다.
+  const [sourceHash, consentHash] = await Promise.all([
+    hash([
+      ...context,
+      row.photos.map(({ id, scope, publishedItemId }) => ({
+        id,
+        scope,
+        published: publishedItemId !== null,
+      })),
+    ]),
+    hash([...context, sources]),
+  ]);
   return {
     available: true,
-    binding: { sourceHash: [...hash].map((value) => value.toString(16).padStart(2, "0")).join("") },
+    binding: { sourceHash, consentHash, publishedItemIds },
     presentation: {
       orderNo: row.order_no,
       timeZone: row.time_zone,
       completionPhotoCount: row.photos.filter((photo) => photo.scope === "completion_photo").length,
       reviewPhotoCount: row.photos.filter((photo) => photo.scope === "review_photo").length,
-      publishedCount: row.photos.filter((photo) => photo.published).length,
+      publishedCount: publishedItemIds.length,
     },
   };
 }

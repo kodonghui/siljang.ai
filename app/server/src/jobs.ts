@@ -14,8 +14,15 @@ import { dayBeforeNoticeHandler } from "./day-before-notice";
 import type { DueSourceName } from "./due-sources";
 import type { JobHandler, RunnableJob } from "./job-runner";
 import { createOwnerWaitHandler } from "./owner-wait-job";
-import { HANDOFF_WAIT_MS, OWNER_WAIT_CLOSURE_ENABLED } from "./owner-wait-subject";
+import {
+  HANDOFF_WAIT_MS,
+  OWNER_WAIT_CLOSURE_KINDS,
+  OWNER_WAIT_CLOSURE_SOURCES,
+  type OwnerWaitClosureKind,
+} from "./owner-wait-subject";
+import { differenceDueHandler, paymentOverdueHandler } from "./payment-overdue";
 import { runPurge } from "./purge-runner";
+import { REFUND_SEND_WAIT_MS, refundSendRealertHandler } from "./refund-send-realert";
 
 export type JobCadence =
   | { readonly every: "minute" }
@@ -69,8 +76,8 @@ export const JOBS: readonly JobEntry[] = [
     name: "payment_due",
     task: "TASK-098",
     runs: MINUTE,
-    sources: ["payment_due"],
-    note: "결제 기한이 지난 첫 결제·다시 낸 결제 안내. 확인 요청의 상한은 owner_wait에서 처리함",
+    sources: ["payment_due", "payment_overdue_pickup"],
+    note: "결제 기한이 지난 첫 결제·다시 낸 결제 안내. 확인 요청의 상한은 owner_wait에서 처리함. 픽업 일시까지 고르지 않은 주문은 자동 취소",
   },
   {
     spec: "SPEC-044",
@@ -157,8 +164,8 @@ export const JOBS: readonly JobEntry[] = [
     name: "refund_send_realert",
     task: "TASK-123",
     runs: MINUTE,
-    sources: [],
-    note: "환불을 정한 뒤 24시간 동안 '보냄'이 없으면 한 번 다시 알림. 찾을 곳(할 일의 기다림이나 환불 행)은 TASK-123이 05 인덱스를 보고 정함",
+    sources: ["refund_send_wait"],
+    note: "환불 결정 뒤 24시간 동안 보냄이 없으면 열린 환불 보내기 할 일에 다시 알림을 한 번 남김",
   },
 ];
 
@@ -171,16 +178,14 @@ export interface JobHandlerEntry {
   readonly cutoff?: (source: DueSourceName, now: Date) => Date;
 }
 
-export function ownerWaitJobHandler(closureEnabled = OWNER_WAIT_CLOSURE_ENABLED): JobHandlerEntry {
+export function ownerWaitJobHandler(
+  closureKinds: readonly OwnerWaitClosureKind[] = OWNER_WAIT_CLOSURE_KINDS,
+): JobHandlerEntry {
   return {
-    handler: createOwnerWaitHandler(closureEnabled),
-    sources: closureEnabled ? OWNER_WAIT_SOURCES : ["owner_task_wait"],
-    ...(closureEnabled
-      ? {
-          cutoff: (source: DueSourceName, now: Date) =>
-            source === "handoff_open" ? new Date(now.getTime() - HANDOFF_WAIT_MS) : now,
-        }
-      : {}),
+    handler: createOwnerWaitHandler(closureKinds),
+    sources: ["owner_task_wait", ...closureKinds.map((kind) => OWNER_WAIT_CLOSURE_SOURCES[kind])],
+    cutoff: (source: DueSourceName, now: Date) =>
+      source === "handoff_open" ? new Date(now.getTime() - HANDOFF_WAIT_MS) : now,
   };
 }
 
@@ -188,8 +193,14 @@ export function ownerWaitJobHandler(closureEnabled = OWNER_WAIT_CLOSURE_ENABLED)
 export const JOB_HANDLERS: Readonly<Record<JobName, JobHandlerEntry>> = {
   consultation_idle: { handler: consultationIdleHandler },
   day_before_notice: { handler: dayBeforeNoticeHandler },
+  difference_due: { handler: differenceDueHandler },
   owner_wait: ownerWaitJobHandler(),
+  payment_due: { handler: paymentOverdueHandler },
   purge: { handler: { mode: "sweep", run: (db, ctx) => runPurge(db, ctx) } },
+  refund_send_realert: {
+    handler: refundSendRealertHandler,
+    cutoff: (_source, now) => new Date(+now - REFUND_SEND_WAIT_MS),
+  },
 };
 
 /** 등록부와 처리로 실행기에 넘길 일을 만든다. 처리가 없거나 요청 안에서 하는 일은 빠진다. */

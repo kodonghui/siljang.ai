@@ -1,5 +1,6 @@
 /** 안내 키의 업무 자료는 같은 손님·가게에서만 읽고, 계좌는 표시 직전에만 풉니다. */
 import { openAccountNumber } from "./account-number";
+import { prepareAmountCardForNotice } from "./amount-confirm";
 import { readConfirmCardDelivery } from "./confirm-card-store";
 import { confirmedNoticeContents, reviewNoticeContents } from "./customer-notice-presentation";
 import { TEXT_CUSTOMER_NOTICE_KINDS } from "./customer-notice-store";
@@ -24,6 +25,7 @@ export interface CustomerNoticeView {
 interface Payment {
   kind: string;
   status: string;
+  inherited_claim: boolean;
   amount: number;
   requested_amount: number | null;
   quote_amount: number | null;
@@ -88,11 +90,40 @@ async function differenceDetails(db: ShopDb, notice: CustomerNoticeView) {
     )
   ).rows[0];
 }
+/** 0080에서 함께 기록한 계좌 요청. 계좌가 먼저 들어오거나 보냄이면 보낼 때 이 문단만 제외한다. */
+export const REFUND_ACCOUNT_NOTICE_SUFFIX =
+  " 계좌로 환불받으시려면 은행, 계좌번호, 예금주를 한 번에 적어 주세요. 카드로 결제하셨다면 계좌는 적지 않으셔도 돼요.";
+
+export async function refundNoticeText(db: ShopDb, notice: Pick<CustomerNoticeView, "id" | "customerId" | "body">) {
+  if (!notice.body.endsWith(REFUND_ACCOUNT_NOTICE_SUFFIX)) return notice.body;
+  const row = (
+    await db.run<{ needs_account: boolean }>(
+      `SELECT (f.sent_at IS NULL AND EXISTS (
+          SELECT 1 FROM public.read_order_refund_account($1,f.id) a WHERE a.shop_id=$1 AND a.account_enc IS NULL
+        )) AS needs_account
+       FROM notifications n JOIN refunds f ON f.shop_id=$1 AND f.order_id=n.order_id
+         AND n.event_key='notice:'||f.id::text||':refund'
+       JOIN orders o ON o.shop_id=$1 AND o.id=f.order_id AND o.customer_id=n.customer_id
+       WHERE n.shop_id=$1 AND n.id=$2 AND n.customer_id=$3 AND n.kind='refund'
+         AND n.status<>'dropped' AND o.personal_data_purged_at IS NULL`,
+      [notice.id, notice.customerId],
+    )
+  ).rows[0];
+  // 조회에는 계좌 사용 여부만 나오고, 암호문·끝 네 자리도 응답 데이터에 옮기지 않는다.
+  return row === undefined
+    ? null
+    : row.needs_account
+      ? notice.body
+      : notice.body.slice(0, -REFUND_ACCOUNT_NOTICE_SUFFIX.length);
+}
+
 export async function customerNoticeContents(
   db: ShopDb,
   notice: CustomerNoticeView,
   now: Date,
   fields?: () => FieldCrypto,
+  previewAmount = false,
+  reuseAmountCardKeys: readonly string[] = [],
 ): Promise<readonly KakaoMessageContent[] | null> {
   if (notice.kind === "owner_reply") {
     if (notice.templateKey === "handoff_answer:v1") return [notice.body];
@@ -140,7 +171,11 @@ export async function customerNoticeContents(
       throw new CustomerNoticeTemporarilyUnavailable();
     }
   }
-  if (notice.kind === "review_request") return reviewNoticeContents(db, notice);
+  if (notice.kind === "review_request") return reviewNoticeContents(db, notice, now);
+  if (notice.kind === "refund" && notice.body.endsWith(REFUND_ACCOUNT_NOTICE_SUFFIX)) {
+    const text = await refundNoticeText(db, notice);
+    return text === null ? null : [text];
+  }
   if (notice.kind !== "payment_request") {
     if (!notice.body.trim()) return null;
     return [
@@ -158,7 +193,7 @@ export async function customerNoticeContents(
   }
   const payment = (
     await db.run<Payment>(
-      `SELECT p.kind,p.status,p.amount,p.requested_amount,p.needs_amount_confirm,p.amount_confirmed_at,p.amount_card_id,
+      `SELECT p.kind,p.status,(p.kind='reissue' AND p.status='claimed' AND p.claimed_at=p.issued_at) AS inherited_claim,p.amount,p.requested_amount,p.needs_amount_confirm,p.amount_confirmed_at,p.amount_card_id,
       p.delivered_at,p.issued_at,p.due_at,p.due_cap_at,p.card_payment_url,o.id AS order_id,o.order_no,o.version AS order_version,
       q.amount AS quote_amount,q.amount_max AS quote_amount_max,q.display_kind AS quote_display,accepted.amount_change_reason,
       o.status AS order_status,o.amount AS order_amount,cr.status AS change_status,
@@ -176,10 +211,11 @@ export async function customerNoticeContents(
       [notice.id, notice.customerId],
     )
   ).rows[0];
-  if (!payment || payment.issued_at > now) return null;
-  if (payment.due_cap_at <= now) return ["결제 기한이 지나 사장님이 확인하고 있어요"];
+  if (!payment || payment.issued_at > now || payment.status === "paid") return null;
+  if (payment.due_cap_at <= now || (payment.kind === "difference" && payment.due_at <= now))
+    return ["결제 기한이 지나 사장님이 확인하고 있어요"];
   if (
-    payment.status !== "open" ||
+    (payment.status !== "open" && !payment.inherited_claim) ||
     (payment.kind === "difference"
       ? payment.order_status !== "confirmed" || payment.change_status !== "awaiting_difference"
       : payment.order_status !== "awaiting_payment")
@@ -208,20 +244,34 @@ export async function customerNoticeContents(
     };
   }
   if (payment.needs_amount_confirm && payment.amount_confirmed_at === null) {
-    const card =
-      payment.amount_card_id === null
-        ? undefined
-        : (
-            await db.run<{ card_key: string; card_block_id: string | null; expires_at: Date }>(
-              `SELECT k.card_key,ch.card_block_id,k.expires_at FROM confirm_cards k
-        JOIN customers u ON u.shop_id=$1 AND u.id=k.customer_id
-        JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id AND ch.status='linked'
-        WHERE k.shop_id=$1 AND k.id=$2 AND k.customer_id=$3 AND k.kind='amount_confirm'
-          AND k.order_id=$4 AND k.order_version=$5 AND k.created_at<=$6 AND k.expires_at>$6 AND k.used_at IS NULL`,
-              [payment.amount_card_id, notice.customerId, payment.order_id, payment.order_version, now],
-            )
-          ).rows[0];
-    if (!card?.card_block_id) return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
+    if (payment.kind !== "difference" && !adjustment) return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
+    const difference = payment.kind === "difference" ? await differenceDetails(db, notice) : undefined;
+    const changes =
+      payment.kind === "difference" ? paymentChangeSummary(difference?.change_set, payment.time_zone) : null;
+    if (
+      payment.kind === "difference" &&
+      (changes === null ||
+        difference?.change_base_version !== payment.order_version ||
+        difference?.change_delta !== payment.amount ||
+        payment.order_amount + payment.amount > 10000000)
+    )
+      return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
+    const card = await prepareAmountCardForNotice(
+      db,
+      notice.id,
+      notice.customerId,
+      now,
+      previewAmount,
+      {
+        orderVersion: payment.order_version,
+        amount: payment.amount,
+      },
+      reuseAmountCardKeys,
+    );
+    if (!card?.card_block_id) {
+      if (payment.kind !== "difference") throw new CustomerNoticeTemporarilyUnavailable();
+      return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
+    }
     const expiresAt = new Date(Math.min(card.expires_at.getTime(), payment.due_cap_at.getTime())).toISOString();
     if (payment.kind !== "difference") {
       if (!adjustment) return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
@@ -242,15 +292,7 @@ export async function customerNoticeContents(
         },
       ];
     }
-    const difference = await differenceDetails(db, notice);
-    const changes = paymentChangeSummary(difference?.change_set, payment.time_zone);
-    if (
-      changes === null ||
-      difference?.change_base_version !== payment.order_version ||
-      difference?.change_delta !== payment.amount ||
-      payment.order_amount + payment.amount > 10000000
-    )
-      return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
+    if (changes === null) return ["지금은 새 금액 확인 카드를 사용할 수 없어요"];
     return [
       {
         kind: "payment_notice",
@@ -270,7 +312,8 @@ export async function customerNoticeContents(
       },
     ];
   }
-  if (payment.delivered_at !== null && payment.due_at <= now) return ["결제 기한이 지나 사장님이 확인하고 있어요"];
+  if (!payment.inherited_claim && payment.delivered_at !== null && payment.due_at <= now)
+    return ["결제 기한이 지나 사장님이 확인하고 있어요"];
   if (fields === undefined) return null;
   const account = await openAccountNumber(
     fields(),
@@ -290,10 +333,18 @@ export async function customerNoticeContents(
         orderNo: payment.order_no,
         amount: payment.amount,
         account: { bankName: payment.bank_name, number: account, holderName: payment.holder_name },
-        dueAt: (payment.delivered_at === null ? payment.due_cap_at : payment.due_at).toISOString(),
+        dueAt: (payment.inherited_claim || payment.delivered_at === null
+          ? payment.due_cap_at
+          : payment.due_at
+        ).toISOString(),
         timeZone: payment.time_zone,
-        ...(payment.card_payment_url === null ? {} : { cardPaymentUrl: payment.card_payment_url }),
-        ...(payment.delivered_at === null ? { deliveryWindow: { hours: payment.payment_due_hours } } : {}),
+        ...(payment.inherited_claim ? { inheritedClaim: true } : {}),
+        ...(payment.card_payment_url === null || payment.inherited_claim
+          ? {}
+          : { cardPaymentUrl: payment.card_payment_url }),
+        ...(!payment.inherited_claim && payment.delivered_at === null
+          ? { deliveryWindow: { hours: payment.payment_due_hours } }
+          : {}),
         ...(adjustment === undefined ? {} : { adjustment }),
         ...(payment.needs_amount_confirm && payment.amount_confirmed_at !== null ? { amountConfirmed: true } : {}),
       },

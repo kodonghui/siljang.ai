@@ -263,7 +263,7 @@ export async function finishKakaoCallback(
     await tx.run("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR UPDATE", [claim.customer_id]);
     const owned = await tx.run(
       `UPDATE messages SET kakao_callback_enc = NULL, kakao_callback_deadline_at = NULL, kakao_callback_claim_until = NULL,
-        kind=CASE WHEN trace_id=$5 THEN 'photo' WHEN trace_id=$6 THEN 'card' ELSE kind END
+        kind=CASE WHEN trace_id IN ($5,$7) THEN 'photo' WHEN trace_id=$6 THEN 'card' ELSE kind END
         WHERE shop_id = $1 AND id = $2 AND kakao_callback_enc = $3 AND kakao_callback_claim_until = $4`,
       [
         messageId,
@@ -271,6 +271,7 @@ export async function finishKakaoCallback(
         claim.kakao_callback_claim_until,
         kakaoPhotoTrace(messageId),
         kakaoPhotoTrace(messageId, "review"),
+        kakaoPhotoTrace(messageId, "issue"),
       ],
     );
     if (owned.rowCount === 0) {
@@ -337,10 +338,16 @@ export async function deferExpiredKakaoCallback(
     );
     const expired = await tx.run<{ consultation_id: string }>(
       `UPDATE messages SET kakao_callback_enc = NULL, kakao_callback_deadline_at = NULL, kakao_callback_claim_until = NULL,
-        kind=CASE WHEN trace_id=$4 THEN 'photo' WHEN trace_id=$5 THEN 'card' ELSE kind END
+        kind=CASE WHEN trace_id IN ($4,$6) THEN 'photo' WHEN trace_id=$5 THEN 'card' ELSE kind END
         WHERE shop_id = $1 AND id = $2 AND kakao_callback_enc IS NOT NULL
           AND kakao_callback_deadline_at <= $3 RETURNING consultation_id`,
-      [messageId, now, kakaoPhotoTrace(messageId), kakaoPhotoTrace(messageId, "review")],
+      [
+        messageId,
+        now,
+        kakaoPhotoTrace(messageId),
+        kakaoPhotoTrace(messageId, "review"),
+        kakaoPhotoTrace(messageId, "issue"),
+      ],
     );
     const row = expired.rows[0];
     if (row === undefined) return "skipped";
@@ -364,7 +371,13 @@ export async function deferExpiredKakaoCallback(
       await tx.run(
         `INSERT INTO messages(shop_id,consultation_id,direction,author,kind,body_masked,trace_id,delivery)
         VALUES($1,$2,'outbound','system','photo',$3,$4,'deferred')`,
-        [row.consultation_id, KAKAO_PHOTO_TEXT.photo_download_failed, messageId],
+        [
+          row.consultation_id,
+          KAKAO_PHOTO_TEXT[
+            source.source_trace === kakaoPhotoTrace(messageId, "issue") ? "issue_photo_retry" : "photo_download_failed"
+          ],
+          messageId,
+        ],
       );
       return "deferred";
     }

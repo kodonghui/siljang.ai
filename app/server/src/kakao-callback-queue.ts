@@ -1,4 +1,5 @@
 import type { Bindings } from "./app";
+import { completionPhotoSigner } from "./completion-photo-card";
 import { CustomerNoticeTemporarilyUnavailable } from "./customer-notice-content";
 import { type DbConnector, pgConnector, type RequestDb } from "./db";
 import { errorFields } from "./error-name";
@@ -25,7 +26,7 @@ import {
   validateDeferredKakaoCallback,
 } from "./kakao-deferred";
 import { handoffText } from "./kakao-handoff";
-import { mergeKakaoAmountConfirmations } from "./kakao-message-content";
+import { amountConfirmationCardKeys, mergeKakaoAmountConfirmations } from "./kakao-message-content";
 import { runKakaoPhotoTurn } from "./kakao-photo-turn";
 import { KAKAO_HANDOFF_TEXT, kakaoAiFailureOutcome } from "./kakao-reply";
 import { type LogSink, log } from "./log";
@@ -152,6 +153,7 @@ export async function consumeKakaoCallback(
               excludeMessageId: photo.reply.id,
               allowFullOrderCard: true,
               fields: () => services.fieldCrypto(),
+              photoSigner: completionPhotoSigner(services),
               allergyConsentRequired: services.allergyConsentRequired,
               callbackClaim,
             }),
@@ -168,7 +170,10 @@ export async function consumeKakaoCallback(
           {
             now: () => now().getTime(),
             ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-            beforeSend: () => validateDeferredKakaoCallback(db, claim.customer_id, previous, callbackClaim, now()),
+            beforeSend: () =>
+              db.transaction((tx) =>
+                validateDeferredKakaoCallback(tx, claim.customer_id, previous, callbackClaim, now()),
+              ),
           },
         )) === "delivered"
           ? now()
@@ -256,6 +261,7 @@ export async function consumeKakaoCallback(
               now: now(),
               allowFullOrderCard: true,
               fields: () => services.fieldCrypto(),
+              photoSigner: completionPhotoSigner(services),
               allergyConsentRequired: services.allergyConsentRequired,
               callbackClaim,
             }),
@@ -277,7 +283,14 @@ export async function consumeKakaoCallback(
     ) {
       let fresh: Awaited<ReturnType<typeof readClaimedKakaoCard>> | undefined;
       try {
-        fresh = await readClaimedKakaoCard(db, job.messageId, claim, now, services.allergyConsentRequired);
+        fresh = await readClaimedKakaoCard(
+          db,
+          job.messageId,
+          claim,
+          now,
+          services.allergyConsentRequired,
+          amountConfirmationCardKeys(previousTexts),
+        );
       } catch (error) {
         if (!(error instanceof CustomerNoticeTemporarilyUnavailable)) throw error;
         replyIncluded = false;
@@ -309,7 +322,10 @@ export async function consumeKakaoCallback(
         {
           now: () => now().getTime(),
           ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-          beforeSend: () => validateDeferredKakaoCallback(db, claim.customer_id, previous, callbackClaim, now()),
+          beforeSend: () =>
+            db.transaction((tx) =>
+              validateDeferredKakaoCallback(tx, claim.customer_id, previous, callbackClaim, now()),
+            ),
         },
       )) === "delivered"
         ? now()

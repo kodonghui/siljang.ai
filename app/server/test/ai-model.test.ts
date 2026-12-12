@@ -306,6 +306,59 @@ describeDb("모델 호출 모듈(TASK-026)", () => {
     }
   });
 
+  it.each(PROVIDERS)("TASK-125 환불 계좌 전용 전송 스키마(%s)는 기존 계약 계좌 제안만 사용한다", async (provider) => {
+    const output = {
+      reply: "",
+      refund_account_patch: { account_number: "[계좌번호1]", bank_name: "국민은행", holder_name: "합성손님" },
+    };
+    const wire = provider === "openai" ? strictFill(providerOutputSchema(provider, "refund_account"), output) : output;
+    const { seen, outcome } = await run(provider, streamReply(provider, JSON.stringify(wire)), {
+      model: { outputSchema: "refund_account" },
+    });
+    expect(outcome).toMatchObject({ ok: true, output });
+    const body = seen[0]?.body ?? {};
+    const format = provider === "anthropic" ? body.output_config : body.text;
+    const schema = (format as { format: { schema: Record<string, unknown> } }).format.schema;
+    expect(Object.keys(schema.properties as Record<string, unknown>)).toEqual([
+      "reply",
+      "refund_account_patch",
+      "handoff",
+    ]);
+  });
+  it.each(PROVIDERS)("TASK-116 변경 차례 전송 스키마(%s)는 ChangeSet과 공통 카드 종류를 보존한다", async (provider) => {
+    const output = {
+      reply: "바꾸려는 내용을 확인해 주세요",
+      card: {
+        kind: "change_request",
+        order_no: "A1B2C3",
+        changes: { lettering: "", pickupAt: "2026-12-24T14:30:00+09:00", extras: [] },
+      },
+    };
+    const wire = provider === "openai" ? strictFill(providerOutputSchema(provider, "change_request"), output) : output;
+    const { seen, outcome } = await run(provider, streamReply(provider, JSON.stringify(wire)), {
+      model: { outputSchema: "change_request" },
+    });
+    expect(outcome).toMatchObject({ ok: true, output });
+    const body = seen[0]?.body ?? {},
+      format = provider === "anthropic" ? body.output_config : body.text;
+    const schema = (format as { format: { schema: Record<string, unknown> } }).format.schema;
+    const props = schema.properties as Record<string, Record<string, unknown>>;
+    expect(Object.keys(props)).toEqual(["reply", "handoff", "card"]);
+    const card = (props.card?.anyOf as Record<string, unknown>[] | undefined)?.[0] ?? props.card;
+    expect(Object.keys((card?.properties ?? {}) as Record<string, unknown>)).toEqual(["kind", "order_no", "changes"]);
+    const consultationProps = providerOutputSchema(provider, "consultation").properties as Record<
+      string,
+      Record<string, unknown>
+    >;
+    const consultationCard =
+      (consultationProps.card?.anyOf as Record<string, unknown>[] | undefined)?.[0] ?? consultationProps.card;
+    const cardKind = ((card?.properties ?? {}) as Record<string, Record<string, unknown>>).kind;
+    const consultationKind = ((consultationCard?.properties ?? {}) as Record<string, Record<string, unknown>>).kind;
+    if (provider === "anthropic") {
+      // 공급사 SDK는 enum 제약을 설명으로 옮긴다. 동일한 목록 전체가 전해지는지 확인한다.
+      expect(cardKind?.description).toContain(JSON.stringify(consultationKind?.enum));
+    } else expect(cardKind).toEqual(consultationKind);
+  });
   it.each(PROVIDERS)("상담 전송 스키마(%s)는 지원하지 않는 제안을 제외한다", async (provider) => {
     const output = { reply: "확인했어요.", quote_request: { size: "1호", flavor: "생크림" } };
     const response =

@@ -1,3 +1,5 @@
+import { completionPhotoSigner } from "./completion-photo-card";
+import { readCollectingIssue } from "./customer-issue-store";
 import { errorFields } from "./error-name";
 import { readKakaoInboundDisclosurePolicy } from "./kakao-ai-disclosure";
 import { kakaoCallback, SKILL_WORK_MS } from "./kakao-callback";
@@ -20,6 +22,7 @@ import {
   receiveAndHandleKakaoMessage,
   receiveKakaoMessage,
 } from "./kakao-skill-store";
+import { myOrderIntent, receiveMyOrder } from "./my-orders";
 import { fieldError } from "./problem";
 import { type ShopRequest, shopRoute } from "./routes";
 import { ForgedScopeError } from "./shop-scope";
@@ -80,7 +83,11 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
     if (kind !== "message" || request.status !== "linked") {
       return kakaoReply(r, "not_accepting", { contactPhone: await kakaoContactPhone(r.db) });
     }
-    if (!simulation && isKakaoPhotoUtterance(request.payload.utterance)) return await receiveKakaoReferencePhoto(r);
+    if (
+      !simulation &&
+      (request.payload.action.params.issue_photos !== undefined || isKakaoPhotoUtterance(request.payload.utterance))
+    )
+      return await receiveKakaoReferencePhoto(r);
     const queue = simulation ? undefined : r.services.kakaoCallbackQueue;
     const disclosurePolicy = simulation
       ? undefined
@@ -104,6 +111,15 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
           if (receipt.kind === "not_accepting")
             return kakaoReply(r, receipt.kind, { contactPhone: receipt.contactPhone });
           if (receipt.kind === "duplicate") return kakaoReply(r, receipt.kind);
+          const orderIntent = myOrderIntent(request.payload.utterance);
+          if (orderIntent !== null) {
+            const waiting =
+              orderIntent.reference.kind === "explicit"
+                ? await readCollectingIssue(tx, receipt.customerId, receipt.consultationId)
+                : undefined;
+            if (waiting?.order_id !== null)
+              return receiveMyOrder(tx, r, receipt, orderIntent, disclosurePolicy, simulation);
+          }
           const admission = await prepareKakaoTextReceipt(
             tx,
             receipt,
@@ -130,6 +146,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
               () => r.services.fieldCrypto(),
               false,
               r.services.allergyConsentRequired,
+              completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin),
             );
           }
           if (queue !== undefined && callback !== null && timeLeft() > 0) {
@@ -154,6 +171,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
             () => r.services.fieldCrypto(),
             false,
             r.services.allergyConsentRequired,
+            completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin),
           );
         },
       );
@@ -178,6 +196,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
             () => r.services.fieldCrypto(),
             false,
             r.services.allergyConsentRequired,
+            completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin),
           ),
       );
       return publication.kind === "callback" ? kakaoReply(r, "callback_pending") : publication.value;
@@ -196,6 +215,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
         disclosurePolicy,
         () => r.services.fieldCrypto(),
         r.services.allergyConsentRequired,
+        completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin),
       );
     return reply("unsupported_message");
   } catch (error) {

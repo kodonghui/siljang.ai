@@ -51,21 +51,28 @@ describe("찾는 곳과 05 인덱스", () => {
       const idx = indexes.get(s.index);
       expect(idx?.table).toBe(s.table);
       // 마감을 캘린더·운영규정으로 계산하는 두 경로는 열린 행의 부분 인덱스를 사용한다.
-      if (name !== "custom_order_wait_end" && name !== "change_wait_end") expect(idx?.columns).toBe(s.dueColumn);
+      if (name !== "custom_order_wait_end" && name !== "change_wait_end" && name !== "payment_overdue_pickup")
+        expect(idx?.columns).toBe(s.dueColumn);
       const own = (where as string).replaceAll(/\bt\./g, "");
       const predicate = idx?.predicate as string;
       expect(own === predicate || own.startsWith(`${predicate} AND `), own).toBe(true);
     });
 
-    it(`${name}: 잡기는 찾기와 같은 조건에 가게·행 ID와 FOR UPDATE SKIP LOCKED`, () => {
+    const locksInHandler = ["change_wait_end", "difference_due", "difference_claim_cap"].includes(name);
+    it(`${name}: 잡기는 찾기와 같은 조건에 가게·행 ID, ${locksInHandler ? "업무 함수 잠금" : "FOR UPDATE SKIP LOCKED"}`, () => {
       const where = (FIND_SHAPE.exec(s.find) as RegExpExecArray)[3] as string;
       const claimCondition = where.replaceAll("$1", "$3");
       const conditionWithShopLock =
         name === "ledger_write" || name === "ledger_audit"
           ? claimCondition.replace("s.ledger_write_enabled)", "s.ledger_write_enabled FOR SHARE OF s SKIP LOCKED)")
-          : claimCondition;
+          : name === "payment_due" || name === "payment_claim_cap"
+            ? claimCondition.replace(
+                "claim_order.personal_data_purged_at IS NULL)",
+                "claim_order.personal_data_purged_at IS NULL FOR UPDATE OF claim_order SKIP LOCKED)",
+              )
+            : claimCondition;
       expect(s.claim).toBe(
-        `SELECT t.id FROM ${s.table} t WHERE t.shop_id = $1 AND t.id = $2 AND ${conditionWithShopLock} AND t.${s.dueColumn} <= $3 FOR UPDATE SKIP LOCKED`,
+        `SELECT t.id FROM ${s.table} t WHERE t.shop_id = $1 AND t.id = $2 AND ${conditionWithShopLock} AND t.${s.dueColumn} <= $3${locksInHandler ? "" : " FOR UPDATE SKIP LOCKED"}`,
       );
     });
   }

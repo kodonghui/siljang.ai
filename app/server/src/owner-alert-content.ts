@@ -95,6 +95,7 @@ export async function ownerAlertContent(
   }
   const card = renderOwnerAlert(alert, "normal", origin)?.template.outputs[0].textCard;
   if (!card) return null;
+  if (row.kind === "health_concern") return { text: card.description, url: card.buttons[0].webLinkUrl };
   const text = `${card.title}\n${card.description}${count > 1 && row.kind !== "new_task" ? `\n같은 종류의 알림 ${count}건이 있어요.` : ""}`;
   return {
     text: text.length > 400 ? `${text.slice(0, 399)}…` : text,

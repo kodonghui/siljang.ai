@@ -62,6 +62,14 @@ export const ERRORS = {
   auth_unavailable: { status: 503, title: "로그인 서비스에 연결하지 못했어요. 잠시 뒤 다시 해 주세요" },
 } as const satisfies Record<string, { readonly status: number; readonly title: string }>;
 
+/** API-046의 마감 오류는 요청 키 재전달에서도 같은 고정 설명을 쓴다. */
+export const CUSTOM_ORDER_NO_ANSWER_DETAIL = "답 없어 닫혔어요";
+export const CHANGE_DECISION_DETAILS = {
+  closed: CUSTOM_ORDER_NO_ANSWER_DETAIL,
+  pickup: "새 픽업 일시가 지났거나 예약 가능 기간 밖이에요",
+  option: "변경하려는 가격표 옵션이나 조합을 다시 확인해 주세요",
+} as const;
+
 export type ErrorCode = keyof typeof ERRORS;
 
 export const ERROR_CODES = Object.keys(ERRORS) as ErrorCode[];
@@ -134,6 +142,8 @@ export interface ProblemExtras {
   readonly confirm?: readonly ConfirmationNeeded[];
   /** 영업 캘린더 저장 전에 확인할 자기 가게의 주문(REQ-261). */
   readonly conflicts?: readonly CalendarConflict[];
+  /** API-050의 정확히 하나인 중복 환불에만 붙인다. */
+  readonly refundId?: string;
   /** 429(rate_limited·too_many_attempts)에만, 꼭 있음. Retry-After 헤더와 같은 값. */
   readonly retryAfterSeconds?: number;
   /** method_not_allowed에만, 꼭 있음. Allow 헤더. */
@@ -152,6 +162,7 @@ export interface Problem {
   readonly confirm?: readonly ConfirmationNeeded[];
   readonly conflicts?: readonly CalendarConflict[];
   readonly retryAfterSeconds?: number;
+  readonly refundId?: string;
 }
 
 export interface CalendarConflict {
@@ -256,6 +267,12 @@ function checkExtras(code: ErrorCode, extras: ProblemExtras): void {
           fail("conflicts order");
     }
   }
+  if (
+    extras.refundId !== undefined &&
+    (code !== "already_decided" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(extras.refundId))
+  )
+    fail("refundId shape/code");
   if ((status === 429) !== (extras.retryAfterSeconds !== undefined)) fail("retryAfterSeconds only and always with 429");
   if (extras.retryAfterSeconds !== undefined && !isInt(extras.retryAfterSeconds, 1, 3600))
     fail("retryAfterSeconds range");
@@ -286,6 +303,7 @@ export function problemBody(code: ErrorCode, traceId: string, instance?: string,
           })),
         }
       : {}),
+    ...(extras.refundId !== undefined ? { refundId: extras.refundId } : {}),
     ...(extras.retryAfterSeconds !== undefined ? { retryAfterSeconds: extras.retryAfterSeconds } : {}),
     ...(extras.conflicts !== undefined
       ? {

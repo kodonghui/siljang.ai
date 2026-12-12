@@ -58,7 +58,7 @@ interface Recipient {
   consultation_id: string;
 }
 
-async function lockHandoff(tx: ShopDb, id: string, owner: string) {
+export async function lockHandoff(tx: ShopDb, id: string, owner: string) {
   const recipient = await tx.found<Recipient>(
     `SELECT h.source_message_id,c.customer_id,c.id AS consultation_id FROM handoffs h
       JOIN consultations c ON c.shop_id=$1 AND c.id=h.consultation_id
@@ -173,6 +173,7 @@ export async function answerHandoffInTransaction(
     throw new ApiError("not_found");
   const handoff = await lockHandoff(tx, id, owner);
   if (handoff.status === "answered") throw new ApiError("already_decided");
+  if (handoff.status === "closed_no_answer") throw new ApiError("invalid_state", { detail: "답 없어 닫혔어요" });
   if (handoff.status !== "open") throw new ApiError("invalid_state");
   if ((await handoffRevision(tx, id, handoff.revision)) !== input.revision) throw new ApiError("version_conflict");
   if (input.day !== null && handoff.reason !== "closed_day") throw fieldError("/dayDecision", "not_allowed");

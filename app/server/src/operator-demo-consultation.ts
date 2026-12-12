@@ -1,4 +1,6 @@
 /** 운영자 시연에서만 합성 손님·카드·인계의 현재 상태를 관찰한다. */
+import { prepareConfirmCardInTransaction } from "./confirm-card-store";
+import { customerNoticeContents } from "./customer-notice-content";
 import { DEMO_CHANNEL_ID, DEMO_OWNER_ID, DEMO_SHOP_ID } from "./demo-config";
 import { eventKeys } from "./event-keys";
 import { deferredKakaoBatch, deferredKakaoTexts, markDeferredKakaoMessages } from "./kakao-deferred";
@@ -10,6 +12,7 @@ import { ApiError, fieldError } from "./problem";
 import type { AccessRequest } from "./routes";
 import type { Services } from "./services";
 import { isUuid, type ShopDb } from "./shop-scope";
+import { toShopLocal } from "./time";
 
 export const DEMO_GUEST_KEYS = [0, 1, 2, 3].map((guest) => `siljang-demo-guest-${guest}`);
 export function guestKey(guest: number) {
@@ -47,8 +50,9 @@ export async function setDemoFriend(db: ShopDb, guest: number, isFriend: boolean
 
 /** 응답용 마스킹만 수행한다. 전용 입력의 원문을 상담/요청 키에 새로 저장하지 않는다. */
 export function demoMaskedText(text: string): string {
-  let result = text;
-  for (const number of [...messageNumbers(text)].reverse()) {
+  // 결제 표시의 계좌번호 줄은 일반 숫자 판정과 별도로 전부 가린다.
+  let result = text.replace(/^계좌번호 [^\r\n]*$/gm, "계좌번호 [MASKED]");
+  for (const number of [...messageNumbers(result)].reverse()) {
     result =
       result.slice(0, number.start) +
       (number.kind === "phone" ? `[PHONE:***${number.digits.slice(-4)}]` : "[MASKED]") +
@@ -104,6 +108,32 @@ function maskOrderSummaryObservation(description: string, source: CardObservatio
   );
 }
 
+/** 첫 결제 안내에서 저장된 시각과 일치하는 마지막 기한 줄만 보존한다.
+ * 계좌 줄과 사유 등은 계속 마스킹하며 안내 금액·계좌 평문을 새로 조회하지 않는다. */
+async function maskPaymentNoticeObservation(db: ShopDb, text: string): Promise<string> {
+  const orderNo = /^(?:새 금액을 확인했어요\n)?결제 안내 · 주문번호 ([0-9A-Z]{6,8})\n/.exec(text)?.[1];
+  if (!orderNo) return demoMaskedText(text);
+  const payment = (
+    await db.run<{ due_at: Date; due_cap_at: Date; time_zone: string; payment_due_hours: number }>(
+      `SELECT p.due_at,p.due_cap_at,s.time_zone,r.payment_due_hours
+       FROM orders o JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id AND p.kind='first'
+       JOIN customers u ON u.shop_id=$1 AND u.id=o.customer_id
+       JOIN operating_rules r ON r.shop_id=$1 AND r.id=o.operating_rules_id JOIN shops s ON s.id=$1
+       WHERE o.shop_id=$1 AND o.order_no=$2 AND u.kakao_channel_id=$3 AND u.kakao_user_key=ANY($4::text[])
+         AND o.personal_data_purged_at IS NULL`,
+      [orderNo, DEMO_CHANNEL_ID, DEMO_GUEST_KEYS],
+    )
+  ).rows[0];
+  if (!payment) return demoMaskedText(text);
+  const cap = toShopLocal(payment.due_cap_at, payment.time_zone);
+  const due = toShopLocal(payment.due_at, payment.time_zone);
+  const trusted = [
+    `\n이 안내가 전달된 때부터 ${payment.payment_due_hours}시간 안(상한 ${cap.date} ${cap.time})`,
+    `\n${due.date} ${due.time}까지 보내 주세요`,
+  ].find((line) => text.endsWith(line));
+  return trusted ? demoMaskedText(text.slice(0, -trusted.length)) + trusted : demoMaskedText(text);
+}
+
 export interface DemoOutboundItem {
   readonly kind: string;
   readonly title: string | null;
@@ -150,7 +180,7 @@ export async function demoPresentation(db: ShopDb, outputs: readonly KakaoMessag
   const masked: unknown[] = [];
   for (const output of outputs) {
     if ("simpleText" in output) {
-      const body = demoMaskedText(output.simpleText.text);
+      const body = await maskPaymentNoticeObservation(db, output.simpleText.text);
       masked.push({ simpleText: { text: body } });
       outbound.push({
         kind: "text",
@@ -171,7 +201,9 @@ export async function demoPresentation(db: ShopDb, outputs: readonly KakaoMessag
           ? "orderer_info"
           : card.title === "주문 요청 확인"
             ? "order_request"
-            : "card";
+            : card.title === "결제 확인 요청" || card.title === "입금자 이름"
+              ? "payment_claim"
+              : "card";
     const key = card.buttons.flatMap((button) =>
       "extra" in button && button.extra && "cardKey" in button.extra ? [button.extra.cardKey] : [],
     )[0];
@@ -180,7 +212,11 @@ export async function demoPresentation(db: ShopDb, outputs: readonly KakaoMessag
     const body =
       kind === "order_request"
         ? maskOrderSummaryObservation(card.description, source)
-        : demoMaskedText(card.description);
+        : kind === "payment_claim"
+          ? demoMaskedText(
+              card.description.replace(/\n입금자 [\s\S]*\(주문자 이름\)(?=\n)/, "\n입금자 [MASKED](주문자 이름)"),
+            )
+          : demoMaskedText(card.description);
     const buttons = card.buttons.map((button) => ({ label: demoMaskedText(button.label), action: button.action }));
     masked.push({ textCard: { title, description: body, buttons } });
     outbound.push({
@@ -243,6 +279,13 @@ const ACTIONS = [
   "orderer_submit",
   "order_confirm",
   "order_cancel",
+  "amount_confirm_show",
+  "amount_confirm_confirm",
+  "amount_confirm_decline",
+  "payment_claim_show",
+  "payment_claim_confirm",
+  "payment_claim_depositor",
+  "payment_claim_decline",
 ] as const;
 type CardAction = (typeof ACTIONS)[number];
 export interface DemoCardInput {
@@ -255,6 +298,7 @@ export interface DemoCardInput {
     readonly allergyAnswer?: string;
     readonly customerName?: string;
     readonly customerPhone?: string;
+    readonly depositorName?: string;
   };
   readonly allergyConsentRequired?: boolean;
   readonly limitFixture?: true;
@@ -275,7 +319,11 @@ export function demoCardInput(body: Record<string, unknown>): DemoCardInput {
     !(latest === true && cardKey === undefined)
   )
     throw fieldError("/cardKey", "bad_format");
-  if (action === "quote_accept" && latest !== true) throw fieldError("/latest", "required");
+  if (
+    (action === "quote_accept" || action === "payment_claim_show" || action === "amount_confirm_show") &&
+    latest !== true
+  )
+    throw fieldError("/latest", "required");
   if (allergyConsentRequired !== undefined && typeof allergyConsentRequired !== "boolean")
     throw fieldError("/allergyConsentRequired", "bad_format");
   if (limitFixture !== undefined && (limitFixture !== true || action !== "order_confirm"))
@@ -288,7 +336,9 @@ export function demoCardInput(body: Record<string, unknown>): DemoCardInput {
         ? ["allergyAnswer"]
         : action === "orderer_submit"
           ? ["customerName", "customerPhone"]
-          : [];
+          : action === "payment_claim_depositor"
+            ? ["depositorName"]
+            : [];
     for (const [k, v] of Object.entries(fields)) {
       if (!allowed.includes(k) || typeof v !== "string" || [...v].length > 210 || v.includes("\0"))
         throw fieldError("/fields", "not_allowed");
@@ -309,6 +359,63 @@ export function demoCardInput(body: Record<string, unknown>): DemoCardInput {
   };
 }
 
+/** 모델 없이 합성 손님의 현재 상담에 주문 하나가 있을 때만 실제 표시 모듈을 실행한다. */
+export async function demoShowPaymentClaim(db: ShopDb, input: DemoCardInput, now: Date) {
+  const guest = await demoGuest(db, input.guest);
+  if (guest.consultation_id === null) throw new ApiError("not_found");
+  const orders = await db.run<{ id: string }>(
+    `SELECT id FROM orders WHERE shop_id=$1 AND customer_id=$2 AND consultation_id=$3
+      AND personal_data_purged_at IS NULL ORDER BY id LIMIT 2`,
+    [guest.id, guest.consultation_id],
+  );
+  const order = orders.rows[0];
+  if (orders.rows.length !== 1 || !order) throw new ApiError("not_found");
+  const prepared = await prepareConfirmCardInTransaction(db, {
+    kind: "payment_claim",
+    customerId: guest.id,
+    consultationId: guest.consultation_id,
+    orderId: order.id,
+    now,
+  });
+  const outputs = kakaoMessageOutputs(["unavailable" in prepared ? prepared.text : prepared]);
+  return {
+    outcome: "unavailable" in prepared ? "not_allowed_now" : "card_shown",
+    outbound: (await demoPresentation(db, outputs)).outbound,
+  };
+}
+
+/** 실제 금액 카드 표시 모듈로 합성 주문의 결제 안내를 전한다. */
+export async function demoShowAmountConfirmation(db: ShopDb, input: DemoCardInput, now: Date) {
+  const guest = await demoGuest(db, input.guest);
+  const notices = await db.run<{ id: string; body: string; status: string }>(
+    `SELECT n.id,n.body,n.status FROM notifications n JOIN orders o ON o.shop_id=$1 AND o.id=n.order_id
+      JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id AND n.event_key='notice:'||p.id::text||':payment_request'
+      WHERE n.shop_id=$1 AND n.customer_id=$2 AND n.consultation_id=$3 AND o.customer_id=$2
+      AND n.kind='payment_request' AND n.status<>'dropped' AND o.personal_data_purged_at IS NULL
+      AND p.status='open' AND p.needs_amount_confirm AND p.amount_confirmed_at IS NULL
+      AND p.issued_at<=$4 AND p.due_cap_at>$4 ORDER BY n.id LIMIT 2`,
+    [guest.id, guest.consultation_id, now],
+  );
+  const notice = notices.rows[0];
+  if (notices.rows.length !== 1 || !notice) throw new ApiError("not_found");
+  const contents = await customerNoticeContents(
+    db,
+    { id: notice.id, customerId: guest.id, kind: "payment_request", body: notice.body },
+    now,
+  );
+  if (!contents?.some((c) => typeof c !== "string" && c.kind === "payment_notice" && c.view.state === "amount-confirm"))
+    throw new ApiError("invalid_state");
+  const outputs = kakaoMessageOutputs(contents);
+  if (notice.status === "deferred")
+    await markDeferredKakaoMessages(
+      db,
+      guest.id,
+      [{ id: notice.id, text: notice.body, source: "notification", contents }],
+      now,
+    );
+  return { outcome: "card_shown", outbound: (await demoPresentation(db, outputs)).outbound };
+}
+
 /** 다른 합성 손님의 카드도 명시 키로 전용 처리기에 보낼 수 있다. 외부 가게/손님 키는 선택하지 않는다. */
 export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
   const guest = await demoGuest(db, input.guest);
@@ -316,7 +423,11 @@ export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
     ? "allergy_info"
     : input.action === "orderer_submit"
       ? "orderer_info"
-      : "order_request";
+      : input.action.startsWith("amount_confirm_")
+        ? "amount_confirm"
+        : input.action.startsWith("payment_claim_")
+          ? "payment_claim"
+          : "order_request";
   const row = (
     await db.run<{ card_key: string }>(
       `SELECT c.card_key FROM confirm_cards c JOIN customers u ON u.shop_id=$1 AND u.id=c.customer_id
@@ -327,8 +438,13 @@ export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
     )
   ).rows[0];
   if (!row) throw new ApiError("not_found");
-  const channel = await db.found<{ card_block_id: string; allergy_block_id: string; orderer_block_id: string }>(
-    "SELECT card_block_id,allergy_block_id,orderer_block_id FROM kakao_channels WHERE shop_id=$1 AND id=$2 AND status='linked'",
+  const channel = await db.found<{
+    card_block_id: string;
+    allergy_block_id: string;
+    orderer_block_id: string;
+    depositor_block_id: string;
+  }>(
+    "SELECT card_block_id,allergy_block_id,orderer_block_id,depositor_block_id FROM kakao_channels WHERE shop_id=$1 AND id=$2 AND status='linked'",
     [DEMO_CHANNEL_ID],
   );
   const blockId =
@@ -336,7 +452,9 @@ export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
       ? channel.allergy_block_id
       : input.action === "orderer_submit"
         ? channel.orderer_block_id
-        : channel.card_block_id;
+        : input.action === "payment_claim_depositor"
+          ? channel.depositor_block_id
+          : channel.card_block_id;
   return {
     blockId,
     cardKey: row.card_key,
@@ -345,6 +463,7 @@ export async function demoCardPayload(db: ShopDb, input: DemoCardInput) {
       ...(input.fields?.allergyAnswer === undefined ? {} : { allergy_answer: input.fields.allergyAnswer }),
       ...(input.fields?.customerName === undefined ? {} : { customer_name: input.fields.customerName }),
       ...(input.fields?.customerPhone === undefined ? {} : { customer_phone: input.fields.customerPhone }),
+      ...(input.fields?.depositorName === undefined ? {} : { depositor_name: input.fields.depositorName }),
     },
     customerId: guest.id,
     isFriend: guest.channel_friend,
