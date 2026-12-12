@@ -211,6 +211,16 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
   },
   {
     method: "POST",
+    path: "/owner/issue-reports/:issueReportId/compensation",
+    kind: "path",
+    ownStatus: 404,
+    request: (_own, target) => ({
+      url: `/owner/issue-reports/${target.orderId}/compensation`,
+      body: { baseRevision: "1", problemKind: "other", compensation: "none" },
+    }),
+  },
+  {
+    method: "POST",
     path: "/owner/handoffs/:handoffId/issue-report",
     kind: "path",
     ownStatus: 404,

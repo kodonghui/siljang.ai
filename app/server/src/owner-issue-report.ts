@@ -4,6 +4,7 @@ import { handoffRevision } from "./handoff-revision";
 import { lockHandoff } from "./owner-handoff-answer";
 import { ownerHandoffDetails, ownerHandoffScope } from "./owner-handoff-detail";
 import { ApiError, fieldError } from "./problem";
+import { readRefund } from "./refund-decision";
 import type { AccessRequest } from "./routes";
 import { isUuid, type ShopDb } from "./shop-scope";
 import { toShopIso } from "./time";
@@ -62,6 +63,160 @@ export function getOwnerIssueReport(r: AccessRequest): Promise<Response> {
   const owner = ownerHandoffScope(r);
   const id = r.pathId("issueReportId");
   return r.read((db) => readIssueReport(db, r, owner, id));
+}
+
+const compensationFields = [
+  "baseRevision",
+  "problemKind",
+  "compensation",
+  "refundAmount",
+  "remakePickupAt",
+  "noCompensationReason",
+  "otherCompensationNote",
+  "otherCompensationAmount",
+  "confirm",
+];
+
+function compensationAmount(value: unknown, field: string, min: number) {
+  if (typeof value !== "number" || !Number.isInteger(value)) throw fieldError(field, "bad_format");
+  if (value < min || value > 100_000_000) throw fieldError(field, "out_of_range");
+  return value;
+}
+
+function compensationText(value: unknown, field: string) {
+  if (typeof value !== "string" || /[\0\uD800-\uDFFF]/u.test(value)) throw fieldError(field, "bad_format");
+  if (!value.trim()) throw fieldError(field, "too_short");
+  if ([...value].length > 200) throw fieldError(field, "too_long");
+  return value;
+}
+
+function parseCompensation(raw: unknown) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw fieldError("/", "bad_format");
+  const body = raw as Record<string, unknown>;
+  if (Object.keys(body).some((field) => !compensationFields.includes(field))) throw fieldError("/", "unknown_field");
+  const { baseRevision, problemKind, compensation } = body;
+  if (baseRevision === undefined) throw fieldError("/baseRevision", "required");
+  if (typeof baseRevision !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(baseRevision))
+    throw fieldError("/baseRevision", "bad_format");
+  if (problemKind === undefined) throw fieldError("/problemKind", "required");
+  if (problemKind !== "spoiled" && problemKind !== "foreign_matter" && problemKind !== "other")
+    throw fieldError("/problemKind", "not_allowed");
+  if (compensation === undefined) throw fieldError("/compensation", "required");
+  if (
+    compensation !== "partial_refund" &&
+    compensation !== "full_refund" &&
+    compensation !== "other_compensation" &&
+    compensation !== "none" &&
+    compensation !== "remake"
+  )
+    throw fieldError("/compensation", "not_allowed");
+
+  const confirm = body.confirm === undefined ? [] : body.confirm;
+  if (
+    !Array.isArray(confirm) ||
+    confirm.some((kind) => kind !== "closed_day" && kind !== "overbooking" && kind !== "no_compensation_standard")
+  )
+    throw fieldError("/confirm", "not_allowed");
+  if (confirm.length > 3) throw fieldError("/confirm", "too_many");
+  if (new Set(confirm).size !== confirm.length) throw fieldError("/confirm", "duplicate");
+
+  const needsReason = compensation === "none" && problemKind !== "other";
+  const reason = body.noCompensationReason;
+  const note = body.otherCompensationNote;
+  const refund = body.refundAmount;
+  const other = body.otherCompensationAmount;
+  if (!needsReason && reason !== undefined) throw fieldError("/noCompensationReason", "not_allowed");
+  if (compensation !== "other_compensation" && (note !== undefined || other !== undefined))
+    throw fieldError(note !== undefined ? "/otherCompensationNote" : "/otherCompensationAmount", "not_allowed");
+  if (compensation === "other_compensation" && note === undefined)
+    throw fieldError("/otherCompensationNote", "required");
+  if (compensation !== "partial_refund" && refund !== undefined) throw fieldError("/refundAmount", "not_allowed");
+  if (compensation === "partial_refund" && refund === undefined) throw fieldError("/refundAmount", "required");
+  if (compensation !== "remake" && body.remakePickupAt !== undefined)
+    throw fieldError("/remakePickupAt", "not_allowed");
+
+  return {
+    baseRevision,
+    problemKind,
+    compensation,
+    refund: refund === undefined ? null : compensationAmount(refund, "/refundAmount", 1),
+    reason: reason === undefined ? null : compensationText(reason, "/noCompensationReason"),
+    note: note === undefined ? null : compensationText(note, "/otherCompensationNote"),
+    other: other === undefined ? null : compensationAmount(other, "/otherCompensationAmount", 0),
+    confirmed: confirm.includes("no_compensation_standard"),
+  };
+}
+
+const NO_COMPENSATION_DETAIL =
+  "상함·변질이나 이물은 소비자분쟁해결기준(공정위 고시 제2025-14호 별표, 제빵류)이 교환이나 환급을 정해요. 보상 없이 닫으면 분쟁 때 가게에 불리할 수 있어요. 사유를 남기고 그래도 보상 없이 닫을까요?";
+
+export async function decideOwnerIssueCompensation(r: AccessRequest): Promise<Response> {
+  const owner = ownerHandoffScope(r);
+  const id = r.pathId("issueReportId");
+  requireJson(r.req.raw);
+  const body = await r.body();
+  const input = parseCompensation(body);
+  const display = async (db: ShopDb, refundId: string | null) => {
+    const issueReport = await readIssueReport(db, r, owner, id);
+    const refund = refundId === null ? null : await readRefund(db, refundId, r);
+    const audited = await db.run<{ customer_id: string }>(
+      "SELECT * FROM public.issue_compensation_subjects($1,$2,$3)",
+      [owner, id],
+    );
+    if (!audited.rowCount) throw new ApiError("internal");
+    return {
+      body: { outcome: "done", issueReport: issueReport.body, remakeOrder: null, refund: refund?.body ?? null },
+      subjects: [...new Set([...issueReport.subjects, ...audited.rows.map((row) => row.customer_id)])],
+    };
+  };
+  return r.command({
+    pathIds: [id],
+    body,
+    async execute(db) {
+      const { outcome, refund_id: refundId } = await db.found<{ outcome: string; refund_id: string | null }>(
+        "SELECT * FROM public.decide_owner_issue_compensation($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+        [
+          owner,
+          id,
+          input.baseRevision,
+          input.problemKind,
+          input.compensation,
+          input.refund,
+          input.reason,
+          input.note,
+          input.other,
+          input.confirmed,
+          r.services.now(),
+        ],
+      );
+      if (outcome === "confirmation_required")
+        throw new ApiError(outcome, {
+          detail: NO_COMPENSATION_DETAIL,
+          confirm: [{ kind: "no_compensation_standard" }],
+        });
+      if (outcome === "reason_required") throw fieldError("/noCompensationReason", "required");
+      if (outcome === "exceeds_received") throw fieldError("/refundAmount", "exceeds_received");
+      if (
+        outcome === "not_found" ||
+        outcome === "invalid_state" ||
+        outcome === "already_decided" ||
+        outcome === "version_conflict"
+      )
+        throw new ApiError(outcome);
+      if (outcome !== "done") throw new ApiError("internal");
+      const shown = await display(db, refundId);
+      return {
+        result: { status: 200, code: "done", ref: { reportId: id, refundId }, body: shown.body },
+        access: { action: "change", subjects: shown.subjects },
+      };
+    },
+    async render(db, stored) {
+      const { reportId, refundId } = stored.ref;
+      if (reportId !== id || (refundId !== null && !isUuid(refundId))) throw new ApiError("internal");
+      const shown = await display(db, refundId);
+      return { body: shown.body, access: { action: "read", subjects: shown.subjects } };
+    },
+  });
 }
 
 function parseIssue(body: unknown) {

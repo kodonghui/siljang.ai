@@ -434,6 +434,7 @@ erDiagram
     text status "신고됨·보상 정해짐·닫힘"
     uuid remake_order_id FK "재제작 주문"
     uuid handoff_id FK "사장님이 남긴 신고의…"
+    uuid resolved_with_report_id FK "첫 신고와 함께 처리"
   }
   kept_records {
     uuid id PK "보관 기록 ID"
@@ -467,6 +468,7 @@ erDiagram
   issue_reports |o--o{ issue_reports : "follows_report_id"
   orders |o--o| issue_reports : "remake_order_id"
   handoffs |o--o| issue_reports : "handoff_id_order_id"
+  issue_reports |o--o{ issue_reports : "resolved_with_report_id"
   orders ||--o| kept_records : "order_id"
   order_details ||--o{ order_detail_extras : "order_detail_id_price_list_id"
   price_options ||--o{ order_detail_extras : "price_list_id"

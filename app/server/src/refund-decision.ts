@@ -123,7 +123,7 @@ async function refundOrderId(db: ShopDb, id: string) {
   );
   return row.cancelled_order_id ?? row.order_id;
 }
-async function readRefund(db: ShopDb, id: string, r: AccessRequest, withAccount = false) {
+export async function readRefund(db: ShopDb, id: string, r: AccessRequest, withAccount = false) {
   const orders = await lockRefundOrders(db, await refundOrderId(db, id));
   for (const o of [orders.requested, orders.root])
     if (o.finished_at !== null && +o.finished_at <= +r.services.now() - 30 * 86400000) throw new ApiError("not_found");
