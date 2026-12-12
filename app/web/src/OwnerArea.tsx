@@ -9,6 +9,7 @@ import { KakaoChannelSettings } from "./KakaoChannelSettings";
 import { LedgerScreen } from "./LedgerScreen";
 import { OperatingRulesEditor } from "./OperatingRulesEditor";
 import { OperatingRulesHistory } from "./OperatingRulesHistory";
+import { OwnerChangeRequestScreen } from "./OwnerChangeRequestScreen";
 import { OwnerCustomDecisionScreen } from "./OwnerCustomDecisionScreen";
 import { OwnerOrderDetailScreen } from "./OwnerOrderDetailScreen";
 import { OwnerOrdersScreen } from "./OwnerOrdersScreen";
@@ -114,26 +115,33 @@ export function OwnerArea() {
     { path: "/owner/payment-requests/:paymentRequestId", caseSensitive: true, end: true },
     shopPath ?? "",
   );
-  const screenRoute = refundRoute
-    ? { Screen: OwnerRefundSentScreen }
-    : paymentRoute
-      ? { Screen: OwnerPaymentScreen }
-      : orderRoute
-        ? {
-            Screen: refundDecisionRoute
-              ? OwnerRefundDecisionScreen
-              : overdueRoute
-                ? OwnerOverdueDecisionScreen
-                : customRoute
-                  ? OwnerCustomDecisionScreen
-                  : OwnerOrderDetailScreen,
-          }
-        : consultationRoute
-          ? { Screen: ConsultationMessagesScreen }
-          : (historyRoute ?? shopRoute);
+  const changeRoute = matchPath(
+    { path: "/owner/change-requests/:changeRequestId", caseSensitive: true, end: true },
+    shopPath ?? "",
+  );
+  const screenRoute = changeRoute
+    ? { Screen: OwnerChangeRequestScreen }
+    : refundRoute
+      ? { Screen: OwnerRefundSentScreen }
+      : paymentRoute
+        ? { Screen: OwnerPaymentScreen }
+        : orderRoute
+          ? {
+              Screen: refundDecisionRoute
+                ? OwnerRefundDecisionScreen
+                : overdueRoute
+                  ? OwnerOverdueDecisionScreen
+                  : customRoute
+                    ? OwnerCustomDecisionScreen
+                    : OwnerOrderDetailScreen,
+            }
+          : consultationRoute
+            ? { Screen: ConsultationMessagesScreen }
+            : (historyRoute ?? shopRoute);
   const isConsultation = consultationRoute !== null;
   const isPayments = shopPath === "/owner/payment-requests" || paymentRoute !== null;
-  const isOrders = shopPath === "/owner/orders" || orderRoute !== null || isPayments || refundRoute !== null;
+  const isOrders =
+    shopPath === "/owner/orders" || orderRoute !== null || isPayments || refundRoute !== null || changeRoute !== null;
   const history = historyRoute !== null;
   const [revision, setRevision] = useState(0);
   const visit = useMemo(() => ({ key: location.key, revision }), [location.key, revision]);
@@ -274,7 +282,11 @@ export function OwnerArea() {
           state={{
             returnTo: requested,
             paymentSessionExpired:
-              isPayments || overdueRoute !== null || refundDecisionRoute !== null || refundRoute !== null,
+              isPayments ||
+              overdueRoute !== null ||
+              refundDecisionRoute !== null ||
+              refundRoute !== null ||
+              changeRoute !== null,
           }}
         />
       );
@@ -307,6 +319,7 @@ export function OwnerArea() {
           {...(consultationRoute ? { consultationId: consultationRoute.params.consultationId ?? "" } : {})}
           {...(orderRoute ? { orderId: orderRoute.params.orderId ?? "" } : {})}
           {...(paymentRoute ? { paymentRequestId: paymentRoute.params.paymentRequestId ?? "" } : {})}
+          {...(changeRoute ? { changeRequestId: changeRoute.params.changeRequestId ?? "" } : {})}
           {...(refundRoute ? { refundId: refundRoute.params.refundId ?? "" } : {})}
           {...(shopPath === "/owner/payment-destination"
             ? { licenseStatus: candidate.shop.licenseStatus, onSaved: () => setRevision((r) => r + 1) }
@@ -314,7 +327,7 @@ export function OwnerArea() {
           key={
             refundDecisionRoute || refundRoute
               ? `${identityKey}/${location.pathname}${location.search}`
-              : orderRoute || paymentRoute
+              : orderRoute || paymentRoute || changeRoute
                 ? `${identityKey}/${location.pathname}`
                 : identityKey
           }
@@ -327,6 +340,7 @@ export function OwnerArea() {
               overdueRoute === null &&
               refundDecisionRoute === null &&
               refundRoute === null &&
+              changeRoute === null &&
               rejectedHomeIdentity.current !== identityKey
             ) {
               // 두 조회 사이 계정이 바뀌었을 수 있다. 이전 목록을 숨긴 채 한 번만 신원을 다시 읽는다.
@@ -341,7 +355,11 @@ export function OwnerArea() {
                 state: {
                   returnTo: requested,
                   paymentSessionExpired:
-                    isPayments || overdueRoute !== null || refundDecisionRoute !== null || refundRoute !== null,
+                    isPayments ||
+                    overdueRoute !== null ||
+                    refundDecisionRoute !== null ||
+                    refundRoute !== null ||
+                    changeRoute !== null,
                 },
               });
           }}
@@ -382,7 +400,11 @@ export function OwnerArea() {
               state: {
                 returnTo: requested,
                 paymentSessionExpired:
-                  isPayments || overdueRoute !== null || refundDecisionRoute !== null || refundRoute !== null,
+                  isPayments ||
+                  overdueRoute !== null ||
+                  refundDecisionRoute !== null ||
+                  refundRoute !== null ||
+                  changeRoute !== null,
               },
             })
           }
@@ -412,7 +434,11 @@ export function OwnerArea() {
           state={{
             returnTo: requested,
             paymentSessionExpired:
-              isPayments || overdueRoute !== null || refundDecisionRoute !== null || refundRoute !== null,
+              isPayments ||
+              overdueRoute !== null ||
+              refundDecisionRoute !== null ||
+              refundRoute !== null ||
+              changeRoute !== null,
           }}
         />
       );

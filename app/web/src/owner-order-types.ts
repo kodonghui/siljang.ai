@@ -207,6 +207,8 @@ export type ChangeRequest = {
   baseVersion: number;
   orderVersion: number;
   orderAmount: number;
+  baseDetails: ChangeBaseDetails;
+  isRemake: boolean;
   changes: ChangeSet;
   newPickupAt: string | null;
   needsOwnerDay: boolean;
@@ -228,6 +230,17 @@ export type ChangeRequest = {
   createdAt: string;
   differencePayment: PaymentRequest | null;
   revision: string;
+};
+export type ChangeBaseDetails = {
+  size: string | null;
+  flavor: string | null;
+  design: string | null;
+  extras: string[];
+  designNotes: string | null;
+  lettering: string | null;
+  colors: string | null;
+  pickupAt: string;
+  courierPickup: boolean;
 };
 export type ChangeSet = {
   size?: string;
@@ -273,4 +286,18 @@ export type RefundSentInput = {
   baseRevision: string;
   method: "bank_transfer" | "card_cancel";
   refundAccount?: { bankName: string; accountNumber: string; holderName: string } | null;
+};
+export type ChangeDecisionInput = {
+  baseRevision: string;
+  decision: "accept" | "reject";
+  amountDirection?: "same" | "up" | "down";
+  amountDifference?: number;
+  rejectReason?: string;
+  confirm?: ("overbooking" | "closed_day")[];
+};
+export type ChangeDecisionResult = {
+  outcome: "done" | "unchanged";
+  changeRequest: ChangeRequest;
+  order: Order;
+  paymentRequest: PaymentRequest | null;
 };

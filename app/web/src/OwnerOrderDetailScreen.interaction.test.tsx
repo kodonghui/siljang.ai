@@ -36,6 +36,29 @@ function open(id = example("confirmed").orderId) {
     </MemoryRouter>,
   );
 }
+it("열린 변경 요청의 정확한 ID로 이동한다", async () => {
+  const order = example("confirmed");
+  const change = structuredClone(
+    api.paths["/owner/change-requests/{changeRequestId}"].get.responses[200].content["application/json"].examples
+      .requested.value,
+  );
+  change.changeDeadlineAt = new Date(Date.now() + 3600000).toISOString();
+  order.changeRequests = [
+    {
+      changeRequestId: change.changeRequestId,
+      status: "requested",
+      baseVersion: change.baseVersion,
+      createdAt: change.createdAt,
+    },
+  ];
+  response = json(order);
+  open(order.orderId);
+  const link = await screen.findByRole("link", { name: "변경 요청 보기" });
+  expect(link.getAttribute("href")).toBe(`/owner/change-requests/${change.changeRequestId}`);
+  response = json(change);
+  fireEvent.click(link);
+  expect(await screen.findByRole("button", { name: "수락" })).toBeTruthy();
+});
 it.each(["custom_requested", "confirmed", "changed", "remake", "custom_no_answer"])("API-045 %s", async (name) => {
   const order = example(name);
   response = json(order);

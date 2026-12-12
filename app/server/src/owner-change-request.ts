@@ -19,6 +19,7 @@ type Row = Record<string, unknown> & {
   difference_id: string | null;
   base_pickup_at: Date;
   change_deadline_hours: number;
+  base_details: Record<string, unknown>;
 };
 export async function readOwnerChangeRequest(db: ShopDb, id: string, owner: string, now: Date) {
   await db.found(
@@ -31,6 +32,13 @@ export async function readOwnerChangeRequest(db: ShopDb, id: string, owner: stri
   const row = await db.found<Row>(
     `SELECT c.id AS change_request_id,o.id AS order_id,o.order_no,o.customer_id,s.time_zone,
       c.base_version,o.version AS order_version,d.amount AS order_amount,c.changes,c.new_pickup_at,c.needs_owner_day,
+      (o.remake_of_order_id IS NOT NULL) AS is_remake,
+      jsonb_build_object('size',sz.name,'flavor',fl.name,'design',coalesce(cat.name,de.name),
+        'extras',coalesce((SELECT jsonb_agg(po.name ORDER BY po.position,po.id)
+          FROM order_detail_extras ex JOIN price_options po ON po.shop_id=$1 AND po.id=ex.option_id AND po.price_list_id=ex.price_list_id
+          WHERE ex.shop_id=$1 AND ex.order_detail_id=base.id),'[]'::jsonb),
+        'designNotes',base.design_notes,'lettering',base.lettering,'colors',base.colors,
+        'courierPickup',base.courier_pickup) AS base_details,
       c.status,c.amount_delta,c.reject_reason,base.pickup_at AS base_pickup_at,r.change_deadline_hours,
       c.decided_at,c.applied_version,c.applied_at,c.closed_at,c.created_at,c.lock_version::text AS revision,
       (SELECT p.id FROM payment_requests p WHERE p.shop_id=$1 AND p.order_id=o.id AND p.change_request_id=c.id
@@ -39,6 +47,10 @@ export async function readOwnerChangeRequest(db: ShopDb, id: string, owner: stri
       JOIN shops s ON s.id=$1 AND s.owner_id=$3
       JOIN order_details d ON d.shop_id=$1 AND d.order_id=o.id AND d.version=o.version
       JOIN order_details base ON base.shop_id=$1 AND base.order_id=o.id AND base.version=c.base_version
+      LEFT JOIN price_options sz ON sz.shop_id=$1 AND sz.id=base.size_option_id AND sz.price_list_id=base.price_list_id
+      LEFT JOIN price_options fl ON fl.shop_id=$1 AND fl.id=base.flavor_option_id AND fl.price_list_id=base.price_list_id
+      LEFT JOIN price_options de ON de.shop_id=$1 AND de.id=base.design_option_id AND de.price_list_id=base.price_list_id
+      LEFT JOIN designs cat ON cat.shop_id=$1 AND cat.id=base.design_id AND cat.price_list_id=base.price_list_id
       JOIN orders root ON root.shop_id=$1 AND root.id=coalesce(o.remake_of_order_id,o.id)
       JOIN operating_rules r ON r.shop_id=$1 AND r.id=root.operating_rules_id
       WHERE c.shop_id=$1 AND c.id=$2 AND o.personal_data_purged_at IS NULL
@@ -52,12 +64,14 @@ export async function readOwnerChangeRequest(db: ShopDb, id: string, owner: stri
     order_no,
     difference_id,
     base_pickup_at,
+    base_details,
     change_deadline_hours,
     ...details
   } = row;
   return {
     body: {
       ...camel(details, time_zone),
+      baseDetails: { ...base_details, pickupAt: toShopIso(base_pickup_at, time_zone) },
       changeDeadlineAt: toShopIso(changeDeadlineFor(base_pickup_at, change_deadline_hours), time_zone),
       order: { orderId: order_id, orderNo: order_no },
       differencePayment:

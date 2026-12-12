@@ -1,4 +1,145 @@
 {
+  "ChangeBaseDetails": {
+    "additionalProperties": false,
+    "description": "변경 요청이 본 주문 버전(baseVersion)의 비교용 값. 주문자 이름·전화번호·알레르기·제외할 재료는 포함하지 않음",
+    "properties": {
+      "colors": {
+        "maxLength": 100,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "courierPickup": {
+        "type": "boolean"
+      },
+      "design": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "designNotes": {
+        "maxLength": 500,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "extras": {
+        "items": {
+          "maxLength": 30,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 20,
+        "minItems": 0,
+        "type": "array"
+      },
+      "flavor": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": ["string", "null"]
+      },
+      "lettering": {
+        "maxLength": 50,
+        "minLength": 0,
+        "type": ["string", "null"]
+      },
+      "pickupAt": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "size": {
+        "maxLength": 30,
+        "minLength": 1,
+        "type": ["string", "null"]
+      }
+    },
+    "required": [
+      "size",
+      "flavor",
+      "design",
+      "extras",
+      "designNotes",
+      "lettering",
+      "colors",
+      "pickupAt",
+      "courierPickup"
+    ],
+    "type": "object"
+  },
+  "ChangeDecisionInput": {
+    "additionalProperties": false,
+    "properties": {
+      "amountDifference": {
+        "description": "올라감·내려감의 차이 금액(양수, 원). up·down이면 꼭(없으면 422 required), same이나 거절이면 받지 않음(422 not_allowed). 내려감은 지금 금액 이하, 올라감은 새 금액이 1,000만 원 이하(아니면 422 out_of_range). 서버가 올라감은 +, 내려감은 -로 amountDelta에 남김(DEC-23)",
+        "maximum": 10000000,
+        "minimum": 1,
+        "type": "integer",
+        "x-corthex-column": "change_requests.amount_delta"
+      },
+      "amountDirection": {
+        "description": "수락할 때 금액 방향: 그대로·올라감·내려감. 수락이면 꼭(없으면 422 required). 부호를 넣지 않음(DEC-23). 재제작 주문의 변경 요청은 same만(아니면 422 not_allowed, 차액 결제·차액 돌려주기 없음, SPEC-042, SPEC-060)",
+        "enum": ["same", "up", "down"],
+        "type": "string"
+      },
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "confirm": {
+        "description": "409 confirmation_required로 받은 확인할 것 가운데 사장님이 확인한 것(DEC-06)",
+        "items": {
+          "enum": ["overbooking", "closed_day"],
+          "type": "string"
+        },
+        "maxItems": 2,
+        "minItems": 0,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "decision": {
+        "enum": ["accept", "reject"],
+        "type": "string"
+      },
+      "rejectReason": {
+        "maxLength": 200,
+        "minLength": 0,
+        "type": "string",
+        "x-corthex-column": "change_requests.reject_reason"
+      }
+    },
+    "required": ["baseRevision", "decision"],
+    "type": "object"
+  },
+  "ChangeDecisionResult": {
+    "additionalProperties": false,
+    "description": "금액이 오르면 새 금액 확인이 필요한 차액 결제 안내(SPEC-043, SPEC-076), 그대로·내려가면 바로 반영(SPEC-045)",
+    "properties": {
+      "changeRequest": {
+        "$ref": "#/components/schemas/ChangeRequest"
+      },
+      "order": {
+        "$ref": "#/components/schemas/Order"
+      },
+      "outcome": {
+        "description": "done: 바꿈, unchanged: 이미 그 상태라 아무것도 바꾸지 않음(DEC-03)",
+        "enum": ["done", "unchanged"],
+        "type": "string"
+      },
+      "paymentRequest": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/PaymentRequest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": ["outcome", "changeRequest", "order", "paymentRequest"],
+    "type": "object"
+  },
   "ChangeRequest": {
     "additionalProperties": false,
     "properties": {
@@ -16,6 +157,9 @@
         "maximum": 2147483647,
         "minimum": 2,
         "type": ["integer", "null"]
+      },
+      "baseDetails": {
+        "$ref": "#/components/schemas/ChangeBaseDetails"
       },
       "baseVersion": {
         "description": "손님 카드에 묶였던 주문 버전",
@@ -55,6 +199,10 @@
             "type": "null"
           }
         ]
+      },
+      "isRemake": {
+        "description": "재제작 주문인지",
+        "type": "boolean"
       },
       "needsOwnerDay": {
         "description": "새 날이 휴무·마감이라 받을지 사장님이 정함",
@@ -112,6 +260,8 @@
       "baseVersion",
       "orderVersion",
       "orderAmount",
+      "baseDetails",
+      "isRemake",
       "changes",
       "newPickupAt",
       "needsOwnerDay",
@@ -1452,7 +1602,7 @@
     "description": "주문의 baseRevision으로 정함. 같은 사유의 환불은 한 번(G2). 우리는 돈을 옮기지 않음(REQ-079). 경로의 주문이 재제작 주문이면 원래 주문의 돈으로 셈해 환불을 원래 주문에 남김(SPEC-060)",
     "properties": {
       "amount": {
-        "description": "none이면 0. 계산값보다 낮으면 필드 오류 below_calculated(REQ-170), 받은 금액 - 이미 정한 환불을 넘으면 exceeds_received",
+        "description": "none이면 0. 계산값보다 낮으면 필드 오류 below_calculated(REQ-170), 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액을 넘으면 exceeds_received",
         "maximum": 100000000,
         "minimum": 0,
         "type": "integer",
@@ -1529,7 +1679,7 @@
         "type": "integer"
       },
       "maxAmount": {
-        "description": "정할 수 있는 가장 큰 금액(받은 금액 - 이미 정한 환불, REQ-165)",
+        "description": "정할 수 있는 가장 큰 금액(0원 이상, 받은 금액 - 이미 정한 환불 - 다른 미결정 감소 변경의 차액, REQ-165). 현재 감소 변경의 환불을 정할 때는 그 차액을 빼지 않음",
         "maximum": 100000000,
         "minimum": 0,
         "type": "integer"

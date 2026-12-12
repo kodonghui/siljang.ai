@@ -535,6 +535,9 @@ REFUND_INPUT = {"baseRevision": ORDER_CANCELLED_BY_CUSTOMER["revision"], "cause"
 # ── 변경 요청 ───────────────────────────────────────────────────────────────
 CHANGE = {
     "changeRequestId": uid("change:K7Q3M9:1"), "order": ORDER_REF, "baseVersion": 1, "orderVersion": 1, "orderAmount": 36000,
+    "baseDetails": {"size": "1호", "flavor": "생크림", "design": "레터링", "extras": [],
+                    "designNotes": None, "lettering": "생일 축하해", "colors": None,
+                    "pickupAt": t("11-20", "14:00"), "courierPickup": False}, "isRemake": False,
     "changes": {"lettering": "생일 축하해 지우야!"}, "newPickupAt": None, "needsOwnerDay": False, "status": "requested",
     "amountDelta": None, "rejectReason": None, "changeDeadlineAt": t("11-18", "14:00"), "decidedAt": None, "appliedVersion": None,
     "appliedAt": None, "closedAt": None, "createdAt": t("11-15", "10:00"), "differencePayment": None,

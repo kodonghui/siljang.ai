@@ -104,6 +104,7 @@ export async function fetchPayment(
 }
 export type ReconciliationView = Pick<ReconciliationResult, "outcome" | "paymentRequest" | "payment"> & {
   refundTarget: RefundTarget | null;
+  appliedChangeId?: string;
 };
 export async function reconcilePayment(
   id: string,
@@ -141,6 +142,7 @@ export async function reconcilePayment(
       paymentRequest: p,
       payment: d.payment,
       refundTarget: target.ok ? target.data : null,
+      ...(d.changeRequest?.status === "applied" ? { appliedChangeId: d.changeRequest.changeRequestId } : {}),
     },
   };
 }

@@ -213,6 +213,18 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
       orderVersion: 1,
       orderAmount: 35000,
       baseVersion: 1,
+      isRemake: false,
+      baseDetails: {
+        size: "1호",
+        flavor: "생크림",
+        design: null,
+        extras: [],
+        designNotes: null,
+        lettering: null,
+        colors: null,
+        pickupAt: expect.stringMatching(/\+09:00$/),
+        courierPickup: false,
+      },
       changes: { lettering: "합성 축하 문구" },
       differencePayment: null,
     });
@@ -1123,7 +1135,14 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     expect(result).toMatchObject({
       paymentRequest: { status: "paid" },
       payment: { amount: 20000 },
-      changeRequest: { status: "applied", appliedVersion: 2 },
+      changeRequest: {
+        status: "applied",
+        appliedVersion: 2,
+        orderVersion: 2,
+        baseVersion: 1,
+        baseDetails: { lettering: null, size: "1호", flavor: "생크림", pickupAt: expect.stringMatching(/\+09:00$/) },
+        isRemake: false,
+      },
     });
     expect(
       (await isolated.db.query("SELECT version,amount,pickup_at FROM orders WHERE id=$1", [shop.orderId])).rows,
@@ -2190,6 +2209,7 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
     const id = (await changes())[0]?.id ?? "";
     const view = await (await owner(id)).json();
+    expect(view).toMatchObject({ isRemake: true, orderAmount: 0 });
     expect(new Date((view as { changeDeadlineAt: string }).changeDeadlineAt)).toEqual(new Date(+at - 48 * 3600000));
     await expectProblem(
       await decide(id, { decision: "accept", amountDirection: "up", amountDifference: 1 }),

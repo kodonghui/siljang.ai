@@ -1245,12 +1245,20 @@ S["RefundSentInput"] = obj({
 }, ["baseRevision", "method"], desc="사장님이 반환한 뒤 '보냄'을 표시. 우리는 돈을 옮기지 않음(REQ-079)")
 
 # ── 변경 요청 ───────────────────────────────────────────────────────────────
+S["ChangeBaseDetails"] = all_required({
+    "size": nullable(string(1, 30)), "flavor": nullable(string(1, 30)), "design": nullable(string(1, 30)),
+    "extras": arr(string(1, 30), 0, 20),
+    "designNotes": nullable(string(0, 500)), "lettering": nullable(string(0, 50)), "colors": nullable(string(0, 100)),
+    "pickupAt": DT, "courierPickup": boolean(),
+}, desc="변경 요청이 본 주문 버전(baseVersion)의 비교용 값. 주문자 이름·전화번호·알레르기·제외할 재료는 포함하지 않음")
 S["ChangeRequest"] = all_required({
     "changeRequestId": UUID,
     "order": ref("OrderRef"),
     "baseVersion": integer(1, 2147483647, desc="손님 카드에 묶였던 주문 버전"),
     "orderVersion": integer(1, 2147483647, desc="지금 주문 버전. 다르면 반영하지 않음(REQ-133)"),
     "orderAmount": integer(0, 10000000, col="order_details.amount", desc="지금 주문 버전의 금액(원, 재제작 주문은 0). 변경 요청 화면이 수락 전 결과 한 줄의 새 금액(지금 금액에 고른 방향과 차이 금액을 더하거나 뺌)과 내려감의 한도(지금 금액 이하)를 보임(SPEC-042)"),
+    "baseDetails": ref("ChangeBaseDetails"),
+    "isRemake": boolean("재제작 주문인지"),
     "changes": ref("ChangeSet"),
     "newPickupAt": nullable(DT),
     "needsOwnerDay": boolean("새 날이 휴무·마감이라 받을지 사장님이 정함"),
