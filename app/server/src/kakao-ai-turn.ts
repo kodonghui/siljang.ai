@@ -235,7 +235,10 @@ export async function runKakaoAiTurn(
     const text = inbound?.body_masked;
     if (inbound === undefined || text === null || text === undefined || text.trim() === "" || left() <= SEND_RESERVE_MS)
       return { kind: "failure", failure: "timeout" } as const;
-    const changeAttempt = /변경|바꾸|바꿔|수정|옮기|옮겨|고쳐|고치/u.test(consultationIntent(text));
+    const changeAttempt =
+      /변경|바꾸|바꿔|수정|옮기|옮겨|고쳐|고치|지우|지워|빼\s*(?:주|줘|달)|(?:추가|삭제|제외)\s*(?:해|하|할)/u.test(
+        consultationIntent(text),
+      );
     const explicitExisting =
       /주문번호|기존\s*주문|확정(?:된)?\s*주문/u.test(text) || kakaoOrderReference(text).kind === "explicit";
     const refundAttempt =
@@ -622,7 +625,9 @@ export async function runKakaoAiTurn(
       }
       const issueInput = { ...input(), customerId: claim.customer_id };
       const issueReply =
-        !refundTurn && !otherUser && issueTurn ? await prepareIssueIntake(tx, issueInput, reference) : undefined;
+        !refundTurn && !otherUser && issueTurn
+          ? await prepareIssueIntake(tx, issueInput, reference, validated.handoff?.reason === "customer_request")
+          : undefined;
       const healthHandoff =
         otherUser && !refundTurn && issueTurn ? await prepareUnresolvedHealthIssue(tx, issueInput) : undefined;
       if (emptyHandoff && !otherUser)

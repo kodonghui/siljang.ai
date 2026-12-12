@@ -2,6 +2,8 @@
   display: grid;
   min-width: 0;
   gap: var(--space-md);
+  padding: var(--space-lg);
+  box-sizing: border-box;
   overflow-wrap: anywhere;
   word-break: keep-all;
 }
@@ -30,7 +32,7 @@
 .work-row {
   padding: var(--space-md);
   background: var(--color-surface);
-  border: 1px solid var(--color-line);
+  border: var(--border-width-hairline) solid var(--color-line);
   border-radius: var(--radius-md);
 }
 
@@ -40,11 +42,11 @@
 
 .work-date input {
   max-width: 100%;
-  min-height: 44px;
+  min-height: var(--size-target);
   box-sizing: border-box;
   font: inherit;
   padding-inline: var(--space-sm);
-  border: 1px solid var(--color-line-control);
+  border: var(--border-width-hairline) solid var(--color-line-control);
   border-radius: var(--radius-md);
   color: var(--color-ink);
   background: var(--color-surface);
@@ -60,7 +62,7 @@
 
 .work-row {
   display: grid;
-  grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr) minmax(0, 2fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-md);
   align-items: start;
 }
@@ -69,8 +71,8 @@
 .work-more summary {
   display: inline-flex;
   align-items: center;
-  min-height: 44px;
-  min-width: 44px;
+  min-height: var(--size-target);
+  min-width: var(--size-target);
 }
 
 .work-more summary {
@@ -103,7 +105,7 @@
 .work-photo {
   margin-block: var(--space-sm);
   padding: var(--space-sm);
-  border: 1px solid var(--color-line);
+  border: var(--border-width-hairline) solid var(--color-line);
   border-radius: var(--radius-md);
   overflow-wrap: anywhere;
 }
@@ -111,34 +113,21 @@
 .work-photo input {
   width: 100%;
   min-width: 0;
-  min-height: 44px;
+  min-height: var(--size-target);
 }
 
 .work-photo img,
 .work-photos img {
-  width: 88px;
-  height: 88px;
+  width: var(--size-thumb);
+  height: var(--size-thumb);
   object-fit: cover;
   border-radius: var(--radius-sm);
 }
 
-@media (max-width: 767px) {
-  .work-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .owner-work-day .ui-banner {
-    flex-wrap: wrap;
-  }
-
-  .owner-work-day .ui-banner__body {
-    flex-basis: 100%;
-  }
+.owner-work-day .ui-banner {
+  flex-wrap: wrap;
 }
 
-@media (max-width: 1259px) {
-  .owner-work-day {
-    padding: var(--space-lg);
-    box-sizing: border-box;
-  }
+.owner-work-day .ui-banner__body {
+  flex-basis: min(100%, var(--size-aside));
 }
