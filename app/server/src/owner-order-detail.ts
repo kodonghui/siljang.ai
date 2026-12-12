@@ -190,7 +190,7 @@ export async function readOwnerOrder(db: ShopDb, id: string, owner: string, r: C
   });
   const refunds = (
     await db.run<RecordView>(
-      `SELECT id AS refund_id,cause,decision,amount,decided_at,sent_at FROM refunds WHERE shop_id=$1 AND order_id=$2 ORDER BY decided_at DESC,id DESC LIMIT 50`,
+      `SELECT id AS refund_id,cause,decision,amount,decided_at,sent_at,payment_request_id,change_request_id,cancelled_order_id FROM refunds WHERE shop_id=$1 AND order_id=$2 ORDER BY decided_at DESC,id DESC LIMIT 50`,
       [id],
     )
   ).rows.map((x) => camel(x, zone));

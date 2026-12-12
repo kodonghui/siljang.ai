@@ -43,7 +43,7 @@ export function ConfirmDialog({
     const back = returnTo.current;
     if (back === null) return;
     returnTo.current = null;
-    if (back.isConnected) back.focus();
+    if (back.isConnected && back !== document.body && !back.closest("[inert]")) back.focus();
     else if (fallback.current?.current?.isConnected) fallback.current.current.focus();
   }, []);
 
@@ -53,6 +53,7 @@ export function ConfirmDialog({
     if (open && !dialog.open) {
       returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       dialog.showModal();
+      dialog.querySelector<HTMLButtonElement>(".ui-dialog__actions button")?.focus();
     } else if (!open && dialog.open) {
       closingByUs.current = true;
       dialog.close();
