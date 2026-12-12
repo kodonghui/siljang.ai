@@ -622,7 +622,9 @@ export async function runKakaoAiTurn(
       }
       const issueInput = { ...input(), customerId: claim.customer_id };
       const issueReply =
-        !refundTurn && !otherUser && issueTurn ? await prepareIssueIntake(tx, issueInput, reference) : undefined;
+        !refundTurn && !otherUser && issueTurn
+          ? await prepareIssueIntake(tx, issueInput, reference, validated.handoff?.reason === "customer_request")
+          : undefined;
       const healthHandoff =
         otherUser && !refundTurn && issueTurn ? await prepareUnresolvedHealthIssue(tx, issueInput) : undefined;
       if (emptyHandoff && !otherUser)
