@@ -298,3 +298,16 @@ export const paymentOverdueHandler: TransactionHandler = {
     else throw new Error("unexpected payment overdue source");
   },
 };
+
+/** SPEC-044: 차액 마감은 원래 확정 주문을 취소하거나 그 자리를 풀지 않는다. */
+export const differenceDueHandler: TransactionHandler = {
+  mode: "transaction",
+  async run(db, item, { now }) {
+    if (item.source !== "difference_due" && item.source !== "difference_claim_cap")
+      throw new Error("unexpected difference due source");
+    await db.found<{ allowed: boolean }>(
+      "SELECT public.expire_difference_payment($1,$2,$3) AS allowed FROM shops WHERE id=$1",
+      [item.id, now],
+    );
+  },
+};

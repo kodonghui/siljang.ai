@@ -4,7 +4,6 @@ import { cardExpiresAt, NOT_YOURS } from "./confirm-card";
 import type { ConfirmCardAnswer } from "./confirm-card-store";
 import { eventKeys, insertOnce } from "./event-keys";
 import { isUuid, type ShopDb } from "./shop-scope";
-import { releaseClosedChangeSlotInTransaction } from "./slot-holds";
 
 export interface AmountCardRow {
   id: string;
@@ -55,6 +54,7 @@ interface LockedPayment {
   due_cap_at: Date;
   payment_due_hours: number;
   notice_id: string;
+  notice_status: string;
 }
 async function lockPayment(
   db: ShopDb,
@@ -73,12 +73,12 @@ async function lockPayment(
     await db.run<LockedPayment>(
       `SELECT p.id,p.kind,p.status,p.amount,p.change_request_id,p.amount_card_id,p.amount_confirmed_at,p.amount_declined_at,
        p.needs_amount_confirm,p.arrived_amount,p.issued_at,p.due_cap_at,o.status AS order_status,o.kind AS order_kind,
-       o.version AS order_version,r.payment_due_hours,cr.status AS change_status,n.id AS notice_id
+       o.version AS order_version,r.payment_due_hours,cr.status AS change_status,n.id AS notice_id,n.status AS notice_status
        FROM payment_requests p JOIN orders o ON o.shop_id=$1 AND o.id=p.order_id
        JOIN operating_rules r ON r.shop_id=$1 AND r.id=o.operating_rules_id
        JOIN notifications n ON n.shop_id=$1 AND n.order_id=o.id AND n.customer_id=o.customer_id
          AND n.consultation_id=o.consultation_id AND n.event_key='notice:'||p.id::text||':payment_request'
-         AND n.kind='payment_request' AND n.status<>'dropped'
+         AND n.kind='payment_request' AND (n.status<>'dropped' OR p.kind='difference')
        LEFT JOIN change_requests cr ON cr.shop_id=$1 AND cr.id=p.change_request_id AND cr.order_id=o.id
        WHERE p.shop_id=$1 AND p.id=$2 AND p.order_id=$3 FOR UPDATE OF p`,
       [paymentId, orderId],
@@ -88,6 +88,7 @@ async function lockPayment(
 function awaiting(p: LockedPayment, at: Date): boolean {
   return (
     p.status === "open" &&
+    p.notice_status !== "dropped" &&
     p.needs_amount_confirm &&
     p.amount_confirmed_at === null &&
     p.amount_declined_at === null &&
@@ -135,7 +136,7 @@ export async function prepareAmountCardForNotice(
        JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id AND n.event_key='notice:'||p.id::text||':payment_request'
        JOIN customers u ON u.shop_id=$1 AND u.id=o.customer_id
        JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id AND ch.status='linked'
-       WHERE n.shop_id=$1 AND n.id=$2 AND n.customer_id=$3 AND n.kind='payment_request' AND n.status<>'dropped'
+       WHERE n.shop_id=$1 AND n.id=$2 AND n.customer_id=$3 AND n.kind='payment_request' AND (n.status<>'dropped' OR p.amount_declined_at IS NOT NULL)
          AND o.personal_data_purged_at IS NULL`,
       [noticeId, customerId],
     )
@@ -230,38 +231,12 @@ export async function prepareAmountCardForNotice(
   return { card_key: cardKey, card_block_id: target.card_block_id, expires_at: expiry };
 }
 
-/** TASK-119도 같은 변경 닫힘·새 날짜 자리 해제·알림을 사용할 수 있다. */
-export async function closeUnappliedDifferenceInTransaction(
-  db: ShopDb,
-  input: { orderId: string; changeId: string; paymentId: string; now: Date },
-): Promise<void> {
-  const closed = await db.run(
-    `UPDATE change_requests SET status='closed_no_difference',closed_at=$4,lock_version=lock_version+1
-      WHERE shop_id=$1 AND id=$2 AND order_id=$3 AND status='awaiting_difference'`,
-    [input.changeId, input.orderId, input.now],
-  );
-  if (closed.rowCount !== 1) throw new Error("change closed after lock");
-  const released = await releaseClosedChangeSlotInTransaction(db, {
-    orderId: input.orderId,
-    changeRequestId: input.changeId,
-    paymentRequestId: input.paymentId,
-    now: input.now,
-  });
-  if (released.kind === "stale" || released.kind === "not_applicable") throw new Error("difference hold changed");
-  await insertOnce(
-    db,
-    "owner_alerts",
-    `INSERT INTO owner_alerts (shop_id, event_key, kind, next_attempt_at, created_at)
-      VALUES ($1, $2, 'change_not_applied',$3,$3) ON CONFLICT (shop_id, event_key) DO NOTHING RETURNING id`,
-    [eventKeys.alert("change_not_applied", input.changeId), input.now],
-  );
-}
-
 const unavailable = (text: string): ConfirmCardAnswer => ({ outcome: "not_allowed_now", text });
 function amountCurrentStatus(p: LockedPayment, now: Date): string {
   if (p.order_status === "cancelled") return "주문이 취소됐어요";
-  if (p.kind === "difference" && p.change_status !== "awaiting_difference") return "변경 요청이 닫혔어요";
   if (p.status === "paid") return "이미 결제가 확인됐어요";
+  if (p.kind === "difference" && p.change_status !== "awaiting_difference") return "변경 요청이 닫혔어요";
+  if (p.kind === "difference" && p.status === "mismatch") return "보내신 금액이 안내와 달라 사장님이 확인하고 있어요";
   if (p.due_cap_at <= now || p.status === "expired") return "결제 기한이 지나 사장님이 확인하고 있어요";
   if (p.amount_confirmed_at !== null) return "이미 새 금액을 확인했어요";
   return "지금은 이 결제 안내를 사용할 수 없어요";
@@ -298,7 +273,8 @@ export async function pressAmountCardInTransaction(
       ...(card.payload.result.outcome === "amount_confirmed" &&
       p.amount_card_id === card.id &&
       p.amount_confirmed_at !== null &&
-      p.status === "open"
+      p.status === "open" &&
+      p.notice_status !== "dropped"
         ? { amountPaymentNoticeId: p.notice_id, amountCustomerId: input.customerId }
         : {}),
     };
@@ -321,22 +297,19 @@ export async function pressAmountCardInTransaction(
     );
     if (updated.rowCount !== 1) throw new Error("amount confirmation changed");
   } else {
-    const difference = p.kind === "difference";
-    const updated = await db.run(
-      `UPDATE payment_requests SET amount_declined_at=$3,closed_at=$3,close_reason=$4,status='closed',version=version+1
-        WHERE shop_id=$1 AND id=$2 AND status='open' AND amount_confirmed_at IS NULL`,
-      [p.id, input.now, difference ? "change_closed" : "order_cancelled"],
-    );
-    if (updated.rowCount !== 1) throw new Error("amount decline changed");
-    if (difference) {
-      if (p.change_request_id === null) throw new Error("missing difference change");
-      await closeUnappliedDifferenceInTransaction(db, {
-        orderId: card.order_id,
-        changeId: p.change_request_id,
-        paymentId: p.id,
-        now: input.now,
-      });
+    if (p.kind === "difference") {
+      const { allowed } = await db.found<{ allowed: boolean }>(
+        "SELECT public.decline_difference_payment($1,$2,$3,$4,$5) AS allowed FROM shops WHERE id=$1",
+        [p.id, card.id, input.customerId, input.now],
+      );
+      if (!allowed) return unavailable(amountCurrentStatus(p, input.now));
     } else {
+      const updated = await db.run(
+        `UPDATE payment_requests SET amount_declined_at=$3,closed_at=$3,close_reason='order_cancelled',status='closed',version=version+1
+          WHERE shop_id=$1 AND id=$2 AND status='open' AND amount_confirmed_at IS NULL`,
+        [p.id, input.now],
+      );
+      if (updated.rowCount !== 1) throw new Error("amount decline changed");
       const slots = (
         await db.run<{ day: string; id: string }>(
           "SELECT id,day::text FROM slot_holds WHERE shop_id=$1 AND order_id=$2 AND payment_request_id=$3 AND status='held' ORDER BY day,id",
@@ -365,7 +338,7 @@ export async function pressAmountCardInTransaction(
       );
     }
   }
-  if (!confirm) {
+  if (!confirm && p.kind !== "difference") {
     await db.run(
       `UPDATE notifications SET status='delivered_on_reply',sent_at=$4,next_attempt_at=NULL,reply_claim_id=NULL,reply_claim_until=NULL
       WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND sent_at IS NULL AND status<>'dropped'`,

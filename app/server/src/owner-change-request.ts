@@ -137,7 +137,12 @@ export async function decideOwnerChangeRequest(r: AccessRequest): Promise<Respon
     const change = await readOwnerChangeRequest(db, id, owner, now);
     const order = await readOwnerOrder(db, change.body.order.orderId, owner, r, now);
     return {
-      body: { outcome: "done", changeRequest: change.body, order: order.body, paymentRequest: null },
+      body: {
+        outcome: "done",
+        changeRequest: change.body,
+        order: order.body,
+        paymentRequest: change.body.differencePayment,
+      },
       subjects: change.subjects,
     };
   };
@@ -171,8 +176,6 @@ export async function decideOwnerChangeRequest(r: AccessRequest): Promise<Respon
       }
       if (outcome === "closed_no_answer")
         throw new ApiError("invalid_state", { detail: CUSTOM_ORDER_NO_ANSWER_DETAIL });
-      if (outcome === "increase_not_ready")
-        throw new ApiError("invalid_state", { detail: CHANGE_DECISION_DETAILS.increase });
       if (outcome === "pickup_unavailable")
         throw new ApiError("invalid_state", { detail: CHANGE_DECISION_DETAILS.pickup });
       if (outcome === "option_unavailable")

@@ -77,6 +77,7 @@ interface Order {
 }
 interface Payment {
   id: string;
+  change_request_id: string | null;
   kind: string;
   status: string;
   version: number;
@@ -89,7 +90,12 @@ interface Payment {
   expired_at: Date | null;
   close_reason: string | null;
 }
-export type ReconciliationOutcome = { orderId: string; paymentId: string | null; outcome: "done" | "unchanged" };
+export type ReconciliationOutcome = {
+  orderId: string;
+  paymentId: string | null;
+  outcome: "done" | "unchanged";
+  changeRequestId?: string;
+};
 
 async function dropObsoleteNotices(db: ShopDb, orderId: string) {
   // 전해지지 않은 결제 안내 및 이미 답한 입금 확인·금액 불일치의 지연 안내를 닫는다.
@@ -120,18 +126,30 @@ export async function reconcilePaymentInTransaction(
   if (db.scope.via.kind !== "owner" || db.scope.via.ownerId !== owner) throw new ApiError("not_found");
   // 손님 스킬은 수신자→상담→주문을 잠근다. 안내 INSERT의 외래 키 잠금도 그 순서로 미리 얻어
   // 입금 알리기/새 금액 카드가 주문을 기다릴 때의 순환 대기를 피한다.
-  const recipient = await db.found<{ customer_id: string; consultation_id: string }>(
-    `SELECT o.customer_id,o.consultation_id
+  const recipient = await db.found<{ customer_id: string; consultation_id: string; kind: string }>(
+    `SELECT o.customer_id,o.consultation_id,p.kind
     FROM orders o JOIN shops s ON s.id=$1 AND s.owner_id=$3 JOIN payment_requests p ON p.shop_id=$1 AND p.order_id=o.id
     WHERE o.shop_id=$1 AND p.id=$2 AND o.personal_data_purged_at IS NULL
     AND (o.finished_at IS NULL OR o.finished_at>$4::timestamptz-interval '30 days')`,
     [id, owner, now],
   );
-  await db.found("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR KEY SHARE", [recipient.customer_id]);
-  await db.found("SELECT id FROM consultations WHERE shop_id=$1 AND id=$2 AND customer_id=$3 FOR KEY SHARE", [
-    recipient.consultation_id,
-    recipient.customer_id,
-  ]);
+  // 차액은 0082의 공통 잠금 함수와 손님 카드가 손님/상담을 UPDATE로 잠근다.
+  // KEY SHARE를 먼저 얻었다가 두 트랜잭션이 동시에 승격하지 않도록 처음부터 같은 세기로 잠근다.
+  if (recipient.kind === "difference") {
+    await db.found("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 AND purged_at IS NULL FOR UPDATE", [
+      recipient.customer_id,
+    ]);
+    await db.found(
+      "SELECT id FROM consultations WHERE shop_id=$1 AND id=$2 AND customer_id=$3 AND status<>'deleted' FOR UPDATE",
+      [recipient.consultation_id, recipient.customer_id],
+    );
+  } else {
+    await db.found("SELECT id FROM customers WHERE shop_id=$1 AND id=$2 FOR KEY SHARE", [recipient.customer_id]);
+    await db.found("SELECT id FROM consultations WHERE shop_id=$1 AND id=$2 AND customer_id=$3 FOR KEY SHARE", [
+      recipient.consultation_id,
+      recipient.customer_id,
+    ]);
+  }
   const order = await db.found<Order>(
     `SELECT o.id,o.status,o.lock_version,o.pickup_day::text
     FROM orders o JOIN shops s ON s.id=$1 AND s.owner_id=$3
@@ -142,7 +160,7 @@ export async function reconcilePaymentInTransaction(
   );
   const all = (
     await db.run<Payment>(
-      `SELECT id,kind,status,version,amount,arrived_amount,mismatch_amount,claim_rejected_at,claimed_at,due_at,expired_at,close_reason
+      `SELECT id,change_request_id,kind,status,version,amount,arrived_amount,mismatch_amount,claim_rejected_at,claimed_at,due_at,expired_at,close_reason
     FROM payment_requests WHERE shop_id=$1 AND order_id=$2 ORDER BY id FOR UPDATE`,
       [order.id],
     )
@@ -223,7 +241,9 @@ export async function reconcilePaymentInTransaction(
       throw new Error("correction notice unavailable");
     return done(result.id);
   }
-  if (payment.kind === "difference" || !["received", "not_received", "mismatch", "resolved"].includes(input.result))
+  if (payment.kind === "difference")
+    return reconcileDifferenceInTransaction(db, order, payment, input, now, sendEnabled);
+  if (!["received", "not_received", "mismatch", "resolved"].includes(input.result))
     throw new UnimplementedDecisionError();
   if (payment.status === "closed" || order.status === "cancelled") throw new ApiError("invalid_state");
   if (input.result === "received" || input.result === "mismatch" || input.result === "resolved") {
@@ -336,4 +356,65 @@ export async function reconcilePaymentInTransaction(
   else if (payment.due_at <= now && !(await expirePaymentInTransaction(db, id, now, order.lock_version)))
     throw new Error("rejected payment expiry failed");
   return done(null);
+}
+
+/** API-059/SPEC-043~045: 첫 결제와 달리 차액은 기존 확정 주문의 변경을 반영하거나 변경만 닫는다. */
+async function reconcileDifferenceInTransaction(
+  db: ShopDb,
+  order: Order,
+  payment: Payment,
+  input: ReconciliationInput,
+  now: Date,
+  sendEnabled: boolean,
+): Promise<ReconciliationOutcome> {
+  const changeRequestId = payment.change_request_id;
+  if (changeRequestId === null) throw new ApiError("invalid_state");
+  const done = (paymentId: string | null, outcome: "done" | "unchanged" = "done"): ReconciliationOutcome => ({
+    orderId: order.id,
+    paymentId,
+    outcome,
+    changeRequestId,
+  });
+  if (order.status === "cancelled" || ["expired", "closed"].includes(payment.status))
+    throw new ApiError("invalid_state");
+  if (input.result === "not_received" && payment.status === "open" && payment.claim_rejected_at !== null)
+    return done(null, "unchanged");
+  if (payment.status === "paid") {
+    if (input.result !== "received" && input.result !== "resolved") throw new ApiError("already_decided");
+    const previous = await db.found<{ id: string; resolution: string }>(
+      "SELECT id,resolution FROM payments WHERE shop_id=$1 AND order_id=$2 AND payment_request_id=$3 AND voided_at IS NULL",
+      [order.id, payment.id],
+    );
+    if (previous.resolution !== (input.result === "received" ? "exact" : input.resolution))
+      throw new ApiError("already_decided");
+    return done(previous.id, "unchanged");
+  }
+  if (payment.status === "mismatch" && input.result !== "resolved" && input.result !== "close_change") {
+    if (input.result === "mismatch" && payment.mismatch_amount === input.mismatchAmount) return done(null, "unchanged");
+    throw new ApiError("already_decided");
+  }
+  if (String(payment.version) !== input.baseRevision) throw new ApiError("version_conflict");
+  if (input.result === "resolved" && payment.status !== "mismatch") throw new ApiError("invalid_state");
+  if (
+    input.result === "resolved" &&
+    (payment.arrived_amount === null ||
+      (input.resolution === "shortfall_paid"
+        ? payment.arrived_amount >= payment.amount
+        : payment.arrived_amount <= payment.amount))
+  )
+    throw fieldError("/resolution", "not_allowed");
+  const { result } = await db.found<{ result: { outcome: string; paymentId?: string | null } }>(
+    "SELECT public.reconcile_difference_payment($1,$2,$3,$4,$5,$6,$7,$8) AS result FROM shops WHERE id=$1",
+    [order.id, payment.id, payment.version, now, input.result, input.mismatchAmount ?? null, input.resolution ?? null],
+  );
+  if (result.outcome === "invalid_state" || result.outcome === "version_conflict") throw new ApiError(result.outcome);
+  if (result.outcome !== "done") throw new Error("invalid difference transition result");
+  if (input.result === "mismatch") {
+    await createPaymentReconciliationTask(db, "payment_mismatch", order.id, payment.id, now);
+    if (!(await createPaymentMismatchNotice(db, payment.id, now, { sendEnabled })))
+      throw new Error("difference mismatch notice unavailable");
+  }
+  if (input.result === "close_change" || input.resolution === "excess_returned")
+    await createPaymentReconciliationTask(db, "refund_decision", order.id, payment.id, now);
+  return done(result.paymentId ?? null);
 }

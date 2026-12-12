@@ -58,7 +58,8 @@ describe("찾는 곳과 05 인덱스", () => {
       expect(own === predicate || own.startsWith(`${predicate} AND `), own).toBe(true);
     });
 
-    it(`${name}: 잡기는 찾기와 같은 조건에 가게·행 ID와 FOR UPDATE SKIP LOCKED`, () => {
+    const locksInHandler = ["change_wait_end", "difference_due", "difference_claim_cap"].includes(name);
+    it(`${name}: 잡기는 찾기와 같은 조건에 가게·행 ID, ${locksInHandler ? "업무 함수 잠금" : "FOR UPDATE SKIP LOCKED"}`, () => {
       const where = (FIND_SHAPE.exec(s.find) as RegExpExecArray)[3] as string;
       const claimCondition = where.replaceAll("$1", "$3");
       const conditionWithShopLock =
@@ -71,7 +72,7 @@ describe("찾는 곳과 05 인덱스", () => {
               )
             : claimCondition;
       expect(s.claim).toBe(
-        `SELECT t.id FROM ${s.table} t WHERE t.shop_id = $1 AND t.id = $2 AND ${conditionWithShopLock} AND t.${s.dueColumn} <= $3${name === "change_wait_end" ? "" : " FOR UPDATE SKIP LOCKED"}`,
+        `SELECT t.id FROM ${s.table} t WHERE t.shop_id = $1 AND t.id = $2 AND ${conditionWithShopLock} AND t.${s.dueColumn} <= $3${locksInHandler ? "" : " FOR UPDATE SKIP LOCKED"}`,
       );
     });
   }

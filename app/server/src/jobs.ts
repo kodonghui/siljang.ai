@@ -20,7 +20,7 @@ import {
   OWNER_WAIT_CLOSURE_SOURCES,
   type OwnerWaitClosureKind,
 } from "./owner-wait-subject";
-import { paymentOverdueHandler } from "./payment-overdue";
+import { differenceDueHandler, paymentOverdueHandler } from "./payment-overdue";
 import { runPurge } from "./purge-runner";
 import { REFUND_SEND_WAIT_MS, refundSendRealertHandler } from "./refund-send-realert";
 
@@ -193,6 +193,7 @@ export function ownerWaitJobHandler(
 export const JOB_HANDLERS: Readonly<Record<JobName, JobHandlerEntry>> = {
   consultation_idle: { handler: consultationIdleHandler },
   day_before_notice: { handler: dayBeforeNoticeHandler },
+  difference_due: { handler: differenceDueHandler },
   owner_wait: ownerWaitJobHandler(),
   payment_due: { handler: paymentOverdueHandler },
   purge: { handler: { mode: "sweep", run: (db, ctx) => runPurge(db, ctx) } },

@@ -2582,7 +2582,7 @@ describeDb("TASK-095·096·097 입금 대조", () => {
     );
     await success(await decide("received", "1", key));
   });
-  it("차액 결제는 받는 결정 값도 지원 범위 밖이며 요청 키를 소비하지 않는다", async () => {
+  it("차액 결제는 열린 상태의 잘못된 결정을 막고 입금됨으로 반영한다", async () => {
     await success(await decide());
     const diff = newUuid(),
       change = newUuid(),
@@ -2622,35 +2622,29 @@ describeDb("TASK-095·096·097 입금 대조", () => {
       );
     });
     const key = newRequestKey();
-    await expectProblem(await decideId(diff, "received", "1", key), "invalid_state");
     await expectProblem(await decideId(diff, "not_received", "1", key), "invalid_state");
+    await expectProblem(await decideId(diff, "close_change", "1", newRequestKey()), "invalid_state");
+    await expectProblem(
+      await request(`/${diff}/reconciliation`, { baseRevision: "1", result: "resolved", resolution: "shortfall_paid" }),
+      "invalid_state",
+    );
     expect(
       (await isolated.db.query("SELECT status,arrived_amount FROM payment_requests WHERE id=$1", [diff])).rows,
     ).toEqual([{ status: "open", arrived_amount: null }]);
+    const body = await success(await decideId(diff, "received", "1", newRequestKey()));
+    expect(body).toMatchObject({
+      paymentRequest: { status: "paid", arrivedAmount: 10000 },
+      payment: { amount: 10000 },
+      order: { status: "confirmed", version: 2, amount: 45000 },
+      changeRequest: { status: "applied" },
+    });
     await expectProblem(
-      await request(`/${diff}/reconciliation`, { baseRevision: "1", result: "mismatch", mismatchAmount: 5000 }, key),
-      "invalid_state",
+      await request(`/${diff}/reconciliation`, { baseRevision: "2", result: "mismatch", mismatchAmount: 5000 }),
+      "already_decided",
     );
-    await isolated.db.query(
-      "UPDATE payment_requests SET status='mismatch',mismatch_amount=5000,arrived_amount=5000,mismatch_at=$2,arrived_at=$2 WHERE id=$1",
-      [diff, now],
-    );
-    await expectProblem(await decideId(diff, "close_change", "1", key), "invalid_state");
-    await expectProblem(
-      await request(
-        `/${diff}/reconciliation`,
-        { baseRevision: "1", result: "resolved", resolution: "shortfall_paid" },
-        key,
-      ),
-      "invalid_state",
-    );
-    await waitAndDue(new Date(+now + 120000));
-    expect(
-      (await isolated.db.query("SELECT status,arrived_amount FROM payment_requests WHERE id=$1", [diff])).rows,
-    ).toEqual([{ status: "mismatch", arrived_amount: 5000 }]);
     expect(
       (await isolated.db.query("SELECT count(*)::int AS n FROM payments WHERE order_id=$1", [shop.orderId])).rows,
-    ).toEqual([{ n: 1 }]);
+    ).toEqual([{ n: 2 }]);
   });
   it("열린 확인 요청 할 일이 이미 없어도 미입금이 되며, 모순된 기한 지남 주문은 거절한다", async () => {
     await claimed();

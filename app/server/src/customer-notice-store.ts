@@ -210,7 +210,8 @@ export async function createPaymentMismatchNotice(
        JOIN consultations c ON c.shop_id=$1 AND c.id=o.consultation_id AND c.customer_id=o.customer_id
        JOIN customers u ON u.shop_id=$1 AND u.id=o.customer_id
        JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id
-       WHERE p.shop_id=$1 AND p.id=$2 AND p.status='mismatch' AND o.status='awaiting_payment'
+       WHERE p.shop_id=$1 AND p.id=$2 AND p.status='mismatch'
+         AND (CASE WHEN p.kind='difference' THEN o.status<>'cancelled' ELSE o.status='awaiting_payment' END)
          AND o.personal_data_purged_at IS NULL AND c.status<>'deleted'`,
       [paymentRequestId],
     )
