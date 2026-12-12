@@ -18,12 +18,14 @@ const traceId = "0123456789abcdef0123456789abcdef";
 const draft = "주문을 확인했어요.";
 const quote = "주문 내용과 견적을 다시 확인해야 해요. 손님이 새 견적을 받은 뒤 같은 건에서 다시 답해 주세요.";
 const change = "그 사이 바뀌었어요. 지금 상태를 확인해 주세요";
+const paymentOrdersHeading = "이 손님의 결제 기다림 주문";
 const fromRead = [
   ["edibility", "normal", "먹어도 되는지 묻는 질문"],
   ["closed_day", "normal", "원한 날짜"],
   ["closed_no_answer", "stale", "답이 없어 닫혔어요"],
   ["other_user_reported", "normal", "문제 신고 보기"],
-  ["order_limit", "normal", "결제를 기다리는 주문"],
+  ["order_limit", "normal", paymentOrdersHeading],
+  ["order_limit_empty", "normal", "이 손님이 지금 결제를 기다리는 주문은 없어요.", 200, "order_limit"],
   ["unauthenticated", "permission", "다시 로그인해 주세요", 401],
   ["not_found", "error", "찾을 수 없어요", 404],
   ["internal", "error", "문제가 생겼어요. 다시 시도해 주세요", 500],
@@ -84,10 +86,27 @@ try {
         release = resolve;
       });
       try {
+        const orderLimitEmpty = isRead && name === "order_limit_empty";
         const fixture = example(
           handoff,
-          isRead && name !== "pre_receipt_issue" && status === 200 && state !== "loading" ? name : initial,
+          isRead && name !== "pre_receipt_issue" && !orderLimitEmpty && status === 200 && state !== "loading"
+            ? name
+            : initial,
         );
+        const shopOrders = orderLimitEmpty ? example("/owner/orders", "orders") : null;
+        if (shopOrders) {
+          const otherCustomerOrder = shopOrders.items[0];
+          shopOrders.items = [
+            {
+              ...otherCustomerOrder,
+              orderId: "7af993ad-5b37-47dd-b1a1-05c84b74da08",
+              orderNo: "TEST8888",
+              status: "awaiting_payment",
+              paymentNotice: { ...otherCustomerOrder.paymentNotice, status: "open" },
+            },
+          ];
+          fixture.awaitingPaymentOrders = [];
+        }
         const direct = `/owner/handoffs/${fixture.handoffId}`;
         const button = (label) => page.getByRole("button", { name: label, exact: true });
         const visible = (label) => page.getByText(label, { exact: true }).first().waitFor();
@@ -132,6 +151,7 @@ try {
             });
           if (!url.pathname.startsWith("/api/")) return route.continue();
           if (url.pathname === "/api/owner/me") return route.fulfill({ json: profile });
+          if (url.pathname === "/api/owner/orders" && shopOrders) return route.fulfill({ json: shopOrders });
           if (url.pathname === "/api/owner/tasks")
             return route.fulfill({
               json: {
@@ -203,7 +223,14 @@ try {
           await page.goto(`${base}owner`);
           await page.getByRole("link", { name: "에스컬레이션 건", exact: true }).click();
           await page.waitForURL(`**${direct}`);
-        } else await page.goto(new URL(direct, base).href);
+        } else {
+          if (shopOrders) {
+            await page.goto(new URL("/owner/orders", base).href);
+            await page.getByRole("link", { name: shopOrders.items[0].orderNo, exact: true }).waitFor();
+            await page.locator(".order-status:visible", { hasText: /^결제 기다림$/ }).waitFor();
+          }
+          await page.goto(new URL(direct, base).href);
+        }
 
         if (!isRead) {
           if (testDay || testLimit) {
@@ -261,7 +288,8 @@ try {
           await form.clear();
           assert.ok(await button("보내기").isDisabled());
         }
-        if (name === "order_limit" && isRead) {
+        if (isRead && (name === "order_limit" || orderLimitEmpty)) {
+          await page.getByRole("heading", { name: paymentOrdersHeading, exact: true }).waitFor();
           const links = page.getByRole("link", { name: /^주문 / });
           assert.deepEqual(
             await links.allTextContents(),
@@ -329,7 +357,14 @@ try {
         }));
         if (
           output &&
-          ["edibility", "order_limit", "not_found", "limit_accepted", "request_in_progress"].includes(name)
+          [
+            "edibility",
+            "order_limit",
+            "order_limit_empty",
+            "not_found",
+            "limit_accepted",
+            "request_in_progress",
+          ].includes(name)
         ) {
           await page.evaluate(() => window.scrollTo(0, 0));
           await page.screenshot({ path: [output, `${[apiId, name, width].join("-")}.png`].join("/") });
