@@ -1009,6 +1009,33 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
       expect(await changes()).toMatchObject([{ changes: { pickupAt: target.toISOString() } }]);
     },
   );
+  it.each([
+    ["오후 4:30", "16:30", true],
+    ["오후 4:30", "04:30", false],
+    ["오전 12:30", "00:30", true],
+    ["16:30", "16:30", true],
+  ] as const)("TASK-116 리뷰 P2: 콜론 시각의 오전·오후를 확인한다 (%s, %s)", async (label, time, accepted) => {
+    const date = toShopLocal(await pickup(), "Asia/Seoul").date;
+    const proposed = new Date(`${date}T${time}:00+09:00`).toISOString();
+    const turn = await changeConversationTurn(`픽업 시간을 ${label}으로 변경해 주세요`, {
+      reply: "확인해 주세요",
+      card: { kind: "change_request", changes: { pickupAt: proposed } },
+    });
+    const result = await isolated.db.query<{ card_key: string }>(
+      "SELECT card_key FROM confirm_cards WHERE shop_id=$1 AND kind='change_request'",
+      [shop.shopId],
+    );
+    expect(result.rowCount).toBe(accepted ? 1 : 0);
+    if (!accepted) {
+      expect(turn.body).toContain("바꾸려는 내용을 다시 말씀해 주세요");
+      return;
+    }
+    const card = result.rows[0];
+    if (!card) throw new Error("missing time change card");
+    clock = new Date(+clock + 2000);
+    expect((await call(card.card_key)).headers.get("Siljang-Outcome")).toBe("change_requested");
+    expect(await changes()).toMatchObject([{ changes: { pickupAt: proposed } }]);
+  });
   it("날짜만 요청한 옛 카드는 현재 주문의 바뀐 시간을 되돌리지 않고 새 카드로 확인한다", async () => {
     const before = await pickup(),
       requested = new Date(+before + 86400000);

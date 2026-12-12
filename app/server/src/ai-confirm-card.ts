@@ -30,8 +30,16 @@ export function supportedCardProposal(card: AiTurnOutput["card"]): boolean {
 /** 현재 발화에서 말한 시각과 일치하는지 본다. 정확히 알 수 없는 표현은 다시 묻는다. */
 function mentionedTime(source: string, time: string): boolean {
   const [h, m] = time.split(":").map(Number);
-  const numeric = [...source.matchAll(/(?:^|[^\d])(\d{1,2}):(\d{2})(?!\d)/gu)];
-  if (numeric.some((match) => Number(match[1]) === h && Number(match[2]) === m)) return true;
+  const numeric = [...source.matchAll(/(?<!\d)(?:(오전|오후)\s*)?(\d{1,2}):(\d{2})(?!\d)/gu)];
+  if (
+    numeric.some(([, meridiem, hour, minute]) => {
+      const value = Number(hour);
+      if (Number(minute) !== m) return false;
+      if (meridiem === undefined) return value === h;
+      return value >= 1 && value <= 12 && (value % 12) + (meridiem === "오후" ? 12 : 0) === h;
+    })
+  )
+    return true;
   const words = ["", "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열", "열한", "열두"];
   const hours = [
     ...source.matchAll(
