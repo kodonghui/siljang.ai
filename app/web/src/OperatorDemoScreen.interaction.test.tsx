@@ -214,8 +214,7 @@ it("대조가 거부되면 실패를 알리고 방금 기록한 입금을 화면
   fireEvent.click(await screen.findByRole("button", { name: "입금 넣기" }));
   fireEvent.click(await screen.findByRole("button", { name: "대조 실행" }));
   expect(await screen.findByRole("heading", { name: "지금 상태에서는 할 수 없어요" })).toBeTruthy();
-  expect(screen.getByText("DEMO0001 · 35,000원")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "대조 실행" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "대조 실행" }).closest("li")?.textContent).toContain("DEMO0001 · 35,000원");
 });
 
 it("선택한 손님의 새 상담을 시작한다", async () => {
