@@ -16,8 +16,10 @@ const order = {
   amount: 35000,
   hasPickupNotice: false,
 };
-const seeded = { seeded: true, orders: [order], deposits: [] };
-const empty = { seeded: false, orders: [], deposits: [] };
+const shopId = "de000000-0000-4000-8000-000000000001";
+const availableShop = { id: shopId, name: "[시연] 달빛 케이크" };
+const seeded = { seeded: true, availableShop, orders: [order], deposits: [] };
+const empty = { seeded: false, availableShop, orders: [], deposits: [] };
 const json = (data: unknown) => Response.json(data);
 
 afterEach(() => {
@@ -102,7 +104,9 @@ it("메시지 응답 카드와 대조 금액을 표시하고 삭제를 한 번 �
         },
       });
     if (url.endsWith("/deposit"))
-      return json({ ...seeded, deposits: [{ id: "deposit-demo", orderNo: "DEMO0001", amount: 34000 }] });
+      return json({ ...seeded, deposits: [{ id: "deposit-demo", orderNo: "DEMO0001", paymentRequestId: order.paymentRequestId, amount: 34000 }] });
+    if (url.endsWith("/reconcile"))
+      return json({ ...seeded, orders: [{ ...order, paymentStatus: "mismatch" }], result: { reconciliation: "mismatch" } });
     if (url.endsWith("/clear")) return json(empty);
     return json(seeded);
   });
@@ -113,11 +117,17 @@ it("메시지 응답 카드와 대조 금액을 표시하고 삭제를 한 번 �
   fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
   expect(await screen.findByText("가게에 전달했어요.")).toBeTruthy();
   expect(fetch.mock.calls.find(([url]) => url.endsWith("/message"))?.[1].body).toBe(
-    JSON.stringify({ guest: 0, utterance: "레터링 케이크 문의" }),
+    JSON.stringify({ shopId, guest: 0, utterance: "레터링 케이크 문의" }),
   );
   fireEvent.change(screen.getByLabelText("입금액(원)"), { target: { value: "34000" } });
-  fireEvent.click(screen.getByRole("button", { name: "입금 기록 추가" }));
+  fireEvent.click(screen.getByRole("button", { name: "입금 넣기" }));
   expect(await screen.findByText("DEMO0001 · 34,000원")).toBeTruthy();
+  expect(fetch.mock.calls.some(([url]) => url.endsWith("/reconcile"))).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "대조 실행" }));
+  expect(await screen.findByText("입금액이 달라 금액 불일치로 기록했어요.")).toBeTruthy();
+  expect(fetch.mock.calls.find(([url]) => url.endsWith("/reconcile"))?.[1].body).toBe(
+    JSON.stringify({ shopId, depositId: "deposit-demo" }),
+  );
   fireEvent.click(screen.getByRole("button", { name: "시연 자료 지우기" }));
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/clear"))).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "지우기" }));
@@ -154,41 +164,23 @@ it.each(["환불 기록", "실제 AI 상담의 비용 기록을 보존해야 해
   },
 );
 
-it("실제 AI는 매 전송마다 선택하며 초안·인계·비용을 표시한다", async () => {
-  const data = { ...seeded, realAiAvailable: true };
-  const fetch = vi.fn(async (url: string, _init: RequestInit) => {
-    if (!url.endsWith("/message")) return json(data);
-    return json({
-      ...data,
-      result: {
-        ai: {
-          status: "handed_over",
-          reply: "사장님께 확인할게요.",
-          disclosure: null,
-          handoff: "ai_failure",
-          draft: { pickupDay: null, pickupTime: null, size: "1호", flavor: "생크림", design: null, lettering: null },
-          costKrw: "0.25",
-          calls: 1,
-          unpricedCalls: 0,
-        },
-      },
-    });
-  });
+it("QA API에 실제 AI가 열려 있어도 화면은 선택한 가게의 모의 수신만 보낸다", async () => {
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) => json({ ...seeded, realAiAvailable: true }));
   vi.stubGlobal("fetch", fetch);
   render(<OperatorDemoScreen blocked={false} onSessionExpired={vi.fn()} onBusyChange={vi.fn()} />);
-  const choice = await screen.findByRole<HTMLInputElement>("checkbox", { name: "실제 AI로 보내기(유료)" });
-  expect(choice.checked).toBe(false);
+  const shop = await screen.findByLabelText<HTMLSelectElement>("가게");
+  expect([...shop.options].map(({ value }) => value)).toEqual(["", shopId]);
+  fireEvent.change(shop, { target: { value: "" } });
+  expect(screen.queryByLabelText("메시지")).toBeNull();
+  fireEvent.change(shop, { target: { value: shopId } });
+  expect(screen.queryByRole("checkbox", { name: "실제 AI로 보내기(유료)" })).toBeNull();
   fireEvent.change(screen.getByLabelText("메시지"), { target: { value: "합성 문의" } });
-  fireEvent.click(choice);
   fireEvent.click(screen.getByRole("button", { name: "메시지 보내기" }));
-  expect(await screen.findByText("사장님께 확인할게요.")).toBeTruthy();
-  expect(screen.getByText("1호 · 생크림")).toBeTruthy();
-  expect(screen.getByText("있음")).toBeTruthy();
-  expect(screen.getByText("1회 · 0.25원")).toBeTruthy();
-  expect(choice.checked).toBe(false);
-  expect(fetch.mock.calls.filter(([url]) => url.endsWith("/message")).map(([, init]) => init.body)).toEqual([
-    JSON.stringify({ guest: 0, utterance: "합성 문의", realAi: true }),
-  ]);
+  await waitFor(() =>
+    expect(fetch.mock.calls.find(([url]) => url.endsWith("/message"))?.[1].body).toBe(
+      JSON.stringify({ shopId, guest: 0, utterance: "합성 문의" }),
+    ),
+  );
 });
 
 it("선택한 손님의 새 상담을 시작한다", async () => {
@@ -200,7 +192,7 @@ it("선택한 손님의 새 상담을 시작한다", async () => {
   await waitFor(() =>
     expect(
       fetch.mock.calls.some(
-        ([url, init]) => url.endsWith("/new-consultation") && init?.body === JSON.stringify({ guest: 1 }),
+        ([url, init]) => url.endsWith("/new-consultation") && init?.body === JSON.stringify({ shopId, guest: 1 }),
       ),
     ).toBe(true),
   );
@@ -237,7 +229,7 @@ it("준비된 주문 요청 카드는 모델 없이 제출하고 마스킹된 �
   expect(await screen.findByText(/계좌번호 \[MASKED\]/)).toBeTruthy();
   expect(screen.getByText(/12시간 안/)).toBeTruthy();
   expect(fetch.mock.calls.filter(([url]) => url.endsWith("/card-action")).map(([, init]) => init.body)).toEqual([
-    JSON.stringify({ guest: 1, action: "order_confirm", latest: true }),
+    JSON.stringify({ shopId, guest: 1, action: "order_confirm", latest: true }),
   ]);
   expect(fetch.mock.calls.some(([url]) => url.endsWith("/message"))).toBe(false);
 });
@@ -259,6 +251,7 @@ it.each([
   await waitFor(() =>
     expect(fetch.mock.calls.filter(([url]) => url.endsWith("/card-action")).map(([, init]) => init?.body)).toEqual([
       JSON.stringify({
+        shopId,
         guest: 1,
         action: action.action,
         latest: true,
