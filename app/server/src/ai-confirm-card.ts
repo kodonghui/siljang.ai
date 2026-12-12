@@ -30,8 +30,16 @@ export function supportedCardProposal(card: AiTurnOutput["card"]): boolean {
 /** 현재 발화에서 말한 시각과 일치하는지 본다. 정확히 알 수 없는 표현은 다시 묻는다. */
 function mentionedTime(source: string, time: string): boolean {
   const [h, m] = time.split(":").map(Number);
-  const numeric = [...source.matchAll(/(?:^|[^\d])(\d{1,2}):(\d{2})(?!\d)/gu)];
-  if (numeric.some((match) => Number(match[1]) === h && Number(match[2]) === m)) return true;
+  const numeric = [...source.matchAll(/(?<!\d)(?:(오전|오후)\s*)?(\d{1,2}):(\d{2})(?!\d)/gu)];
+  if (
+    numeric.some(([, meridiem, hour, minute]) => {
+      const value = Number(hour);
+      if (Number(minute) !== m) return false;
+      if (meridiem === undefined) return value === h;
+      return value >= 1 && value <= 12 && (value % 12) + (meridiem === "오후" ? 12 : 0) === h;
+    })
+  )
+    return true;
   const words = ["", "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열", "열한", "열두"];
   const hours = [
     ...source.matchAll(
@@ -48,6 +56,22 @@ function mentionedTime(source: string, time: string): boolean {
     }) ||
     (/정오/u.test(source) && time === "12:00")
   );
+}
+
+function pickupDateText(source: string): string | undefined {
+  const dates = [
+    ...source.matchAll(
+      /(?<!\d)(?:\d{4}-\d{2}-\d{2}(?!\d)|(?:(?:\d{4}년\s*)?\d{1,2}\s*월\s*)?\d{1,2}\s*일|\d{1,2}\/\d{1,2}(?!\d))|내일모레|모레|내일|오늘|[일월화수목금토]요일/gu,
+    ),
+  ];
+  const [first, target] = dates;
+  if (first === undefined || dates.length === 1) return first?.[0];
+  if (dates.length !== 2 || target === undefined) return undefined;
+  const between = source.slice(first.index + first[0].length, target.index);
+  if (/^\d/u.test(first[0]) && /^\s*\(?\s*$/u.test(between) && /요일$/u.test(target[0])) return first[0];
+  if (!/^[」』”’"']?\s*(?:에서|부터|말고|대신|을|를)/u.test(between)) return undefined;
+  if (!/^[」』”’"']?\s*으?로/u.test(source.slice(target.index + target[0].length))) return undefined;
+  return target[0];
 }
 
 /** 모델의 추측으로 필드를 추가하지 않는다. 값은 현재 발화에서 확인하고 날짜/시간의 미지정 부분은 유지해야 한다. */
@@ -78,11 +102,19 @@ function changesGrounded(
       const before = toShopLocal(pickupAt, timeZone),
         after = toShopLocal(new Date(value), timeZone);
       if (before.date !== after.date) {
+        const dateText = pickupDateText(source);
+        if (dateText === undefined) return false;
         const today = toShopLocal(now, timeZone).date;
-        const relative = /모레/u.test(source) ? 2 : /내일/u.test(source) ? 1 : /오늘/u.test(source) ? 0 : undefined;
-        const md = /(?:(\d{4})년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일/u.exec(source);
-        const slash = /(?:^|[^\d])(\d{1,2})\/(\d{1,2})(?!\d)/u.exec(source);
-        const day = /(\d{1,2})\s*일/u.exec(source);
+        const relative = /모레/u.test(dateText)
+          ? 2
+          : /내일/u.test(dateText)
+            ? 1
+            : /오늘/u.test(dateText)
+              ? 0
+              : undefined;
+        const md = /(?:(\d{4})년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일/u.exec(dateText);
+        const slash = /(\d{1,2})\/(\d{1,2})/u.exec(dateText);
+        const day = /(\d{1,2})\s*일/u.exec(dateText);
         const weekday = ["일", "월", "화", "수", "목", "금", "토"][new Date(`${after.date}T12:00:00Z`).getUTCDay()];
         if (
           relative !== undefined
@@ -96,7 +128,7 @@ function changesGrounded(
                   Number(after.date.slice(8)) !== Number(slash[2])
                 : day
                   ? Number(after.date.slice(8)) !== Number(day[1])
-                  : !source.includes(after.date) && !source.includes(`${weekday}요일`)
+                  : dateText !== after.date && dateText !== `${weekday}요일`
         )
           return false;
       }
