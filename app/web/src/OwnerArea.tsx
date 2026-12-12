@@ -11,6 +11,8 @@ import { OperatingRulesEditor } from "./OperatingRulesEditor";
 import { OperatingRulesHistory } from "./OperatingRulesHistory";
 import { OwnerChangeRequestScreen } from "./OwnerChangeRequestScreen";
 import { OwnerCustomDecisionScreen } from "./OwnerCustomDecisionScreen";
+import { OwnerHandoffScreen } from "./OwnerHandoffScreen";
+import { OwnerIssueReportScreen } from "./OwnerIssueReportScreen";
 import { OwnerOrderDetailScreen } from "./OwnerOrderDetailScreen";
 import { OwnerOrdersScreen } from "./OwnerOrdersScreen";
 import { OwnerOverdueDecisionScreen } from "./OwnerOverdueDecisionScreen";
@@ -125,25 +127,38 @@ export function OwnerArea() {
     { path: "/owner/change-requests/:changeRequestId", caseSensitive: true, end: true },
     shopPath ?? "",
   );
-  const screenRoute = changeRoute
-    ? { Screen: OwnerChangeRequestScreen }
-    : refundRoute
-      ? { Screen: OwnerRefundSentScreen }
-      : paymentRoute
-        ? { Screen: OwnerPaymentScreen }
-        : orderRoute
-          ? {
-              Screen: refundDecisionRoute
-                ? OwnerRefundDecisionScreen
-                : overdueRoute
-                  ? OwnerOverdueDecisionScreen
-                  : customRoute
-                    ? OwnerCustomDecisionScreen
-                    : OwnerOrderDetailScreen,
-            }
-          : consultationRoute
-            ? { Screen: ConsultationMessagesScreen }
-            : (historyRoute ?? shopRoute);
+  const issueRoute = matchPath(
+    { path: "/owner/issue-reports/:issueReportId", caseSensitive: true, end: true },
+    shopPath ?? "",
+  );
+  const handoffRoute = matchPath(
+    { path: "/owner/handoffs/:handoffId", caseSensitive: true, end: true },
+    shopPath ?? "",
+  );
+  const reportScreen = issueRoute !== null || handoffRoute !== null;
+  const screenRoute = issueRoute
+    ? { Screen: OwnerIssueReportScreen }
+    : handoffRoute
+      ? { Screen: OwnerHandoffScreen }
+      : changeRoute
+        ? { Screen: OwnerChangeRequestScreen }
+        : refundRoute
+          ? { Screen: OwnerRefundSentScreen }
+          : paymentRoute
+            ? { Screen: OwnerPaymentScreen }
+            : orderRoute
+              ? {
+                  Screen: refundDecisionRoute
+                    ? OwnerRefundDecisionScreen
+                    : overdueRoute
+                      ? OwnerOverdueDecisionScreen
+                      : customRoute
+                        ? OwnerCustomDecisionScreen
+                        : OwnerOrderDetailScreen,
+                }
+              : consultationRoute
+                ? { Screen: ConsultationMessagesScreen }
+                : (historyRoute ?? shopRoute);
   const isConsultation = consultationRoute !== null;
   const isPayments = shopPath === "/owner/payment-requests" || paymentRoute !== null;
   const isOrders =
@@ -171,7 +186,10 @@ export function OwnerArea() {
     };
     const visible = () => {
       // 목록/상담보다 신원을 먼저 확인해 다른 계정의 가게와 섞이지 않게 한다.
-      if ((shopPath === OWNER_HOME || isConsultation || isOrders || workList) && document.visibilityState === "visible")
+      if (
+        (shopPath === OWNER_HOME || isConsultation || isOrders || reportScreen || workList) &&
+        document.visibilityState === "visible"
+      )
         recheck();
     };
     window.addEventListener("pageshow", restore);
@@ -180,7 +198,7 @@ export function OwnerArea() {
       window.removeEventListener("pageshow", restore);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [shopPath, isConsultation, isOrders, workList]);
+  }, [shopPath, isConsultation, isOrders, reportScreen, workList]);
   useEffect(() => {
     if (!requested) return;
     const controller = new AbortController();
@@ -290,6 +308,7 @@ export function OwnerArea() {
             returnTo: requested,
             ownerSessionExpired: workList,
             paymentSessionExpired:
+              reportScreen ||
               isPayments ||
               overdueRoute !== null ||
               refundDecisionRoute !== null ||
@@ -328,6 +347,8 @@ export function OwnerArea() {
           {...(orderRoute ? { orderId: orderRoute.params.orderId ?? "" } : {})}
           {...(paymentRoute ? { paymentRequestId: paymentRoute.params.paymentRequestId ?? "" } : {})}
           {...(changeRoute ? { changeRequestId: changeRoute.params.changeRequestId ?? "" } : {})}
+          {...(issueRoute ? { issueReportId: issueRoute.params.issueReportId ?? "" } : {})}
+          {...(handoffRoute ? { handoffId: handoffRoute.params.handoffId ?? "" } : {})}
           {...(refundRoute ? { refundId: refundRoute.params.refundId ?? "" } : {})}
           {...(shopPath === "/owner/payment-destination"
             ? { licenseStatus: candidate.shop.licenseStatus, onSaved: () => setRevision((r) => r + 1) }
@@ -335,7 +356,7 @@ export function OwnerArea() {
           key={
             refundDecisionRoute || refundRoute
               ? `${identityKey}/${location.pathname}${location.search}`
-              : orderRoute || paymentRoute || changeRoute
+              : orderRoute || paymentRoute || changeRoute || reportScreen
                 ? `${identityKey}/${location.pathname}`
                 : identityKey
           }
@@ -364,6 +385,7 @@ export function OwnerArea() {
                   returnTo: requested,
                   ownerSessionExpired: workList,
                   paymentSessionExpired:
+                    reportScreen ||
                     isPayments ||
                     overdueRoute !== null ||
                     refundDecisionRoute !== null ||
@@ -416,6 +438,7 @@ export function OwnerArea() {
               state: {
                 returnTo: requested,
                 paymentSessionExpired:
+                  reportScreen ||
                   isPayments ||
                   overdueRoute !== null ||
                   refundDecisionRoute !== null ||
@@ -451,6 +474,7 @@ export function OwnerArea() {
             returnTo: requested,
             ownerSessionExpired: workList,
             paymentSessionExpired:
+              reportScreen ||
               isPayments ||
               overdueRoute !== null ||
               refundDecisionRoute !== null ||

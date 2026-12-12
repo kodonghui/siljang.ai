@@ -53,6 +53,8 @@ export interface CommandOptions {
   readonly newKey?: () => string;
   /** 화면에서 사장님이 다시 누를 때까지 기다리는 작업에 사용. */
   readonly manualInProgressRetry?: boolean;
+  /** 한 요청 키로 자동 재시도를 한 번만 허용한다. */
+  readonly singleInProgressRetry?: boolean;
   /** 화면 코드의 잘못(06: idempotency_key_reused·method_not_allowed). 코드와 추적 ID만 넘김 */
   readonly onClientBug?: (bug: ClientBug) => void;
 }
@@ -101,6 +103,8 @@ export class CommandRunner<I, O> {
   #timer: unknown = null;
   #generation = 0;
   #inProgressSince: number | null = null;
+  #lastAutoRetryKey: string | null = null;
+  readonly #singleInProgressRetry: boolean;
 
   constructor(send: Send<I, O>, options: CommandOptions = {}) {
     this.#send = send;
@@ -108,6 +112,7 @@ export class CommandRunner<I, O> {
     this.#newKey = options.newKey ?? (() => newRequestKey());
     this.#onClientBug = options.onClientBug ?? defaultBug;
     this.#manualInProgressRetry = options.manualInProgressRetry ?? false;
+    this.#singleInProgressRetry = options.singleInProgressRetry ?? false;
   }
 
   getState = (): CommandState<O> => this.#state;
@@ -261,6 +266,13 @@ export class CommandRunner<I, O> {
     }
     const failure = classify(result.status, result.problem, result.retryAfterSeconds);
     const now = this.#clock.now();
+    if (failure.outcome === "in_progress" && this.#singleInProgressRetry && !this.#manualInProgressRetry) {
+      if (this.#lastAutoRetryKey !== current.key) {
+        this.#lastAutoRetryKey = current.key;
+        this.#later(IN_PROGRESS_DELAY_MS, () => void this.#run());
+      } else this.#set({ kind: "failed", failure, blockedUntil: null });
+      return;
+    }
     if (failure.outcome === "in_progress" && !this.#manualInProgressRetry) {
       this.#inProgressSince ??= now;
       if (now - this.#inProgressSince < IN_PROGRESS_LIMIT_MS) {

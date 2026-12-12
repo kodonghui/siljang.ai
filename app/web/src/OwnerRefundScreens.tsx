@@ -675,6 +675,7 @@ export function OwnerRefundDecisionScreen(props: Props) {
   );
 }
 export function OwnerRefundSentScreen(props: Props) {
+  const location = useLocation();
   // 같은 가게의 세션 확인 중엔 입력을 메모리에만 보존하고 표시하지 않는다.
   // OwnerArea는 가게·경로가 바뀌면 key를 바꾸므로 이전 화면의 메모리도 버린다.
   const paused = blocked(props);
@@ -769,6 +770,11 @@ export function OwnerRefundSentScreen(props: Props) {
       <h2 className="refund-heading" ref={heading} tabIndex={-1}>
         환불 송금
       </h2>
+      {location.state?.compensationRefundId === id && data?.cause === "compensation" ? (
+        <div role="status">
+          <Banner tone="success">{data.decision === "full" ? "전액 환불을 정했어요" : "일부 환불을 정했어요"}</Banner>
+        </div>
+      ) : null}
       {stale ? <Banner tone="warning">{terminal ? "지금 상태에서는 할 수 없어요" : staleText}</Banner> : null}
       {r.loading ? <Loading send /> : r.failure ? loadFailure(r.failure, props, () => void r.read()) : null}
       {command.busy ? <p role="status">처리하고 있어요. 잠시 뒤 다시 확인해 주세요</p> : null}
