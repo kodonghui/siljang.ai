@@ -1705,6 +1705,13 @@
         "minimum": 0,
         "type": "integer"
       },
+      "revision": {
+        "description": "계산과 같은 잠금 안에서 읽은 경로 주문의 revision. 재제작이면 재제작 주문의 값",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
       "unconfirmedAmount": {
         "description": "결제로 확인하지 않은 들어온 금액: 맞추는 중의 들어온 금액, 안내 금액을 넘어 들어온 금액, 사장님이 들어왔다고 남긴 금액(SPEC-071)",
         "maximum": 100000000,
@@ -1800,6 +1807,11 @@
         "minimum": 0,
         "type": "integer"
       },
+      "cancelledOrderId": {
+        "description": "취소 환불의 실제 취소 주문 ID(재제작이면 재제작 주문), 해당 없음 null",
+        "format": "uuid",
+        "type": ["string", "null"]
+      },
       "cause": {
         "enum": [
           "customer_cancel",
@@ -1811,6 +1823,10 @@
         ],
         "type": "string"
       },
+      "changeRequestId": {
+        "format": "uuid",
+        "type": ["string", "null"]
+      },
       "decidedAt": {
         "format": "date-time",
         "type": "string"
@@ -1818,6 +1834,10 @@
       "decision": {
         "enum": ["full", "partial", "none"],
         "type": "string"
+      },
+      "paymentRequestId": {
+        "format": "uuid",
+        "type": ["string", "null"]
       },
       "refundId": {
         "format": "uuid",
@@ -1829,6 +1849,52 @@
       }
     },
     "required": ["refundId", "cause", "decision", "amount", "decidedAt", "sentAt"],
+    "type": "object"
+  },
+  "ShopCancelInput": {
+    "additionalProperties": false,
+    "properties": {
+      "baseRevision": {
+        "description": "화면이 본 기록의 revision. 지금과 다르면 409 version_conflict(DEC-05, G3)",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string",
+        "x-corthex-column": "orders.cancel_reason"
+      }
+    },
+    "required": ["baseRevision", "reason"],
+    "type": "object"
+  },
+  "ShopCancelResult": {
+    "additionalProperties": false,
+    "description": "받은 금액이 있으면 refundPreview를 보임. 열린 환불 결정 일이 있으면 API-050으로 감",
+    "properties": {
+      "order": {
+        "$ref": "#/components/schemas/Order"
+      },
+      "outcome": {
+        "description": "done: 바꿈, unchanged: 이미 그 상태라 아무것도 바꾸지 않음(DEC-03)",
+        "enum": ["done", "unchanged"],
+        "type": "string"
+      },
+      "refundPreview": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/RefundPreview"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": ["outcome", "order", "refundPreview"],
     "type": "object"
   }
 }

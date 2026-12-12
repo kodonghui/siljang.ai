@@ -45,6 +45,18 @@ export function useOwnerOrder(props: OwnerOrderProps, id: string, retainWhileRec
       if (!stale()) setLoading(false);
     }
   }, [id, key, props.shopId, retainWhileRechecking]);
+  // 방금 끝난 명령의 검증된 주문도 같은 조회 자료로 둔다. 이후 읽기 성공은 이 값을 대체한다.
+  const acceptOrder = useCallback(
+    (data: Order) => {
+      if (current.current.blocked || current.current.key !== key || data.orderId !== id) return;
+      active.current?.abort();
+      active.current = null;
+      setLoaded({ key, data, at: Date.now() });
+      setFailure(null);
+      setLoading(false);
+    },
+    [id, key],
+  );
   useEffect(() => {
     if (blocked) {
       if (!retainWhileRechecking) setLoaded(null);
@@ -67,6 +79,7 @@ export function useOwnerOrder(props: OwnerOrderProps, id: string, retainWhileRec
     loading: blocked || loading,
     failure: blocked ? null : failure,
     read,
+    acceptOrder,
     blocked,
   };
 }
