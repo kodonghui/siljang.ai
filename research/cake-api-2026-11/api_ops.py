@@ -819,6 +819,7 @@ op(id="API-040", method="get", path="/owner/tasks", op="listOwnerTasks", tag="�
 op(id="API-041", method="get", path="/owner/handoffs/{handoffId}", op="getHandoff", tag="에스컬레이션 건·상담",
    summary="에스컬레이션 건 하나", spec=["SPEC-022", "SPEC-023", "SPEC-021", "SPEC-079"], auth="owner",
    desc="에스컬레이션한 사유와 손님 말(전화번호·계좌번호는 원래 값으로 되돌린 글, 카드번호는 플레이스홀더와 끝 4자리, 긴 숫자는 플레이스홀더만, SPEC-021), 그 뒤 이 건에 덧붙은 질문(질문마다 사유와 관련 주문). 마감된 날 질문이면 requestedDay(마감된 날 질문은 열린 건에 덧붙지 않고 상담과 날짜마다 따로 건, SPEC-022). 다른 카카오 사용자의 사정도 관련 주문이 있으면 열린 건에 덧붙지 않고 상담과 주문마다 따로 건(SPEC-022). 추가 수락을 쓴 주문 요청이 있으면 dayUsedOrder. 결제 기다림 주문 한도 건(사유 order_limit)도 열린 건에 덧붙지 않고 상담마다 따로 건이고(SPEC-022), 그 손님의 결제 기다림 주문을 awaitingPaymentOrders로, 사장님이 고른 것을 limitDecision으로, 한도를 넘겨 받은 것을 쓴 주문 요청을 limitUsedOrder로 본다(SPEC-023). "
+        "첫 말과 가장 최근 덧붙은 질문 최대 49개를 시간순으로 제공하고, 생략한 질문 수는 omittedQuestionCount로 본다. 지연 안내 시각과 기다림 상태는 연결된 할 일의 waitDueAt·waitStatus로 본다. "
         "남긴 지 7일 동안 사장님 답이 없으면 서버가 status closed_no_answer와 closedAt으로 닫고 손님에게 다시 물어 달라고 한 번 알린다(REQ-216). "
         "사유가 다른 카카오 사용자(other_user)이고 관련 주문이 받은 주문인 열린 건이면 화면이 '이 주문의 문제 신고로 남기기'(API-083)를 보이고, 남긴 신고는 issueReport로 본다(SPEC-079). "
         "그 손님에게는 주문 내용·금액·주문자를 보이지 않았고, 관련 주문은 사장님 화면에만 보인다(REQ-252).",

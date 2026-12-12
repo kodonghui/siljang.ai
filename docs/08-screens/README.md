@@ -181,7 +181,7 @@
 | [SCR-024](SCR-024.md) | 변경 요청 | 사장님 | normal · loading · error · permission · stale · submitting · confirm-notify · confirm · awaiting-payment · done | empty | 21 |
 | [SCR-025](SCR-025.md) | 환불 결정 | 사장님 | normal · loading · error · permission · stale · confirm-notify · submitting · done | empty | 21 |
 | [SCR-026](SCR-026.md) | 환불 송금 | 사장님 | normal · loading · empty · error · permission · stale · submitting · done | - | 17 |
-| [SCR-027](SCR-027.md) | 문제 신고 | 사장님 | normal · loading · error · permission · stale · submitting · confirm-notify · confirm · done | empty | 20 |
+| [SCR-027](SCR-027.md) | 문제 신고 | 사장님 | normal · loading · error · permission · stale · submitting · confirm-notify · confirm · done | empty | 22 |
 | [SCR-028](SCR-028.md) | 입금 대조 목록 | 사장님 | normal · loading · empty · error · permission · stale | - | 6 |
 | [SCR-029](SCR-029.md) | 입금 대조 | 사장님 | normal · loading · error · permission · stale · confirm-notify · submitting · mismatch · expired · done | empty | 26 |
 | [SCR-030](SCR-030.md) | 제작 목록 | 사장님 | normal · loading · empty · error · permission · stale · submitting · done | - | 35 |
@@ -313,6 +313,8 @@
 - 기록: 이 절, `.corthex/stages.json`의 08단계, Notion 08단계 기록 행(https://app.notion.com/p/416bf16cc3ec81f390afc8e14560e86c).
 
 ## 12. 확정한 뒤 고친 것
+
+2026-12-12 TASK-088은 SCR-017의 기다림, 최근 질문과 생략 개수, 답 전송 확인 및 전송 직후와 재방문 문구를 반영했습니다.
 
 2026-12-11 TASK-131: 실장님 답 `msg_391a97b94634` 및 0078의 안내 전달 상태에 따라 SCR-021 확인 창에 되돌릴 수 없음·손님 취소 안내·환불 별도 결정을 명시하고, 이미 정했거나 따로 정할 환불이 없는 때만 전액 계산값 문구를 보입니다. 미발송 완료 안내는 '손님에게 안내를 전할게요'로 고치고 열린 해당 환불 결정 업무가 있을 때만 연결합니다. SCR-016·025의 새 대상·revision 계약도 06과 맞췄습니다. 원본과 생성 파일을 다시 만들었습니다.
 

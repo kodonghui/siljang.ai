@@ -398,6 +398,9 @@ export type Handoff = {
   requestedDay: string | null;
   order: OrderRef | null;
   customerLines: CustomerLine[];
+  omittedQuestionCount?: number;
+  waitStatus?: "waiting" | "late" | "answered" | "closed_no_answer" | null;
+  waitDueAt?: string | null;
   customerChannelFriend: boolean;
   answerText: string | null;
   dayDecision: "accepted" | "declined" | null;
