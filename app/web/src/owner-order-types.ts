@@ -441,3 +441,36 @@ export type HandoffAnswerInput = {
   limitDecision?: "accepted" | "declined";
 };
 export type IssueFromHandoffInput = { baseRevision: string; description: string };
+export type Portfolio = {
+  items: PortfolioItem[];
+  candidates: {
+    source: "review_photo" | "completion_photo";
+    photoId: string;
+    url: string;
+    order: OrderRef | null;
+    consent: "consented" | "not_consented" | "withdrawn";
+  }[];
+};
+export type PortfolioItem = {
+  portfolioItemId: string;
+  source: "review_photo" | "completion_photo";
+  photoId: string;
+  url: string;
+  publishedAt: string;
+};
+export type PortfolioInput = { source: "review_photo" | "completion_photo"; photoId: string };
+export type PortfolioResult = { outcome: "done" | "unchanged"; item: PortfolioItem };
+export type ReviewList = { items: Review[]; nextCursor: string | null };
+export type Review = {
+  reviewId: string;
+  order: OrderRef;
+  version: number;
+  body: string;
+  createdAt: string;
+  photos: {
+    photoId: string;
+    url: string;
+    consent: "consented" | "not_consented" | "withdrawn";
+    inPortfolio: boolean;
+  }[];
+};

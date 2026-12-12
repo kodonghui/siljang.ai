@@ -18,7 +18,9 @@ import { OwnerOrdersScreen } from "./OwnerOrdersScreen";
 import { OwnerOverdueDecisionScreen } from "./OwnerOverdueDecisionScreen";
 import { OwnerPaymentScreen } from "./OwnerPaymentScreen";
 import { OwnerPaymentsScreen } from "./OwnerPaymentsScreen";
+import { OwnerPortfolioScreen } from "./OwnerPortfolioScreen";
 import { OwnerRefundDecisionScreen, OwnerRefundSentScreen } from "./OwnerRefundScreens";
+import { OwnerReviewsScreen } from "./OwnerReviewsScreen";
 import { OwnerTasksScreen, type OwnerTaskTabFocusRequest } from "./OwnerTasksScreen";
 import { OwnerPickupsScreen, OwnerProductionScreen } from "./OwnerWorkScreen";
 import {
@@ -31,6 +33,7 @@ import {
   ownerReturnTo,
   signOutOwner,
 } from "./owner";
+import { PORTFOLIO_PATH, REVIEWS_PATH } from "./owner-photos-api";
 import { isWorkListPath, PICKUP_PATH, PRODUCTION_PATH } from "./owner-work-day";
 import { PaymentDestinationEditor } from "./PaymentDestinationEditor";
 import { PriceListEditor } from "./PriceListEditor";
@@ -49,6 +52,8 @@ const shopScreens = [
   { path: PRODUCTION_PATH, Screen: OwnerProductionScreen, checkDestination: true },
   { path: PICKUP_PATH, Screen: OwnerPickupsScreen, checkDestination: true },
   { path: "/owner/payment-requests", Screen: OwnerPaymentsScreen, checkDestination: false },
+  { path: PORTFOLIO_PATH, Screen: OwnerPortfolioScreen, checkDestination: true },
+  { path: REVIEWS_PATH, Screen: OwnerReviewsScreen, checkDestination: true },
   { path: "/owner/shop", Screen: ShopSettings, checkDestination: false },
   { path: "/owner/ledger", Screen: LedgerScreen, checkDestination: false },
   { path: "/owner/shop/license", Screen: ShopLicense, checkDestination: false },
@@ -135,6 +140,7 @@ export function OwnerArea() {
     { path: "/owner/handoffs/:handoffId", caseSensitive: true, end: true },
     shopPath ?? "",
   );
+  const photoScreen = shopPath === PORTFOLIO_PATH || shopPath === REVIEWS_PATH;
   const reportScreen = issueRoute !== null || handoffRoute !== null;
   const screenRoute = issueRoute
     ? { Screen: OwnerIssueReportScreen }
@@ -187,7 +193,7 @@ export function OwnerArea() {
     const visible = () => {
       // 목록/상담보다 신원을 먼저 확인해 다른 계정의 가게와 섞이지 않게 한다.
       if (
-        (shopPath === OWNER_HOME || isConsultation || isOrders || reportScreen || workList) &&
+        (shopPath === OWNER_HOME || isConsultation || isOrders || reportScreen || photoScreen || workList) &&
         document.visibilityState === "visible"
       )
         recheck();
@@ -198,7 +204,7 @@ export function OwnerArea() {
       window.removeEventListener("pageshow", restore);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [shopPath, isConsultation, isOrders, reportScreen, workList]);
+  }, [shopPath, isConsultation, isOrders, reportScreen, photoScreen, workList]);
   useEffect(() => {
     if (!requested) return;
     const controller = new AbortController();
@@ -306,7 +312,7 @@ export function OwnerArea() {
           replace
           state={{
             returnTo: requested,
-            ownerSessionExpired: workList,
+            ownerSessionExpired: workList || photoScreen,
             paymentSessionExpired:
               reportScreen ||
               isPayments ||
@@ -354,7 +360,7 @@ export function OwnerArea() {
             ? { licenseStatus: candidate.shop.licenseStatus, onSaved: () => setRevision((r) => r + 1) }
             : {})}
           key={
-            refundDecisionRoute || refundRoute
+            refundDecisionRoute || refundRoute || photoScreen
               ? `${identityKey}/${location.pathname}${location.search}`
               : orderRoute || paymentRoute || changeRoute || reportScreen
                 ? `${identityKey}/${location.pathname}`
@@ -383,7 +389,7 @@ export function OwnerArea() {
                 replace: true,
                 state: {
                   returnTo: requested,
-                  ownerSessionExpired: workList,
+                  ownerSessionExpired: workList || photoScreen,
                   paymentSessionExpired:
                     reportScreen ||
                     isPayments ||
@@ -397,7 +403,7 @@ export function OwnerArea() {
           onRegisterShop={() =>
             navigate(OWNER_REGISTER, {
               replace: true,
-              state: { paymentShopMissing: isPayments, ownerShopMissing: workList },
+              state: { paymentShopMissing: isPayments, ownerShopMissing: workList || photoScreen },
             })
           }
           onLogout={() => void logOut()}
@@ -472,7 +478,7 @@ export function OwnerArea() {
           replace
           state={{
             returnTo: requested,
-            ownerSessionExpired: workList,
+            ownerSessionExpired: workList || photoScreen,
             paymentSessionExpired:
               reportScreen ||
               isPayments ||
@@ -511,7 +517,7 @@ export function OwnerArea() {
         replace
         state={{
           paymentShopMissing: isPayments && destination === OWNER_REGISTER,
-          ownerShopMissing: workList && destination === OWNER_REGISTER,
+          ownerShopMissing: (workList || photoScreen) && destination === OWNER_REGISTER,
         }}
       />
     );

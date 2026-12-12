@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract API-045, API-046, API-049~050 and API-057~061 response contracts for the owner screens."""
+"""Extract OpenAPI response contracts for the owner screens."""
 import json
 import subprocess
 from pathlib import Path
@@ -40,7 +40,7 @@ def ts(value):
         return f"({ts(value['items'])})[]"
     return {"string":"string", "integer":"number", "number":"number", "boolean":"boolean","null":"null"}[kind]
 
-for name in ("Order", "OrderCommandResult", "ShopCancelInput", "ShopCancelResult", "PaymentRequestList", "ReconciliationInput", "ReconciliationResult", "RefundPreview", "RefundInput", "Refund", "RefundResult", "RefundSentInput", "ChangeDecisionInput", "ChangeDecisionResult", "ProductionDay", "ProductionResult", "ProductionMarkInput", "HandoverInput", "IssueReport", "CompensationInput", "Handoff", "HandoffAnswerInput", "IssueFromHandoffInput"):
+for name in ("Order", "OrderCommandResult", "ShopCancelInput", "ShopCancelResult", "PaymentRequestList", "ReconciliationInput", "ReconciliationResult", "RefundPreview", "RefundInput", "Refund", "RefundResult", "RefundSentInput", "ChangeDecisionInput", "ChangeDecisionResult", "ProductionDay", "ProductionResult", "ProductionMarkInput", "HandoverInput", "IssueReport", "CompensationInput", "Handoff", "HandoffAnswerInput", "IssueFromHandoffInput", "Portfolio", "PortfolioInput", "PortfolioResult", "ReviewList"):
     add(name)
 out = root / "app/web/src"
 schema = out / "owner-order-schemas.json"
