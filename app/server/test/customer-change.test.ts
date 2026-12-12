@@ -18,6 +18,7 @@ import { ownerWaitDue } from "../src/owner-wait";
 import { purgeOrder } from "../src/purge-order";
 import { Secret } from "../src/settings";
 import { createShopScope, type ShopDb, shopRequestDb } from "../src/shop-scope";
+import { toShopLocal } from "../src/time";
 import { expectSchema } from "./support/contract";
 import { describeDb, newRequestKey, newUuid, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
 import { singleKeyCrypto } from "./support/field-keys";
@@ -972,6 +973,42 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
     expect(await changes()).toMatchObject([{ changes: { pickupAt: proposed.toISOString() }, needs_owner_day: false }]);
   });
+  it.each(["korean", "slash", "ambiguous"] as const)(
+    "TASK-116 리뷰 P2: 날짜가 둘이면 명시한 변경 대상만 받는다 (%s)",
+    async (format) => {
+      const before = await pickup();
+      const target = new Date(+before + 86400000);
+      const another = new Date(+target + 86400000);
+      const label = (value: Date) => {
+        const [, month, day] = toShopLocal(value, "Asia/Seoul").date.split("-");
+        return format === "slash" ? `${Number(month)}/${Number(day)}` : `${Number(month)}월 ${Number(day)}일`;
+      };
+      const utterance =
+        format === "ambiguous"
+          ? `픽업 날짜를 ${label(target)} 또는 ${label(another)}로 변경해 주세요`
+          : `픽업 날짜를 ${label(before)}에서 ${label(target)}로 변경해 주세요`;
+      const turn = await changeConversationTurn(utterance, {
+        reply: "확인해 주세요",
+        card: { kind: "change_request", changes: { pickupAt: target.toISOString() } },
+      });
+      expect(turn.promptVersion).toBe(CHANGE_PROMPT);
+      const cards = await isolated.db.query<{ card_key: string }>(
+        "SELECT card_key FROM confirm_cards WHERE shop_id=$1 AND kind='change_request'",
+        [shop.shopId],
+      );
+      if (format === "ambiguous") {
+        expect(cards.rowCount).toBe(0);
+        expect(turn.body).toContain("바꾸려는 내용을 다시 말씀해 주세요");
+        return;
+      }
+      expect(cards.rowCount).toBe(1);
+      const card = cards.rows[0];
+      if (!card) throw new Error("missing date change card");
+      clock = new Date(+clock + 2000);
+      expect((await call(card.card_key)).headers.get("Siljang-Outcome")).toBe("change_requested");
+      expect(await changes()).toMatchObject([{ changes: { pickupAt: target.toISOString() } }]);
+    },
+  );
   it("날짜만 요청한 옛 카드는 현재 주문의 바뀐 시간을 되돌리지 않고 새 카드로 확인한다", async () => {
     const before = await pickup(),
       requested = new Date(+before + 86400000);
