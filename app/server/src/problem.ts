@@ -143,6 +143,8 @@ export interface ProblemExtras {
   readonly confirm?: readonly ConfirmationNeeded[];
   /** 영업 캘린더 저장 전에 확인할 자기 가게의 주문(REQ-261). */
   readonly conflicts?: readonly CalendarConflict[];
+  /** API-050의 정확히 하나인 중복 환불에만 붙인다. */
+  readonly refundId?: string;
   /** 429(rate_limited·too_many_attempts)에만, 꼭 있음. Retry-After 헤더와 같은 값. */
   readonly retryAfterSeconds?: number;
   /** method_not_allowed에만, 꼭 있음. Allow 헤더. */
@@ -161,6 +163,7 @@ export interface Problem {
   readonly confirm?: readonly ConfirmationNeeded[];
   readonly conflicts?: readonly CalendarConflict[];
   readonly retryAfterSeconds?: number;
+  readonly refundId?: string;
 }
 
 export interface CalendarConflict {
@@ -265,6 +268,12 @@ function checkExtras(code: ErrorCode, extras: ProblemExtras): void {
           fail("conflicts order");
     }
   }
+  if (
+    extras.refundId !== undefined &&
+    (code !== "already_decided" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(extras.refundId))
+  )
+    fail("refundId shape/code");
   if ((status === 429) !== (extras.retryAfterSeconds !== undefined)) fail("retryAfterSeconds only and always with 429");
   if (extras.retryAfterSeconds !== undefined && !isInt(extras.retryAfterSeconds, 1, 3600))
     fail("retryAfterSeconds range");
@@ -295,6 +304,7 @@ export function problemBody(code: ErrorCode, traceId: string, instance?: string,
           })),
         }
       : {}),
+    ...(extras.refundId !== undefined ? { refundId: extras.refundId } : {}),
     ...(extras.retryAfterSeconds !== undefined ? { retryAfterSeconds: extras.retryAfterSeconds } : {}),
     ...(extras.conflicts !== undefined
       ? {

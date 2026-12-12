@@ -18,6 +18,7 @@ import { ownerWaitDue } from "../src/owner-wait";
 import { purgeOrder } from "../src/purge-order";
 import { Secret } from "../src/settings";
 import { createShopScope, type ShopDb, shopRequestDb } from "../src/shop-scope";
+import { toShopLocal } from "../src/time";
 import { failingAccessInsert } from "./support/access-log";
 import { expectProblem, expectSchema } from "./support/contract";
 import { describeDb, newRequestKey, newUuid, TEST_HASH_KEY, testDb, testEnv } from "./support/db";
@@ -697,6 +698,40 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     };
   }
   const CHANGE_PROMPT = "consultation-2026-12-11-change-request";
+  it.each([
+    ["문구를 지워 주세요", { lettering: "" }],
+    ["추가 옵션을 모두 빼 주세요", { extras: [] }],
+    ["초를 추가해 주세요", { extras: ["초", "리본"] }],
+  ] as const)("TASK-116 리뷰 P2: 필드 추가·삭제를 첫 변경 요청으로 받는다(%s)", async (utterance, proposed) => {
+    const orderDetail = (
+      await isolated.db.query<{ id: string }>(
+        "UPDATE order_details SET lettering='합성 문구' WHERE order_id=$1 RETURNING id",
+        [shop.orderId],
+      )
+    ).rows[0];
+    await isolated.db.query(
+      `INSERT INTO price_options(shop_id,price_list_id,option_group,name,price_kind,amount,in_standard,position)
+       VALUES($1,$2,'extra','초','fixed',100,false,1),($1,$2,'extra','리본','fixed',100,false,2)`,
+      [shop.shopId, shop.priceListId],
+    );
+    await isolated.db.query(
+      `INSERT INTO order_detail_extras(shop_id,order_detail_id,price_list_id,option_id)
+       SELECT shop_id,$1,price_list_id,id FROM price_options WHERE shop_id=$2 AND name='리본'`,
+      [orderDetail?.id, shop.shopId],
+    );
+    const turn = await changeConversationTurn(utterance, {
+      reply: "확인해 주세요",
+      card: { kind: "change_request", changes: { ...proposed } },
+    });
+    expect(turn.promptVersion).toBe(CHANGE_PROMPT);
+    expect(
+      (
+        await isolated.db.query("SELECT id FROM confirm_cards WHERE shop_id=$1 AND kind='change_request'", [
+          shop.shopId,
+        ])
+      ).rowCount,
+    ).toBe(1);
+  });
   async function askChange(utterance = "픽업 시간을 변경하고 싶어요") {
     const first = await changeConversationTurn(utterance, {
       reply: "어떤 시간으로 바꾸실까요?",
@@ -938,6 +973,69 @@ describeDb("TASK-116 / SPEC-041 실제 변경 요청", () => {
     expect(card.changeRequest?.changes.map((c) => c.label)).toEqual(["픽업 시간"]);
     expect((await call(card.cardKey)).headers.get("Siljang-Outcome")).toBe("change_requested");
     expect(await changes()).toMatchObject([{ changes: { pickupAt: proposed.toISOString() }, needs_owner_day: false }]);
+  });
+  it.each(["korean", "slash", "ambiguous"] as const)(
+    "TASK-116 리뷰 P2: 날짜가 둘이면 명시한 변경 대상만 받는다 (%s)",
+    async (format) => {
+      const before = await pickup();
+      const target = new Date(+before + 86400000);
+      const another = new Date(+target + 86400000);
+      const label = (value: Date) => {
+        const [, month, day] = toShopLocal(value, "Asia/Seoul").date.split("-");
+        return format === "slash" ? `${Number(month)}/${Number(day)}` : `${Number(month)}월 ${Number(day)}일`;
+      };
+      const utterance =
+        format === "ambiguous"
+          ? `픽업 날짜를 ${label(target)} 또는 ${label(another)}로 변경해 주세요`
+          : `픽업 날짜를 ${label(before)}에서 ${label(target)}로 변경해 주세요`;
+      const turn = await changeConversationTurn(utterance, {
+        reply: "확인해 주세요",
+        card: { kind: "change_request", changes: { pickupAt: target.toISOString() } },
+      });
+      expect(turn.promptVersion).toBe(CHANGE_PROMPT);
+      const cards = await isolated.db.query<{ card_key: string }>(
+        "SELECT card_key FROM confirm_cards WHERE shop_id=$1 AND kind='change_request'",
+        [shop.shopId],
+      );
+      if (format === "ambiguous") {
+        expect(cards.rowCount).toBe(0);
+        expect(turn.body).toContain("바꾸려는 내용을 다시 말씀해 주세요");
+        return;
+      }
+      expect(cards.rowCount).toBe(1);
+      const card = cards.rows[0];
+      if (!card) throw new Error("missing date change card");
+      clock = new Date(+clock + 2000);
+      expect((await call(card.card_key)).headers.get("Siljang-Outcome")).toBe("change_requested");
+      expect(await changes()).toMatchObject([{ changes: { pickupAt: target.toISOString() } }]);
+    },
+  );
+  it.each([
+    ["오후 4:30", "16:30", true],
+    ["오후 4:30", "04:30", false],
+    ["오전 12:30", "00:30", true],
+    ["16:30", "16:30", true],
+  ] as const)("TASK-116 리뷰 P2: 콜론 시각의 오전·오후를 확인한다 (%s, %s)", async (label, time, accepted) => {
+    const date = toShopLocal(await pickup(), "Asia/Seoul").date;
+    const proposed = new Date(`${date}T${time}:00+09:00`).toISOString();
+    const turn = await changeConversationTurn(`픽업 시간을 ${label}으로 변경해 주세요`, {
+      reply: "확인해 주세요",
+      card: { kind: "change_request", changes: { pickupAt: proposed } },
+    });
+    const result = await isolated.db.query<{ card_key: string }>(
+      "SELECT card_key FROM confirm_cards WHERE shop_id=$1 AND kind='change_request'",
+      [shop.shopId],
+    );
+    expect(result.rowCount).toBe(accepted ? 1 : 0);
+    if (!accepted) {
+      expect(turn.body).toContain("바꾸려는 내용을 다시 말씀해 주세요");
+      return;
+    }
+    const card = result.rows[0];
+    if (!card) throw new Error("missing time change card");
+    clock = new Date(+clock + 2000);
+    expect((await call(card.card_key)).headers.get("Siljang-Outcome")).toBe("change_requested");
+    expect(await changes()).toMatchObject([{ changes: { pickupAt: proposed } }]);
   });
   it("날짜만 요청한 옛 카드는 현재 주문의 바뀐 시간을 되돌리지 않고 새 카드로 확인한다", async () => {
     const before = await pickup(),

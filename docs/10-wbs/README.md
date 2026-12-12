@@ -29,7 +29,7 @@
 | 05 | `db/schema.sql`, `docs/05-erd/README.md`, `research/cake-erd-2026-11/erd_map.py` | 테이블 64개, 앱 규칙 40개, SPEC마다 닿는 테이블 |
 | 06 | `api/openapi.yaml`, `research/cake-api-2026-11/api_ops.py`·`api_catalog.py` | API 84개(응답 425개), 카카오 스킬 API 넷의 결과 코드 58개, 열린 질문 1개, 결정 사항 31개 |
 | 07 | `docs/07-sitemap/sitemap.yaml` | 화면 50개와 화면마다 부르는 API |
-| 08 | `research/cake-screens-2026-11/screens_*.py`, `docs/08-screens/SCR-*.md` | 상태 368개, 응답 행 987개 |
+| 08 | `research/cake-screens-2026-11/screens_*.py`, `docs/08-screens/SCR-*.md` | 상태 368개, 응답 행 988개 |
 | 09 | `research/cake-mockup-2026-11/gen_screens.py` | 그리는 상태 이름 12개(empty·error·confirm-notify·confirm·expired·not-sent·deferred·allergy·orderer·amount-confirm·depositor·photo-consent), 그린 상태 161개 |
 <!-- END generated:inputs -->
 
@@ -227,6 +227,7 @@ Claude Code 채팅의 결정 카드로 9-2의 1·2를 확인 요청드렸고, �
 
 | 날짜 | 고친 것 | 이유와 근거 | PR |
 | --- | --- | --- | --- |
+| 2026-12-11 | API-040에 환불 대상 업무 예시를 더해 TASK-087의 응답 행 13→14개 | TASK-131 실장님 확인 및 후속 계약; 040의 원인·대상 선택 응답으로 기존 경로를 명확히 함. TASK-131의 API-048 12개 응답 행과 의존 관계는 그대로 | 이 변경 |
 | 2026-12-11 | TASK-075 맞춤 주문 자동 닫힘의 활성화 조건 보완 | 0065의 조건 없는 보존 시각 기록을 A22의 전체 업무 종료 판정으로 교체하고 열린 업무가 남는 반례를 시험한 뒤 활성화합니다. 0073의 정기 복구는 빈 값만 대상입니다(실장님 확인). | 이 변경 |
 | 2026-12-11 | TASK-095의 입금됨·미입금 서버 범위와 미완료 조건을 구분 | SPEC-034·036 입금 대조·주문 확정과 이관 결제 시험은 이번 변경; 기존 환불 결정 할 일·사유 보존·arrival_check 종료 시 A22 보존 시계 조건은 TASK-102/SPEC-071에서 이어 시험. 완료 조건·작업 수·의존 관계 유지 | 이 변경 |
 | 2026-12-11 | TASK-095의 이관 결제 대조 및 취소 주문 보존 시계의 시험 조건, TASK-098·099의 구현 근거 보완 | SPEC-033·034·038·039·071 및 A22 해석에 따라 늦은 확인 요청을 연장하거나 취소하는 PR #382의 후속 입금 대조를 명시. 기존 작업 수·의존 관계는 유지 | [PR #382](https://github.com/kodonghui/siljang.ai/pull/382) |
