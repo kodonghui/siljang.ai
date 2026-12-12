@@ -106,7 +106,7 @@ export function createOwnerAlertHandler(options: OwnerAlertOptions): LeasedHandl
           await stop(db, row.id, "unknown");
           return null;
         }
-        if (row.attempts === 0) {
+        if (row.attempts === 0 && row.kind !== "health_concern") {
           const ready = new Date(row.created_at.getTime() + 60000);
           if (ctx.now < ready) {
             await db.run("UPDATE owner_alerts SET next_attempt_at=$3 WHERE shop_id=$1 AND id=$2", [row.id, ready]);

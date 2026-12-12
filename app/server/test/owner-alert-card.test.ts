@@ -30,7 +30,7 @@ describe("SCR-019 사장님 알림", () => {
     ["order_cancelled", "주문이 취소됐어요(주문 K7Q3M9)"],
     ["new_amount_declined", "손님이 새 금액을 받지 않았어요(주문 K7Q3M9)"],
     ["change_not_applied", "변경이 반영되지 않았어요(주문 K7Q3M9). 차액이 들어오지 않아 원래 주문대로 해요"],
-    ["health_concern", "손님이 몸이 불편하다고 했어요(주문 K7Q3M9)"],
+    ["health_concern", "건강 관련 문의"],
   ] as const)("주문 안내 %s가 해당 주문의 주소만 담음", (kind, description) => {
     expect(renderOwnerAlert({ kind, ...order }, "normal", origin)?.template.outputs[0].textCard).toEqual({
       title: "알림",

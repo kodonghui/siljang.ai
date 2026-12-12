@@ -156,6 +156,7 @@ export async function recordKakaoHandoff(
   messageId: string,
   reason: KakaoHandoffReason,
   now: Date,
+  orderId?: string,
 ): Promise<void> {
   await db.found("SELECT id FROM messages WHERE shop_id=$1 AND id=$2 AND consultation_id=$3 AND direction='inbound'", [
     messageId,
@@ -175,16 +176,16 @@ export async function recordKakaoHandoff(
   const existing = opened.rows[0];
   if (existing !== undefined) {
     await db.run(
-      `INSERT INTO handoff_questions (shop_id, handoff_id, message_id, reason, created_at)
-        VALUES ($1, $2, $3, $4, $5) ON CONFLICT (message_id) DO NOTHING`,
-      [existing.id, messageId, reason, now],
+      `INSERT INTO handoff_questions (shop_id, handoff_id, message_id, reason, created_at, order_id)
+        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (message_id) DO NOTHING`,
+      [existing.id, messageId, reason, now, orderId ?? null],
     );
     await alertHandoffAppend(db, existing.id, now);
   } else {
     const handoff = await db.found<{ id: string }>(
-      `INSERT INTO handoffs (shop_id, consultation_id, source_message_id, reason, created_at)
-        VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [consultationId, messageId, reason, now],
+      `INSERT INTO handoffs (shop_id, consultation_id, source_message_id, reason, created_at, order_id)
+        VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+      [consultationId, messageId, reason, now, orderId ?? null],
     );
     await createHandoffTask(db, handoff.id, now);
   }
