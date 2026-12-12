@@ -1,3 +1,4 @@
+import { completionPhotoSigner } from "./completion-photo-card";
 import { errorFields } from "./error-name";
 import { readKakaoInboundDisclosurePolicy } from "./kakao-ai-disclosure";
 import { kakaoCallback, SKILL_WORK_MS } from "./kakao-callback";
@@ -133,6 +134,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
               () => r.services.fieldCrypto(),
               false,
               r.services.allergyConsentRequired,
+              completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin),
             );
           }
           if (queue !== undefined && callback !== null && timeLeft() > 0) {
@@ -157,6 +159,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
             () => r.services.fieldCrypto(),
             false,
             r.services.allergyConsentRequired,
+            completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin),
           );
         },
       );
@@ -181,6 +184,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
             () => r.services.fieldCrypto(),
             false,
             r.services.allergyConsentRequired,
+            completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin),
           ),
       );
       return publication.kind === "callback" ? kakaoReply(r, "callback_pending") : publication.value;
@@ -199,6 +203,7 @@ export async function handleSkill(r: ShopRequest, kind: SkillKind, simulation = 
         disclosurePolicy,
         () => r.services.fieldCrypto(),
         r.services.allergyConsentRequired,
+        completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin),
       );
     return reply("unsupported_message");
   } catch (error) {

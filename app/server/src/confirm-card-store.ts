@@ -9,6 +9,7 @@ import {
 import { type AmountCardRow, lockAmountCardBeforeOrder, pressAmountCardInTransaction } from "./amount-confirm";
 import { type CancelCardSource, readPreparedCancelCard } from "./cancel-card-presentation";
 import { type ChangeCardSource, type ChangeRequestStatus, readPreparedChangeCard } from "./change-card-presentation";
+import { type CompletionPhotoSigner, pressCompletionPhotoCard } from "./completion-photo-card";
 import { cardExpiresAt, judgeCardPress, NOT_YOURS, RETRY_NEEDED } from "./confirm-card";
 import {
   type ConsentWithdrawalBinding,
@@ -137,6 +138,7 @@ export interface ConfirmCardAnswer extends ConfirmCardCommandResult {
   readonly kind?: CustomerCommandKind;
   readonly card?: ConfirmCardView;
   readonly firstResult?: ConfirmCardCommandResult;
+  readonly photoNotice?: readonly import("./kakao-message-content").KakaoCustomerNoticeContent[];
   /** 교체 응답 재시도 때 현재 유효한 카드 앞에 보일 안내. 원래 저장한 결과는 바꾸지 않는다. */
   readonly replacementState?: "stale" | "expired";
   readonly changeRequestStatus?: ChangeRequestStatus;
@@ -2164,6 +2166,7 @@ export async function pressKakaoConfirmCardInTransaction(
   db: ShopDb,
   input: KakaoCardIdentityInput,
   execute?: ConfirmCardCommand,
+  signPhoto?: CompletionPhotoSigner,
 ): Promise<ConfirmCardAnswer | null> {
   validatePress(input);
   const channel = (
@@ -2189,6 +2192,16 @@ export async function pressKakaoConfirmCardInTransaction(
     )
   ).rows[0];
   if (customer === undefined) return NOT_YOURS;
+  if (channel.card_block_id === input.blockId) {
+    const result = await pressCompletionPhotoCard(db, {
+      customerId: customer.id,
+      cardKey: input.cardKey,
+      choice: input.choice,
+      now: input.now,
+      ...(signPhoto === undefined ? {} : { sign: signPhoto }),
+    });
+    if (result !== undefined) return result;
+  }
   const consultation = (
     await db.run<{ id: string }>(
       "SELECT id FROM consultations WHERE shop_id=$1 AND customer_id=$2 AND status NOT IN ('ended','deleted','dropped') ORDER BY opened_at DESC,id DESC LIMIT 1 FOR UPDATE",

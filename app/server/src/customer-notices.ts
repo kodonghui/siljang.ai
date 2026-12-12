@@ -1,5 +1,6 @@
 /** SPEC-066: 짧은 선점/기록과 트랜잭션 밖의 발신·조회를 분리한다. */
 import { shiftDate } from "./calendar-input";
+import { completionPhotoMeaningSql } from "./completion-photo-notice";
 import { currentConfirmationNoticeSql, shopCancellationNoticeMeaningSql } from "./customer-notice-lifecycle";
 import { recordPaymentNoticeDelivery } from "./customer-notice-store";
 import { eventKeys, insertOnce } from "./event-keys";
@@ -63,6 +64,9 @@ interface NoticeRow {
   has_active_wait: boolean;
   current_confirmation: boolean;
   current_shop_cancellation: boolean;
+  current_completion_photo: boolean;
+  rendered_completion_photo: boolean;
+  fail_code: KakaoEventFailure["code"] | null;
 }
 interface Prepared {
   mode: "send" | "check";
@@ -95,6 +99,7 @@ function meaningless(row: NoticeRow, now: Date, sending: boolean) {
     (row.order_id !== null && (row.order_customer_id !== row.customer_id || row.order_status === null)) ||
     (sending && row.kind === "order_confirmed" && !row.current_confirmation) ||
     (sending && !row.current_shop_cancellation) ||
+    (sending && !row.current_completion_photo) ||
     (row.kind === "payment_request" &&
       ((row.payment_status !== "open" && !row.inherited_claim) ||
         row.payment_cap === null ||
@@ -128,7 +133,12 @@ export function createCustomerNoticeHandler(options: CustomerNoticeOptions): Lea
           EXISTS(SELECT 1 FROM issue_reports reported WHERE reported.shop_id=$1 AND reported.order_id=o.id) AS had_issue,
           ${ownerWaitDelayMeaningSql("$3::timestamptz")} AS has_active_wait,
           ${currentConfirmationNoticeSql} AS current_confirmation,
-          ${shopCancellationNoticeMeaningSql} AS current_shop_cancellation
+          ${shopCancellationNoticeMeaningSql} AS current_shop_cancellation,
+          ${completionPhotoMeaningSql("$3")} AS current_completion_photo,n.fail_code,
+          (n.kind='completion_photo' AND EXISTS(SELECT 1 FROM confirm_cards rendered
+            WHERE rendered.shop_id=$1 AND rendered.customer_id=n.customer_id AND rendered.kind='photo_consent'
+              AND rendered.payload->'completionPhoto'->>'noticeId'=n.id::text
+              AND rendered.payload->'completionPhoto'->>'delivery'='event')) AS rendered_completion_photo
           FROM notifications n JOIN customers u ON u.shop_id=$1 AND u.id=n.customer_id
           JOIN consultations c ON c.shop_id=$1 AND c.id=n.consultation_id AND c.customer_id=u.id
           JOIN kakao_channels ch ON ch.shop_id=$1 AND ch.id=u.kakao_channel_id JOIN shops s ON s.id=$1
@@ -162,6 +172,11 @@ export function createCustomerNoticeHandler(options: CustomerNoticeOptions): Lea
           (row.scheduled_for !== null && row.scheduled_for > now)
         )
           return null;
+        // 이미 응답을 만든 이벤트는 새 API 요청으로 반복하지 않는다. 카카오가 실패를 확정한 안내만 이월에서 다시 보인다.
+        if (row.rendered_completion_photo) {
+          await defer(db, row.id, row.fail_code ?? "unknown");
+          return null;
+        }
         if (!row.channel_friend) {
           await defer(db, row.id, "not_friend");
           return null;

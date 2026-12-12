@@ -1,4 +1,5 @@
 import type { Bindings } from "./app";
+import { completionPhotoSigner } from "./completion-photo-card";
 import { CustomerNoticeTemporarilyUnavailable } from "./customer-notice-content";
 import { type DbConnector, pgConnector, type RequestDb } from "./db";
 import { errorFields } from "./error-name";
@@ -152,6 +153,7 @@ export async function consumeKakaoCallback(
               excludeMessageId: photo.reply.id,
               allowFullOrderCard: true,
               fields: () => services.fieldCrypto(),
+              photoSigner: completionPhotoSigner(services),
               allergyConsentRequired: services.allergyConsentRequired,
               callbackClaim,
             }),
@@ -256,6 +258,7 @@ export async function consumeKakaoCallback(
               now: now(),
               allowFullOrderCard: true,
               fields: () => services.fieldCrypto(),
+              photoSigner: completionPhotoSigner(services),
               allergyConsentRequired: services.allergyConsentRequired,
               callbackClaim,
             }),

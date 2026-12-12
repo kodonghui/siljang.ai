@@ -1302,7 +1302,8 @@
           "03h7y0179huqyalz2bu5pi6qk",
           "03h7y0179huqyalz2bwu87shy",
           "03h7y0179huqyalz2bxvrqjvy",
-          "03h7y0179huqyalz2c1mw17ed"
+          "03h7y0179huqyalz2c1mw17ed",
+          "03hedqadb4gahn2qn979a82v5"
         ],
         "groupId": "03h7y017wfhgli8koxrqjoc9k",
         "ui": {
@@ -1475,7 +1476,8 @@
           "03h8ae9273zx2ldycd4nqi3ay",
           "03h7y0179n9e4e4gq5klpml34",
           "03hazvytsxaimx53ua8jp1142",
-          "03hazvytt8cfn3fnkwo0plqdp"
+          "03hazvytt8cfn3fnkwo0plqdp",
+          "03hedqadbkv4kwifmmn48gtdn"
         ],
         "groupId": "03h7y017wkyrgfkkkf2vp59sk",
         "ui": {
@@ -6133,6 +6135,14 @@
         "default": "now()",
         "options": 8
       },
+      "03hedqadb4gahn2qn979a82v5": {
+        "id": "03hedqadb4gahn2qn979a82v5",
+        "tableId": "03h7y0179huqyalz2bk5e9f3d",
+        "name": "upload_digest",
+        "comment": "같은 임시 완성 사진을 두 명령에서 쓰지 않게 하는 SHA-256",
+        "dataType": "text",
+        "options": 0
+      },
       "03h7y0179huqyalz2c4bvu3gx": {
         "id": "03h7y0179huqyalz2c4bvu3gx",
         "tableId": "03h7y0179huqyalz2c1stktuq",
@@ -6866,6 +6876,14 @@
         "name": "reply_claim_until",
         "comment": "콜백 선점 기한. 이 동안 전날 안내 본문 갱신과 다른 전달은 기다림",
         "dataType": "timestamptz",
+        "options": 0
+      },
+      "03hedqadbkv4kwifmmn48gtdn": {
+        "id": "03hedqadbkv4kwifmmn48gtdn",
+        "tableId": "03h7y0179n9e4e4gq4qs0he2r",
+        "name": "completion_photo_ids",
+        "comment": "완성 사진 안내를 만들 때 첨부한 사진 ID와 순서",
+        "dataType": "uuid[]",
         "options": 0
       },
       "03h7y0179n9e4e4gq5mx34w1z": {
@@ -7880,7 +7898,7 @@
         "id": "03h8dcdgplutqx36jrlipqvvp",
         "tableId": "03h8dcdgozyyepdxxnkmbrubi",
         "name": "source",
-        "comment": "지운 참고·신고 사진과 옛 신고증 또는 중단된 후기 사진 올리기(SPEC-065)",
+        "comment": "지운 참고·신고 사진, 옛 신고증, 중단된 후기 사진 또는 초기화한 시연 완성 사진",
         "dataType": "text",
         "options": 8
       },
@@ -13530,7 +13548,7 @@
     "memoEntities": {
       "03h7y0184s9oftzxoejnroyg3": {
         "id": "03h7y0184s9oftzxoejnroyg3",
-        "value": "이 다이어그램은 db/schema.sql에서 만든 보기입니다(원본은 db/schema.sql, truth: source).\n다이어그램에 없는 것: CHECK 제약 444개와 트리거(claim_kakao_bot, payment_account_license_pending, notification_delivery_revision, 접속기록을 고치지 못하게 막는 access_logs_guard, 받음·미수령 주문과 제작 행의 인도·미수령 시각이 맞는지 트랜잭션 끝에 보는 orders_production_sync_check, 취소 뒤 들어온 입금·더 들어온 금액의 환불 계산값이 결제로 확인하지 않은 몫을 넘지 않는지 보는 refunds_unconfirmed_check, 재제작 주문이 돈을 낸 원래 주문을 가리키는지 보는 orders_remake_root_check, 재제작 주문에 결제 안내·환불·장부 행을 두지 못하게 막는 remake_money_check, 끝나지 않은 재제작 주문이 있는 원래 주문이 끝나지 않는지 트랜잭션 끝에 보는 orders_remake_finish_check, 취소 환불의 취소한 주문이 그 주문이나 그 재제작 주문인지 보는 refunds_cancelled_check, 주문 확정 뒤 상태인 주문을 확정한 결제가 결제 확인을 취소한 것이 아닌지 트랜잭션 끝에 보는 confirmed_payment_live_check, 운영자를 막거나 2단계 인증·Supabase 사용자를 바꾸면 그 운영자의 열린 세션을 끝내는 operators_end_sessions, close_license_on_hold_tasks, review_shop_license, review_shop_identity, resubmit_shop_license, refresh_pending_day_before_notice, read_prepared_issue_card, read_prepared_consent_withdrawal_card, read_operator_order, read_operator_record_list, read_operator_consultation, read_operator_messages, read_operator_original, purge_expired_masked_value_erasures, read_owner_ledger, unlink_owner_ledger)는 db/schema.sql에만 있습니다. 부분·식 인덱스, EXCLUDE, 지연 외래 키 설정은 다이어그램 대신 DDL의 after 스크립트에 그대로 있습니다.\n설명: docs/05-erd/README.md. 바꾸는 법: db/schema.sql과 새 마이그레이션을 먼저 고치고, 같은 변경을 이 다이어그램에 더합니다.",
+        "value": "이 다이어그램은 db/schema.sql에서 만든 보기입니다(원본은 db/schema.sql, truth: source).\n다이어그램에 없는 것: CHECK 제약 446개와 트리거(claim_kakao_bot, payment_account_license_pending, notification_delivery_revision, 접속기록을 고치지 못하게 막는 access_logs_guard, 받음·미수령 주문과 제작 행의 인도·미수령 시각이 맞는지 트랜잭션 끝에 보는 orders_production_sync_check, 취소 뒤 들어온 입금·더 들어온 금액의 환불 계산값이 결제로 확인하지 않은 몫을 넘지 않는지 보는 refunds_unconfirmed_check, 재제작 주문이 돈을 낸 원래 주문을 가리키는지 보는 orders_remake_root_check, 재제작 주문에 결제 안내·환불·장부 행을 두지 못하게 막는 remake_money_check, 끝나지 않은 재제작 주문이 있는 원래 주문이 끝나지 않는지 트랜잭션 끝에 보는 orders_remake_finish_check, 취소 환불의 취소한 주문이 그 주문이나 그 재제작 주문인지 보는 refunds_cancelled_check, 주문 확정 뒤 상태인 주문을 확정한 결제가 결제 확인을 취소한 것이 아닌지 트랜잭션 끝에 보는 confirmed_payment_live_check, 운영자를 막거나 2단계 인증·Supabase 사용자를 바꾸면 그 운영자의 열린 세션을 끝내는 operators_end_sessions, close_license_on_hold_tasks, review_shop_license, review_shop_identity, resubmit_shop_license, refresh_pending_day_before_notice, read_prepared_issue_card, read_prepared_consent_withdrawal_card, read_operator_order, read_operator_record_list, read_operator_consultation, read_operator_messages, read_operator_original, purge_expired_masked_value_erasures, read_owner_ledger, unlink_owner_ledger)는 db/schema.sql에만 있습니다. 부분·식 인덱스, EXCLUDE, 지연 외래 키 설정은 다이어그램 대신 DDL의 after 스크립트에 그대로 있습니다.\n설명: docs/05-erd/README.md. 바꾸는 법: db/schema.sql과 새 마이그레이션을 먼저 고치고, 같은 변경을 이 다이어그램에 더합니다.",
         "ui": {
           "x": 50,
           "y": 50,

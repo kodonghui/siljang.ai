@@ -1,3 +1,4 @@
+import type { CompletionPhotoSigner } from "./completion-photo-card";
 import { eventKeys, insertOnce } from "./event-keys";
 import type { FieldCrypto } from "./field-crypto";
 import { handoffSourceMatch } from "./handoff-source";
@@ -81,6 +82,7 @@ export async function replyKakaoHandoffInTransaction(
   fields?: () => FieldCrypto,
   operatorDemo = false,
   allergyConsentRequired = true,
+  photoSigner?: CompletionPhotoSigner,
 ): Promise<Response> {
   await tx.found("SELECT id FROM customers WHERE shop_id = $1 AND id = $2 FOR UPDATE", [receipt.customerId]);
   const consultation = await tx.found<{ status: string }>(
@@ -110,6 +112,7 @@ export async function replyKakaoHandoffInTransaction(
           now,
           allowFullOrderCard: true,
           fields,
+          photoSigner,
           allergyConsentRequired,
         })
       : { messages: [], currentBlocked: false };

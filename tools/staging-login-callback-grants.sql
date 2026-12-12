@@ -430,3 +430,10 @@ GRANT EXECUTE ON FUNCTION public.production_revision(xid,integer),
 
 -- TASK-136·137: 인도·미수령·폐기의 제한 명령.
 GRANT EXECUTE ON FUNCTION public.record_order_disposition(uuid,uuid,uuid,text,text,text,boolean) TO :"runtime_role";
+
+-- TASK-135: 완성 사진과 안내 스냅샷, 그 사진의 동의.
+GRANT INSERT (shop_id,production_id,position,storage_key,content_type,byte_size,upload_digest),
+  SELECT (upload_digest) ON completion_photos TO :"runtime_role";
+GRANT INSERT (completion_photo_ids), SELECT (completion_photo_ids) ON notifications TO :"runtime_role";
+GRANT INSERT (shop_id,order_id,scope,completion_photo_id,consented,decided_at,publishable)
+  ON photo_consents TO :"runtime_role";

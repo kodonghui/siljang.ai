@@ -1,4 +1,5 @@
 /** API-071. 카드 값과 업무 대상은 저장된 서버 자료에서만 읽습니다. */
+import { completionPhotoSigner } from "./completion-photo-card";
 import { type ConfirmCardAnswer, pressKakaoConfirmCardInTransaction, RETRY_NEEDED } from "./confirm-card-store";
 import { CustomerNoticeTemporarilyUnavailable, customerNoticeContents } from "./customer-notice-content";
 import { errorFields } from "./error-name";
@@ -27,7 +28,11 @@ export function parseKakaoCardPress(payload: KakaoSkillPayload): KakaoCardPress 
   return { cardKey, choice };
 }
 export function kakaoConfirmCardReply(r: Pick<ShopRequest, "json">, answer: ConfirmCardAnswer): Response {
-  return r.json(kakaoConfirmAnswerMessage(answer), 200, {
+  const body =
+    answer.photoNotice === undefined
+      ? kakaoConfirmAnswerMessage(answer)
+      : { version: "2.0", template: kakaoMessageTemplate([answer.text, ...answer.photoNotice]) };
+  return r.json(body, 200, {
     "Siljang-Outcome": answer.outcome,
     "Cache-Control": "no-store",
   });
@@ -191,6 +196,7 @@ export async function receiveKakaoConfirmCard(
           now,
         },
         r.services.confirmCardCommand,
+        completionPhotoSigner(r.services, r.services.publicAppOrigin ?? new URL(r.req.url).origin),
       );
       return answer === null ? null : orderPaymentReply(tx, r, input, answer, now);
     });
