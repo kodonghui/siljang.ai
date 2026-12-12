@@ -270,7 +270,7 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
       { order: { orderId: missed } },
     ]);
   });
-  it("SPEC-050 #2~3 현재 내용·옵션·알레르기, 빼야 할 재료와 사진 수는 해당 주문에만", async () => {
+  it("SPEC-050 #2~3 현재 주문의 내용과 원래 주문의 재제작 참고 사진 수를 읽는다", async () => {
     await paid(a);
     const other = await remake("AGREED");
     const extra = newUuid();
@@ -328,7 +328,7 @@ describeDb("TASK-132 날짜별 제작 목록 API-051", () => {
         allergyAnswer: null,
         allergyConsent: "declined",
         excludedIngredients: "합성 재제작 재료",
-        referencePhotoCount: 0,
+        referencePhotoCount: 1,
         extras: [],
       },
     });

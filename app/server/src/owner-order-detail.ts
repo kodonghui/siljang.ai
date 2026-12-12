@@ -32,7 +32,7 @@ interface OrderRow {
   remake_no: string | null;
   consultation_id: string;
   customer_id: string;
-  draft_id: string | null;
+  reference_draft_id: string | null;
   lock_version: number;
   time_zone: string;
 }
@@ -103,7 +103,9 @@ export async function readOwnerOrder(db: ShopDb, id: string, owner: string, r: C
   const o = await db.found<OrderRow>(
     `SELECT o.id,o.order_no,o.kind,o.status,o.version,o.pickup_at,o.pickup_day::text,
     o.amount,o.requested_at,o.accepted_at,o.confirmed_at,o.rejected_at,o.reject_reason,o.cancelled_at,o.cancel_kind,o.cancel_reason,
-    o.remake_of_order_id,root.order_no AS remake_no,o.consultation_id,o.customer_id,o.draft_id,o.lock_version,s.time_zone
+    o.remake_of_order_id,root.order_no AS remake_no,o.consultation_id,o.customer_id,
+    coalesce(o.draft_id,CASE WHEN root.personal_data_purged_at IS NULL THEN root.draft_id END) AS reference_draft_id,
+    o.lock_version,s.time_zone
     FROM orders o JOIN shops s ON s.id=$1 AND s.owner_id=$3
     LEFT JOIN orders root ON root.shop_id=$1 AND root.id=o.remake_of_order_id
     WHERE o.shop_id=$1 AND o.id=$2 AND o.personal_data_purged_at IS NULL
@@ -144,7 +146,7 @@ export async function readOwnerOrder(db: ShopDb, id: string, owner: string, r: C
   const refPhotos = (
     await db.run<{ storage_key: string }>(
       `SELECT storage_key FROM reference_photos WHERE shop_id=$1 AND draft_id=$2 ORDER BY created_at,position,id LIMIT ${REFERENCE_PHOTO_LIMIT}`,
-      [o.draft_id],
+      [o.reference_draft_id],
     )
   ).rows;
   const sign = (key: string) => r.services.fileUrls().sign(key, new URL(r.req.url).origin, now);

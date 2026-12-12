@@ -1640,11 +1640,11 @@ CREATE TRIGGER refunds_unconfirmed BEFORE INSERT OR UPDATE OF cause, payment_req
 -- 재제작 주문(TERM-034)은 결제 없는 주문이라 돈과 장부를 원래 주문에 남김(SPEC-060, SPEC-016, R21, 4절 A31, 설계 재검토 M13).
 -- 재제작 주문은 돈을 낸 원래 주문을 가리키고(재제작의 재제작도 그 원래 주문), 재제작 주문에는 결제 안내·환불·장부 행을 두지 않음.
 -- 가리킨 주문이 없거나 다른 가게의 것이면 외래 키(orders_remake_fk, 각 테이블의 주문 외래 키)가 막으므로 넘김
-CREATE FUNCTION orders_remake_root_check() RETURNS trigger
-LANGUAGE plpgsql AS $remake_root$
+CREATE FUNCTION public.orders_remake_root_check() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $remake_root$
 BEGIN
   IF NEW.remake_of_order_id IS NOT NULL AND EXISTS (
-       SELECT 1 FROM orders o WHERE o.id = NEW.remake_of_order_id AND o.shop_id = NEW.shop_id AND o.remake_of_order_id IS NOT NULL) THEN
+       SELECT 1 FROM public.orders o WHERE o.id = NEW.remake_of_order_id AND o.shop_id = NEW.shop_id AND o.remake_of_order_id IS NOT NULL) THEN
     RAISE EXCEPTION 'orders_remake_root: 재제작 주문(%)을 가리키는 재제작은 돈을 낸 원래 주문에 이어야 함', NEW.remake_of_order_id
       USING ERRCODE = 'check_violation';
   END IF;
@@ -1669,10 +1669,10 @@ CREATE TRIGGER ledger_rows_remake BEFORE INSERT OR UPDATE OF order_id ON ledger_
 -- 원래 주문은 그 재제작 주문(TERM-034)이 모두 끝날 때까지 끝나지 않음(SPEC-060, SPEC-065, 4절 A22·A31, 설계 재검토 M13의 Codex 자동 검토 의견).
 -- 재제작 주문의 취소·다시 신고의 환불을 원래 주문에 남기므로, 원래 주문이 먼저 끝나 지워지면 그 환불을 남길 곳이 없음. 끝난 시각을
 -- 원래 주문과 재제작 주문에 한 트랜잭션에서 쓰므로 트랜잭션 끝에 봄(지연 제약 트리거). 끝난 재제작 주문을 다시 열면 원래 주문도 다시 엶
-CREATE FUNCTION orders_remake_finish_check() RETURNS trigger
-LANGUAGE plpgsql AS $remake_finish$
+CREATE FUNCTION public.orders_remake_finish_check() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $remake_finish$
 BEGIN
-  IF EXISTS (SELECT 1 FROM orders o JOIN orders r ON r.remake_of_order_id = o.id
+  IF EXISTS (SELECT 1 FROM public.orders o JOIN public.orders r ON r.remake_of_order_id = o.id
               WHERE o.id IN (NEW.id, NEW.remake_of_order_id) AND o.finished_at IS NOT NULL AND r.finished_at IS NULL) THEN
     RAISE EXCEPTION 'orders_remake_finish: 끝나지 않은 재제작 주문이 있는 원래 주문(%)은 끝나지 않음', coalesce(NEW.remake_of_order_id, NEW.id)
       USING ERRCODE = 'check_violation';
@@ -7918,15 +7918,46 @@ $issue_photo$;
 REVOKE ALL ON FUNCTION public.attach_customer_issue_photo(uuid,uuid,uuid,uuid,uuid,integer,text,text,integer) FROM PUBLIC;
 
 -- API-064: 가게 사장님에게만 신고와 화면에 필요한 항목을 반환한다.
+-- 보상 환불 한도와 사장님 신고 응답은 같은 원래 주문의 금액을 읽는다.
+CREATE FUNCTION public.issue_report_refund_balance(p_shop uuid,p_order uuid)
+RETURNS TABLE(received_amount bigint,refunded_amount bigint,refundable_amount bigint)
+LANGUAGE sql STRICT STABLE SET search_path=pg_catalog AS $issue_balance$
+  SELECT received,refunded,greatest(received-refunded,0)
+  FROM (
+    SELECT coalesce((SELECT sum(pr.arrived_amount) FROM public.payment_requests pr
+      WHERE pr.shop_id=p_shop AND pr.order_id=p_order),0) AS received,
+      coalesce((SELECT sum(rf.amount) FROM public.refunds rf
+        WHERE rf.shop_id=p_shop AND rf.order_id=p_order),0) AS refunded
+  ) totals
+$issue_balance$;
+REVOKE ALL ON FUNCTION public.issue_report_refund_balance(uuid,uuid) FROM PUBLIC;
+
+DO $issue_balance_acl$
+DECLARE
+  signature constant text := 'public.issue_report_refund_balance(uuid,uuid)';
+  denied name;
+BEGIN
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname IN ('anon','authenticated','service_role','siljang_purge','siljang_runtime')
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',signature,denied);
+    IF pg_catalog.has_function_privilege(denied,signature,'EXECUTE') THEN
+      RAISE EXCEPTION '0091: 신고 환불 한도 함수의 실행 권한 상속';
+    END IF;
+  END LOOP;
+END
+$issue_balance_acl$;
+
 CREATE FUNCTION public.read_owner_issue_report(p_shop uuid, p_owner uuid, p_report uuid)
 RETURNS TABLE(report jsonb, photo_keys text[], customer_id uuid, reporter_id uuid, time_zone text)
 LANGUAGE sql STRICT STABLE SECURITY DEFINER SET search_path=pg_catalog AS $owner_report$
   SELECT jsonb_build_object(
     'issueReportId',r.id,'order',jsonb_build_object('orderId',o.id,'orderNo',o.order_no),
-    'orderVersion',o.version,'paidAmount',coalesce((
-      SELECT sum(py.arrived_amount) FROM public.payment_requests py
-      WHERE py.shop_id=p_shop AND py.order_id=coalesce(o.remake_of_order_id,o.id)
-    ),0),'late',r.late,'status',r.status,'description',i.description,'healthConcern',i.health_concern,
+    'originalOrder',CASE WHEN original.id IS NOT NULL THEN jsonb_build_object('orderId',original.id,'orderNo',original.order_no) END,
+    'orderVersion',o.version,'paidAmount',balance.received_amount,'refundableAmount',balance.refundable_amount,
+    'late',r.late,'status',r.status,'description',i.description,'healthConcern',i.health_concern,
+    'firstReport',CASE WHEN first_report.id IS NOT NULL THEN
+      jsonb_build_object('issueReportId',first_report.id,'status',first_report.status) END,
     'followUps',coalesce((
       SELECT jsonb_agg(jsonb_build_object('issueReportId',later.id,'reportedAt',later.reported_at) ORDER BY later.reported_at,later.id)
       FROM (SELECT l.id,l.reported_at FROM public.issue_reports l
@@ -7950,6 +7981,10 @@ LANGUAGE sql STRICT STABLE SECURITY DEFINER SET search_path=pg_catalog AS $owner
   JOIN public.orders o ON o.shop_id=p_shop AND o.id=r.order_id AND o.personal_data_purged_at IS NULL
   JOIN public.issue_details i ON i.shop_id=p_shop AND i.id=r.issue_details_id
   JOIN public.consultations c ON c.shop_id=p_shop AND c.id=i.consultation_id
+  LEFT JOIN public.orders original ON original.shop_id=p_shop AND original.id=o.remake_of_order_id
+  LEFT JOIN public.issue_reports first_report
+    ON first_report.shop_id=p_shop AND first_report.order_id=o.id AND first_report.id=r.follows_report_id
+  CROSS JOIN LATERAL public.issue_report_refund_balance(p_shop,coalesce(o.remake_of_order_id,o.id)) balance
   LEFT JOIN public.orders remake ON remake.shop_id=p_shop AND remake.id=r.remake_order_id
   LEFT JOIN public.handoffs h ON h.shop_id=p_shop AND h.id=r.handoff_id
   LEFT JOIN LATERAL (
@@ -8076,9 +8111,8 @@ BEGIN
   SELECT * INTO STRICT original FROM public.orders WHERE shop_id=p_shop AND id=p_root;
   SELECT * INTO STRICT source FROM public.orders WHERE shop_id=p_shop AND id=p_order;
   PERFORM 1 FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_root ORDER BY id FOR UPDATE;
-  SELECT coalesce(sum(arrived_amount),0) INTO received FROM public.payment_requests WHERE shop_id=p_shop AND order_id=p_root;
-  SELECT coalesce(sum(amount),0) INTO decided FROM public.refunds WHERE shop_id=p_shop AND order_id=p_root;
-  remaining := received-decided;
+  SELECT received_amount,refunded_amount,refundable_amount INTO STRICT received,decided,remaining
+    FROM public.issue_report_refund_balance(p_shop,p_root);
   IF remaining<=0 OR received>100000000 OR (NOT p_full AND p_amount>remaining) THEN RETURN NULL; END IF;
   amount_to_write := CASE WHEN p_full THEN remaining ELSE p_amount END;
   SELECT version INTO STRICT rule_version FROM public.operating_rules WHERE shop_id=p_shop AND id=original.operating_rules_id;
@@ -8268,6 +8302,127 @@ BEGIN
   END IF;
 END
 $issue_compensation_acl$;
+
+-- TASK-142 / SPEC-060. 보상 결정과 같은 잠금 안에서 재제작 주문과 확정 자리를 만든다.
+CREATE FUNCTION public.decide_owner_issue_remake(p_shop uuid,p_owner uuid,p_report uuid,p_revision text,p_kind text,
+  p_pickup timestamptz,p_confirm text[],p_order_no text,p_at timestamptz)
+RETURNS TABLE(outcome text,remake_id uuid,pickup_day text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $remake$
+DECLARE
+  target record;
+  source public.orders%ROWTYPE;
+  original public.orders%ROWTYPE;
+  detail public.order_details%ROWTYPE;
+  cal public.business_calendars%ROWTYPE;
+  day_row public.calendar_days%ROWTYPE;
+  zone text;
+  day_for_pickup date;
+  closed_day boolean;
+  overbooking boolean;
+  confirm_closed boolean;
+  confirm_overbooking boolean;
+  new_order uuid;
+  new_detail uuid;
+  ledger_id uuid;
+BEGIN
+  SELECT * INTO STRICT target FROM public.lock_issue_compensation(p_shop,p_owner,p_report,p_revision);
+  IF target.outcome<>'done' THEN RETURN QUERY SELECT target.outcome,NULL::uuid,NULL::text; RETURN; END IF;
+  IF p_at IS NULL OR NOT isfinite(p_at) OR p_at<target.reported_at
+    OR p_kind IS NULL OR p_kind NOT IN ('spoiled','foreign_matter','other')
+    OR p_order_no IS NULL OR p_order_no!~'^[A-Z0-9]{8}$' OR p_confirm IS NULL
+    OR array_position(p_confirm,NULL) IS NOT NULL OR NOT p_confirm <@ ARRAY['closed_day','overbooking']::text[] THEN
+    RETURN QUERY SELECT 'invalid_state',NULL::uuid,NULL::text; RETURN;
+  END IF;
+  IF p_pickup IS NULL OR NOT isfinite(p_pickup) OR p_pickup<=p_at OR p_pickup>p_at+interval '1440 hours' THEN
+    RETURN QUERY SELECT 'outside_window',NULL::uuid,NULL::text; RETURN;
+  END IF;
+
+  SELECT time_zone INTO STRICT zone FROM public.shops WHERE id=p_shop AND owner_id=p_owner;
+  day_for_pickup := (p_pickup AT TIME ZONE zone)::date;
+  -- 변경/취소 및 자리 잡기와 같은 가게 공유 잠금과 날짜 전용 잠금이다.
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_shop::text,41027));
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_shop::text||':'||day_for_pickup::text,41029));
+  SELECT * INTO cal FROM public.business_calendars WHERE shop_id=p_shop;
+  IF NOT FOUND THEN RETURN QUERY SELECT 'invalid_state',NULL::uuid,NULL::text; RETURN; END IF;
+  SELECT * INTO day_row FROM public.calendar_days WHERE shop_id=p_shop AND day=day_for_pickup FOR UPDATE;
+  closed_day := coalesce(day_row.closed,false) OR extract(isodow FROM day_for_pickup)::smallint=ANY(cal.closed_weekdays);
+  overbooking := day_row.manually_closed_at IS NOT NULL
+    OR p_at>=((day_for_pickup-cal.order_cutoff_days+cal.order_cutoff_time) AT TIME ZONE zone)
+    OR (SELECT count(*)>=coalesce(day_row.capacity,cal.daily_capacity) OR coalesce(bool_or(overbooked),false)
+        FROM public.slot_holds WHERE shop_id=p_shop AND day=day_for_pickup AND status IN ('held','fixed','done'));
+  confirm_closed := closed_day AND NOT 'closed_day'=ANY(p_confirm);
+  confirm_overbooking := overbooking AND NOT 'overbooking'=ANY(p_confirm);
+  IF confirm_closed OR confirm_overbooking THEN
+    RETURN QUERY SELECT CASE WHEN confirm_closed AND confirm_overbooking THEN 'confirm_both'
+      WHEN confirm_closed THEN 'confirm_closed' ELSE 'confirm_overbooking' END,NULL::uuid,day_for_pickup::text;
+    RETURN;
+  END IF;
+
+  SELECT * INTO STRICT source FROM public.orders WHERE shop_id=p_shop AND id=target.reported_order_id;
+  SELECT * INTO STRICT original FROM public.orders WHERE shop_id=p_shop AND id=target.original_order_id;
+  SELECT * INTO STRICT detail FROM public.order_details WHERE shop_id=p_shop AND order_id=source.id AND version=source.version;
+  IF detail.price_list_id<>original.price_list_id THEN
+    RETURN QUERY SELECT 'invalid_state',NULL::uuid,NULL::text; RETURN;
+  END IF;
+  INSERT INTO public.orders(shop_id,order_no,customer_id,consultation_id,kind,status,price_list_id,operating_rules_id,
+    pickup_at,pickup_day,amount,remake_of_order_id,requested_at,confirmed_at,updated_at)
+  VALUES(p_shop,p_order_no,source.customer_id,source.consultation_id,source.kind,'confirmed',original.price_list_id,
+    original.operating_rules_id,p_pickup,day_for_pickup,0,original.id,p_at,p_at,p_at)
+  ON CONFLICT(shop_id,order_no) DO NOTHING RETURNING id INTO new_order;
+  IF new_order IS NULL THEN RETURN QUERY SELECT 'order_number_conflict',NULL::uuid,NULL::text; RETURN; END IF;
+
+  INSERT INTO public.order_details(shop_id,order_id,version,source,price_list_id,pickup_at,courier_pickup,
+    size_option_id,flavor_option_id,design_option_id,design_id,design_notes,lettering,colors,allergy_consent,allergy_consent_version,
+    allergy_consent_at,allergy_answer,excluded_ingredients,customer_name,customer_phone,amount,created_at)
+  VALUES(p_shop,new_order,1,'remake',original.price_list_id,p_pickup,detail.courier_pickup,
+    detail.size_option_id,detail.flavor_option_id,detail.design_option_id,detail.design_id,detail.design_notes,
+    detail.lettering,detail.colors,detail.allergy_consent,detail.allergy_consent_version,detail.allergy_consent_at,
+    detail.allergy_answer,detail.excluded_ingredients,detail.customer_name,detail.customer_phone,0,p_at)
+  RETURNING id INTO new_detail;
+  INSERT INTO public.order_detail_extras(shop_id,order_detail_id,price_list_id,option_id)
+  SELECT p_shop,new_detail,e.price_list_id,e.option_id FROM public.order_detail_extras e
+    WHERE e.shop_id=p_shop AND e.order_detail_id=detail.id;
+  INSERT INTO public.calendar_days(shop_id,day) VALUES(p_shop,day_for_pickup) ON CONFLICT DO NOTHING;
+  INSERT INTO public.slot_holds(shop_id,day,order_id,hold_key,status,overbooked,fixed_at,created_at)
+  VALUES(p_shop,day_for_pickup,new_order,'hold:'||new_order::text||':remake','fixed',closed_day OR overbooking,p_at,p_at);
+  INSERT INTO public.productions(shop_id,order_id,needs_custom_material,created_at)
+  SELECT p_shop,new_order,p.needs_custom_material,p_at FROM public.productions p
+    WHERE p.shop_id=p_shop AND p.order_id=source.id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Missing source production'; END IF;
+
+  IF EXISTS (SELECT 1 FROM public.ledger_links l WHERE l.shop_id=p_shop AND l.status<>'unlinked') THEN
+    INSERT INTO public.ledger_rows(shop_id,order_id) VALUES(p_shop,original.id) ON CONFLICT(order_id) DO NOTHING;
+    SELECT id INTO STRICT ledger_id FROM public.ledger_rows WHERE shop_id=p_shop AND order_id=original.id;
+    INSERT INTO public.ledger_writes(shop_id,ledger_row_id,event_key,event_kind,next_attempt_at,created_at)
+    VALUES(p_shop,ledger_id,'ledger:'||new_order::text||':remake:created','remake',p_at,p_at);
+  END IF;
+  PERFORM public.complete_issue_compensation(p_shop,p_report,source.id,original.id,p_kind,'remake',
+    NULL,NULL,NULL,new_order,target.reporter,p_at);
+  UPDATE public.notifications SET body='문제 신고 결과 재제작이 정해졌어요. 새 픽업 일시: '
+    ||to_char(p_pickup AT TIME ZONE zone,'YYYY-MM-DD HH24:MI')
+    WHERE shop_id=p_shop AND event_key='notice:'||p_report::text||':compensation' AND kind='compensation';
+  RETURN QUERY SELECT 'done',new_order,NULL::text;
+END
+$remake$;
+REVOKE ALL ON FUNCTION public.decide_owner_issue_remake(uuid,uuid,uuid,text,text,timestamptz,text[],text,timestamptz) FROM PUBLIC;
+
+DO $issue_remake_acl$
+DECLARE
+  signature constant text := 'public.decide_owner_issue_remake(uuid,uuid,uuid,text,text,timestamptz,text[],text,timestamptz)';
+  denied name;
+BEGIN
+  FOR denied IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('anon','authenticated','service_role','siljang_purge') LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I',signature,denied);
+    IF pg_catalog.has_function_privilege(denied,signature,'EXECUTE') THEN
+      RAISE EXCEPTION '0090: 재제작 함수의 실행 권한 상속';
+    END IF;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='siljang_runtime') THEN
+    GRANT EXECUTE ON FUNCTION public.decide_owner_issue_remake(uuid,uuid,uuid,text,text,timestamptz,text[],text,timestamptz)
+      TO siljang_runtime;
+  END IF;
+END
+$issue_remake_acl$;
 
 -- ▼ 컬럼 설명: build_erd.py가 각 컬럼 줄 끝의 설명에서 만듦. 이 아래는 손으로 고치지 않음.
 COMMENT ON COLUMN owners.id IS '사장님 ID';

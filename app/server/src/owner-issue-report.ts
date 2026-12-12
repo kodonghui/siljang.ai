@@ -1,8 +1,12 @@
 import { requireJson } from "./body";
+import { calendarDate } from "./calendar-input";
 import { createIssueTask } from "./customer-issue-store";
+import { eventKeys } from "./event-keys";
 import { handoffRevision } from "./handoff-revision";
+import { orderNumber } from "./order-request";
 import { lockHandoff } from "./owner-handoff-answer";
 import { ownerHandoffDetails, ownerHandoffScope } from "./owner-handoff-detail";
+import { readOwnerOrder } from "./owner-order-detail";
 import { ApiError, fieldError } from "./problem";
 import { readRefund } from "./refund-decision";
 import type { AccessRequest } from "./routes";
@@ -12,6 +16,9 @@ import { toShopIso } from "./time";
 type ReportRequest = Pick<AccessRequest, "scope" | "req" | "services">;
 interface ReportRow {
   report: {
+    readonly refundableAmount: number;
+    readonly originalOrder: { readonly orderId: string; readonly orderNo: string } | null;
+    readonly firstReport: { readonly issueReportId: string; readonly status: "reported" | "decided" | "closed" } | null;
     readonly decidedAt: string | null;
     readonly closedAt: string | null;
     readonly reportedAt: string;
@@ -90,6 +97,17 @@ function compensationText(value: unknown, field: string) {
   return value;
 }
 
+function remakePickup(value: unknown): Date {
+  const field = "/remakePickupAt";
+  if (value === undefined) throw fieldError(field, "required");
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value))
+    throw fieldError(field, "bad_format");
+  calendarDate(value.slice(0, 10), field);
+  const pickup = new Date(value);
+  if (!Number.isFinite(+pickup) || value.slice(11, 13) === "24") throw fieldError(field, "bad_format");
+  return pickup;
+}
+
 function parseCompensation(raw: unknown) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw fieldError("/", "bad_format");
   const body = raw as Record<string, unknown>;
@@ -144,11 +162,85 @@ function parseCompensation(raw: unknown) {
     note: note === undefined ? null : compensationText(note, "/otherCompensationNote"),
     other: other === undefined ? null : compensationAmount(other, "/otherCompensationAmount", 0),
     confirmed: confirm.includes("no_compensation_standard"),
+    pickup: compensation === "remake" ? remakePickup(body.remakePickupAt) : null,
+    pickupConfirm: confirm.filter((kind) => kind === "closed_day" || kind === "overbooking"),
   };
 }
 
 const NO_COMPENSATION_DETAIL =
   "상함·변질이나 이물은 소비자분쟁해결기준(공정위 고시 제2025-14호 별표, 제빵류)이 교환이나 환급을 정해요. 보상 없이 닫으면 분쟁 때 가게에 불리할 수 있어요. 사유를 남기고 그래도 보상 없이 닫을까요?";
+
+async function decideRemake(
+  db: ShopDb,
+  owner: string,
+  id: string,
+  input: ReturnType<typeof parseCompensation>,
+  now: Date,
+) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const {
+      outcome,
+      remake_id: remakeId,
+      pickup_day: day,
+    } = await db.found<{
+      outcome: string;
+      remake_id: string | null;
+      pickup_day: string | null;
+    }>("SELECT * FROM public.decide_owner_issue_remake($1,$2,$3,$4,$5,$6,$7,$8,$9)", [
+      owner,
+      id,
+      input.baseRevision,
+      input.problemKind,
+      input.pickup,
+      input.pickupConfirm,
+      orderNumber(),
+      now,
+    ]);
+    if (outcome === "order_number_conflict") continue;
+    if (outcome === "outside_window") throw fieldError("/remakePickupAt", "outside_window");
+    if (outcome === "confirm_closed" || outcome === "confirm_overbooking" || outcome === "confirm_both") {
+      if (day === null) throw new ApiError("internal");
+      const kinds = [];
+      if (outcome !== "confirm_overbooking") kinds.push({ kind: "closed_day" as const, day });
+      if (outcome !== "confirm_closed") kinds.push({ kind: "overbooking" as const, day });
+      throw new ApiError("confirmation_required", {
+        detail:
+          outcome === "confirm_overbooking"
+            ? "그날 남은 자리가 없어요. 추가로 받을까요?"
+            : "휴무일이에요. 이날로 정할까요?",
+        confirm: kinds,
+      });
+    }
+    return { outcome, remakeId, refundId: null };
+  }
+  throw new ApiError("internal");
+}
+
+async function decideWithoutRemake(
+  db: ShopDb,
+  owner: string,
+  id: string,
+  input: ReturnType<typeof parseCompensation>,
+  now: Date,
+) {
+  const { outcome, refund_id: refundId } = await db.found<{ outcome: string; refund_id: string | null }>(
+    "SELECT * FROM public.decide_owner_issue_compensation($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+    [
+      owner,
+      id,
+      input.baseRevision,
+      input.problemKind,
+      input.compensation,
+      input.refund,
+      input.reason,
+      input.note,
+      input.other,
+      input.confirmed,
+      now,
+    ],
+  );
+  return { outcome, refundId, remakeId: null };
+}
 
 export async function decideOwnerIssueCompensation(r: AccessRequest): Promise<Response> {
   const owner = ownerHandoffScope(r);
@@ -156,16 +248,22 @@ export async function decideOwnerIssueCompensation(r: AccessRequest): Promise<Re
   requireJson(r.req.raw);
   const body = await r.body();
   const input = parseCompensation(body);
-  const display = async (db: ShopDb, refundId: string | null) => {
+  const display = async (db: ShopDb, refundId: string | null, remakeId: string | null) => {
     const issueReport = await readIssueReport(db, r, owner, id);
     const refund = refundId === null ? null : await readRefund(db, refundId, r);
+    const remake = remakeId === null ? null : await readOwnerOrder(db, remakeId, owner, r);
     const audited = await db.run<{ customer_id: string }>(
       "SELECT * FROM public.issue_compensation_subjects($1,$2,$3)",
       [owner, id],
     );
     if (!audited.rowCount) throw new ApiError("internal");
     return {
-      body: { outcome: "done", issueReport: issueReport.body, remakeOrder: null, refund: refund?.body ?? null },
+      body: {
+        outcome: "done",
+        issueReport: issueReport.body,
+        remakeOrder: remake?.body ?? null,
+        refund: refund?.body ?? null,
+      },
       subjects: [...new Set([...issueReport.subjects, ...audited.rows.map((row) => row.customer_id)])],
     };
   };
@@ -173,22 +271,11 @@ export async function decideOwnerIssueCompensation(r: AccessRequest): Promise<Re
     pathIds: [id],
     body,
     async execute(db) {
-      const { outcome, refund_id: refundId } = await db.found<{ outcome: string; refund_id: string | null }>(
-        "SELECT * FROM public.decide_owner_issue_compensation($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
-        [
-          owner,
-          id,
-          input.baseRevision,
-          input.problemKind,
-          input.compensation,
-          input.refund,
-          input.reason,
-          input.note,
-          input.other,
-          input.confirmed,
-          r.services.now(),
-        ],
-      );
+      const now = r.services.now();
+      const { outcome, refundId, remakeId } =
+        input.pickup === null
+          ? await decideWithoutRemake(db, owner, id, input, now)
+          : await decideRemake(db, owner, id, input, now);
       if (outcome === "confirmation_required")
         throw new ApiError(outcome, {
           detail: NO_COMPENSATION_DETAIL,
@@ -204,16 +291,32 @@ export async function decideOwnerIssueCompensation(r: AccessRequest): Promise<Re
       )
         throw new ApiError(outcome);
       if (outcome !== "done") throw new ApiError("internal");
-      const shown = await display(db, refundId);
+      if (remakeId !== null) {
+        // 주문자의 직접 신고가 이미 만든 안내는 같은 이벤트 키로 보존한다.
+        await db.run(
+          `INSERT INTO notifications(shop_id,event_key,customer_id,consultation_id,order_id,kind,template_key,body,status,created_at)
+           SELECT $1,$3,original.customer_id,original.consultation_id,original.id,'compensation','compensation:v1',
+             '문제 신고 결과 재제작이 정해졌어요. 새 픽업 일시: '||
+               to_char(remake.pickup_at AT TIME ZONE s.time_zone,'YYYY-MM-DD HH24:MI'),'deferred',$4
+           FROM orders remake
+           JOIN orders original ON original.shop_id=$1 AND original.id=remake.remake_of_order_id
+           JOIN shops s ON s.id=$1
+           WHERE remake.shop_id=$1 AND remake.id=$2
+           ON CONFLICT (shop_id,event_key) DO NOTHING`,
+          [remakeId, eventKeys.notice(id, "compensation"), now],
+        );
+      }
+      const shown = await display(db, refundId, remakeId);
       return {
-        result: { status: 200, code: "done", ref: { reportId: id, refundId }, body: shown.body },
+        result: { status: 200, code: "done", ref: { reportId: id, refundId, remakeId }, body: shown.body },
         access: { action: "change", subjects: shown.subjects },
       };
     },
     async render(db, stored) {
-      const { reportId, refundId } = stored.ref;
-      if (reportId !== id || (refundId !== null && !isUuid(refundId))) throw new ApiError("internal");
-      const shown = await display(db, refundId);
+      const { reportId, refundId, remakeId = null } = stored.ref;
+      if (reportId !== id || (refundId !== null && !isUuid(refundId)) || (remakeId !== null && !isUuid(remakeId)))
+        throw new ApiError("internal");
+      const shown = await display(db, refundId, remakeId);
       return { body: shown.body, access: { action: "read", subjects: shown.subjects } };
     },
   });

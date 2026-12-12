@@ -51,7 +51,7 @@ interface Quote {
 }
 class DayUnavailable extends Error {}
 const ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-function orderNumber() {
+export function orderNumber() {
   // 252 is a multiple of 36: discard the tail instead of biasing the alphabet.
   let no = "";
   while (no.length < 8) {

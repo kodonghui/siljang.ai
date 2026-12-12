@@ -595,19 +595,26 @@ ORDER_CANCELLED_UNPAID = dict(ORDER_CANCELLED_BY_CUSTOMER, confirmedAt=None, pay
 
 # ── 문제 신고 ───────────────────────────────────────────────────────────────
 ISSUE = {
-    "issueReportId": uid("issue:K7Q3M9:1"), "order": ORDER_REF, "orderVersion": 1, "paidAmount": 36000, "late": False,
+    "issueReportId": uid("issue:K7Q3M9:1"), "order": ORDER_REF, "originalOrder": None, "orderVersion": 1,
+    "paidAmount": 36000, "refundableAmount": 36000, "late": False,
     "status": "reported", "description": "케이크 옆면이 무너져 있었어요", "healthConcern": False,
-    "photos": [{"url": surl("issue:1")}, {"url": surl("issue:2")}], "followUps": [], "problemKind": None, "compensation": None,
+    "photos": [{"url": surl("issue:1")}, {"url": surl("issue:2")}], "firstReport": None, "followUps": [],
+    "problemKind": None, "compensation": None,
     "noCompensationReason": None, "otherCompensationNote": None, "otherCompensationAmount": None, "decidedAt": None,
     "remakeOrder": None, "refund": None, "closedAt": None, "reportedBy": "orderer", "handoff": None,
     "reportedAt": t("11-20", "18:30"), "revision": rev("issue:1:reported"),
 }
 ISSUE_REMAKE = dict(ISSUE, status="closed", problemKind="other", compensation="remake", decidedAt=t("11-21", "12:00"), remakeOrder=REMAKE_REF,
                     closedAt=t("11-21", "12:00"), revision=rev("issue:1:remake"))
+ISSUE_ON_REMAKE = dict(ISSUE, issueReportId=uid("issue:K7Q3M9:remake"), order=REMAKE_REF, originalOrder=ORDER_REF,
+                       photos=[], reportedAt=t("11-25", "18:30"), revision=rev("issue:remake:reported"))
+ISSUE_LINKED = dict(ISSUE, issueReportId=uid("issue:K7Q3M9:linked"), photos=[], reportedAt=t("11-21", "10:00"),
+                    firstReport={"issueReportId": ISSUE["issueReportId"], "status": "reported"}, revision=rev("issue:linked:reported"))
 REFUND_COMP = dict(REFUND, refundId=uid("refund:K7Q3M9:comp"), cause="compensation", amount=20000, calculatedAmount=20000,
                    basis=dict(REFUND_BASIS, clauseTitles=[], cancelledAt=None, cancellationFeeKrw=0, preProductionRefundPct=None),
                    decidedAt=t("11-21", "12:00"), revision=rev("refund:comp"))
-ISSUE_PARTIAL = dict(ISSUE, status="closed", problemKind="other", compensation="partial_refund", decidedAt=t("11-21", "12:00"),
+ISSUE_PARTIAL = dict(ISSUE, status="closed", problemKind="other", compensation="partial_refund", refundableAmount=16000,
+                     decidedAt=t("11-21", "12:00"),
                      refund={"refundId": REFUND_COMP["refundId"], "cause": "compensation", "decision": "partial", "amount": 20000,
                              "decidedAt": t("11-21", "12:00"), "sentAt": None},
                      closedAt=t("11-21", "12:00"), revision=rev("issue:1:partial"))

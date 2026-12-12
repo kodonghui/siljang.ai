@@ -1307,12 +1307,13 @@ op(id="API-063", method="post", path="/owner/change-requests/{changeRequestId}/d
 # ═══ 문제 신고 ════════════════════════════════════════════════════════════════
 op(id="API-064", method="get", path="/owner/issue-reports/{issueReportId}", op="getIssueReport", tag="문제 신고",
    summary="문제 신고 하나", spec=["SPEC-058", "SPEC-059", "SPEC-057", "SPEC-079"], auth="owner",
-   desc="신고 사진·설명·주문 내용 버전·결제 금액, 기한 뒤인지, 먹고 아프다는 말인지, 같은 주문의 뒤 신고. "
+   desc="신고 사진·설명·주문 내용 버전·받은 금액과 남은 환불 한도, 기한 뒤인지, 먹고 아프다는 말인지, 같은 주문의 뒤 신고. "
+        "재제작 신고면 원래 주문을, 연결 신고면 같은 주문의 첫 신고와 현재 상태를 함께 보여 준다. "
         "보상을 정했으면 문제 종류·보상과 보상 없음의 사유나 그 밖의 보상의 한 일·금액(사장님 화면에만, SPEC-059). "
         "신고한 사람이 주문자인지 사장님이 에스컬레이션 건에서 남긴 것인지와 그 건(SPEC-079). '기한 뒤'(late)는 사장님 화면에만 보이고 손님 안내에는 쓰지 않는다(REQ-250). 주문이 보관 기록으로 전환되면 이 조회는 404를 반환한다.",
    params=[pid("issueReportId", "문제 신고", E.ISSUE["issueReportId"])],
-   ok=[(200, "IssueReport", {"reported": E.ISSUE, "remake_decided": E.ISSUE_REMAKE, "other_compensation": E.ISSUE_OTHER,
-                             "from_handoff": E.ISSUE_FROM_HANDOFF})],
+   ok=[(200, "IssueReport", {"reported": E.ISSUE, "remake_decided": E.ISSUE_REMAKE, "on_remake": E.ISSUE_ON_REMAKE,
+                             "linked": E.ISSUE_LINKED, "other_compensation": E.ISSUE_OTHER, "from_handoff": E.ISSUE_FROM_HANDOFF})],
    errors={404: ["not_found"]},
    omit={"403": O403, "409": O409_READ, "422": O422_PATHONLY},
    kinds={"접근": ["security", "401:unauthenticated"], "대상": ["404:not_found"], "노출": ["closed"], "화면": ["screen"]})
