@@ -58,5 +58,5 @@ export async function createConsentWithdrawalFixture(db: RequestDb, now: Date) {
       [shop.shopId, completionConsent, completion],
     );
   });
-  return { shop, review, completionConsent, reviewConsent };
+  return { shop, review, completionConsent, reviewConsent, completionPhoto: completion, reviewPhoto: photo };
 }

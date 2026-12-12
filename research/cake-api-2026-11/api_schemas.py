@@ -1371,7 +1371,7 @@ S["Portfolio"] = all_required({
     "items": arr(ref("PortfolioItem"), 0, 200),
     "candidates": arr(all_required({
         "source": enum(["review_photo", "completion_photo"]), "photoId": UUID, "url": SIGNED_URL,
-        "order": ref("OrderRef"), "consent": enum(["consented", "not_consented", "withdrawn"]),
+        "order": {**nullable(ref("OrderRef")), "description": "30일 정리 뒤에는 주문 참조를 돌려주지 않음"}, "consent": enum(["consented", "not_consented", "withdrawn"]),
     }), 0, 200, desc="올릴 수 있는지 보이는 완성 사진·후기 사진. consented(동의하고 철회하지 않음)만 올릴 수 있음(REQ-209)"),
 })
 S["PortfolioInput"] = obj({

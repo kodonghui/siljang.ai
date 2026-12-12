@@ -33,17 +33,7 @@ export async function getPublicBookingPage(r: ShopRequest): Promise<Response> {
     if (head === undefined) throw new ApiError("not_found");
     const price = await publicContents(db, head.id);
     const photos = (
-      await db.run<{ storage_key: string }>(
-        `SELECT COALESCE(cp.storage_key,rp.storage_key) AS storage_key FROM portfolio_items p
-       JOIN photo_consents c ON c.id=p.photo_consent_id AND c.shop_id=$1
-       LEFT JOIN completion_photos cp ON cp.id=p.completion_photo_id AND cp.shop_id=$1
-       LEFT JOIN review_photos rp ON rp.id=p.review_photo_id AND rp.shop_id=$1
-       WHERE p.shop_id=$1 AND p.unpublished_at IS NULL AND p.published_at<=$2
-       AND c.consented=true AND c.withdrawn_at IS NULL AND c.publishable=true
-       AND (cp.storage_key IS NOT NULL OR rp.storage_key IS NOT NULL)
-       ORDER BY p.published_at DESC,p.id LIMIT 100`,
-        [now],
-      )
+      await db.run<{ storage_key: string }>("SELECT storage_key FROM public.read_public_portfolio($1,$2)", [now])
     ).rows;
     const channel = (
       await db.run<{ channel_public_id: string | null }>(

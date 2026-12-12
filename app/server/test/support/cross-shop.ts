@@ -95,6 +95,12 @@ interface OwnerReviewListCase {
   readonly kind: "owner_reviews";
 }
 
+interface OwnerPortfolioCase {
+  readonly method: Method;
+  readonly path: "/owner/portfolio" | "/owner/portfolio/items" | "/owner/portfolio/items/:portfolioItemId";
+  readonly kind: "owner_portfolio";
+}
+
 interface ShopSettingsCase {
   readonly method: "PATCH";
   readonly path: "/owner/shop";
@@ -187,6 +193,7 @@ export type CrossShopCase =
   | OwnerTaskListCase
   | OwnerOrderListCase
   | OwnerReviewListCase
+  | OwnerPortfolioCase
   | ShopSettingsCase
   | LicenseResubmissionCase
   | CalendarShopCase
@@ -329,6 +336,9 @@ export const CROSS_SHOP_CASES: readonly CrossShopCase[] = [
   { method: "GET", path: "/owner/shop", kind: "self" },
   { method: "GET", path: "/owner/orders", kind: "owner_orders" },
   { method: "GET", path: "/owner/reviews", kind: "owner_reviews" },
+  { method: "GET", path: "/owner/portfolio", kind: "owner_portfolio" },
+  { method: "POST", path: "/owner/portfolio/items", kind: "owner_portfolio" },
+  { method: "DELETE", path: "/owner/portfolio/items/:portfolioItemId", kind: "owner_portfolio" },
   { method: "GET", path: "/owner/payment-requests", kind: "owner_orders" },
   { method: "GET", path: "/owner/production-days/:day", kind: "owner_orders" },
   ...["", "/undo"].map(
@@ -1448,6 +1458,67 @@ export async function runCrossShopCase(env: CrossShopEnv, c: CrossShopCase): Pro
       const body = (await response.json()) as { items: { reviewId: string }[] };
       expect(body.items.map((row) => row.reviewId)).toEqual([own.review]);
       expect(JSON.stringify(body)).not.toContain(foreign.review);
+      expect(await snapshotShop(db, foreign.shop)).toEqual(before);
+      return;
+    }
+    if (c.kind === "owner_portfolio") {
+      const now = new Date();
+      const own = await createConsentWithdrawalFixture(db, now);
+      const foreign = await createConsentWithdrawalFixture(db, now);
+      const app = createApp({
+        scopes: { owner: async () => createShopScope(own.shop.shopId, { kind: "owner", ownerId: own.shop.ownerId }) },
+        services: { now: () => now },
+      });
+      const before = await snapshotShop(db, foreign.shop);
+      const request = (path: string, body?: unknown) =>
+        app.request(
+          `/api${path}`,
+          {
+            method: c.method,
+            headers: {
+              [CLIENT_IP_HEADER]: TEST_IPV4,
+              [REQUEST_KEY_HEADER]: newRequestKey(),
+              "content-type": "application/json",
+            },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          },
+          testEnv({ FILE_URL_KEY: TEST_HASH_KEY }),
+        );
+      if (c.method === "GET") {
+        const response = await request(`${c.path}?shopId=${foreign.shop.shopId}`);
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body).toMatchObject({
+          candidates: expect.arrayContaining([
+            {
+              photoId: own.reviewPhoto,
+              source: "review_photo",
+              url: expect.any(String),
+              order: expect.any(Object),
+              consent: "consented",
+            },
+          ]),
+        });
+        expect(JSON.stringify(body)).not.toContain(foreign.reviewPhoto);
+      } else if (c.method === "POST") {
+        for (const id of [foreign.reviewPhoto, foreign.reviewPhoto.toUpperCase(), newUuid()]) {
+          const error = await expectProblem(
+            await request(c.path, { source: "review_photo", photoId: id }),
+            "validation_failed",
+          );
+          expect(error.errors).toEqual([{ field: "/photoId", code: "reference_not_found" }]);
+        }
+        expect((await request(c.path, { source: "review_photo", photoId: own.reviewPhoto })).status).toBe(201);
+      } else {
+        const item = async (shopId: string) =>
+          (await db.query<{ id: string }>("SELECT id FROM portfolio_items WHERE shop_id=$1", [shopId])).rows[0]?.id ??
+          "";
+        const foreignId = await item(foreign.shop.shopId);
+        for (const id of [foreignId, foreignId.toUpperCase(), newUuid(), "invalid"]) {
+          await expectProblem(await request(c.path.replace(":portfolioItemId", id)), "not_found");
+        }
+        expect((await request(c.path.replace(":portfolioItemId", await item(own.shop.shopId)))).status).toBe(200);
+      }
       expect(await snapshotShop(db, foreign.shop)).toEqual(before);
       return;
     }
