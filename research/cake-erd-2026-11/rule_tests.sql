@@ -966,6 +966,20 @@ SELECT pg_temp.expect_fail('E2 없는 버전을 현재 버전으로', 'orders_cu
   UPDATE orders SET version = 4 WHERE id = 'd0000000-0000-0000-0000-000000000003'$$]);
 SELECT pg_temp.expect_fail('SPEC-048 사유 없는 가게 사정 취소', 'orders_shop_cancel_reason_chk', ARRAY[$$
   UPDATE orders SET cancel_kind = 'shop' WHERE id = 'd0000000-0000-0000-0000-000000000004'$$]);
+SELECT pg_temp.expect_ok('SPEC-048·065 취소 사유는 개인정보 삭제 전까지 보존하고 최초 삭제 전환에 제거', ARRAY[$$
+  UPDATE orders SET cancel_kind='shop',cancel_reason='합성 사유',finished_at=now() WHERE id='d0000000-0000-0000-0000-000000000004'$$,$$
+  DO $test$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM orders WHERE id='d0000000-0000-0000-0000-000000000004'
+      AND cancel_reason='합성 사유' AND personal_data_purged_at IS NULL) THEN
+      RAISE EXCEPTION '삭제 전 취소 사유' USING ERRCODE='23514';
+    END IF;
+    UPDATE orders SET personal_data_purged_at=now() WHERE id='d0000000-0000-0000-0000-000000000004';
+    IF NOT EXISTS (SELECT 1 FROM orders WHERE id='d0000000-0000-0000-0000-000000000004'
+      AND cancel_reason IS NULL AND personal_data_purged_at IS NOT NULL) THEN
+      RAISE EXCEPTION '삭제 뒤 취소 사유' USING ERRCODE='23514';
+    END IF;
+  END $test$;
+  $$]);
 SELECT pg_temp.expect_fail('SPEC-045 같은 버전의 주문 내용 둘', 'order_details_version_uq', ARRAY[$$
   INSERT INTO order_details (shop_id, order_id, version, source, price_list_id, pickup_at, amount, amount_change_reason, allergy_consent, allergy_consent_at)
   VALUES ('a2000000-0000-0000-0000-000000000001', 'd0000000-0000-0000-0000-000000000003', 3, 'owner_amount_change',
@@ -2396,6 +2410,10 @@ SELECT pg_temp.expect_left('결제 확인 취소 함수는 필수 인자 빠짐�
 -- 항목 539: 확인 취소 뒤 재요청 제한 함수.
 SELECT pg_temp.expect_left('재확인 요청 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.reclaim_payment_claim(uuid,uuid,uuid,integer,uuid,uuid,timestamptz,text,boolean)'::regprocedure$$,'true/true/true');
 SELECT pg_temp.expect_left('재확인 요청 함수는 필수 인자 빠짐을 거절',$$SELECT public.reclaim_payment_claim(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)::text$$,'false');
+
+-- TASK-124: 가게 사정 취소 제한 함수 및 삭제 시각 전환의 사유 제거.
+SELECT pg_temp.expect_left('가게 사정 취소 함수의 고정 검색 경로와 공개 실행 금지',$$SELECT prosecdef::text || '/' || (proconfig=ARRAY['search_path=pg_catalog, pg_temp'])::text || '/' || (NOT EXISTS(SELECT 1 FROM aclexplode(coalesce(proacl,acldefault('f',proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'))::text FROM pg_proc WHERE oid='public.cancel_order_by_shop(uuid,uuid,integer,timestamptz,text,timestamptz)'::regprocedure$$,'true/true/true');
+SELECT pg_temp.expect_left('가게 사정 취소 함수는 필수 인자 빠짐을 거절',$$SELECT public.cancel_order_by_shop(NULL,NULL,NULL,NULL,NULL,NULL)$$,'invalid_state');
 
 -- 결과
 SELECT count(*) FILTER (WHERE ok) AS blocked, count(*) FILTER (WHERE NOT ok) AS not_blocked FROM rule_results \gset

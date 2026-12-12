@@ -50,6 +50,7 @@ import { decideOwnerOverdueOrder } from "./owner-overdue-decision";
 import { reconcileOwnerPaymentRequest } from "./owner-payment-reconciliation";
 import { getOwnerPaymentRequest, listOwnerPaymentRequests } from "./owner-payment-requests";
 import type { OwnerScope } from "./owner-scope";
+import { cancelOrderByShop } from "./owner-shop-cancel";
 import { listOwnerTasks } from "./owner-tasks";
 import { getPaymentDestination, setPaymentDestination } from "./payment-destination";
 import type { ImageBinding } from "./photo-normalizer";
@@ -200,6 +201,7 @@ export const APP_ROUTES: readonly RouteDecl[] = [
   accessRoute("GET", "/owner/orders/:orderId", "owner", "API-045", getOwnerOrder),
   accessRoute("POST", "/owner/orders/:orderId/custom-decision", "owner", "API-046", decideOwnerCustomOrder),
   accessRoute("POST", "/owner/orders/:orderId/overdue-decision", "owner", "API-047", decideOwnerOverdueOrder),
+  accessRoute("POST", "/owner/orders/:orderId/shop-cancel", "owner", "API-048", cancelOrderByShop),
   accessRoute("GET", "/owner/orders/:orderId/refund-preview", "owner", "API-049", getRefundPreview),
   accessRoute("POST", "/owner/orders/:orderId/refunds", "owner", "API-050", decideRefund),
   accessRoute("GET", "/owner/refunds/:refundId", "owner", "API-060", getRefund),
