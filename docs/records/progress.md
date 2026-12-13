@@ -1,3 +1,11 @@
+### 2026-12-13 11:25 무렵 KST · CORTHEX 등록 단계 이전
+
+[PR #416](https://github.com/kodonghui/siljang.ai/pull/416)가 병합된 `15b595b8`에서 시작했습니다. 이 버전의 [app](https://github.com/kodonghui/siljang.ai/actions/runs/48978531376)·[db](https://github.com/kodonghui/siljang.ai/actions/runs/48978531386) CI가 통과했습니다. [PR #417](https://github.com/kodonghui/siljang.ai/pull/417)에서 .corthex 설정과 기록을 15단계 형식으로 옮겼습니다.
+
+2026-12-12 결정에 따라 기존 개발 범위의 서비스 흐름과 통합 명세는 건너뛰고 새 기능부터 적용합니다. 사이트맵과 화면 상태는 와이어프레임에 연결했고 기존 승인 14건의 내용·날짜·링크를 보존했습니다. 기획서에서 연결할 별도 문서와 확인 기록은 없었습니다.
+
+0.4 스냅샷의 단계 15개, 추적 항목 757개와 연결 7,652개가 확인됐습니다. 기존 문서 링크 경고 118건은 그대로입니다. 기존 와이어프레임 HTML 한 파일은 1 MiB 그림 크기 제한을 넘어 스냅샷 그림에서 빠집니다. 서버 시험 5,498건과 빌드가 로컬에서 통과했습니다. 웹 시험 1건은 전체 실행에서 실패했으나 해당 파일을 다시 실행해 25건이 통과했고 GitHub app·db CI도 통과했습니다. 외부 링크는 주소를 대조했습니다. 현재 프로젝트에 NEXUS 전송은 설정돼 있지 않습니다.
+
 ### 2026-12-12 21:55 무렵 KST · 주문 한도 건의 결제 기다림 문구 (TASK-088)
 
 [PR #415](https://github.com/kodonghui/siljang.ai/pull/415)가 병합된 `b79884bc`에서 시작했습니다. 이 버전의 app 실행 48966892692와 db 실행 48966892706은 통과했습니다. 개발 환경 변경 [PR #368](https://github.com/kodonghui/siljang.ai/pull/368)이 병합된 `8842167d`를 반영했습니다.
