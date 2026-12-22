@@ -79,9 +79,9 @@ function randomTag(): string {
   return crypto.randomUUID().replaceAll("-", "").slice(0, 12);
 }
 
-/** 오늘(UTC)부터 days날 뒤의 날짜(YYYY-MM-DD). 찾는 날짜가 늘 앞날이게. */
-function dayAfter(days: number): string {
-  return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+/** 기준 시각의 UTC 날짜에서 지정한 일수 뒤의 날짜(YYYY-MM-DD). */
+function dayAfter(reference: Date, days: number): string {
+  return new Date(reference.getTime() + days * 86_400_000).toISOString().slice(0, 10);
 }
 
 export async function linkTestChannel(db: Queryable, channelId: string): Promise<void> {
@@ -120,7 +120,7 @@ export async function issueTestBookingLink(db: RequestDb, shop: ShopFixture): Pr
 }
 
 /** 가게 하나와 그 기록을 한 트랜잭션으로 만든다. */
-export async function createShop(db: RequestDb, name: string): Promise<ShopFixture> {
+export async function createShop(db: RequestDb, name: string, pickupReferenceTime = new Date()): Promise<ShopFixture> {
   const tag = randomTag();
   const f: ShopFixture = {
     ownerId: newUuid(),
@@ -143,7 +143,7 @@ export async function createShop(db: RequestDb, name: string): Promise<ShopFixtu
   };
   const sizeOptionId = newUuid();
   const flavorOptionId = newUuid();
-  const day = dayAfter(40);
+  const day = dayAfter(pickupReferenceTime, 40);
   const pickupAt = `${day}T06:00:00Z`;
   const kakaoAccountId = 9_000_000_000 + Math.floor(Math.random() * 1_000_000_000);
   await db.transaction(async (tx) => {
