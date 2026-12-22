@@ -1,0 +1,88 @@
+name: bma-teardown
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # bma-deploy와 같은 그룹으로 도메인 연결과 해제를 직렬화합니다.
+  group: siljang-bma-deploy
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  teardown:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: staging
+    env:
+      SILJANG_STAGING_DOMAIN: ${{ vars.SILJANG_STAGING_DOMAIN }}
+    steps:
+      - name: BMA 전용 도메인 확인
+        run: |
+          if [[ ! "$SILJANG_STAGING_DOMAIN" =~ ^staging\.[a-z0-9-]+(\.[a-z0-9-]+)+$ ]]; then
+            echo 'SILJANG_STAGING_DOMAIN에 스테이징 주소를 넣어 주세요.' >&2
+            exit 1
+          fi
+          printf 'BMA_DOMAIN=bma.%s\n' "${SILJANG_STAGING_DOMAIN#staging.}" >> "$GITHUB_ENV"
+
+      - name: BMA 사용자 지정 도메인 연결 해제 및 확인
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set +x
+          set -euo pipefail
+          : "${CLOUDFLARE_ACCOUNT_ID:?staging 환경의 CLOUDFLARE_ACCOUNT_ID가 필요합니다.}"
+          : "${CLOUDFLARE_API_TOKEN:?staging 환경의 CLOUDFLARE_API_TOKEN이 필요합니다.}"
+          domains_url="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/domains"
+          curl_args=(--fail --silent --max-time 20 --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN")
+
+          matching_domain_ids() {
+            local response
+            if ! response=$(curl "${curl_args[@]}" --get \
+              --data-urlencode "hostname=$BMA_DOMAIN" --data-urlencode 'service=siljang-bma' "$domains_url"); then
+              echo 'Cloudflare Worker 도메인 목록 조회에 실패했습니다.' >&2
+              return 1
+            fi
+            if ! jq -r --arg hostname "$BMA_DOMAIN" '
+              if .success == true and (.result | type == "array")
+                and ((.result_info.total_pages // 1) <= 1)
+                and all(.result[]; (.hostname | type == "string") and (.service | type == "string")
+                  and (.id | type == "string" and test("\\A[A-Za-z0-9_-]+\\z")))
+              then .result[] | select(.hostname == $hostname and .service == "siljang-bma") | .id
+              else error("invalid domain list")
+              end
+            ' 2>/dev/null <<< "$response"; then
+              echo 'Cloudflare Worker 도메인 목록 형식을 확인할 수 없습니다.' >&2
+              return 1
+            fi
+          }
+
+          domain_ids=$(matching_domain_ids)
+          detached=0
+          if [[ -z "$domain_ids" ]]; then
+            echo '이미 끊김'
+          else
+            while IFS= read -r domain_id; do
+              if ! response=$(curl "${curl_args[@]}" --request DELETE "$domains_url/$domain_id") ||
+                ! jq -e '.success == true' >/dev/null 2>&1 <<< "$response"; then
+                echo 'BMA 도메인 연결 해제에 실패했습니다.' >&2
+                exit 1
+              fi
+              detached=$((detached + 1))
+            done <<< "$domain_ids"
+          fi
+
+          remaining_ids=$(matching_domain_ids)
+          if [[ -n "$remaining_ids" ]]; then
+            echo 'BMA 도메인 연결이 남아 있습니다.' >&2
+            exit 1
+          fi
+          printf '호스트 이름: %s\n\n끊은 연결: %d개\n' "$BMA_DOMAIN" "$detached" >> "$GITHUB_STEP_SUMMARY"
