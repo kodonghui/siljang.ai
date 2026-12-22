@@ -36,6 +36,7 @@ TASK-098 결제 기한 지남·픽업 자동 취소와 사장님 선택 API는 4
 
 별도 공모전 MCP 서버의 시연 기준일 고정은 457번에 기록합니다.
 공모전 빌더 계약과 수동 배포 준비는 458번에, 빌더 내부 컨테이너 배포는 463번에 기록합니다.
+외부 MCP 도메인 연결 해제와 복구는 [788번](#788-공모전-외부-mcp-도메인-연결-해제)에 기록합니다.
 
 로컬 Docker 환경의 삭제 범위와 context 사전 확인은 460번에 기록합니다.
 
@@ -4556,6 +4557,10 @@ SCR-017은 API-041이 반환한 주문을 ‘이 손님의 결제 기다림 주�
 ### 787. CORTHEX 등록 단계 이전
 
 `.corthex/project.json`과 `.corthex/stages.json`의 설정과 기록을 15단계 형식으로 옮겼습니다. 다음 기능은 서비스 흐름과 통합 명세를 포함해 진행합니다. 등록된 환경에서는 `hub.py snapshot service-ax --format corthex-hub/0.4 --print`로 단계와 추적 연결을 확인할 수 있습니다. NEXUS 전송 설정은 없습니다. 단계 이전 근거와 검증 결과는 [진행 기록](../docs/records/progress.md)에 있습니다.
+
+### 788. 공모전 외부 MCP 도메인 연결 해제
+
+`bma-teardown`은 `main`에서 수동 실행하며 staging 환경의 `SILJANG_STAGING_DOMAIN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`을 사용합니다. 호스트 이름과 서비스가 일치하는 연결을 해제하고 결과를 다시 조회합니다. YAML과 Bash 구문을 확인했습니다. 실행과 복구 절차는 [BMA README](../bma/README.md#기존-cloudflare-worker-수동-배포별도-경로)에 있습니다.
 
 ### 789. 카카오 카드 시험 픽업 날짜 기준 통일
 

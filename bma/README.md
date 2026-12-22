@@ -231,6 +231,9 @@ CI는 같은 명령으로 번들을 재생성하고 번들과 제3자 라이선�
 
 이 절은 기존 외부 MCP 운영 경로의 기록입니다. 공모전 제출에는 위 빌더 내부 배포를 사용하며 기존 Worker는 변경하거나 다시 배포하지 않습니다.
 
+외부 접속을 내리려면 GitHub Actions의 [bma-teardown](../.github/workflows/bma-teardown.yml)을 `main`에서 수동 실행합니다. `siljang-bma`의 사용자 지정 도메인 연결만 끊습니다.
+복구하려면 [bma-deploy](../.github/workflows/bma-deploy.yml)를 `main`에서 다시 실행해 같은 도메인을 연결합니다.
+
 1. 별도 배포 검토에서 단일 프로세스 상태 유지 조건을 확인하고 실제 배포가 허용되면 GitHub Actions의 [bma-deploy](../.github/workflows/bma-deploy.yml)를 main에서 수동 실행합니다. push로는 실행되지 않습니다. 기존 staging 환경의 Cloudflare 자격 증명과 도메인 변수를 사용하되 `siljang-bma`만 배포합니다. 도메인은 `SILJANG_STAGING_DOMAIN`의 `staging.`을 `bma.`로 바꿉니다.
 2. 워크플로는 시험 뒤 Worker 목록과 비밀 목록을 확인합니다. 신규 Worker만 공개 도메인 없이 먼저 생성하고, `BMA_HMAC_KEY`가 없을 때만 실행 중 무작위 값을 만들며 기존 키는 보존합니다. 비밀 목록 조회 또는 형식 확인에 실패하면 중단합니다. 배포 후 공개 주소의 초기화와 도구 7개를 확인하고 요약에 커밋 SHA를 남깁니다.
 3. [빌더 MCP 문서](https://docs.be-myagent.ai/provider-guide/flow/editor/mcp)의 외부 MCP 연결에 워크플로가 확인한 HTTPS 주소의 `/mcp`를 입력하고, 메뉴의 MCP 도구를 에이전트 카드에 연결합니다. 인증 헤더는 사용하지 않습니다. 새 단일 런타임 시연 상태는 Worker 복제본 또는 isolate 전환에 걸쳐 유지되지 않습니다. [에이전트 지시문](agent-instructions.md)을 빌더 지시문 필드에 붙입니다. 실제 빌더 연결은 배포 후 확인이 남아 있습니다.

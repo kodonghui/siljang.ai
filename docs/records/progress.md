@@ -1,3 +1,13 @@
+### 2026-12-22 14:38 무렵 KST · 공모전 외부 MCP 접속 중단 준비
+
+[PR #417](https://github.com/kodonghui/siljang.ai/pull/417)이 병합된 `c0e5f63b`에서 시작했습니다. 이 버전의 [app](https://github.com/kodonghui/siljang.ai/actions/runs/49057257991)·[db](https://github.com/kodonghui/siljang.ai/actions/runs/49057257961) CI가 통과했습니다.
+
+공모전 종료에 맞춰 `siljang-bma`의 사용자 지정 도메인을 끊고 복구할 수 있도록 `bma-teardown`을 추가했습니다. 호스트 이름과 서비스 이름이 일치하는 연결을 끊은 뒤 다시 조회합니다. 배포와 연결 해제는 같은 동시 실행 그룹을 사용합니다.
+
+YAML과 Bash 구문을 확인했습니다. 로컬 개발 컨테이너는 디스크 여유 공간 검사에서 시작이 중단됐습니다. 실제 연결 해제는 병합 후 실행할 항목입니다.
+
+첫 앱 CI에서 실패한 카카오 카드 시험 3건은 [선행 PR #419](https://github.com/kodonghui/siljang.ai/pull/419)에서 해결했습니다. 선행 PR의 앱·DB 검사 4개가 통과해 병합했고, `15b40284`를 기준으로 BMA 변경을 다시 올렸습니다.
+
 ### 2026-12-22 14:18 무렵 KST · 카카오 카드 시험 픽업 날짜 기준 통일
 
 `c0e5f63b`에서 시작했습니다. [공모전 외부 MCP 중단 PR #418](https://github.com/kodonghui/siljang.ai/pull/418)의 [앱 CI](https://github.com/kodonghui/siljang.ai/actions/runs/50977481859)에서 카카오 카드 시험 3건이 실패했습니다. 두 시험은 11월 25일과 28일을 사용하지만 픽업 자료는 실행일에서 40일 뒤를 사용했습니다. 12월 22일 실행에서 픽업일이 60일 예약 범위를 벗어났습니다.
