@@ -1,3 +1,9 @@
+### 2026-12-22 14:18 무렵 KST · 카카오 카드 시험 픽업 날짜 기준 통일
+
+`c0e5f63b`에서 시작했습니다. [공모전 외부 MCP 중단 PR #418](https://github.com/kodonghui/siljang.ai/pull/418)의 [앱 CI](https://github.com/kodonghui/siljang.ai/actions/runs/50977481859)에서 카카오 카드 시험 3건이 실패했습니다. 두 시험은 11월 25일과 28일을 사용하지만 픽업 자료는 실행일에서 40일 뒤를 사용했습니다. 12월 22일 실행에서 픽업일이 60일 예약 범위를 벗어났습니다.
+
+두 시험은 앱에 전달하는 고정 시각에서 40일 뒤로 픽업 자료를 만듭니다. 다른 시험의 가게 자료는 기본적으로 실행일에서 40일 뒤를 사용합니다.
+
 ### 2026-12-13 11:25 무렵 KST · CORTHEX 등록 단계 이전
 
 [PR #416](https://github.com/kodonghui/siljang.ai/pull/416)가 병합된 `15b595b8`에서 시작했습니다. 이 버전의 [app](https://github.com/kodonghui/siljang.ai/actions/runs/48978531376)·[db](https://github.com/kodonghui/siljang.ai/actions/runs/48978531386) CI가 통과했습니다. [PR #417](https://github.com/kodonghui/siljang.ai/pull/417)에서 .corthex 설정과 기록을 15단계 형식으로 옮겼습니다.

@@ -25,7 +25,7 @@ describeDb("SCR004의 실제 저장 카드와 응답 문구(TASK-086)", () => {
   const db = testDb();
   let shop: ShopFixture;
   beforeEach(async () => {
-    shop = await createShop(db, "합성 주문 요청 표시 가게");
+    shop = await createShop(db, "합성 주문 요청 표시 가게", NOW);
     await issueTestBookingLink(db, shop);
     await linkTestChannel(db, shop.channelId);
     await prepareOrderCardSource(db, shop, NOW);

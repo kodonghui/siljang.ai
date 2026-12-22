@@ -32,7 +32,7 @@ describeDb("변경 카드의 서버 준비 값과 실제 발급/갱신 API", () 
   beforeEach(async () => {
     clock = NOW;
     execute.mockClear();
-    shop = await createShop(isolated.db, "합성 변경 카드 원본 가게");
+    shop = await createShop(isolated.db, "합성 변경 카드 원본 가게", clock);
     await issueTestBookingLink(isolated.db, shop);
     await linkTestChannel(isolated.db, shop.channelId);
     key = await deriveKakaoSkillKey(new Secret(TEST_HASH_KEY), shop.channelId, 1);
